@@ -672,15 +672,15 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   hands to a shell in the three forms of its own, three levels deep (a text that is handed on a fourth time
   in none of them, and no sign or line's end that only an escape inside such a text writes); the main rules
   read each such text with all their readings already. Within one form every sign of the text is read by one
-  rule, where PowerShell reads
-  each by its own place, so a text that mixes the places may be read in none of the forms as PowerShell
-  reads it. Costs, all on the strict side: a sign inside a text in double quotes is read as a join, where
-  PowerShell keeps the line's end (`pwsh -c "iex`, the sign, and `'kill 1'"` on the next line is asked
-  about); behind a closing quote or bracket, behind `,`, `|` or `;` and behind a parameter a form reads a
-  join or a glue that PowerShell does not make; a sign that the sign before it escapes (two of them before a
-  line's end, where PowerShell ends the line, 7.7 and 5.1 asked) is read as one that joins all the same;
-  and a POSIX line that ends in a closing backtick is joined with its next line in these forms.
-  cmd's caret before a line's end is read as before.
+  rule, where PowerShell reads each by its own place, so a text that mixes the places may be read in none of
+  the forms as PowerShell reads it. Costs, all on the strict side: a sign inside a text in double quotes is
+  read as a join, where PowerShell keeps the line's end (`pwsh -c "iex`, the sign, and `'kill 1'"` on the
+  next line is asked about); behind a closing quote or bracket, behind `,`, `|` or `;` and behind a
+  parameter a form reads a join or a glue that PowerShell does not make; a sign that the sign before it
+  escapes (two of them before a line's end, where PowerShell ends the line, 7.7 and 5.1 asked) is read as
+  one that joins all the same; and a POSIX line that ends in a closing backtick is joined with its next line
+  in these forms. And time: on the texts measured the forms made the main session's check 1.1 to 2 times as
+  long (the figures are under "How long it takes", below). cmd's caret before a line's end is read as before.
   A carriage return is a blank to the guard's splitting, and that to no shell (each run on 29 November 2026
   with texts that only write empty files): the Bash tool's shell on Windows (Git Bash) and cmd drop every
   one of a text that they read, inside quotes too; PowerShell (7.7 and 5.1) takes one that stands alone as a
@@ -693,9 +693,11 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   with each lone one as a line feed, each with all the readings above. They are added readings, so such a
   text answers at least as the same text with plain line feeds does. (The guard's own note until then, that a
   backslash before a Windows line end continues a line in no shell, was wrong for Git Bash.) Two costs. Time:
-  a text with Windows line ends is read twice and one with lone carriage returns up to four times, and the
-  guard takes accordingly longer on it; a text without one is read as before. And a line that PowerShell lets
-  end: the text without them is read in PowerShell's forms too, since Git Bash drops the carriage return of a
+  a text with Windows line ends is read twice and one with lone carriage returns up to four times, and each
+  text that it hands to a shell in the same way again. The main session's check takes about twice as long
+  with Windows line ends and three to four times with a lone carriage return besides (the figures are under
+  "How long it takes", below); a text without one is read as before. And a line that PowerShell lets end:
+  the text without them is read in PowerShell's forms too, since Git Bash drops the carriage return of a
   quoted text as well and PowerShell glues over the plain line feed that is left, so `bash -c echo`,
   PowerShell's sign, a Windows line end and `'kill 1'` on the next line is asked about and refused to a
   read-only subagent, though PowerShell, reading that line itself, ends it there and glues nothing. Limits:
@@ -935,7 +937,7 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   a reader's finding of 24 November.) There the guard reads the whole line for a command word in quotes as it
   did before: in front of a quoted text a row of variables with the square of its length, and variables set to
   nothing 1.6 to 1.7 times as long with each of them. 8,000 of `a=1; ` in front of `echo x "r${i}"` take the
-  main session 5 to 5.5 seconds and a read-only agent's call 11 to 11.5; in front of
+  main session 5 to 5.5 seconds and a read-only agent's call 9.5 to 11.5; in front of
   `.\venv\Scripts\python.exe x` they take 2 seconds and 2.3, and the time grows with the row's length alone
   (0.6 seconds at 2,000); in front of `echo x` they take 0.7 (each measured on 29 November 2026). A
   here-document of 8,000 lines `KEY=value` in front of `echo "r${n}"` takes the main session 11.5 seconds and
@@ -951,21 +953,39 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   as an argument: 3,000 lines of `python train.py --mode eval --ckpt runs/rN/best.pt | grep "loss\|acc"` take
   the main session 6 seconds, the read-only rules alone 0.7 and a read-only agent's call 6.2 to 6.7; with
   `> logs/eval_N.txt` behind each, which such an agent is refused, its call takes 7 seconds and gets the
-  refusal. Until then 25 such lines took the main session 5 seconds and 50 took it to the limit, because the
-  `\|` put every `eval` of the text on the reading that takes all that follows it (see "What counts as a word
-  of an `eval`", above), and 3,000 took the read-only rules alone there. And lines that hand a shell a text:
-  3,000 lines of `bash -c "cat sub/fN.txt"` take the main session 3.4 seconds where they took 11.7 or the
+  refusal. Until then 25 such lines took the main session 4 to 5 seconds and 50 took it to the limit, because
+  the `\|` put every `eval` of the text on the reading that takes all that follows it (see "What counts as a
+  word of an `eval`", above), and 3,000 took the read-only rules alone there. And lines that hand a shell a
+  text: 3,000 lines of `bash -c "cat sub/fN.txt"` take the main session 3.4 seconds where they took 11.7 or the
   limit, because the words behind a shell's flag were read up to the text's end for every flag; they are read
   now only where an option follows the flag. What the exact reading of eval's words costs: an `eval` with a
   redirection behind a number among its words is read both ways, so 4,000 of `eval echo rN 2>&1 'x';` on one
-  line take the main session 6.2 seconds where they took 4.4.
+  line take the main session about 6 seconds where they took 4.4.
+  What the readings for a carriage return and for PowerShell's sign before a line's end cost in time, both of
+  29 November 2026 and measured that day in two series that agree within half a second (see "A carriage
+  return" and "PowerShell's escape character", above): a text with neither takes what it took. On the long
+  texts measured the main session took 1.5 to 2.5 times as long with Windows line ends as with line feeds,
+  and 2.8 to 4.3 times with a lone carriage return in the text besides, the more where the text hands a text
+  to a shell. Of `python train.py --lr 0.001 --seed N --out runs/sN 2>&1 | tail -n 1` 2,000 lines take it
+  2.7 seconds, 4.3 and 7.7; a here-document for `python -` of 1,000 lines 1.9, 3.4 and 6.2, and one of 2,000
+  lines 3.6, 6.6 and the limit; `bash -c "…"` around 1,000 lines 1.8, 4.0 and 7.4 to 7.9; and 3,000 of the
+  lines above that name `eval` as an argument about 6 seconds with line feeds and about 10 with Windows line
+  ends. The read-only rules alone take 0.4 to 0.8 seconds on the longest of each kind with line feeds, up to
+  1.3 with Windows line ends and up to 2 with both. PowerShell's sign costs by itself: 2,000 commands of two
+  lines that it joins take the main session 6.3 seconds as the PowerShell tool's text where they took 5.5,
+  and with Windows line ends they take it to the limit where they took 5.6; `pwsh -Command "…"` around 300
+  such commands takes 1.7 seconds, 4.2 and 6.8, where it took 1.1 whatever the line ends. Where the main
+  rules pass the limit on such a text, a write in it is refused to a read-only agent all the same, since
+  that agent's own rules run first (`bash -c "…"` around 2,000 lines and a write, with both kinds of
+  carriage return: refused after 12.1 seconds); those rules took about 5 seconds on 4,000 such lines, and
+  no longer text was measured.
   Left as they were, each measured on 29 November 2026 and each as slow before that day's repair: a command in
   `$(…)` on every line (of `v=$(cat "runs/rN/best.txt"); echo "$v" | grep "loss\|acc"` 750 lines take the main
-  session 3.4 seconds, 1,500 take it 10.4 and 3,000 take it to the limit; the read-only rules alone take 0.6
+  session 3.4 seconds, 1,500 take it about 10 and 3,000 take it to the limit; the read-only rules alone take 0.6
   at 3,000); an `eval` of such a command on every line (of
   `eval "$(python tools/env.py --run rN)"; grep "loss\|acc" runs/rN/train.log` 400 lines take the main session
   1.8 seconds, 1,000 take it 4 and 3,000 take it to the limit, where 100 did until that day); `cmd /c "…"` with
-  a redirection behind it (of `cmd /c "type docsN.txt" 2>nul` 2,000 on one line take the main session 7.5 to 8
+  a redirection behind it (of `cmd /c "type docs\fN.txt" 2>nul` 2,000 on one line take the main session 7 to 8
   seconds, and 4,000 on one line or 3,000 lines of it take it to the limit); and lines that name `eval` in a
   text with a quote that never closes, where all that follows each `eval` counts as before (100 of the lines
   above and a last line `echo "it's` take the main session to the limit).
@@ -975,7 +995,7 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   rules alone); and a row of words that the guard reads in two ways each, where the time grows 1.6 to 2 times
   with each of them (`a= env a= env ...` reached the limit at 21 pairs, one pair sooner than before this change;
   28 options of `sudo -u -u -u ...` took 3.5 seconds). A run of one sign stays near the limit: 20,000 of `{`
-  take the main session 9.5 seconds and the read-only rules alone 7, with the square of the run's length
+  take the main session 9.5 seconds and the read-only rules alone 6.5 to 7, with the square of the run's length
   (5,000: 0.8 and 0.6), and inside a quoted text 1.4 (seen on 21 November 2026, measured again on 29 November
   and left: no ordinary line holds such a run).
 - The receipt of the final evaluation is a record, not a seal: it counts the uses that went through

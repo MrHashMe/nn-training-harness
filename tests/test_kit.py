@@ -995,7 +995,12 @@ def main():
     check(stp2.get("final_state") == "interrupted" and res2["state"] == "interrupted" and res2["last_ckpt"],
           "graceful stop -> RunLog interrupted with last checkpoint")
     # stop signals the supervisor only while that pid is still the process the launch recorded. Here another
-    # program has the pid, as after a restart: it must be left alone, and the run is stopped by its own process
+    # program has the pid, as after a restart: it must be left alone, and the run is stopped by its own process.
+    # In these two checks the run's supervisor lives on, with a record that no longer names it. On Linux the stop
+    # finds it among the parents of the run's process, by its command line, and signals it alone (since 29 November
+    # 2026; was: the signal to the run's process, beside the one that this supervisor sends on the request file).
+    # Elsewhere a stop reads no command line, and the run is stopped by its own process, as before
+    way ="supervisor" if sys.platform.startswith("linux") else "process"
     reuse = jout(expctl(proj, "launch", "--name", "reuse", "--", PY, "train.py", "--steps", "5000", "--sleep", "0.02"))
     wait_for(lambda: state_of(proj, reuse["run_id"])[0] == "running", 15)
     by = subprocess.Popen([PY, "-c", "import time; time.sleep(120)"])
@@ -1006,7 +1011,7 @@ def main():
                                    supervisor_start=(pj.get("supervisor_start") or 0) - 600)))
     stp3 = jout(expctl(proj, "stop", reuse["run_id"], "--wait", "20s", timeout=60))
     time.sleep(0.5)
-    check(known and stp3.get("ok") and stp3.get("via") == "process" and by.poll() is None,  # was: via supervisor
+    check(known and stp3.get("ok") and stp3.get("via") == way and by.poll() is None,  # was: the signal went to it
           f"stop leaves a program alone that only has the recorded supervisor's pid ({stp3}, bystander {by.poll()})")
     # the record of an older launch has no start time of the supervisor: the launch's own time stands for it
     old = jout(expctl(proj, "launch", "--name", "oldrec", "--", PY, "train.py", "--steps", "5000", "--sleep", "0.02", "--seed", "7"))
@@ -1016,7 +1021,7 @@ def main():
     pjp.write_text(json.dumps(dict(pj, supervisor_pid=by.pid, started_at=pj["started_at"] - 600)))
     stp4 = jout(expctl(proj, "stop", old["run_id"], "--wait", "20s", timeout=60))
     time.sleep(0.5)
-    check(stp4.get("ok") and stp4.get("via") == "process" and by.poll() is None,  # was: via supervisor
+    check(stp4.get("ok") and stp4.get("via") == way and by.poll() is None,  # was: the signal went to it
           f"stop leaves it alone too where the record has no start time of the supervisor ({stp4}, bystander {by.poll()})")
     by.kill()
 

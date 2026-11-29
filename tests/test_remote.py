@@ -525,11 +525,22 @@ def ssh_tests(tmp, proj):
     out = launch(proj, "--name", "stopme", "--on", "box", "--", "{python}", "train_remote.py", "4000")
     rid, d = out.get("run_id"), proj / "runs" / str(out.get("run_id"))
     tk.wait_for(lambda: step_of(d) >= 5, timeout=40)
+    # the controller's record as one writes it whose start-up took six seconds more: the time of its first lines
+    # (started_at) is that much later, and its own start time (supervisor_start) is what the system gives
+    pj = read(d / "pid.json")
+    nnremote.expctl.write_json_atomic(d / "pid.json", dict(pj, started_at=(pj.get("started_at") or 0) + 6))
     stp = stop(proj, rid)
     ex = ended(d)
     last = step_of(d)
     check(stp.get("ok") and state(proj, rid) == "interrupted" and ex.get("stopped_for") == "stop requested" and last >= 5,
           f"expctl stop ends the remote run gracefully ({stp}, {ex.get('stopped_for')})")
+    check(stp.get("via") == "supervisor" and "supervisor_start" in pj and pj["supervisor_start"] == pj.get("proc_start"),
+          "and it goes by the controller although the controller's record names a start-up of six seconds: the record "
+          "holds the controller's own start time, as a launch's supervisor's does (was: the time of its first lines "
+          "alone, and where those came five seconds after its start, a stop on Windows or macOS took the controller for "
+          "the run's process, and one that waits for that process and then kills it ended a controller that had not "
+          f"finished by then, with the machine not torn down; on Linux a key proves the controller) (via "
+          f"{stp.get('via')}, the record's fields: {sorted(pj)})")
     check(not (rroot / rid).exists() and (d / "ckpt.json").is_file(), "a stopped run is torn down and its checkpoint kept locally")
     r = tk.expctl(proj, "resume", rid)
     check(r.returncode == 2 and "nnremote.py resume" in r.stdout, "expctl resume sends a remote run to nnremote.py resume")

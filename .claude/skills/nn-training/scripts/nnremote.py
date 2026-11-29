@@ -773,9 +773,16 @@ def op_control(a):
     man = expctl.read_json(d / "manifest.json")
     rem = man["remote"]
     t0, me = time.time(), os.getpid()
+    born = expctl.proc_start_time(me)
+    # supervisor_start: this process's own start time, as a launch's supervisor names its own. Where the system has no
+    # key for a process (Windows, macOS), `expctl stop` proves a supervisor by its start time to within five seconds,
+    # and started_at is the time of the line above, which comes after this program's start-up. (Was: started_at alone.
+    # Where that start-up took five seconds or more, as on a machine under load, a stop took this controller for the
+    # run's process and not for its supervisor, and a stop that waits for that process and then kills it ended a
+    # controller that had not finished by then, with the run's files not all fetched or the machine not torn down.)
     expctl.write_json_atomic(d / "pid.json", {"pid": me, "pgid": me, "supervisor_pid": me, "started_at": t0,
-                                              "proc_start": expctl.proc_start_time(me),
-                                              "proc_key": expctl.proc_key(me), "supervisor_key": expctl.proc_key(me)})
+                                              "proc_start": born, "proc_key": expctl.proc_key(me),
+                                              "supervisor_key": expctl.proc_key(me), "supervisor_start": born})
     expctl.keep_awake(me)  # a sleeping Mac cannot watch the spending cap or tear the machine down
     flag = {"stop": False}
     for name in ("SIGTERM", "SIGINT"):  # `expctl stop` signals this process where the platform has signals

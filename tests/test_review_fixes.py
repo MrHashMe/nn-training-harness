@@ -597,6 +597,11 @@ def main():
                       # the guard that no row had noticed: the record-keeping session's of 29 November 2026)
                       ("bash --init-file setup.sh -c \"'bash' -c \\\"touch notes.md\\\"\necho it's\"", "deny"),
                       ("pwsh -c 'iex `\n\"kill 1\"'\necho \"it's", "deny"),
+                      # (and the handed text in $'...', which only a reading writes as a plain quoted text: each
+                      # reading is read up to that word, not the text as it came alone. Passed where only that
+                      # text is, a copy of the guard that the row above had held until a handed text got its
+                      # three forms, the same day, and no row since: my own table of 29 November 2026)
+                      ("bash -c $'kill 1'\necho \"it's", "deny"),
                       # (a cost: with that word on the command's own line no shell runs anything of the line,
                       # and it is refused all the same: the text is read up to that word, not up to its line.
                       # Named in the reference)

@@ -2302,19 +2302,19 @@ def guard_tests(tmp, proj):
           and "frozen" in str(lines[-1].get("reason")), "the guard records every checked call, allowed ones included, for the loop")
     cmds = {"git checkout -- train.py": True, "git reset --hard": True, "black .": True, "ruff check --fix .": True,
             "git clean -fd": True, "git checkout -- train.py; echo done": True, "git clean -f -d\necho -x": True,
-            "git clean -f \\\r\n -x": True, "git apply fix.patch": True, "tar -xf bundle.tar": True,
+            "git apply fix.patch": True, "tar -xf bundle.tar": True,
             "patch eval.py < fix.patch": None, "tar -xf bundle.tar eval.py": None,
             "git push --force origin HEAD": None, "git checkout HEAD -- eval.py": None, "black eval.py": None,
             "rm -r .claude": None, "git checkout -- train.py; echo x > eval.py": None, "pkill python": None,
             "git clean -fd data": None, "git clean -f eval.py": None, "git clean -fdx": None, "git clean -f -X": None,
             "git clean -f \\\n -x": None, "git clean -f `\n -x": None, "git clean -f ^\n -x": None,
-            "git clean -f `\r\n -x": None, "git clean -f ^\r\n -x": None}
+            "git clean -f \\\r\n -x": None, "git clean -f `\r\n -x": None, "git clean -f ^\r\n -x": None}
     for cmd in cmds:
         call("Bash", {"command": cmd}, env)
     lines = [json.loads(x) for x in b.read_text(encoding="utf-8").splitlines()][2:]
     got = {x.get("input"): x.get("routine") for x in lines}
     asked = bash("git clean -fd data")
-    check(got == cmds and all(x.get("decision") == "deny" for x in lines) and "routine" not in json.dumps(lines[10:])
+    check(got == cmds and all(x.get("decision") == "deny" for x in lines) and "routine" not in json.dumps(lines[9:])
           and asked[1] == "ask" and "Destructive git operation" in asked[2] and "whole folder" in asked[2]
           and "git ignores" in bash("git clean -fdx")[2] and bash("git clean -ndx")[1] is None,
           f"it marks a refusal as routine where every reason is git that discards the session's own work or a formatter "
@@ -2325,10 +2325,11 @@ def guard_tests(tmp, proj):
           f"data and run folders lie: it says so (was: marked routine); a dry run of one is not asked about. The -x "
           f"is read on the clean's own line and the lines that continue it: one on the next line belongs to another "
           f"command and leaves the mark (was: took it away, between the fix of 16 November 2026 and its reading). "
-          f"A backslash, a backtick or a ^ before the line's end continues it, the last two before a Windows line end "
-          f"too; a backslash before one continues a line in no shell and leaves the mark. Since round 9 a patch and "
-          f"an archive unpacked into the project are routine as well, for what the line does not show, and not where "
-          f"the line names a frozen file (got {got}; {asked[2][:200]})")
+          f"A backslash, a backtick or a ^ before the line's end continues it, each of them before a Windows line end "
+          f"too: Git Bash drops the carriage return, so a backslash before one continues the line there (was: left the "
+          f"mark, as continuing a line in no shell, until the guard read a text without its carriage returns as well, "
+          f"29 November 2026). Since round 9 a patch and an archive unpacked into the project are routine as well, for "
+          f"what the line does not show, and not where the line names a frozen file (got {got}; {asked[2][:200]})")
     check(bash("black .")[1] == "ask" and "A formatter would rewrite" in bash("black .")[2]
           and bash("git push -f")[2].count(" | ") == 1, "a formatter's ask says so, and a forced push asks for both reasons")
     start = "python .claude/skills/nn-training/scripts/nnloop.py start --campaign z --agent claude --max-runs 3"

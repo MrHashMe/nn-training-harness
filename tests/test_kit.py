@@ -2920,6 +2920,10 @@ def main():
         ("Bash", {"command": "bash -c \"bash -c 'touch eval/metrics.py'\necho it's\""}, "ask"),
         ("Bash", {"command": "bash -c 'kill 1'\necho a;\"it's"}, "ask"),
         ("Bash", {"command": "pwsh -c 'iex `\n\"kill 1\"'\necho \"it's"}, "ask"),
+        # (and the handed text in $'...', which only a reading writes as a plain quoted text: each reading is read
+        # up to that word, not the text as it came alone. None where only that text is, a copy of the guard that
+        # no row of this file had noticed: my own table of 29 November 2026)
+        ("Bash", {"command": "bash -c $'touch eval/metrics.py'\necho \"it's"}, "ask"),
         # (a cost: with that word on the command's own line no shell runs anything of the line, and it is asked
         # about all the same: the text is read up to that word, not up to its line. Named in the reference)
         ("Bash", {"command": "bash -c 'touch eval/metrics.py'; echo \"it's"}, "ask"),

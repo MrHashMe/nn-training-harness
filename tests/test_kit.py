@@ -2828,6 +2828,42 @@ def main():
         ("Bash", {"command": "eval true '; cat dat?/tes?/lab*'"}, "deny"),
         ("Bash", {"command": "command -p eval true '; rm eval/metrics.py'"}, "ask"),
         ("Bash", {"command": "eval : \\; 'rm eval/metrics.py'"}, "ask"),
+        # were None until 29 November 2026: a sign that the line quotes is one of eval's words, as one behind a
+        # backslash is; a redirection among them is no word and does not end them (a number before it is read both
+        # ways); and the words behind a bracket, or behind backticks with such a sign in them, are eval's still
+        ("Bash", {"command": "eval : ';' 'rm eval/metrics.py'"}, "ask"),
+        ("Bash", {"command": "eval : \"&&\" 'rm eval/metrics.py'"}, "ask"),
+        ("Bash", {"command": "eval 2>&1 'rm eval/metrics.py'"}, "ask"),
+        ("Bash", {"command": "eval 2> /dev/null 'kill 123'"}, "ask"),
+        ("Bash", {"command": "eval $(echo : | cat) '; rm eval/metrics.py'"}, "ask"),
+        ("Bash", {"command": "eval `echo : | cat` '; rm eval/metrics.py'"}, "ask"),
+        ("Bash", {"command": "eval <(echo :) '; rm eval/metrics.py'"}, "ask"),
+        # (where the text holds one of the letters that stand in for the signs in the line's second reading, all
+        # that follows eval counts)
+        ("Bash", {"command": "eval : \ue000 ';' 'rm eval/metrics.py'"}, "ask"),
+        # (a line's end in brackets or in backticks is none of the line's own and does not end them: the first was
+        # None, the second had no row. And a backtick in double quotes may open a command, so what follows it is
+        # eval's still: was None too)
+        ("Bash", {"command": "eval $(echo a\necho b) 'rm eval/metrics.py'"}, "ask"),
+        ("Bash", {"command": "eval `echo a\necho b` 'rm eval/metrics.py'"}, "ask"),
+        ("Bash", {"command": "eval echo \"`\"; echo 'kill switch'"}, "ask"),
+        # and eval's words end with its command: at the line's own sign, at the bracket around it and at the line's
+        # end. Were "ask": a quoted word of a later line was read as a command of eval's (the first two), and with a
+        # sign behind a backslash anywhere on the line all that followed eval was (the third). The fourth had no row
+        ("Bash", {"command": "eval echo a\necho 'kill switch'"}, None),
+        ("Bash", {"command": "python train.py --mode eval --ckpt runs/x/best.pt\necho \"kill switch\""}, None),
+        ("Bash", {"command": "python train.py --mode eval --ckpt runs/x/best.pt | grep \"loss\\|acc\"; "
+                             "echo \"kill switch\""}, None),
+        ("Bash", {"command": "(eval echo a); (echo 'kill switch')"}, None),
+        # (so they end where a comment stands behind them, which hid the line's end, and a quote in the comment is
+        # no quote; and at a sign behind two backslashes, of which the first is the second one's: both were "ask".
+        # A backtick in single quotes opens no command, and a line's end in quotes is a letter of its word: these
+        # two had no row. The first is asked about with every backtick counted, the second where a line's end in
+        # quotes is not told from the line's own)
+        ("Bash", {"command": "eval echo a # it's a note\necho 'kill switch'"}, None),
+        ("Bash", {"command": "eval echo a\\\\; echo 'kill switch'"}, None),
+        ("Bash", {"command": "eval echo '`'; echo 'kill switch'"}, None),
+        ("Bash", {"command": "eval echo \"a\nb\"; echo 'kill switch'"}, None),
         ("Bash", {"command": "trap -- 'rm eval/metrics.py' EXIT"}, "ask"),
         ("PowerShell", {"command": "powershell -NoProfile -com \"gc dat?\\tes?\\lab*\""}, "deny"),
         # $(...) as a shell closes it: a bracket in quotes, a pattern of case, a command behind a here-document
@@ -3226,12 +3262,26 @@ def main():
         ("Bash", {"command": "cmd /K tar -xf bundle.tar"}, "ask"),
         ("Bash", {"command": "cmd /C \"C:\\Program Files\\Git\\usr\\bin\\tar.exe\" -xf bundle.tar"}, "ask"),
         ("Bash", {"command": "cmd /C tar -tf bundle.tar & find /C \"install\" log.txt"}, None),
+        # (and in the rule on whole folders, which keeps the case as well, behind a program that no rule knows as a
+        # shell: were None until that day too, and had no row until a reader's finding of 24 November 2026)
+        ("Bash", {"command": "%COMSPEC% /C ren .claude claude_old"}, "ask"),
+        ("Bash", {"command": "%COMSPEC% /K rd .claude"}, "ask"),
         # From the reading of the two repairs joined, 21 November 2026 (had no row: with either test taken out of
         # the guard, every row passed). Behind cmd's /c a quoted text with a blank is read as the program where an
         # argument follows it, though no separator stands before its blank, and where its first blank stands
         # inside a path, though nothing follows it
         ("Bash", {"command": "cmd /c \"my tools\\touch.exe\" eval\\metrics.py"}, "ask"),
         ("Bash", {"command": "cmd /c \"C:\\Program Files\\Git\\usr\\bin\\patch.exe\""}, "ask"),
+        # (were None until 29 November 2026: an argument behind a redirection of what the program writes is an
+        # argument still, and the look behind the text had ended at the redirection. With nothing but redirections
+        # behind it the text stays the line of commands, as in the row with 2>nul above: each of them is passed
+        # over, with its target)
+        ("Bash", {"command": "cmd /c \"my tools\\touch.exe\" 2>nul eval\\metrics.py"}, "ask"),
+        ("Bash", {"command": "cmd /k \"my tools\\touch.exe\" 2> nul eval\\metrics.py"}, "ask"),
+        ("Bash", {"command": "cmd /c \"type docs\\patch\" >nul 2>&1"}, None),
+        # (a target in double quotes is passed over with the blanks in it: with the target ended at its first
+        # blank, the rest of it counts as an argument and this line is asked about)
+        ("Bash", {"command": "cmd /c \"type docs\\patch\" 2>\"my logs\\err.txt\""}, None),
         # From a comparison of round 8's guard with this one on 19 November 2026: a word ends at the sign that ends
         # its command as well as at a blank (tar x) and patch<fix.patch), the shell's pipe into awk ends what its
         # own printf lends awk, and a quoted command behind awk's bar is one whatever stands behind it
@@ -3389,6 +3439,14 @@ def main():
         {"tool_name": "Read", "tool_input": {"file_path": "train.py"}, "cwd": str(proj), "session_id": "t"}))
     check('"ask"' in r.stdout and "internal error" in r.stdout,  # was: the read passed, with a line on stderr
           f"guard: an error inside the guard asks about a read too, instead of letting it pass ({r.stdout[:80]!r})")
+    # What the rules have found before the error stays (29 November 2026). Was: the question alone, so a read-only
+    # agent's write, which that agent's rules refuse, was asked about where the other rules failed on the line
+    analyst = json.dumps({"tool_name": "Bash", "tool_input": {"command": "touch notes.md"}, "cwd": str(proj),
+                          "session_id": "t", "agent_type": "run-analyst"})
+    r = sh([PY, "-c", code.replace("check_path_tool", "check_bash"), str(proj / ".claude/hooks")], cwd=proj,
+           env={"CLAUDE_PROJECT_DIR": str(proj)}, inp=analyst)
+    check('"deny"' in r.stdout and "Read-only agent" in r.stdout,
+          f"guard: a refusal that is found before an error inside the guard stays a refusal ({r.stdout[:80]!r})")
     # A folder sealed as a whole is walked to its end while the time allows. Here the walk's first bound is three
     # files, and the one file that the search's filter lets through lies behind seven others
     for i in range(6):
@@ -3559,6 +3617,27 @@ def main():
     check('"ask"' in r.stdout and "could not finish" in r.stdout and time.monotonic() - t0 < 30,  # was: no answer at all
           f"guard: a check that takes longer than the guard allows itself ends as a question, instead of running "
           f"into the hook's time limit ({r.stdout[:80]!r} after {time.monotonic() - t0:.0f} s)")
+    # The timer gives what the sets of rules that have ended by then have found (29 November 2026): each gives its
+    # findings when it has read a call to its end. Was: its question alone, so the refusal that a read-only agent's
+    # rules had found was not given where the other rules took the line past the limit, and a question about one of
+    # a call's files was not asked where the check of the next one took that long
+    t0 = time.monotonic()
+    r = sh([PY, "-c", code.replace("check_path_tool", "check_bash"), str(proj / ".claude/hooks")], cwd=proj,
+           env={"CLAUDE_PROJECT_DIR": str(proj)}, inp=analyst)
+    check('"deny"' in r.stdout and "Read-only agent" in r.stdout and time.monotonic() - t0 < 30,
+          f"guard: a refusal that is found before the guard's time is up is given, not the timer's question "
+          f"({r.stdout[:80]!r} after {time.monotonic() - t0:.0f} s)")
+    first = ("seen = []\nnn_guard.check_path_tool = lambda *a: seen.append(1) or "
+             "([(nn_guard.ASK, 'found for the first file')] if len(seen) == 1 else time.sleep(40))")
+    t0 = time.monotonic()
+    r = sh([PY, "-c", code.replace("nn_guard.check_path_tool = lambda *a: time.sleep(40)", first),
+            str(proj / ".claude/hooks")], cwd=proj, env={"CLAUDE_PROJECT_DIR": str(proj)}, inp=json.dumps(
+        {"tool_name": "mcp__files__compare", "tool_input": {"path": "train.py", "file": "notes.md"}, "cwd": str(proj),
+         "session_id": "t"}))
+    check('"ask"' in r.stdout and "found for the first file" in r.stdout and "could not finish" in r.stdout
+          and time.monotonic() - t0 < 30,
+          f"guard: a question that is found before the guard's time is up is asked with the timer's "
+          f"({r.stdout[:120]!r} after {time.monotonic() - t0:.0f} s)")
     t0 = time.monotonic()  # 120 KB. The search for each one's end ran to the text's end: 27 s, and then the timer's answer
     r = sh([PY, str(proj / ".claude/hooks/nn_guard.py")], cwd=proj, env={"CLAUDE_PROJECT_DIR": str(proj)}, timeout=300,
            inp=json.dumps({"tool_name": "PowerShell", "cwd": str(proj), "session_id": "t", "tool_input": {
@@ -3571,6 +3650,61 @@ def main():
                                     + "}\" http://localhost:1/x"})
     check(got[0] is None, f"guard: a long text with an escaped quote every few characters (a JSON body of 2,000 fields) "
                           f"is read within the guard's own time and passes ({str(got[1])[:80]!r})")
+    # Lines with the word eval as an argument and a sign behind a backslash in a search's pattern (29 November 2026).
+    # With such a sign anywhere on the line, each eval handed on all that followed it, to the text's end, and in each
+    # such text every further eval did so again: 50 of these lines took the guard to the timer's answer after 12 s
+    evals = ["python train.py --mode eval --ckpt runs/r%d/best.pt | grep \"loss\\|acc\"" % i for i in range(100)]
+    got = guard("Bash", {"command": "\n".join(evals)})
+    check(got[0] is None, f"guard: 100 lines that name eval as an argument, each with an escaped sign in a pattern, "
+                          f"are read within the guard's own time and pass ({str(got[1])[:80]!r})")
+    code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import nn_guard\n"
+            "print(json.dumps(nn_guard.inner_code(%r)))" % "\n".join(evals[:3]))
+    got = jout(sh([PY, "-c", code, str(proj / ".claude/hooks")], cwd=proj, env={"CLAUDE_PROJECT_DIR": str(proj)}))
+    check(got == ["--ckpt runs/r%d/best.pt" % i for i in range(3)],
+          f"guard: the words that eval would run end with its command, at the line's own sign and at the line's end, "
+          f"so each of three such lines hands on its own two words and nothing of the lines behind it ({got})")
+    # Whether the line has an eval where a command starts is asked once for the line. With a search of the whole
+    # line for each eval, 3,000 such lines took a read-only agent's rules to the timer's answer (the first form of
+    # this change). It waits for no clock: it counts the searches
+    code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import nn_guard\n"
+            "n, real, got = [0], nn_guard.SURE_OWN, []\n"
+            "class Counted:\n"
+            "    def search(self, c):\n"
+            "        n[0] += 1\n"
+            "        return real.search(c)\n"
+            "nn_guard.SURE_OWN = Counted()\n"
+            "for c in (%r * 2, %r * 200, %r + \"eval 'ls sub'\"):\n"
+            "    n[0], sure = 0, []\n"
+            "    nn_guard.inner_code(c, [], sure)\n"
+            "    got.append([n[0], sure[-1:]])\n"
+            "print(json.dumps(got))" % ((evals[0] + "\n",) * 3))
+    got = jout(sh([PY, "-c", code, str(proj / ".claude/hooks")], cwd=proj, env={"CLAUDE_PROJECT_DIR": str(proj)}))
+    check(got == [[1, []], [1, []], [1, ["ls sub"]]],
+          f"guard: 200 lines that name eval as an argument are searched as often as two for an eval where a command "
+          f"starts, once, and the text of an eval that stands there is still one that a shell reads for certain "
+          f"({got})")
+    # The words behind a flag are read only where an option follows it, and then as far as the third that is none.
+    # Read for every flag and up to the sign that ends its command, they ran to the text's end on lines that no
+    # sign ends: 3,000 lines of bash -c "..." took the main session 11.7 s (older than this change)
+    code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import nn_guard\n"
+            "n, full, got = [0], nn_guard.re.fullmatch, []\n"
+            "def counted(*a, **k):\n"
+            "    n[0] += 1\n"
+            "    return full(*a, **k)\n"
+            "nn_guard.re.fullmatch = counted\n"
+            "for line, k in (('bash -c \"cat sub/f%d.txt\"', 2), ('bash -c \"cat sub/f%d.txt\"', 200),\n"
+            "                ('bash -c -- \"cat sub/f%d.txt\"', 200)):\n"
+            "    n[0] = 0\n"
+            "    texts = nn_guard.inner_code('\\n'.join(line % i for i in range(k)))\n"
+            "    got.append([n[0], len(texts), texts[-1]])\n"
+            "print(json.dumps(got))")
+    got = jout(sh([PY, "-c", code, str(proj / ".claude/hooks")], cwd=proj, env={"CLAUDE_PROJECT_DIR": str(proj)}))
+    check(got[1][0] == 100 * got[0][0] and got[2][0] < 20 * 200
+          and [g[1:] for g in got] == [[2, "cat sub/f1.txt"], [200, "cat sub/f199.txt"], [798, "cat sub/f199.txt"]],
+          f"guard: 200 lines that each hand a shell a text are read with as many looks at a word for each line as "
+          f"two such lines, and with an option between the flag and the text (bash -c -- \"...\") with fewer than "
+          f"20 for each line; the texts are the ones found before (with the option: the flag's next word and the "
+          f"three behind it that are no option, 4 for each line but the last) ({got})")
     # A line with many words that set a variable (21 November 2026). For each of them the whole line was searched
     # twice, to know whether the line may run its text (1,500 lines of out7="sub/f7.txt"; cat "$out7": 10 s), and what
     # leads to a command was read on from every sign to the next blank (1,000 of a=1; without a blank: the timer's

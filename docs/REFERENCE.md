@@ -352,11 +352,32 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   `/c/Program\ Files/Git/usr/bin/touch.exe eval/metrics.py` is asked about like the bare name, in the reading
   that takes the backslash off.) And in the line that a shell is handed, a read-only subagent's rules see
   such a name only where that shell is the last word before its flag that ends like a program's name: not
-  behind `bash --rcfile x.py -c`. In one place of such a line the name in quotes is refused where the bare name
-  is not: that subagent's rule for signals looks for `kill` behind a blank or a sign that starts a command, and
-  a quote is neither, so `bash -c 'kill 123'` is not refused by it, as before (an older gap, seen on
-  21 November 2026 and left; the main session's rules, which read the line too, ask about it), and
-  `bash -c '"kill" 123'` is refused.
+  behind `bash --rcfile x.py -c`. In one place of such a line the name in quotes was refused where the bare
+  name was not: that subagent's rule for signals looks for `kill` at a line's start or behind a blank or a sign
+  that starts a command, and a quote is none of them, so `bash -c 'kill 123'` was not refused by it and
+  `bash -c '"kill" 123'` was (an older gap, seen on 21 November 2026 and left then; the main session's rules,
+  which read the line too, asked about it and do).
+  Since 29 November 2026 a text that the line hands to a shell is a line for that subagent's rules as it stands,
+  and so is what that text hands on in turn, three levels deep, which is as deep as the main session's rules
+  read: `bash -c 'kill 123'`, `eval 'kill 1'`, `trap 'kill 1' EXIT`, `cmd /c "kill 1"`,
+  `pwsh -Command "kill 1"`, `timeout 5 bash -c 'kill 1'` and `find scripts -name "*.sh" -exec sh -c 'kill 1' \;`
+  are refused, and so is a write one shell further in (`bash -c "bash -c 'touch notes.md'"`, which passed).
+  That holds where the line names the shell for certain: by the shell's whole word, with a path at most before
+  it (`bash`, `/usr/bin/bash`, `"C:\Program Files\Git\bin\bash.exe"`, `cmd`, `pwsh`, `powershell`), or by an
+  `eval`, `trap` or `iex` that stands where a command starts, and with the flag on that word's own line. Where
+  the guard searches a text for a write it takes any word that ends like a shell's name for a shell, and `eval`
+  wherever the word stands, which is right for that search; for this rule it would refuse a search for a word,
+  so `grep -rn --include="*.sh" -e "kill" scripts/`, `grep -w -e eval -e "kill" runs/x/log.txt` and
+  `python train.py --mode eval` with `grep -c "kill" runs/x/log.txt` on the next line are not refused by it,
+  as before; the main session's rules, which read such a subagent's call too, ask about each of the three, as
+  before. Limits that stay, each run on 28 November 2026 and each asked about in the main session, as before:
+  PowerShell's block (`&{bash -c 'kill 1'}`), a shell with a word between it and its flag that ends like a
+  program's name (`bash --init-file setup.sh -c 'kill 1'`), a fourth level, and a text that reaches a shell
+  from a variable, from standard input or from a program's text in another language (`c='kill 1'; $c`,
+  `echo 'kill 1' | sh`, `python -c "import os; os.system('kill 1')"`). What it costs: a search for a shell's
+  own name with a pattern behind `-e` that starts with `kill` (`grep -w -e bash -e "kill" runs/x/log.txt`) is
+  refused to a read-only subagent, and so is an `eval` with the word among its words (`eval echo a 'kill 1'`,
+  which only prints: the rule takes `kill` behind any blank, as it does on the plain line `echo a kill 1`).
   A reading of that repair on the same day changed two things behind `cmd /c` and `cmd /k`. A quoted text with a
   blank in it may be a line of commands there, which cmd makes of it unless it is a program's file, and it is
   read as that line where it ends its command and its blank stands in no path: `cmd /c "type docs\patch"` and
@@ -365,7 +386,16 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   `cmd /c "python train.py --out runs\touch"`. The text is read as the program where an argument or a `<`
   follows it (`cmd /c "my tools\touch.exe" eval\metrics.py`) or where its first blank stands inside a path,
   behind a folder's separator and a part without an ending (`cmd /c "C:\Program Files\Git\usr\bin\patch.exe"`).
-  cmd tells the two apart by looking for the file, which the guard does not do, so three forms are read
+  An argument follows it also where a redirection of what the program writes stands between the two, since
+  29 November 2026: the look passes over `2>nul`, `>nul 2>&1`, `>> log.txt` and a target in double quotes with
+  its blanks. The reading of 21 November 2026 had not looked past such a redirection, so from then on
+  `cmd /c "my tools\touch.exe" 2>nul eval\metrics.py` passed unasked in the main session and a read-only
+  subagent was let run it, which the repair's first form had asked about and refused (in the public `main`
+  until this repair; found on 24 November 2026, while a reader's finding was run). With nothing but such a
+  redirection behind it the text stays a line of commands (`cmd /c "type docs\patch" 2>nul` passes; with
+  `>nul 2>&1` or with a file behind `2>` it passes in the main session, and a read-only subagent is refused it
+  by its rule on redirections, as it is refused the plain `type docs\patch >nul 2>&1`).
+  cmd tells the two apart by looking for the file, which the guard does not do, so four forms are read
   wrongly: a program without an argument passes as a line of commands where no separator stands before its
   first blank or a dot stands in the part before that blank (`cmd /c "my tools\patch.exe"`,
   `cmd /c "C:\tools.old dir\patch.exe"`), a line of commands whose first word is a path without an ending
@@ -374,11 +404,24 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   so is a line of commands with a word behind its closing quote, which cmd puts behind the line
   (`cmd /c "type runs\x\patch" runs\y\log.txt`, to cmd `type runs\x\patch runs\y\log.txt`, is asked about in
   the main session as the program `patch` and refused to a read-only subagent; a later reading of that day
-  found this third form, which this text had called the program until then).
+  found this third form, which this text had called the program until then), and so is a line of commands
+  that takes its input from a file or from `nul` (`cmd /c "type docs\patch" < nul`, also written `<nul`, is
+  asked about in the main session as the program `patch` and refused to a read-only subagent, and since
+  29 November 2026 so is `cmd /c "type docs\patch" 2>nul < nul`, which passed until then): the `<` makes the
+  text the program, because a program may take what it writes from its input
+  (`cmd /c "my tools\patch.exe" < fix.diff` is asked about as a patch that is applied). That fourth form is a
+  reader's finding of 24 November 2026 and is left as a limit: it is rare, and an exception for `nul` alone
+  would be one more rule behind `cmd /c`.
   And `/C` and `/K` are cmd's `/c` and `/k`: until then the capital letter started no command for a name in
   quotes or for the rules that keep the case of a program's options, so
   `cmd /C "C:\Program Files\Git\usr\bin\touch.exe" eval\metrics.py` and `cmd /K tar -xf bundle.tar` passed
-  unasked, and a read-only subagent was let run them.
+  unasked, and a read-only subagent was let run them. The option starts a command behind any program, not
+  behind `cmd` alone, because a line may name cmd in ways that no rule knows
+  (`%COMSPEC% /C ren .claude claude_old`, which is asked about since then). What that costs: a read-only
+  subagent is refused `find /C install log.txt` and `dir /C install`, which count lines and list a folder and
+  passed until that day (with the small letter both were refused before it too, and with the word in quotes,
+  `find /C "install" log.txt`, both pass); the main session allows all of them. A reader's finding of
+  24 November 2026, left as it is, with rows since 29 November 2026.
   Since 15 November 2026 a line whose only write is a redirect, or a `tee` at the start of a command, is asked
   about only where a target of it is such a file: `python eval/metrics.py > score.json` passes (it was asked
   about, and refused where nobody can be asked), `echo x > eval/metrics.py` is asked about as before. The
@@ -538,6 +581,40 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   command that program text hands to a shell (`os.system('…')`, `subprocess.run([…])`), and a shell inside a
   shell three levels deep; a fourth level is asked about, because the guard does not read it. A message in a
   here-document that no program runs (`git commit -m "$(cat <<'EOF' … EOF)"`) stays unread.
+  What counts as a word of an `eval` is read more exactly since 29 November 2026: all that follows it up to
+  the end of its command, which is a sign of the line's own (`;`, `&`, `|` and their like, or the bracket that
+  closes around the `eval`) or the line's end. A sign in quotes or behind a backslash is a word like any
+  other; a redirection among the words is no word and neither is its target, and a number right before it is
+  read both ways, as its file number and as a word of eval's; what stands in brackets or in backticks is a
+  command of its own, and the words behind it are eval's still. Until then the words ended at the first sign
+  that the guard's splitting gave, quoted or not, and went on over a line's end, and with a sign behind a
+  backslash anywhere on the line all that followed `eval` counted. So `eval : ';' 'rm eval/metrics.py'`,
+  `eval 2>&1 'rm eval/metrics.py'` and `eval $(pick) 'rm eval/metrics.py'` passed unasked in the main session
+  and were let through to a read-only subagent (in the public `main` until this repair), while
+  `python train.py --mode eval --ckpt runs/x/best.pt` with `echo "kill switch"` on the next line was asked
+  about, and 100 lines of `python train.py --mode eval --ckpt runs/rN/best.pt | grep "loss\|acc"` took the
+  guard to its limit of time (see the entry on time below). The guard reads the line a second time for this,
+  with its quoted and escaped signs set apart, and compares the words of the two readings; where they differ
+  it takes all that follows `eval`, as before: on a line that holds one of the nine letters that stand in for
+  the signs there (U+E000 to U+E008), and on a text with a quote that never closes.
+  Limits of that reading, each run on 28 November 2026. A word of eval's that may stand for nothing is a word
+  to the guard, so the one behind it is read as its argument: `eval "$x" 'touch eval/metrics.py'` passes
+  unasked, in the main session and for a read-only subagent, as the plain `$x touch eval/metrics.py` and
+  `watch touch eval/metrics.py` do (`touch`, `patch` and `install` count only where a command starts; `rm`
+  counts wherever it stands, so `eval "$x" 'rm eval/metrics.py'` is asked about). Where all that follows
+  counts, a text behind a redirection is read as an argument (`eval 2>&1 'touch notes.md'` passes for a
+  read-only subagent on a line that holds one of those letters, and is refused on any other). And a backtick
+  that opens a command and does not close it takes what follows for eval's: ``eval echo "`"; echo 'kill switch'``
+  is asked about and refused to a read-only subagent, and ``eval echo \`; echo 'kill switch'`` is asked about
+  in the main session, whose rules read every backslash as a folder's separator. Both passed before.
+  A text with a quote that never closes is split at its blanks alone, for every rule: its words keep their
+  quotes, so a text that such a line hands to a shell is not read. A POSIX shell runs the lines before the one
+  with that quote. So `bash -c 'touch eval/metrics.py'` with `echo "it's` on the next line passes unasked,
+  where the first line alone is asked about, and a read-only subagent is let run `bash -c 'kill 123'` and
+  `bash -c 'touch notes.md'` in front of such a line; a program that stands bare on the line is seen all the
+  same (`rm eval/metrics.py` in front of it is asked about). That is older than this repair. It was run on
+  28 November 2026 and left: a repair changes what every rule reads on such a text and wants a round of its
+  own.
   Limits. Not seen as a write of a frozen file: a git command that replaces the working tree as a whole
   (`git stash`, a change of branch, `pull`, `merge`, `rebase`; `git reset --hard` is asked about as destructive,
   and a change of branch while a run executes from the working tree); the files that an archive or a patch
@@ -729,18 +806,27 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   failed); an unreadable config or an internal error turns every
   action, reads included, into a question (a refusal where nobody can be asked). So does a check that takes the
   guard longer than 12 seconds (a path on a server that does not answer, a line with very many different
-  searches): its hooks give it 15 to 20, and not every agent blocks a call whose hook ran out of time. That
-  question stands alone: a refusal that one set of rules had found while the other was still reading is not
-  given with it (seen on 21 November 2026, for a read-only subagent, on a generated line of 7,500 commands
-  that each hand a shell a program's name in quotes, `bash -c "'cat' f1.txt";`, with `touch notes.md` behind
-  them; left as it is). Claude Code
+  searches): its hooks give it 15 to 20, and not every agent blocks a call whose hook ran out of time. With
+  that question the guard gives what the sets of rules that had read the call to its end by then have found
+  (since 29 November 2026): a read-only subagent's call is read by that subagent's rules and then by the main
+  rules, and each set gives what it found when it has read the call to its end. A refusal that is given so
+  stays a refusal, as it would if the check had ended, and a question is asked with the timer's; what a set has
+  found while it is still reading is not among them. Until then the timer's question stood alone (seen on
+  21 November 2026, for a read-only subagent, on a generated line of 7,500 commands that each hand a shell a
+  program's name in quotes, `bash -c "'cat' f1.txt";`, with `touch notes.md` behind them: the write, which
+  that subagent's rules had refused in about a second, was asked about). An error inside the guard keeps what
+  the rules had found before it in the same way. Claude Code
   older than 2.1.295 lacks the `onFailure` setting that blocks tool calls when the hook cannot run at all. Run
   `expctl selftest` after changes.
   The two subagents' own hook carries the same setting. Claude Code runs a project subagent's own hooks only in a
   folder whose trust dialog was accepted, and never in a `-p` session; the project-wide guard applies the
   read-only rule to their calls either way. That rule refuses the write verbs, redirects, formatters and code
   that writes; it does not read output options, so `sort -o notes.txt notes.txt` passes it (a frozen or harness
-  file there is asked about by the guard's own rule). Checked live with the two agents passed through `--agents` (Claude
+  file there is asked about by the guard's own rule). It takes a write verb as a word wherever it stands on the
+  line, so `echo rm` and `n=$(echo rm); echo $n` are refused to such a subagent, though they only print (with
+  the word in quotes, `echo "rm"`, they pass). That stays as it is (looked at on 28 November 2026): the same
+  reading is what refuses the verb behind a program that the guard does not know to lead to a command
+  (`watch rm x`). Checked live with the two agents passed through `--agents` (Claude
   Code 2.1.322, native Windows, 12 November 2026): a hook that cannot run blocks the call with the setting and
   lets it through without. Not checked live: the agent files themselves in a trusted folder.
 - How long it takes: after 12 seconds the guard answers with a question by itself (the point before this one), and
@@ -753,21 +839,57 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   the machine where this was measured. A row of 320 KB is at the limit: 10.5 seconds as the main session, 1.5
   under the read-only rules alone and 12 as a read-only agent's call, which got the question in some runs; with
   other work on the machine the main session got it too.
-  Not so in a line that also holds a quoted text like `"r${i}"` or `"a;b"`, in which a sign at which a command
-  can start (`;`, `&`, `|`, `{`, a backtick) has a word behind it that runs up to a quote. There the guard reads
-  the whole line for a command word in quotes as it did before: a row of variables with the square of its length,
-  and variables set to nothing 1.6 to 1.7 times as long with each of them. 8,000 of `a=1; ` in front of
-  `echo x "r${i}"` take the main session 5 seconds and a read-only agent's call 10; a here-document of 8,000
-  lines `KEY=value` in front of `echo "r${n}"` takes the main session 11.5 seconds and a read-only agent's call
-  to the question (3,000 lines: 2.4 seconds and 3.6); 36 variables set to nothing in front of `echo x "r${i}"`
-  take the main session 11 seconds and a read-only agent's call to the question, and 39 take the main session to
-  it too, after about 45.
+  Not so in a line in which a word runs up to a quote or a backslash at a place where a command can start: at a
+  line's beginning, behind `;`, `&`, `|`, `{` or a backtick, behind an opening bracket that follows no letter,
+  digit, `)`, `]` or `=`, or behind cmd's `/c` or `/k`. A quoted text holds such a place too (`"r${i}"`,
+  `"a;b"`), and a program that is named by its folder with backslashes is such a word
+  (`.\venv\Scripts\python.exe x`). (Until 29 November 2026 this text named the quote and the five signs alone;
+  a reader's finding of 24 November.) There the guard reads the whole line for a command word in quotes as it
+  did before: in front of a quoted text a row of variables with the square of its length, and variables set to
+  nothing 1.6 to 1.7 times as long with each of them. 8,000 of `a=1; ` in front of `echo x "r${i}"` take the
+  main session 5 to 5.5 seconds and a read-only agent's call 11 to 11.5; in front of
+  `.\venv\Scripts\python.exe x` they take 2 seconds and 2.3, and the time grows with the row's length alone
+  (0.6 seconds at 2,000); in front of `echo x` they take 0.7 (each measured on 29 November 2026). A
+  here-document of 8,000 lines `KEY=value` in front of `echo "r${n}"` takes the main session 11.5 seconds and
+  a read-only agent's call to the question (3,000 lines: 2.4 seconds and 3.6); 36 variables set to nothing in
+  front of `echo x "r${i}"` take the main session 11 seconds and a read-only agent's call to the question, and
+  39 take the main session to it too, after about 45.
+  The search that decides this ends in front of such a word and does not read the word itself. That stays as
+  it is (looked at on 29 November 2026): it is what keeps a loop of 3,000 lines
+  `echo "runs/r${i}_N" "logs/$i-N.txt"` at 2.3 seconds as the main session, where the search that read the
+  word too took 8.4 to 8.9 (21 November 2026); its price is on the rows of variables above, which were made up
+  to find it. For the same reason the naming of command words in quotes gets no bounded form of its own.
+  Since 29 November 2026 two kinds of long loops no longer take the guard to the limit. Lines that name `eval`
+  as an argument: 3,000 lines of `python train.py --mode eval --ckpt runs/rN/best.pt | grep "loss\|acc"` take
+  the main session 6 seconds, the read-only rules alone 0.7 and a read-only agent's call 6.2 to 6.7; with
+  `> logs/eval_N.txt` behind each, which such an agent is refused, its call takes 7 seconds and gets the
+  refusal. Until then 25 such lines took the main session 5 seconds and 50 took it to the limit, because the
+  `\|` put every `eval` of the text on the reading that takes all that follows it (see "What counts as a word
+  of an `eval`", above), and 3,000 took the read-only rules alone there. And lines that hand a shell a text:
+  3,000 lines of `bash -c "cat sub/fN.txt"` take the main session 3.4 seconds where they took 11.7 or the
+  limit, because the words behind a shell's flag were read up to the text's end for every flag; they are read
+  now only where an option follows the flag. What the exact reading of eval's words costs: an `eval` with a
+  redirection behind a number among its words is read both ways, so 4,000 of `eval echo rN 2>&1 'x';` on one
+  line take the main session 6.2 seconds where they took 4.4.
+  Left as they were, each measured on 29 November 2026 and each as slow before that day's repair: a command in
+  `$(…)` on every line (of `v=$(cat "runs/rN/best.txt"); echo "$v" | grep "loss\|acc"` 750 lines take the main
+  session 3.4 seconds, 1,500 take it 10.4 and 3,000 take it to the limit; the read-only rules alone take 0.6
+  at 3,000); an `eval` of such a command on every line (of
+  `eval "$(python tools/env.py --run rN)"; grep "loss\|acc" runs/rN/train.log` 400 lines take the main session
+  1.8 seconds, 1,000 take it 4 and 3,000 take it to the limit, where 100 did until that day); `cmd /c "…"` with
+  a redirection behind it (of `cmd /c "type docsN.txt" 2>nul` 2,000 on one line take the main session 7.5 to 8
+  seconds, and 4,000 on one line or 3,000 lines of it take it to the limit); and lines that name `eval` in a
+  text with a quote that never closes, where all that follows each `eval` counts as before (100 of the lines
+  above and a last line `echo "it's` take the main session to the limit).
   Lines made up for it still reach the limit as the main session: 20,000 variables in front of a `cd`, a
   here-string or a quoted command word (the question then came after 14 to 24 seconds); a wrapper's option
   written 8,000 times with no blank (`env -i;env -i;...`; after 14 seconds, and after 32 under the read-only
   rules alone); and a row of words that the guard reads in two ways each, where the time grows 1.6 to 2 times
   with each of them (`a= env a= env ...` reached the limit at 21 pairs, one pair sooner than before this change;
-  28 options of `sudo -u -u -u ...` took 3.5 seconds).
+  28 options of `sudo -u -u -u ...` took 3.5 seconds). A run of one sign stays near the limit: 20,000 of `{`
+  take the main session 9.5 seconds and the read-only rules alone 7, with the square of the run's length
+  (5,000: 0.8 and 0.6), and inside a quoted text 1.4 (seen on 21 November 2026, measured again on 29 November
+  and left: no ordinary line holds such a run).
 - The receipt of the final evaluation is a record, not a seal: it counts the uses that went through
   `expctl final-eval` in this checkout and in every worktree that git has registered, and a copy of its rows in
   git's common folder (`.git/nn-training-final-eval.jsonl`) keeps the uses of a worktree that was removed.

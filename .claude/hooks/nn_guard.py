@@ -289,8 +289,9 @@ AWK_WRITES = re.compile(r"\bprintf?\b(?:[^;}|\n\"']|\|(?!\s*[^\s;&|]*awk\b)|\"[^
                         r"(?:>(?!>?\s*\"/dev/(?:stderr|stdout|null|tty)\"\s*(?:[;}\n']|$))|\|&?\s*[\"'])|\bsystem\s*\(|"
                         r"\s-i\s*inplace\b|--include[= ]inplace\b")
 # PowerShell and cmd.exe forms of the write, delete and kill rules. Case is ignored; the short aliases count only
-# where a command starts (line start, after ; & | ( {, or after cmd's /c or /k, in either case of the letter: was
-# until 21 November 2026 the small letter alone in the rules that keep the case, see _START).
+# where a command starts (line start, after ; & | ( {, or after /c or /k, with which cmd starts a command, in either
+# case of the letter: was until 21 November 2026 the small letter alone in the rules that keep the case. The option
+# counts behind any program, see _START).
 _AT = r"(?:^|[;&|({`]|\s/[ckCK]\s)\s*"
 PS_WRITE = re.compile(
     r"\b(?:(?:Set|Add|Clear)-Content|Out-File|Tee-Object|(?:Copy|Move|Remove|New|Rename|Set|Clear)-Item(?:Property)?|"
@@ -312,6 +313,18 @@ POSIX_SHELL = re.compile(r"\b(?:(?:ba|z|da|k)?sh|eval|trap|wsl|ssh)\b", re.I)
 # short as PowerShell allows (-com), or the command itself (eval "...", trap '...' EXIT)
 CODE_FLAG = re.compile(r"^(?:-[a-z]{0,4}c[a-z]{0,6}|-[a-z]{0,4}e|-commandwithargs|--command|--eval|/c|/k|eval|trap|iex|"
                        r"invoke-expression)$", re.I)
+# A sign that ends a command, opens a bracket or redirects is a letter of a word where the line quotes it or puts a
+# backslash before it: eval : \; 'rm x'  and  eval : ';' 'rm x'  run rm. lex() gives such a sign as it gives the
+# line's own, and gives no line's end at all. So own_signs() reads the line a second time, with each such sign
+# changed into a letter that no line has (the backslash and the quotes stay, so the words stay the words) and with
+# the line's end as a sign. KEPT finds them as lex() pairs a line's quotes: a character behind a backslash, a text
+# in single quotes, a text in double quotes with the backslashes in it, and a comment, of which nothing is a word
+# (so it is passed over, with the quotes in it). Behind a backslash and in single quotes a backtick is such a
+# letter too: there it opens no command
+KEPT = re.compile(r"\\[\s\S]|'[^']*'|\"(?:\\[\s\S]|[^\"\\])*\"|#[^\n]*")
+_AS_LETTER = {ord(s): chr(0xE000 + n) for n, s in enumerate(";&|<>()\n`")}
+_AS_SIGN = {ord(v): chr(k) for k, v in _AS_LETTER.items()}
+_IN_DOUBLE = {k: v for k, v in _AS_LETTER.items() if k != ord("`")}
 # a command whose output the line takes in: $(cat f), `cat f`. Its text is read as a command of its own, because
 # quoting starts anew inside it: in "$(cat dat""a/x)" the two quotes are an empty string, not the end of one
 SPLICED = re.compile(r"\$\(|`([^`]*)`")
@@ -441,7 +454,12 @@ _NOTE = _W1 + "*" + NOTES + r"(?![\w.-])"
 # where a runner takes its script, a wildcard too that may name such a file (peek.*, pee*), but not run_*.py
 _SCRIPT = r"(?:" + _NOTE + r"|(?!" + _W1 + r"*\.\w+(?=[\s;&|<>()]|$))(?=" + _W1 + r"*[*?\[])" + _W1 + "+)"
 # (/C and /K are cmd's /c and /k: was until 21 November 2026 the small letter alone, so that the rules which keep
-# the case of a program's options saw no command behind the capital one, and cmd /K tar xf a.tar passed unasked)
+# the case of a program's options saw no command behind the capital one, and cmd /K tar xf a.tar passed unasked.
+# shortcut: the option starts a command behind any program, not behind cmd alone, which a line may name in ways
+# that no rule knows (%COMSPEC% /c). So a word behind another program's /c or /C is read as a command too: a
+# read-only agent is refused  find /C install log.txt  and  dir /C install  as a write. With the small letter both
+# were refused before that day too, with the capital one they are since it. Upgrade with COMMAND_WORD's reading,
+# which knows cmd by its name)
 _START = r"(?:^|[;&|({`]|\s/[ckCK]\s)"
 _WRAPS = (_WRAP + r"|xargs|builtin|winpty|stdbuf|wsl|uvx|(?:uv|conda|mamba|micromamba|poetry|pipenv|pixi|"
           r"pipx|pdm|hatch|rye)\s+run|uv\s+tool\s+run|(?:python[0-9.]*|py)\s+-m")
@@ -461,6 +479,11 @@ _RUNNER = r"(?:" + _PROG + r"|source|\.)(?=\s|<|$|[;&|)])"
 # taken for a shell, and behind bash --rcfile x.py -c the text counts as python's; that takes each command's words
 FLAG_PROG = re.compile(r"(?:" + _PROG + r"|eval|trap|iex|invoke-expression)$", re.I)
 SHELL_PROG = re.compile(r"\w{0,2}sh|cmd|powershell|eval|trap|iex|invoke", re.I)
+# Where the line names such a shell for certain: by its whole word, with a path at most before it (not "*.sh", run.sh
+# or publish), and for the three that are their own flag by a word of that name where a command starts (not the mode
+# of  train.py --mode eval,  the folder of  ls eval  or the pattern of  grep -e eval)
+SURE_WORD = re.compile(r"(?:.*[/\\])?(?:(?:ba|z|da|k|c|tc|fi)?sh|cmd|pwsh|powershell)(?:\.exe)?$", re.I | re.S)
+SURE_OWN = re.compile(_GO + r"(?i:eval|trap|iex|invoke-expression)(?=\s|$)", re.M)
 # a runner's options and their values, on its line: words without a dot or a slash, and none that was quoted text
 # with blanks in it (the code behind -c or -e, whose next argument is data). -m counts only with a module that runs
 # the file it is given
@@ -491,6 +514,11 @@ _WORD_GO = (r"((?:^|[;&|{`]|(?<![\w)\]=])\(|(?i:(?<=\bcmd)|(?<=\bcmd\.exe))(?:\s
             r")(?=[^\s;&|<>()'\"`\\]*['\"\\])")
 _WORD_AT = _WORD_GO + "((?:" + QUOTED.pattern + "|" + _W1 + ")+)" + _WEND
 COMMAND_WORD = re.compile(_WORD_AT % _LEADS + "|" + QUOTED.pattern, re.M)
+# Redirections of what a command writes, each with its target, where they stand right behind a command word: 2>nul,
+# >nul 2>&1, >> log.txt, 2>"my logs\err.txt". named() looks past them for an argument of the word. What a target has
+# in double quotes on its line is of the target, with the blanks in it; a quote that does not close there ends the
+# look, and what follows counts as an argument (so the text before it is read as a program, which is asked about)
+OUT_FIRST = re.compile(r"(?:[ \t]*\d*>[>&]?[ \t]*(?:\"[^\"\n]*\"|[^\s;&|<>()\"])*)*")
 # WORD_ANY: may there be such a command word? (see _lead) It reads up to where the word would begin (_WORD_GO), and
 # not the word. COMMAND_WORD passes over a quoted text; a search has nothing that does, so it begins inside one as
 # well, at the { of "r${i}", and from there the word ran on over one quoted piece after the other to the text's
@@ -1153,6 +1181,89 @@ def lex(c: str):
         return c.split()
 
 
+def own_signs(c: str, toks):
+    """What lex(c) does not show of its words toks: (own, ends, ticks). own[j]: the word is a sign of the line's
+    own (; && | >& ( and their like), not one that the line quotes or escapes, which is a word like any other.
+    ends: the places in toks before which a line of the text ends, outside quotes and behind a comment too.
+    ticks[j]: how many of the word's backticks may open or close a command, which one behind a backslash or in
+    single quotes does not. See KEPT. None where the second reading does not give the words of the first: where
+    lex() itself gave up (a quote that does not close, a backslash at the text's end), and where the text holds
+    one of the letters that stand in for the signs. There eval_words() takes all that follows eval."""
+    def letters(m):
+        s = m.group()
+        return s if s[0] == "#" else s.translate(_IN_DOUBLE if s[0] == '"' else _AS_LETTER)
+
+    try:
+        # (each line's end twice: shlex ends a comment with its line and takes that end with it, so the second
+        # one is the sign)
+        lx = shlex.shlex(KEPT.sub(letters, c).replace("\n", "\n\n"), posix=True, punctuation_chars=";&|<>()\n")
+        lx.whitespace_split, lx.whitespace = True, " \t\r"
+        again = list(lx)
+    except ValueError:
+        return None
+    own, ends, ticks, back = [], set(), [], []
+    for t in again:
+        if re.fullmatch(r"[;&|<>()\n]+", t):
+            for k, part in enumerate(t.split("\n")):
+                if k:
+                    ends.add(len(back))
+                if part:
+                    back.append(part)
+                    own.append(True)
+                    ticks.append(0)
+        else:
+            back.append(t.translate(_AS_SIGN))
+            own.append(False)
+            ticks.append(t.count("`"))
+    return (own, ends, ticks) if back == toks else None
+
+
+def eval_words(toks, signs, i):
+    """The words that the eval at toks[i] runs as one line, in each way they may read (one list or two): all up to
+    the end of eval's command, which is a sign of the line's own (; & | and their like, or the bracket that closes
+    around eval) or the line's end. A redirection among them is no word and neither is its target, and a number
+    right before it may be its file number or a word of eval's (eval 2>&1 'rm x'  and  eval rm 2 > f): both
+    readings. What stands in brackets is a command of its own, which spliced() reads: of it only the $ before
+    its bracket is a word here, and the words behind it are eval's still (eval $(pick) 'rm x'  gives  $ rm x), as
+    are those behind a command in backticks that holds such a sign (a backtick behind a backslash or in single
+    quotes opens none: eval echo '`'; echo x  ends at its `;`). signs: what own_signs() gives; where that is None,
+    all that follows eval counts, as one text with its signs in it. Two shortcuts there. Its redirections are in
+    that text too, so a text behind one is read as an argument and not where a command starts:  eval 2>&1
+    'touch x'  is not refused to a read-only agent on a line that holds one of the stand-in letters. And where
+    lex() gave up on the line (a quote that does not close), its words are split at blanks alone and keep their
+    quotes, so a quoted word of eval's is read as a quoted argument and not as the command that eval makes of
+    it:  eval : ';' 'rm x'  passes on such a line. Both passed before. Upgrade with a second text without the
+    redirections, and with a reading of such a line up to the quote that does not close.
+    Until 29 November 2026 eval's words ended at the first sign that lex() gave and went on over a line's end,
+    and where the line had a sign behind a backslash anywhere, all that followed eval counted. So a text behind
+    a quoted sign, a redirection or a bracket was not read (eval : ';' 'rm x'  and  eval 2>&1 'rm x'), a quoted
+    word of a later line was read as a command (python train.py --mode eval, then echo "kill switch"), and with
+    grep "loss\\|acc" on the line every eval in it handed on the rest of the line.
+    shortcut: a word of eval's that may stand for nothing ("$x", $(pick)) is a word here, so the one behind it is
+    read as its argument and not as a command. Upgrade with a text for each such start."""
+    if signs is None:
+        return [toks[i + 1:]]
+    (own, ends, ticked), words, bare, depth, ticks, j, last = signs, [], [], 0, 0, i + 1, None
+    while j < len(toks) and (j not in ends or depth or ticks % 2):
+        t, redirects = toks[j], own[j] and bool(re.search("[<>]", toks[j]))
+        j += 1
+        if not own[j - 1]:
+            if not depth:
+                words.append(t)
+                bare.append(t)
+                ticks, last = ticks + ticked[j - 1], j
+            continue
+        for s in t:  # (& and | are a part of a sign that redirects: >& &> >|. A ; never is: echo a;>&2 echo b)
+            depth += (s == "(") - (s == ")")
+            if depth < 0 or ((s == ";" or (s in "&|" and not redirects)) and not (depth or ticks % 2)):
+                return [words] if words == bare else [words, bare]
+        if redirects and not (depth or ticks % 2):
+            if last == j - 1 and toks[j - 2].isdigit():
+                bare.pop()
+            j += j < len(toks) and not own[j]  # its target
+    return [words] if words == bare else [words, bare]
+
+
 def git_runs(c: str):
     """What on a line could make git start a program by itself, or None: a setting given for one call (git -c
     key=value, --config-env, --exec-path=), a `git config` that writes a key outside GIT_PLAIN_KEY or that this
@@ -1314,7 +1425,8 @@ def named(text: str) -> str:
     Behind /c or /k of cmd a quoted text with a blank in it may be a line of commands, which cmd makes of it
     unless it is a program's file. It stays, and the rules read it as that line, where it ends the command and its
     blank stands in no path: cmd /c "type docs\\patch", cmd /c "C:\\tools\\list.exe docs\\patch". It is read as
-    the program where an argument or a < follows it (cmd /c "my tools\\touch.exe" x), or where its first blank
+    the program where an argument or a < follows it (cmd /c "my tools\\touch.exe" x; since 29 November 2026 also
+    behind a redirection of what it writes, 2>nul x, see bare() below), or where its first blank
     stands inside a path, behind a folder's separator and a part without an ending:
     cmd /c "C:\\Program Files\\Git\\usr\\bin\\patch.exe".
     (Was, in this function's first form, of 21 November 2026: the first two read as the program patch as well,
@@ -1366,10 +1478,15 @@ def named(text: str) -> str:
             and re.fullmatch(r"[\w\s./~=:@%+,-]*", rest) and all(re.search(r"\w", x) for x in words) \
             and not (words and re.fullmatch(_LEADS, rest))
         # behind /c or /k: a quoted text with a blank that stands in no path, and neither an argument nor a "<"
-        # behind it on its command
+        # behind it on its command. A redirection of what the command writes is no argument and its target is none,
+        # so the look goes past them to the word behind (was until 29 November 2026 a look at what stands right
+        # behind the text: with 2>nul there an argument behind it was not seen, the text stayed a line of commands
+        # and no rule saw the program in  cmd /c "my tools\touch.exe" 2>nul x)
         line = w and m.group(1).lstrip()[:1] == "/" and re.search(r"\s", w) \
-            and not re.match(r"\S*/[^\s./]*\s", path) \
-            and not re.match(r"[ \t]*(?!\d*>)[^\s;&|)]", m.string[m.end():])
+            and not re.match(r"\S*/[^\s./]*\s", path)
+        if line:  # (the look takes a copy of what stands behind the text: only where the rest holds)
+            behind = m.string[m.end():]
+            line = not re.match(r"[ \t]*[^\s;&|)]", behind[OUT_FIRST.match(behind).end():])
         stays = "=" in QUOTED.sub("", w) or inside or line
         return m.group() if stays or not re.fullmatch(r"[\w.@+-]+", name) else m.group(1) + name
 
@@ -1725,7 +1842,7 @@ def run_vars(c: str) -> tuple:
     return found | {m.group(1) for m in re.finditer(r"\$\{\([^)]*\)[=~^]*(\w+)\b", c)}, not new
 
 
-def inner_code(c: str, shell=None):
+def inner_code(c: str, shell=None, sure=None):
     """Text a command hands to a nested shell or an interpreter as one argument (bash -c '...', python -c "...",
     cmd /c "...", powershell -Command "...", eval "...", trap '...' EXIT), also where its flag stands in a group of
     letters or options come first (sh -ec '...', bash -c -- '...'), where it is attached to its flag
@@ -1739,12 +1856,18 @@ def inner_code(c: str, shell=None):
     shell, a list, takes those of the texts that a shell reads as a line: a command whose output the line takes in,
     and the text behind the flag of a program that is a shell (bash -c, cmd /c, powershell -Command, eval, trap,
     iex). Not a program's text in another language (python -c), where a quoted word at a statement's start is no
-    command, and not what reaches a shell from a variable, from standard input or by zsh's qualifier."""
+    command, and not what reaches a shell from a variable, from standard input or by zsh's qualifier.
+    sure, a list, takes those of shell's texts whose shell the line names for certain (see SURE_WORD), with the
+    flag on that word's own line: lex() shows no line's end, so a shell's word counts for a flag of a later line
+    too (bash run.sh  and on the next line  grep -c "x" log.txt). Where own_signs() cannot tell the lines apart,
+    the flag counts as on the word's line."""
     out = [m.group(3) if m.group(2) else re.sub(r"\\(.)", r"\1", m.group(4)).rstrip(m.group(1) + "]}>")
            for m in ZSH_E.finditer(c)]
     shell, taken = [] if shell is None else shell, list(spliced(c))
     shell += taken
     out += taken
+    if sure is not None:
+        sure += taken
     toks, run = lex(c), SHELLS.search(c)
     # a text that the line keeps in a variable (c='rm x'; $c = 'del x') counts where the line may run it: the
     # variable stands where a command starts, also as zsh splits it (${=c}), or zsh reads it with flags (run_vars()
@@ -1776,10 +1899,11 @@ def inner_code(c: str, shell=None):
         out += [x for x in dict.fromkeys([read, " ".join(lits)]) if x]  # and as they stand, which a raw string means
     if not run:
         return out
-    prog = ""  # the program whose flag a text stands behind, up to the sign that ends its command
+    # the program whose flag a text stands behind, up to the sign that ends its command
+    prog, at, signs, own = "", 0, False, None
     for i, t in enumerate(toks):
         p = FLAG_PROG.search(t[-24:])
-        prog = "" if re.fullmatch(r"[;&|()]+", t) else p.group() if p else prog
+        prog, at = ("", i) if re.fullmatch(r"[;&|()]+", t) else (p.group(), i) if p else (prog, at)
         after, n = "".join(toks[i + 1:i + 2]), len(out)
         m = ATTACHED.match(t)
         out += [m.group(1)] if m else []
@@ -1788,17 +1912,30 @@ def inner_code(c: str, shell=None):
             # The text is the flag's next word. A shell takes the first word that is no option (sh -c -- '...',
             # trap -- '...' EXIT), before which an option's value may stand (bash -c -o pipefail '...'), and eval
             # runs all its words as one line, unless eval is the folder that an option names (env -C eval ls)
-            args = list(itertools.takewhile(lambda x: not re.fullmatch(r"[;&|<>()]+", x), toks[i + 1:]))
             texts = [after if flag == t else re.sub(r"[})][^\s'\"]*$", "", after)]
             if flag.lower() == "eval" and not re.fullmatch(r"-C|--(?:chdir|directory|cwd)", "".join(toks[max(i - 1, 0):i])):
-                # a separator that the line escapes is one of eval's words (eval : \; 'rm x'), and lex shows no
-                # difference: there all that follows counts
-                texts = [" ".join(toks[i + 1:] if re.search(r"\\[;&|<>()]", c) else args)]
+                # a sign that the line quotes or escapes is one of eval's words (eval : \; 'rm x'), and lex shows
+                # no difference: eval_words() tells them apart
+                signs = own_signs(c, toks) if signs is False else signs
+                texts = [" ".join(w) for w in eval_words(toks, signs, i)]
             elif after[:1] in ("-", "+"):
-                texts += [x for x in args if x[:1] not in ("-", "+", "")][:3]
+                # the words up to the sign that ends the command, as far as the third that is no option. Read for
+                # every flag and up to that sign, they ran to the text's end on lines that no sign ends: 3,000
+                # lines of bash -c "..." took the main session 11.7 seconds
+                args = itertools.takewhile(lambda x: not re.fullmatch(r"[;&|<>()]+", x), toks[i + 1:])
+                texts += itertools.islice((x for x in args if x[:1] not in ("-", "+", "")), 3)
             out += [x for x in texts if x]
         out += [decoded(after)] if ENCODED.match(t) and decoded(after) else []
-        shell += out[n:] if SHELL_PROG.match(prog) else []
+        if out[n:] and SHELL_PROG.match(prog):
+            shell += out[n:]
+            by_own = sure is not None and re.fullmatch("(?i)eval|trap|iex|invoke-expression", prog)
+            if by_own and own is None:
+                # one search of the line for all its evals: with a search for each, 3,000 lines that name eval as an
+                # argument (python train.py --mode eval ...) took a read-only agent's rules past the guard's limit
+                own = bool(SURE_OWN.search(c))
+            if sure is not None and (own if by_own else SURE_WORD.match(toks[at])):
+                signs = own_signs(c, toks) if signs is False else signs
+                sure += out[n:] if signs is None or not any(at < e <= i for e in signs[1]) else []
     # a runner without a script takes its code from standard input (echo "..." | sh, bash <<< "..."): there every
     # argument of the line that is more than a plain word or path may be that code
     bare = QUOTED.sub(" '' ", c)
@@ -2906,17 +3043,53 @@ def check_readonly(tool, ti):
     and takes the quotes off a word behind a bracket, and would refuse harmless program text here
     (print(\\"a > b\\"), d.get("patch") in single quotes). So a quoted program is seen here where named() sees one
     and no further: see its shortcut (a kept file is asked about all the same, because the main rules read the line
-    too). Upgrade with the shell's own splitting of words"""
+    too). Upgrade with the shell's own splitting of words.
+    Since 29 November 2026 a text that the line hands to a shell is a line here as it stands too, and so is what
+    that text hands to a shell in turn, three levels deep, which is as deep as check_bash reads. Until then such a
+    text was a line only where named() changed it. So the rule for signals, which wants kill at a line's start or
+    behind a blank or a sign that starts a command, did not see it right behind the quote (bash -c 'kill 1',
+    eval 'kill 1'), and a write one shell further in was not read at all (bash -c "bash -c 'touch notes.md'").
+    shortcut: as it stands only where the line names the shell for certain (inner_code()'s sure): by its whole
+    word, or by an eval, trap or iex where a command starts, with the flag on that word's line. inner_code() takes
+    any word that ends like a shell's name for one, and eval wherever the word stands, which is right for a search
+    of the text and would refuse a search for a word here (grep --include="*.sh" -e "kill" scripts/, and
+    python train.py --mode eval with grep -c "kill" log.txt on the next line). So behind a shell that is named
+    otherwise the text is a line only where named() changes it, as before: PowerShell's &{bash -c 'kill 1'}, and a
+    shell with a word between it and its flag that ends like a program's name (bash --init-file setup.sh -c
+    'kill 1': FLAG_PROG's shortcut). And a search for a shell's own name is refused where a pattern behind -e or
+    -c starts with kill (grep -w -e bash -e "kill" log.txt). Upgrade with the shell's own splitting of words.
+    shortcut: a text that is handed on is read as it stands and with its command words named, not once more as
+    each shell may read it, which readings() does for the line alone (a backslash in a name, r\\m, is seen on the
+    line and not in a text behind bash -c, as before); and a text that reaches a shell from a variable, from
+    standard input or from a program's text in another language (c='kill 1'; $c  and  echo 'kill 1' | sh  and
+    os.system('kill 1')) is searched by the rules for writes and is no line: the rule for signals does not see a
+    kill at its start (the main session's rules, which read the line too, ask about it). Upgrade with the walk
+    that check_bash makes of every text, which costs a reading of each.
+    shortcut: a text that is handed on a fourth time is a line only where named() changes it, as before, so there
+    these rules do not see a kill right behind a quote, and a write one shell further in than that is not read
+    (check_bash asks about a fourth level, deeper than it reads). Without that end every bracket in a line of
+    brackets inside one another was a line of its own, and the time grew with the square of their number: 800 of
+    them, echo $(echo $(echo ...)), took 4.5 seconds where they had taken 0.2. Upgrade with the shell's own
+    splitting of words, which gives each command once"""
     if tool in EDIT_TOOLS:
         return [(DENY, "Read-only agent: it may not edit files. Report what needs changing to the main session.")]
     if tool != "Bash":
         return []
-    why, lines = None, [ti["command"]] + readings(ti["command"])[0]  # r\m is rm to a POSIX shell, "rm" is rm
-    for cmd in lines:
-        c, shell = GIT_GLOBAL.sub("git", GIT_WORD.sub("git", cmd)), []
-        texts = [QUOTED.sub(" '' ", t) for t in [c] + inner_code(c, shell)]
-        # a text that the line hands to a shell (bash -c "'touch' notes.md") is a line too, where named() changes it
-        lines += [t for t in dict.fromkeys(map(named, shell)) if t not in shell and t not in lines]
+    # each line with the number of shells it was handed through. r\m is rm to a POSIX shell, "rm" is rm
+    why, lines = None, [(x, 0) for x in [ti["command"]] + readings(ti["command"])[0]]
+    seen = {x for x, _ in lines}
+    for cmd, level in lines:
+        c, shell, sure = GIT_GLOBAL.sub("git", GIT_WORD.sub("git", cmd)), [], []
+        texts = [QUOTED.sub(" '' ", t) for t in [c] + inner_code(c, shell, sure)]
+        # a text that the line hands to a shell is a line too: as it stands (bash -c 'kill 1') where the line names
+        # that shell for certain, three levels deep, and with its command words named (bash -c "'touch' notes.md")
+        # wherever that is another text, at every depth. Each has fewer characters that are no blank than the line
+        # that hands it on (the flag, the brackets or the quotes are gone, and eval's words are joined by blanks),
+        # so this ends
+        for t in (sure if level < 3 else []) + [n for n in map(named, shell) if n not in shell]:
+            if t not in seen:
+                seen.add(t)
+                lines.append((t, level + 1))
         if any(WRITE_VERBS.search(t) or PS_WRITE.search(t) or WRITE_CMDS.search(t) or FORMATS.search(t)
                or EXTRACT.search(t) for t in texts) or PY_WRITES.search(c) \
                 or (any(LANG.search(t) for t in texts) and LANG_WRITES.search(c)) \
@@ -3035,12 +3208,18 @@ def main(argv=None):
             f"`expctl.py selftest`; if the agent was updated, the kit needs an update too.")[:400])], unreadable=True)
     # The hook has 15 to 20 seconds, and not every agent program blocks a call whose hook did not answer in time. So a
     # check that takes too long (a path on a server that does not answer, a line with very many different searches)
-    # is answered by a timer. Whoever takes `mine` first gives the answer
-    mine = threading.Lock()
+    # is answered by a timer. Whoever takes `mine` first gives the answer.
+    # The timer gives, with its question, what the sets of rules that have ended by then have found (since 29
+    # November 2026): the read-only agent's rules and the main rules each give theirs when they have read a call to
+    # its end, one call after the other, and what a set has found while it is still reading is not among them. A
+    # refusal that is given so stays one, as it would if the check had ended, and a question is asked with the
+    # timer's. Until then the timer's question stood alone, and a read-only agent's write, which that agent's rules
+    # had refused in about a second, was asked about where the other rules took the line past the limit
+    mine, results = threading.Lock(), []
 
     def late():
         if mine.acquire(False):
-            code = respond(root, payload, fmt, agent, calls, [(ASK, (
+            code = respond(root, payload, fmt, agent, calls, results + [(ASK, (
                 f"the guard could not finish checking this call in {LIMIT:g} seconds (a path on a server that does "
                 f"not answer, or a line with very many searches?). Approve only if the action is safe."))])
             sys.stdout.flush()
@@ -3057,7 +3236,6 @@ def main(argv=None):
         # Codex and Cursor run PowerShell on Windows, and Claude Code has a PowerShell tool of its own
         ctx.posix = agent == "claude" and payload.get("tool_name") == "Bash"
         readonly = only_readonly or payload.get("agent_type") in READONLY_AGENTS
-        results = []
         if ctx.cfg.get("_config_error") and not all(
                 t == "Read" and ctx.rel(ti.get("file_path") or "") == ".claude/nn-training.json" for t, ti in calls):
             results = [(ASK, f".claude/nn-training.json is unreadable ({str(ctx.cfg['_config_error'])[:200]}), so "
@@ -3075,9 +3253,10 @@ def main(argv=None):
                                      f"data or another protected file. Approve only if none is, or name the files "
                                      f"more narrowly."))
     except Exception as e:  # noqa: BLE001 - fail safe: let the user decide instead of silently allowing
-        # a read as well: reading is what the sealed files are kept from, and input can be made to raise an error
-        results = [(ASK, f"guard internal error ({type(e).__name__}: {str(e)[:200]}); it could not check this "
-                         f"call. Approve only if the action is safe.")]
+        # a read as well: reading is what the sealed files are kept from, and input can be made to raise an error.
+        # What the rules had found before the error stays (since 29 November 2026; it was dropped for this question)
+        results.append((ASK, f"guard internal error ({type(e).__name__}: {str(e)[:200]}); it could not check this "
+                             f"call. Approve only if the action is safe."))
     if not mine.acquire(False):
         timer.join()  # the timer is giving the answer and ends the process
     return respond(root, payload, fmt, agent, calls, results)

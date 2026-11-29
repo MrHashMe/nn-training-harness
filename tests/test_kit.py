@@ -2838,15 +2838,18 @@ def main():
         ("Bash", {"command": "eval $(echo : | cat) '; rm eval/metrics.py'"}, "ask"),
         ("Bash", {"command": "eval `echo : | cat` '; rm eval/metrics.py'"}, "ask"),
         ("Bash", {"command": "eval <(echo :) '; rm eval/metrics.py'"}, "ask"),
-        # (where the text holds one of the letters that stand in for the signs in the line's second reading, all
-        # that follows eval counts)
+        # (where the text holds one of the ten letters that the line's second reading uses for itself, all that
+        # follows eval counts: one that stands in for a sign, and the one that marks a word, which had no row)
         ("Bash", {"command": "eval : \ue000 ';' 'rm eval/metrics.py'"}, "ask"),
+        ("Bash", {"command": "eval : \ue009 ';' 'rm eval/metrics.py'"}, "ask"),
+        # (and where a quote of the line does not close, the words up to the first sign that lex() shows count
+        # besides, which were eval's whole text before: the whole cannot be read past that quote. Was "ask", and
+        # None in the first form of this reading, of the same day)
+        ("Bash", {"command": "eval ls sub bash -c 'kill 1' & echo \"it's"}, "ask"),
         # (a line's end in brackets or in backticks is none of the line's own and does not end them: the first was
-        # None, the second had no row. And a backtick in double quotes may open a command, so what follows it is
-        # eval's still: was None too)
+        # None, the second had no row)
         ("Bash", {"command": "eval $(echo a\necho b) 'rm eval/metrics.py'"}, "ask"),
         ("Bash", {"command": "eval `echo a\necho b` 'rm eval/metrics.py'"}, "ask"),
-        ("Bash", {"command": "eval echo \"`\"; echo 'kill switch'"}, "ask"),
         # and eval's words end with its command: at the line's own sign, at the bracket around it and at the line's
         # end. Were "ask": a quoted word of a later line was read as a command of eval's (the first two), and with a
         # sign behind a backslash anywhere on the line all that followed eval was (the third). The fourth had no row
@@ -2864,6 +2867,18 @@ def main():
         ("Bash", {"command": "eval echo a\\\\; echo 'kill switch'"}, None),
         ("Bash", {"command": "eval echo '`'; echo 'kill switch'"}, None),
         ("Bash", {"command": "eval echo \"a\nb\"; echo 'kill switch'"}, None),
+        # (and a backtick holds a sign only where a later one of the text closes its command: these two were "ask"
+        # in the first form of this reading, of the same day, the second because another shell's reading of the
+        # line takes the first backtick of `date` off and leaves one over. The third is what stays of that: the
+        # rules read a line a second time with each backslash as a folder separator, and there its two backticks
+        # are a command's)
+        ("Bash", {"command": "eval echo \"`\"; echo 'kill switch'"}, None),
+        ("Bash", {"command": "eval \"echo `date`\"; echo 'kill switch'"}, None),
+        ("Bash", {"command": "eval echo \"\\`\"; echo 'kill switch'; echo \"\\`\""}, "ask"),
+        # (and a cost that stays: another shell's reading leaves one backtick of each command in backticks, and
+        # two of them pair, so with a second such command behind it the second line above is asked about still. A
+        # reader's finding of 29 November 2026, left and named in the reference; None in the public version)
+        ("Bash", {"command": "eval \"echo `date`\"; echo 'kill switch'; echo \"`hostname`\""}, "ask"),
         ("Bash", {"command": "trap -- 'rm eval/metrics.py' EXIT"}, "ask"),
         ("PowerShell", {"command": "powershell -NoProfile -com \"gc dat?\\tes?\\lab*\""}, "deny"),
         # $(...) as a shell closes it: a bracket in quotes, a pattern of case, a command behind a here-document
@@ -3620,7 +3635,9 @@ def main():
     # The timer gives what the sets of rules that have ended by then have found (29 November 2026): each gives its
     # findings when it has read a call to its end. Was: its question alone, so the refusal that a read-only agent's
     # rules had found was not given where the other rules took the line past the limit, and a question about one of
-    # a call's files was not asked where the check of the next one took that long
+    # a call's files was not asked where the check of the next one took that long.
+    # (Three seconds for these two: what is found before the timer has to be found on a slow machine too)
+    code = code.replace("LIMIT = 0.5", "LIMIT = 3")
     t0 = time.monotonic()
     r = sh([PY, "-c", code.replace("check_path_tool", "check_bash"), str(proj / ".claude/hooks")], cwd=proj,
            env={"CLAUDE_PROJECT_DIR": str(proj)}, inp=analyst)
@@ -3663,26 +3680,33 @@ def main():
     check(got == ["--ckpt runs/r%d/best.pt" % i for i in range(3)],
           f"guard: the words that eval would run end with its command, at the line's own sign and at the line's end, "
           f"so each of three such lines hands on its own two words and nothing of the lines behind it ({got})")
-    # Whether the line has an eval where a command starts is asked once for the line. With a search of the whole
-    # line for each eval, 3,000 such lines took a read-only agent's rules to the timer's answer (the first form of
-    # this change). It waits for no clock: it counts the searches
+    # Which of the line's evals stand where a command starts is found in one pass over the line, which marks each
+    # such word; where the line cannot be read a second time (a quote that does not close), one search more
+    # decides for all of them. With a search of the whole line for each eval, 3,000 such lines took a read-only
+    # agent's rules to the timer's answer (the first form of this change). It waits for no clock: it counts the
+    # passes and searches. And each eval counts by where it stands itself: in the first form one search decided
+    # for all, so the first line's argument here was a text that a shell reads for certain, by the last line's eval
     code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import nn_guard\n"
             "n, real, got = [0], nn_guard.SURE_OWN, []\n"
             "class Counted:\n"
             "    def search(self, c):\n"
             "        n[0] += 1\n"
             "        return real.search(c)\n"
+            "    def sub(self, to, c):\n"
+            "        n[0] += 1\n"
+            "        return real.sub(to, c)\n"
             "nn_guard.SURE_OWN = Counted()\n"
-            "for c in (%r * 2, %r * 200, %r + \"eval 'ls sub'\"):\n"
+            "for c in (%r * 2, %r * 200, %r + \"eval 'ls sub'\",\n"
+            "          %r * 2 + 'echo \"it\\'s', %r * 200 + 'echo \"it\\'s'):\n"
             "    n[0], sure = 0, []\n"
             "    nn_guard.inner_code(c, [], sure)\n"
-            "    got.append([n[0], sure[-1:]])\n"
-            "print(json.dumps(got))" % ((evals[0] + "\n",) * 3))
+            "    got.append([n[0], sure])\n"
+            "print(json.dumps(got))" % ((evals[0] + "\n",) * 5))
     got = jout(sh([PY, "-c", code, str(proj / ".claude/hooks")], cwd=proj, env={"CLAUDE_PROJECT_DIR": str(proj)}))
-    check(got == [[1, []], [1, []], [1, ["ls sub"]]],
-          f"guard: 200 lines that name eval as an argument are searched as often as two for an eval where a command "
-          f"starts, once, and the text of an eval that stands there is still one that a shell reads for certain "
-          f"({got})")
+    check(got == [[1, []], [1, []], [1, ["ls sub"]], [2, []], [2, []]],
+          f"guard: 200 lines that name eval as an argument are read as often as two for the evals where a command "
+          f"starts, once (and once more where a quote does not close), and of the texts only that of an eval "
+          f"that stands there is one that a shell reads for certain ({got})")
     # The words behind a flag are read only where an option follows it, and then as far as the third that is none.
     # Read for every flag and up to the sign that ends its command, they ran to the text's end on lines that no
     # sign ends: 3,000 lines of bash -c "..." took the main session 11.7 s (older than this change)

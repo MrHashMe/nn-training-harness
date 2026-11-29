@@ -364,20 +364,33 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   are refused, and so is a write one shell further in (`bash -c "bash -c 'touch notes.md'"`, which passed).
   That holds where the line names the shell for certain: by the shell's whole word, with a path at most before
   it (`bash`, `/usr/bin/bash`, `"C:\Program Files\Git\bin\bash.exe"`, `cmd`, `pwsh`, `powershell`), or by an
-  `eval`, `trap` or `iex` that stands where a command starts, and with the flag on that word's own line. Where
+  `eval`, `trap` or `iex` that stands where a command starts, each such word by where it stands itself, and
+  with the text on that word's own line (a line that a backslash joins to it is the same line). Where
   the guard searches a text for a write it takes any word that ends like a shell's name for a shell, and `eval`
   wherever the word stands, which is right for that search; for this rule it would refuse a search for a word,
   so `grep -rn --include="*.sh" -e "kill" scripts/`, `grep -w -e eval -e "kill" runs/x/log.txt` and
   `python train.py --mode eval` with `grep -c "kill" runs/x/log.txt` on the next line are not refused by it,
   as before; the main session's rules, which read such a subagent's call too, ask about each of the three, as
-  before. Limits that stay, each run on 28 November 2026 and each asked about in the main session, as before:
+  before. (In this rule's first form, of the same day and in no public version, the flag had to stand on the
+  word's line and not the text, and one `eval` or `trap` where a command starts counted for every `eval` of
+  the text: `bash -e -c 'python train.py'` with `grep "kill" runs/x/log.txt` on the next line was refused, and
+  so was `grep -n -e eval -e "kill" train.log` on a line behind `trap 'echo interrupted' INT` or behind
+  `eval "$(conda shell.bash hook)"`. A reader's two findings, repaired on 29 November 2026.) Where the guard
+  cannot read the text a second time (a quote that never closes, or one of the ten letters named under "What
+  counts as a word of an `eval`", below), it can tell neither the lines apart nor where a command starts:
+  there every text behind a shell's whole word counts, on whatever line it stands, and one `eval`, `trap` or
+  `iex` where a command starts, found by one search of the whole text, counts for all of them.
+  Limits that stay, each run on 28 November 2026 and each asked about in the main session, as before:
   PowerShell's block (`&{bash -c 'kill 1'}`), a shell with a word between it and its flag that ends like a
   program's name (`bash --init-file setup.sh -c 'kill 1'`), a fourth level, and a text that reaches a shell
   from a variable, from standard input or from a program's text in another language (`c='kill 1'; $c`,
   `echo 'kill 1' | sh`, `python -c "import os; os.system('kill 1')"`). What it costs: a search for a shell's
-  own name with a pattern behind `-e` that starts with `kill` (`grep -w -e bash -e "kill" runs/x/log.txt`) is
-  refused to a read-only subagent, and so is an `eval` with the word among its words (`eval echo a 'kill 1'`,
-  which only prints: the rule takes `kill` behind any blank, as it does on the plain line `echo a kill 1`).
+  own name as a bare word of the line, with a text that starts with `kill` behind a later flag that the guard
+  takes for a shell's (`-e`, `-c`, `-E` and their like), is refused to a read-only subagent
+  (`grep -w -e bash -e "kill" runs/x/log.txt`, `grep -w bash -E "kill|oom" log.txt` and
+  `grep -n -e cmd -e "kill" x.py`; the last two are a reader's finding of 29 November 2026 and have rows since
+  then), and so is an `eval` with the word among its words (`eval echo a 'kill 1'`, which only prints: the rule
+  takes `kill` behind any blank, as it does on the plain line `echo a kill 1`).
   A reading of that repair on the same day changed two things behind `cmd /c` and `cmd /k`. A quoted text with a
   blank in it may be a line of commands there, which cmd makes of it unless it is a program's file, and it is
   read as that line where it ends its command and its blank stands in no path: `cmd /c "type docs\patch"` and
@@ -595,18 +608,34 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   about, and 100 lines of `python train.py --mode eval --ckpt runs/rN/best.pt | grep "loss\|acc"` took the
   guard to its limit of time (see the entry on time below). The guard reads the line a second time for this,
   with its quoted and escaped signs set apart, and compares the words of the two readings; where they differ
-  it takes all that follows `eval`, as before: on a line that holds one of the nine letters that stand in for
-  the signs there (U+E000 to U+E008), and on a text with a quote that never closes.
+  it takes all that follows `eval`, and besides that the words up to the first sign of its own splitting,
+  which were eval's whole text before (`eval ls sub bash -c 'kill 1' & echo "it's` is asked about through
+  them): on a line that holds one of the ten letters that the second reading uses for itself (U+E000 to
+  U+E009: nine stand in for the signs and one marks a word), and on a text with a quote that never closes.
   Limits of that reading, each run on 28 November 2026. A word of eval's that may stand for nothing is a word
   to the guard, so the one behind it is read as its argument: `eval "$x" 'touch eval/metrics.py'` passes
   unasked, in the main session and for a read-only subagent, as the plain `$x touch eval/metrics.py` and
   `watch touch eval/metrics.py` do (`touch`, `patch` and `install` count only where a command starts; `rm`
   counts wherever it stands, so `eval "$x" 'rm eval/metrics.py'` is asked about). Where all that follows
   counts, a text behind a redirection is read as an argument (`eval 2>&1 'touch notes.md'` passes for a
-  read-only subagent on a line that holds one of those letters, and is refused on any other). And a backtick
-  that opens a command and does not close it takes what follows for eval's: ``eval echo "`"; echo 'kill switch'``
-  is asked about and refused to a read-only subagent, and ``eval echo \`; echo 'kill switch'`` is asked about
-  in the main session, whose rules read every backslash as a folder's separator. Both passed before.
+  read-only subagent on a line that holds one of those letters, and is refused on any other). On a line with
+  one of the ten letters, what follows eval's own command counts too: `eval echo X; echo 'kill switch'`, with
+  one of them for X, is asked about and refused to a read-only subagent, where the public version passed it
+  (each of the ten run on 29 November 2026; they are letters for private use, which no ordinary line holds).
+  A backtick holds a sign only where a later backtick of the text closes its command, and one behind a
+  backslash opens none, in double quotes too: ``eval echo "`"; echo 'kill switch'``,
+  ``eval echo "\`"; echo 'kill switch'`` and ``eval "echo `date`"; echo 'kill switch'`` pass, as they did
+  before this reading. (Its first form, of the same day and in no public version, asked about the three and
+  refused them to a read-only subagent; repaired on 29 November 2026.) Two costs stay of it, both on lines that
+  the public version passed. The main session's rules read a line a second time with every backslash as a
+  folder's separator, and there two backticks behind backslashes are a command's:
+  ``eval echo \`; echo 'kill switch'; echo \` `` is asked about in the main session, in double quotes too, and
+  passes for a read-only subagent. And another shell's reading of a line takes PowerShell's escape sign off
+  before a letter, which leaves one backtick of each command in backticks, and two that are left pair: with
+  one such command among eval's words and a second one behind them,
+  ``eval "echo `date`"; echo 'kill switch'; echo "`hostname`"`` is asked about and refused to a read-only
+  subagent (a reader's finding of 29 November 2026, run and left: the guard does not tell its readings apart
+  where it reads eval's words, and with `$(date)` in place of either pair the line passes).
   A text with a quote that never closes is split at its blanks alone, for every rule: its words keep their
   quotes, so a text that such a line hands to a shell is not read. A POSIX shell runs the lines before the one
   with that quote. So `bash -c 'touch eval/metrics.py'` with `echo "it's` on the next line passes unasked,

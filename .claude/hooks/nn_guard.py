@@ -320,11 +320,14 @@ CODE_FLAG = re.compile(r"^(?:-[a-z]{0,4}c[a-z]{0,6}|-[a-z]{0,4}e|-commandwitharg
 # the line's end as a sign. KEPT finds them as lex() pairs a line's quotes: a character behind a backslash, a text
 # in single quotes, a text in double quotes with the backslashes in it, and a comment, of which nothing is a word
 # (so it is passed over, with the quotes in it). Behind a backslash and in single quotes a backtick is such a
-# letter too: there it opens no command
+# letter too: there it opens no command (in double quotes it opens one, unless a backslash stands before it). A
+# tenth letter, _MARK, is put behind a word that the second reading is asked to find, and comes off with the rest
 KEPT = re.compile(r"\\[\s\S]|'[^']*'|\"(?:\\[\s\S]|[^\"\\])*\"|#[^\n]*")
 _AS_LETTER = {ord(s): chr(0xE000 + n) for n, s in enumerate(";&|<>()\n`")}
 _AS_SIGN = {ord(v): chr(k) for k, v in _AS_LETTER.items()}
 _IN_DOUBLE = {k: v for k, v in _AS_LETTER.items() if k != ord("`")}
+_MARK = chr(0xE000 + len(_AS_LETTER))
+_AS_SIGN[ord(_MARK)] = None
 # a command whose output the line takes in: $(cat f), `cat f`. Its text is read as a command of its own, because
 # quoting starts anew inside it: in "$(cat dat""a/x)" the two quotes are an empty string, not the end of one
 SPLICED = re.compile(r"\$\(|`([^`]*)`")
@@ -1181,41 +1184,61 @@ def lex(c: str):
         return c.split()
 
 
-def own_signs(c: str, toks):
-    """What lex(c) does not show of its words toks: (own, ends, ticks). own[j]: the word is a sign of the line's
-    own (; && | >& ( and their like), not one that the line quotes or escapes, which is a word like any other.
-    ends: the places in toks before which a line of the text ends, outside quotes and behind a comment too.
-    ticks[j]: how many of the word's backticks may open or close a command, which one behind a backslash or in
-    single quotes does not. See KEPT. None where the second reading does not give the words of the first: where
-    lex() itself gave up (a quote that does not close, a backslash at the text's end), and where the text holds
-    one of the letters that stand in for the signs. There eval_words() takes all that follows eval."""
+def own_signs(c: str, toks, marks=False):
+    """What lex(c) does not show of its words toks: (own, ends, ticks, rows, begins, tail). own[j]: the word is a
+    sign of the line's own (; && | >& ( and their like), not one that the line quotes or escapes, which is a word
+    like any other. ends: the places in toks before which a line of the text ends, outside quotes and behind a
+    comment too. ticks[j]: how many of the word's backticks may open or close a command, which one behind a
+    backslash (in double quotes too) or in single quotes does not; tail: the place of the last word that has one,
+    -1 where none has. rows[j]: a number for the word's line, the same for two words of one line. begins[j], only
+    with marks: the word is an eval, trap or iex where a command starts (SURE_OWN), searched for in the text with
+    its quoted and escaped signs as letters, so that none of them starts a command (echo "x; eval y"). See KEPT.
+    None where the second reading does not give the words of the first:
+    where lex() itself gave up (a quote that does not close, a backslash at the text's end), and where the text
+    holds one of the ten letters that this reading uses for itself: the nine that stand in for the signs, and the
+    one that marks a word (_MARK), which goes out on the way back, with marks or without, and a text's own with
+    it. There eval_words() takes all that follows eval, and the words up to the first sign besides.
+    Until 29 November 2026 a backtick behind a backslash in double quotes was counted as one that opens a command,
+    so the words of  eval echo "\\`"; echo x  ran on past its `;`."""
     def letters(m):
         s = m.group()
-        return s if s[0] == "#" else s.translate(_IN_DOUBLE if s[0] == '"' else _AS_LETTER)
+        if s[0] != '"':
+            return s if s[0] == "#" else s.translate(_AS_LETTER)
+        # (pairs from the left, as the shell takes them: in "\\`" the second backslash is the escaped one)
+        return re.sub(r"\\([\s\S])", lambda e: "\\" + e.group(1).translate(_AS_LETTER), s.translate(_IN_DOUBLE))
 
     try:
+        masked = KEPT.sub(letters, c)
+        if marks:
+            masked = SURE_OWN.sub(lambda s: s.group() + _MARK, masked)
         # (each line's end twice: shlex ends a comment with its line and takes that end with it, so the second
         # one is the sign)
-        lx = shlex.shlex(KEPT.sub(letters, c).replace("\n", "\n\n"), posix=True, punctuation_chars=";&|<>()\n")
+        lx = shlex.shlex(masked.replace("\n", "\n\n"), posix=True, punctuation_chars=";&|<>()\n")
         lx.whitespace_split, lx.whitespace = True, " \t\r"
         again = list(lx)
     except ValueError:
         return None
-    own, ends, ticks, back = [], set(), [], []
+    own, ends, ticks, rows, begins, back, row = [], set(), [], [], [], [], 0
     for t in again:
         if re.fullmatch(r"[;&|<>()\n]+", t):
             for k, part in enumerate(t.split("\n")):
                 if k:
                     ends.add(len(back))
+                    row += 1
                 if part:
                     back.append(part)
                     own.append(True)
                     ticks.append(0)
+                    rows.append(row)
+                    begins.append(False)
         else:
             back.append(t.translate(_AS_SIGN))
             own.append(False)
             ticks.append(t.count("`"))
-    return (own, ends, ticks) if back == toks else None
+            rows.append(row)
+            begins.append(t.endswith(_MARK))
+    tail = max((j for j, n in enumerate(ticks) if n), default=-1)
+    return (own, ends, ticks, rows, begins, tail) if back == toks else None
 
 
 def eval_words(toks, signs, i):
@@ -1226,8 +1249,19 @@ def eval_words(toks, signs, i):
     readings. What stands in brackets is a command of its own, which spliced() reads: of it only the $ before
     its bracket is a word here, and the words behind it are eval's still (eval $(pick) 'rm x'  gives  $ rm x), as
     are those behind a command in backticks that holds such a sign (a backtick behind a backslash or in single
-    quotes opens none: eval echo '`'; echo x  ends at its `;`). signs: what own_signs() gives; where that is None,
-    all that follows eval counts, as one text with its signs in it. Two shortcuts there. Its redirections are in
+    quotes opens none: eval echo '`'; echo x  ends at its `;`). A backtick that no later one of the text closes
+    holds no sign: a POSIX shell runs no line with such a one, and another shell's reading of a line leaves one
+    over (PowerShell's takes the first of `date` off as its escape sign), so that
+    eval "echo `date`"; echo 'kill switch'  was asked about and refused to a read-only agent in the first form
+    of this reading (never in a public one). Two that are left over pair by this count, so with a second command
+    in backticks behind it that line is asked about and refused still:
+    eval "echo `date`"; echo 'kill switch'; echo "`hostname`"  (a reader's finding of 29 November 2026, left
+    and named in docs/REFERENCE.md: a text here does not say whether it is another shell's reading. Upgrade with
+    that word from readings(), and count no backtick there). signs: what own_signs() gives; where that is None,
+    all that follows eval counts, as one text with its signs in it, and besides it the words up to the first sign
+    that lex() shows, which were eval's whole text until 29 November 2026: where the quote that does not close
+    stands behind that sign, they can be read and the whole cannot (eval ls sub bash -c 'kill 1' & echo "it's  is
+    asked about through them). Two shortcuts there. Its redirections are in
     that text too, so a text behind one is read as an argument and not where a command starts:  eval 2>&1
     'touch x'  is not refused to a read-only agent on a line that holds one of the stand-in letters. And where
     lex() gave up on the line (a quote that does not close), its words are split at blanks alone and keep their
@@ -1240,11 +1274,20 @@ def eval_words(toks, signs, i):
     word of a later line was read as a command (python train.py --mode eval, then echo "kill switch"), and with
     grep "loss\\|acc" on the line every eval in it handed on the rest of the line.
     shortcut: a word of eval's that may stand for nothing ("$x", $(pick)) is a word here, so the one behind it is
-    read as its argument and not as a command. Upgrade with a text for each such start."""
+    read as its argument and not as a command. Upgrade with a text for each such start.
+    shortcut: the backticks are counted as KEPT pairs the line's quotes, not as a shell pairs them inside a
+    command that the line takes in: one in single quotes inside "$(...)" counts, so the count may be one off
+    there. Upgrade with the shell's own pairing."""
     if signs is None:
-        return [toks[i + 1:]]
-    (own, ends, ticked), words, bare, depth, ticks, j, last = signs, [], [], 0, 0, i + 1, None
-    while j < len(toks) and (j not in ends or depth or ticks % 2):
+        rest = toks[i + 1:]
+        first = list(itertools.takewhile(lambda x: not re.fullmatch(r"[;&|<>()]+", x), rest))
+        return [rest] if first == rest else [rest, first]
+    (own, ends, ticked), words, bare, depth, ticks, j, last = signs[:3], [], [], 0, 0, i + 1, None
+
+    def held():  # in brackets, or in a command in backticks that a later backtick of the text closes
+        return depth or (ticks % 2 and j <= signs[5])
+
+    while j < len(toks) and (j not in ends or held()):
         t, redirects = toks[j], own[j] and bool(re.search("[<>]", toks[j]))
         j += 1
         if not own[j - 1]:
@@ -1255,9 +1298,9 @@ def eval_words(toks, signs, i):
             continue
         for s in t:  # (& and | are a part of a sign that redirects: >& &> >|. A ; never is: echo a;>&2 echo b)
             depth += (s == "(") - (s == ")")
-            if depth < 0 or ((s == ";" or (s in "&|" and not redirects)) and not (depth or ticks % 2)):
+            if depth < 0 or ((s == ";" or (s in "&|" and not redirects)) and not held()):
                 return [words] if words == bare else [words, bare]
-        if redirects and not (depth or ticks % 2):
+        if redirects and not held():
             if last == j - 1 and toks[j - 2].isdigit():
                 bare.pop()
             j += j < len(toks) and not own[j]  # its target
@@ -1858,9 +1901,11 @@ def inner_code(c: str, shell=None, sure=None):
     iex). Not a program's text in another language (python -c), where a quoted word at a statement's start is no
     command, and not what reaches a shell from a variable, from standard input or by zsh's qualifier.
     sure, a list, takes those of shell's texts whose shell the line names for certain (see SURE_WORD), with the
-    flag on that word's own line: lex() shows no line's end, so a shell's word counts for a flag of a later line
-    too (bash run.sh  and on the next line  grep -c "x" log.txt). Where own_signs() cannot tell the lines apart,
-    the flag counts as on the word's line."""
+    text's own word on that word's line: lex() shows no line's end, so a shell's word counts for a flag of a later
+    line too (bash run.sh  and on the next line  grep -c "x" log.txt), and the words behind a flag run on into the
+    next line (bash -e -c 'ls sub'  and on the next line  grep "x" log.txt). Where own_signs() cannot tell the
+    lines apart, every text counts as on the word's line, and an eval, trap or iex where a command starts
+    anywhere in the text counts for each word of that name."""
     out = [m.group(3) if m.group(2) else re.sub(r"\\(.)", r"\1", m.group(4)).rstrip(m.group(1) + "]}>")
            for m in ZSH_E.finditer(c)]
     shell, taken = [] if shell is None else shell, list(spliced(c))
@@ -1904,38 +1949,53 @@ def inner_code(c: str, shell=None, sure=None):
     for i, t in enumerate(toks):
         p = FLAG_PROG.search(t[-24:])
         prog, at = ("", i) if re.fullmatch(r"[;&|()]+", t) else (p.group(), i) if p else (prog, at)
-        after, n = "".join(toks[i + 1:i + 2]), len(out)
+        after = "".join(toks[i + 1:i + 2])
         m = ATTACHED.match(t)
-        out += [m.group(1)] if m else []
+        new = [(i, m.group(1))] if m else []  # each text with the place in toks of the word it was taken from
         flag = re.split(r"[{(]", t)[-1]  # PowerShell's block may hold the runner: &{iex '...'}, try{iex '...'}catch{}
         if CODE_FLAG.match(flag):
             # The text is the flag's next word. A shell takes the first word that is no option (sh -c -- '...',
             # trap -- '...' EXIT), before which an option's value may stand (bash -c -o pipefail '...'), and eval
             # runs all its words as one line, unless eval is the folder that an option names (env -C eval ls)
-            texts = [after if flag == t else re.sub(r"[})][^\s'\"]*$", "", after)]
+            texts = [(i + 1, after if flag == t else re.sub(r"[})][^\s'\"]*$", "", after))]
             if flag.lower() == "eval" and not re.fullmatch(r"-C|--(?:chdir|directory|cwd)", "".join(toks[max(i - 1, 0):i])):
                 # a sign that the line quotes or escapes is one of eval's words (eval : \; 'rm x'), and lex shows
                 # no difference: eval_words() tells them apart
-                signs = own_signs(c, toks) if signs is False else signs
-                texts = [" ".join(w) for w in eval_words(toks, signs, i)]
+                signs = own_signs(c, toks, sure is not None) if signs is False else signs
+                texts = [(i, " ".join(w)) for w in eval_words(toks, signs, i)]
             elif after[:1] in ("-", "+"):
                 # the words up to the sign that ends the command, as far as the third that is no option. Read for
                 # every flag and up to that sign, they ran to the text's end on lines that no sign ends: 3,000
-                # lines of bash -c "..." took the main session 11.7 seconds
-                args = itertools.takewhile(lambda x: not re.fullmatch(r"[;&|<>()]+", x), toks[i + 1:])
-                texts += itertools.islice((x for x in args if x[:1] not in ("-", "+", "")), 3)
-            out += [x for x in texts if x]
-        out += [decoded(after)] if ENCODED.match(t) and decoded(after) else []
-        if out[n:] and SHELL_PROG.match(prog):
-            shell += out[n:]
+                # lines of bash -c "..." took the main session 11.7 seconds. The options between those words are
+                # walked over and not counted, so the walk has no bound of its own: a command of thousands of
+                # options (bash -e -e -e ...) is walked from each of them, and the time grows with the square of
+                # their number (a reader's finding of 29 November 2026, and so before this rule; a made-up line)
+                j = i + 2
+                while j < len(toks) and len(texts) < 4 and not re.fullmatch(r"[;&|<>()]+", toks[j]):
+                    texts += [(j, toks[j])] if toks[j][:1] not in ("-", "+", "") else []
+                    j += 1
+            new += [x for x in texts if x[1]]
+        new += [(i + 1, decoded(after))] if ENCODED.match(t) and decoded(after) else []
+        out += [x for _, x in new]
+        if new and SHELL_PROG.match(prog):
+            shell += [x for _, x in new]
             by_own = sure is not None and re.fullmatch("(?i)eval|trap|iex|invoke-expression", prog)
-            if by_own and own is None:
-                # one search of the line for all its evals: with a search for each, 3,000 lines that name eval as an
-                # argument (python train.py --mode eval ...) took a read-only agent's rules past the guard's limit
-                own = bool(SURE_OWN.search(c))
-            if sure is not None and (own if by_own else SURE_WORD.match(toks[at])):
-                signs = own_signs(c, toks) if signs is False else signs
-                sure += out[n:] if signs is None or not any(at < e <= i for e in signs[1]) else []
+            if sure is not None and (by_own or SURE_WORD.match(toks[at])):
+                # For certain: the shell's whole word, or an eval, trap or iex where a command starts, which the
+                # second reading marks word by word, and of the texts those whose word stands on that word's
+                # line. Until 29 November 2026 one search of the whole text decided for every such word in it
+                # (trap '...' INT  and on the next line  grep -n -e eval -e "kill" train.log), and a text counted
+                # where its flag stood on the word's line, wherever the text itself stood (bash -e -c 'python
+                # train.py'  and on the next line  grep "kill" log.txt:  kill is the third word that is no option)
+                signs = own_signs(c, toks, True) if signs is False else signs
+                if signs is None:
+                    # no second reading: one search of the text for all its evals (with a search for each, 3,000
+                    # lines that name eval as an argument, python train.py --mode eval ..., took a read-only
+                    # agent's rules past the guard's limit), and every text counts as on the word's line
+                    own = bool(SURE_OWN.search(c)) if by_own and own is None else own
+                    sure += [x for _, x in new] if own or not by_own else []
+                elif signs[4][at] or not by_own:
+                    sure += [x for j, x in new if signs[3][j] == signs[3][at]]
     # a runner without a script takes its code from standard input (echo "..." | sh, bash <<< "..."): there every
     # argument of the line that is more than a plain word or path may be that code
     bare = QUOTED.sub(" '' ", c)
@@ -3050,14 +3110,17 @@ def check_readonly(tool, ti):
     behind a blank or a sign that starts a command, did not see it right behind the quote (bash -c 'kill 1',
     eval 'kill 1'), and a write one shell further in was not read at all (bash -c "bash -c 'touch notes.md'").
     shortcut: as it stands only where the line names the shell for certain (inner_code()'s sure): by its whole
-    word, or by an eval, trap or iex where a command starts, with the flag on that word's line. inner_code() takes
+    word, or by an eval, trap or iex where a command starts, with the text's own word on that word's line (which
+    words those are where the line cannot be read a second time: see inner_code()). inner_code() takes
     any word that ends like a shell's name for one, and eval wherever the word stands, which is right for a search
     of the text and would refuse a search for a word here (grep --include="*.sh" -e "kill" scripts/, and
     python train.py --mode eval with grep -c "kill" log.txt on the next line). So behind a shell that is named
     otherwise the text is a line only where named() changes it, as before: PowerShell's &{bash -c 'kill 1'}, and a
     shell with a word between it and its flag that ends like a program's name (bash --init-file setup.sh -c
-    'kill 1': FLAG_PROG's shortcut). And a search for a shell's own name is refused where a pattern behind -e or
-    -c starts with kill (grep -w -e bash -e "kill" log.txt). Upgrade with the shell's own splitting of words.
+    'kill 1': FLAG_PROG's shortcut). And a search for a shell's own name is refused where a text of its line starts
+    with kill behind a flag that inner_code() takes for a shell's (-e, -c, -E, -ec, /c and their like), wherever
+    the name stands before it:  grep -w -e bash -e "kill" log.txt,  grep -w bash -E "kill|oom" log.txt  and
+    grep -n -e cmd -e "kill" x.py. Upgrade with the shell's own splitting of words.
     shortcut: a text that is handed on is read as it stands and with its command words named, not once more as
     each shell may read it, which readings() does for the line alone (a backslash in a name, r\\m, is seen on the
     line and not in a text behind bash -c, as before); and a text that reaches a shell from a variable, from

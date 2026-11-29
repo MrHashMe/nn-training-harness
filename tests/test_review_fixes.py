@@ -443,8 +443,8 @@ def main():
                       ("bash -c 'grep \"kill\" runs/x/log.txt'", None),
                       # a handed text is a line as it stands only where the line names its shell for certain: by
                       # the shell's whole word, with a path at most before it, or by an eval, trap or iex where a
-                      # command starts, and with the flag on that word's own line. So these are refused, as the
-                      # rows above are ...
+                      # command starts, and with the text's own word on that word's line. So these are refused,
+                      # as the rows above are ...
                       ("find scripts -name \"*.sh\" -exec sh -c 'kill 1' \\;", "deny"),
                       ("timeout 5 bash -c 'kill 1'", "deny"), ("x=1; eval 'kill 1'", "deny"),
                       ("\"C:\\Program Files\\Git\\bin\\bash.exe\" -c 'kill 1'", "deny"),
@@ -460,9 +460,27 @@ def main():
                       ("python train.py --mode eval  # val split\ngrep -c \"kill\" runs/x/log.txt", None),
                       ("bash -c 'echo a'\ngrep -c \"kill\" runs/x/log.txt", None),
                       ("eval echo a\ngrep -c \"kill\" runs/x/log.txt", None),
-                      # (what that still costs: a search for a shell's own name, with a pattern behind -e that
-                      # starts with kill. Was None)
+                      # (a text counts by the line of its own word, not of its flag, and each eval, trap or iex
+                      # by where it stands itself. These three were "deny" in the first form of this rule, of the
+                      # same day: the words behind a flag run on into the next line, where kill is the third
+                      # that is no option, and one eval or trap where a command starts counted for every such
+                      # word of the text, also for one that a search names)
+                      ("bash -e -c 'python train.py'\ngrep \"kill\" runs/x/log.txt", None),
+                      ("trap 'echo interrupted' INT\ngrep -n -e eval -e \"kill\" train.log", None),
+                      ("eval \"$(conda shell.bash hook)\"\ngrep -n -e eval -e \"kill\" train.log", None),
+                      # (and these stay refused: a text on its shell's line with a line behind it, one on the
+                      # next line behind the backslash that joins the two, and an eval or a trap where a command
+                      # starts on the line behind one that an argument or a search names)
+                      ("bash -e -c 'kill 1'\nls runs", "deny"),
+                      ("bash -c -- \\\n'kill 1'", "deny"),
+                      ("python train.py --mode eval\neval 'kill 1'", "deny"),
+                      ("grep -n -e eval -e \"x\" train.log\ntrap 'kill 1' EXIT", "deny"),
+                      # (what that still costs: a search for a shell's own name where a text of its line starts
+                      # with kill behind a flag that the guard takes for a shell's, -e, -c, -E and their like,
+                      # wherever the name stands before it. Were None)
                       ("grep -w -e bash -e \"kill\" runs/x/log.txt", "deny"),
+                      ("grep -w bash -E \"kill|oom\" log.txt", "deny"),
+                      ("grep -n -e cmd -e \"kill\" x.py", "deny"),
                       # were None until 29 November too: a sign that the line quotes is one of eval's words, as
                       # one behind a backslash is; a redirection among them is no word and does not end them (a
                       # number before it is read both ways); and the words behind a bracket, or behind backticks
@@ -472,11 +490,12 @@ def main():
                       ("eval $(echo : | cat) 'kill 123'", "deny"), ("eval `echo : | cat` 'kill 123'", "deny"),
                       ("eval <(echo :) 'kill 123'", "deny"),
                       # (a line's end in brackets or in backticks is none of the line's own and does not end
-                      # them. And a backtick in double quotes may open a command, so what follows it is eval's
-                      # still. Were None as well, all three)
+                      # them. Were None as well, both. And where a quote of the line does not close, the words
+                      # up to the first sign that lex() shows count besides all that follows eval, which cannot
+                      # be read past that quote: passed before that day, and in the first form of this reading)
                       ("eval $(echo a\necho b) 'kill 123'", "deny"),
                       ("eval `echo a\necho b` 'kill 123'", "deny"),
-                      ("eval echo \"`\"; echo 'kill switch'", "deny"),
+                      ("eval ls sub bash -c 'kill 1' & echo \"it's", "deny"),
                       # and eval's words end with its command: at the line's own sign, at the bracket around it
                       # and at the line's end. The four passed until that day, when a text that is handed on was
                       # no line here. With the repair above and eval's words read as they were, the first is
@@ -498,7 +517,21 @@ def main():
                       ("eval echo a # it's a note\necho 'kill switch'", None),
                       ("eval echo a\\\\; echo 'kill switch'", None),
                       ("eval echo '`'; echo 'kill switch'", None),
-                      ("eval echo \"a\nb\"; echo 'kill switch'", None)]:
+                      ("eval echo \"a\nb\"; echo 'kill switch'", None),
+                      # (and a backtick holds a sign only where a later one of the text closes its command, and
+                      # one behind a backslash opens none, in double quotes too. All four were "deny" in the
+                      # first form of this reading, of the same day: the first and the third with every backtick
+                      # counted (another shell's reading of a line takes the first one of `date` off and leaves
+                      # one over), the fourth with one behind a backslash counted, the second with both)
+                      ("eval echo \"`\"; echo 'kill switch'", None),
+                      ("eval echo \"\\`\"; echo 'kill switch'", None),
+                      ("eval \"echo `date`\"; echo 'kill switch'", None),
+                      ("eval echo \"\\`\"; echo 'kill switch'; echo \"\\`\"", None),
+                      # (a cost that stays: another shell's reading leaves one backtick of each command in
+                      # backticks, and two of them pair, so with a second such command behind it the third line
+                      # above is refused still. A reader's finding of 29 November 2026, left and named in the
+                      # reference; passed in the public version)
+                      ("eval \"echo `date`\"; echo 'kill switch'; echo \"`hostname`\"", "deny")]:
         got = readonly(proj, cmd)
         check(got == want, f"read-only hook: {cmd[:50]} -> {got} (want {want})")
     # named() itself, where the hook's answer does not show it, because the text of a $( ) is read as a line of

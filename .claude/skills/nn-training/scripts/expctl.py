@@ -1474,6 +1474,7 @@ def load_run(root: Path, d: Path, cfg, t: float):
     # ever will. Read before them, a run that wrote its result and ended between the two looks read as lost
     res = _dict_or_none(read_json(d / "result.json"), "result", errors)
     ex = _dict_or_none(read_json(d / "exit.json"), "exit", errors)
+    # an entry's error is named "file.entry", after those of whole files: a stop tells the two by that (blind there)
     for name, obj in (("heartbeat", hb), ("result", res)):
         if isinstance(obj, dict):
             for key in ("best", "last_ckpt", "latest", "metrics", "meta"):
@@ -2620,14 +2621,18 @@ def cmd_stop(args):
     # that was run directly, whose process then hosts the run
     man = read_json(d / "manifest.json")
     launched = isinstance(man, dict) and man.get("launched_by") in ("expctl", "nnremote")
-    # A later look of status tells only where its state is not `unknown` and it names no error in the run's files that
-    # this call's first look did not name. With a file that cannot be read, as where the open is refused, status takes
-    # a run that has ended for one that goes on, or a process that lives for one that is gone, and gives a state all
-    # the same
-    known = set(r.get("file_errors") or [])
-
+    # A look of status tells only where its state is not `unknown` and it could read each file of the run. With a file
+    # that cannot be read, as where the open is refused, status takes a run that has ended for one that goes on, or a
+    # process that lives for one that is gone, and gives a state all the same; and a file that this call's first look
+    # could not read either proves no more by that. An entry of a file that is no object is another matter: status
+    # sets the entry aside, and none of those entries goes into the state or into the process that it takes for the
+    # run's. load_run names a file's error by the file and an entry's by "file.entry". (Was, for one commit: any error
+    # that the first look had not named, and none that it had. So a result with such an entry, written by a run that
+    # ended on the request, made every later look one that does not tell; a sixth error was not seen, as status
+    # names five; and a process that only hosts a run whose result could not be opened before the stop either was
+    # killed after the wait, as before.)
     def blind(run):
-        return run["state"] == "unknown" or bool(set(run.get("file_errors") or []) - known)
+        return run["state"] == "unknown" or any("." not in e.split(":")[0] for e in run.get("file_errors") or [])
 
     def ended():
         """Whether the run has ended while a process that only hosts it is still there: a script that was run directly
@@ -2660,20 +2665,24 @@ def cmd_stop(args):
             # Status took the process for the run's before this call read that start time, and the number can have
             # gone to another program in between. So status looks once more, now that the start time is taken: the
             # process is this call's to wait for and to kill only where that look takes it for the run's too. Where
-            # it does not, nothing is proven: no wait and no kill, and the answer says so where the look could not
-            # tell (blind() above) or took another process for the run's. (Was since the stop compares start times
-            # here, 20 November 2026: the start time of whatever had the number at this call's own read, which was
-            # killed after the wait with its tree.)
+            # it does not, nothing is proven: no wait and no kill, and the answer says so in all but one of the cases
+            # below. (Was since the stop compares start times here, 20 November 2026: the start time of whatever had
+            # the number at this call's own read, which was killed after the wait with its tree.)
             again = load_run_safe(root, d, cfg, now())
             proven = bool(r.get("alive") and again.get("alive") and again.get("pid") == pid)
             hosted = not launched  # by the run's manifest; ended() above
 
             def still_ours():
                 """True: the process that status took for the run's is there. False: it has ended, or its number is
-                another program's. None: the system gives no start time at this look, so the look does not tell."""
+                another program's. None: the system gives no start time at this look for a process that is there, so
+                the look does not tell. (Was, since this look has a third answer, for three commits: None also for a
+                process that ended between the look's two questions, so a wait that ended there said that the system
+                gave no start time for the process, which could therefore not be told and was not killed.)"""
                 if not (proven and pid_alive(pid)):
                     return False
                 began = proc_start_time(pid)
+                if began is None and not pid_alive(pid):
+                    return False
                 return None if born is None or began is None else began == born
 
             sent, via = True, "process"
@@ -2694,6 +2703,15 @@ def cmd_stop(args):
             elif r.get("alive") and again.get("alive") and not proven:  # both took a live one, and not the same
                 untold = ("status's second look takes another process for this run's than its first, so this call "
                           "waited for no end and killed nothing: a further stop goes by that process")
+            elif r.get("alive") and not proven and pid_alive(pid):
+                # The second look takes no live process for the run's, and a process has the number: another
+                # program's by now, or the run's still, where the look differs for a reason of its own, as with a
+                # heartbeat that alone names the process and grew too old between the two. Where no process has the
+                # number, the run's has ended and nothing is said. (Was, for one commit: no wait, no kill and no
+                # word in either case, and the answer was ok also where no request file had been written.)
+                untold = ("status's second look takes no live process for this run's, while a process has the number "
+                          "that its first look took: nothing proves that it is the run's, so this call waited for no "
+                          "end and killed nothing")
             else:
                 # these waits count on the clock that is never set, like the supervisor's: one that is set forward
                 # does not cut short the seconds a run has to save in (was: the system's clock)
@@ -2747,11 +2765,16 @@ def cmd_stop(args):
                 def whose():
                     """True: the proven process is there. False: it has ended, or its number is another's. None: the
                     system gives no key at this look, or no start time where there is no key to compare, as where a
-                    read of /proc or a call of `ps` fails, so it does not tell. (Was, for one commit: a key that
-                    could not be read counted as another process's, which ended the wait with no kill and no word.)"""
+                    read of /proc or a call of `ps` fails, for a process that is there, so it does not tell. (Was,
+                    for one commit: a key that could not be read counted as another process's, which ended the wait
+                    with no kill and no word. And since a start time that is missing does not tell, and then a key:
+                    None also for a process that ended between this look's two questions, so a wait that ended
+                    there said that the process could not be told and was not killed.)"""
                     if not pid_alive(pid) or _ps_ended(pid):
                         return False
                     mark = proc_key(pid) if key else proc_start_time(pid)
+                    if mark is None and not pid_alive(pid):
+                        return False
                     return None if mark is None else mark == (key if key else born)
 
                 sent, via = signal_leader(pid, signal.SIGTERM), "process"

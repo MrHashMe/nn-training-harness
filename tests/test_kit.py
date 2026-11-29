@@ -2025,10 +2025,20 @@ def main():
     # And three more, one for each test of the two rules that those rows have not pinned alone. `hostgone` is `hostdeaf`
     # whose files are gone at each look of the wait, as where the run's folder is taken away: status gives the state
     # `unknown` and names no error. `rehomed` and `latealive` are launched runs of which status's looks differ: in
-    # the first the second look takes another process for the run's, in the second the first look takes none
+    # the first the second look takes another process for the run's, in the second the first look takes none.
+    # And eight more, of what those rules took too far or left with no row. `hostfileold` is `hostdeaf` whose result
+    # cannot be opened at any look, the stop's first one included; `hostfieldend` is `hostdone` whose result has an
+    # entry that is no object, which status sets aside. `lostlook` and `goneatonce` are launched runs of which
+    # status's second look takes no live process: in the first the process is there, in the second it has ended by
+    # the time the request file is written (a stand-in for the look whether a process lives answers so). `recfile` is
+    # a launched run whose supervisor's record cannot be opened at status's second look, while its heartbeat names
+    # the same process with its start time. `markgone` has no key and the clock of `hostswap`: at the second look of
+    # its wait, the last one, its process ends between the look whether it lives and the read of its start time.
+    # `fullreproof` and `fulllostlook` are `reproof` and `lostlook` with the request file of `full`
     code = ("import contextlib, io, json, os, sys, time\nfrom pathlib import Path\n"
             "sys.path.insert(0, sys.argv[1])\nimport expctl\n"
             "root, me, calls, gone, looks, reads, swap, out = Path(sys.argv[2]), os.getpid(), [], [], [], [], [], []\n"
+            "lost = []  # set once the process of `markgone` has ended\n"
             "(root / '.claude').mkdir(parents=True)\n"
             "(root / '.claude/nn-training.json').write_text(json.dumps({'runs_dir': 'runs', 'kill_after_s': 1,\n"
             "    'metric': {'name': 'val/acc', 'direction': 'maximize'}}))\n"
@@ -2048,6 +2058,8 @@ def main():
             "expctl.ancestors = lambda pid, depth=25: [os.getppid()] if name == 'parent' else []\n"
             "def started(pid):  # the start time, with the looks of the wait counted\n"
             "    gone and looks.append(1)\n"
+            "    if name == 'markgone' and len(looks) == 2:  # none to be had: the process ended after it was seen\n"
+            "        return lost.append(1)\n"
             "    if (name in ('nothing', 'nothingfull') or name == 'blink' and len(looks) == 2\n"
             "            or name == 'blinkend' and len(looks) >= 2):\n"
             "        return None\n"
@@ -2063,10 +2075,17 @@ def main():
             "        return None\n"
             "    return 'boot:2' if gone and name == 'rekeyed' else 'boot:1'\n"
             "expctl.proc_key = keyof\n"
+            "alive = expctl.pid_alive\n"
+            "def lives(pid):  # the look whether a process lives: this one has ended once the request file is there\n"
+            "    # (goneatonce), or once a look got no start time from it (markgone)\n"
+            "    asked = (root / 'runs' / name / 'stop.json').exists()\n"
+            "    over = name == 'goneatonce' and asked or name == 'markgone' and lost\n"
+            "    return not (pid == me and over) and alive(pid)\n"
+            "expctl.pid_alive = lives\n"
             "def reading(*a):  # status's read of the run's files, with those of the wait counted\n"
             "    reads.append(bool(gone))\n"
             "    if (name == 'hostblind' and sum(reads) == 1 or name == 'hostblindend' and gone\n"
-            "            or name == 'reproof' and len(reads) == 2):\n"
+            "            or name in ('reproof', 'fullreproof') and len(reads) == 2):\n"
             "        raise OSError(5, 'Input/output error')\n"
             "    try:\n        return read(*a)\n"
             "    finally:  # from the end of this read on, the number is another program's\n"
@@ -2077,24 +2096,30 @@ def main():
             "    what = Path(path).name\n"
             "    if (name == 'hostfile' and what == 'heartbeat.json' and sum(reads) == 1\n"
             "            or name == 'hostfileend' and what == 'result.json' and gone\n"
+            "            or name == 'hostfileold' and what == 'result.json'\n"
+            "            or name == 'recfile' and what == 'pid.json' and len(reads) == 2\n"
             "            or name == 'hbfile' and what == 'heartbeat.json' and len(reads) == 2):\n"
-            "        return {'_error': 'PermissionError: [Errno 13] Permission denied'}\n"
+            "        return {'_error': 'PermissionError: [Errno 13] Permission denied: %r' % str(path)}  # as read_json\n"
             "    return None if name == 'hostgone' and gone and Path(path).parent.name == name else readj(path)\n"
             "expctl.read_json = refused\n"
             "def seen(*a):  # status's look as the stop gets it: of no live process, or of another one\n"
             "    got = run(*a)\n"
-            "    if name == 'unfull' or name == 'latealive' and len(reads) == 1:\n"
+            "    if (name == 'unfull' or name == 'latealive' and len(reads) == 1\n"
+            "            or name in ('lostlook', 'fulllostlook') and len(reads) == 2):\n"
             "        return dict(got, alive=False)\n"
             "    return dict(got, pid=os.getppid()) if name == 'rehomed' and len(reads) == 2 else got\n"
             "expctl.load_run_safe = seen\n"
             "def nap(s):  # expctl's own sleeps: short, and the long ones kept, which marks the wait as begun. At the\n"
             "    # first of them a run that ends on the request writes its result\n"
-            "    if s >= 0.5 and not gone and name in ('hostdone', 'hostwait', 'ownsdone', 'hbdone', 'hostfileend'):\n"
-            "        (root / 'runs' / name / 'result.json').write_text(json.dumps({'state': 'interrupted',\n"
-            "                                                                       'ended_ts': time.time()}))\n"
+            "    if s >= 0.5 and not gone and name in ('hostdone', 'hostwait', 'ownsdone', 'hbdone', 'hostfileend',\n"
+            "                                          'hostfieldend'):\n"
+            "        (root / 'runs' / name / 'result.json').write_text(json.dumps(dict(\n"
+            "            {'state': 'interrupted', 'ended_ts': time.time()},\n"
+            "            **({'best': [1]} if name == 'hostfieldend' else {}))))  # an entry that is no object\n"
             "    s >= 0.5 and gone.append(s)\n"
             "    time.sleep(0.05)\n"
-            "expctl.time = Own(time, sleep=nap, monotonic=lambda: sum(gone) if name == 'hostswap' else time.monotonic())\n"
+            "two = ('hostswap', 'markgone')  # the stop's clock moves by its own sleeps alone: a wait of two rounds\n"
+            "expctl.time = Own(time, sleep=nap, monotonic=lambda: sum(gone) if name in two else time.monotonic())\n"
             "expctl.os = Own(os, kill=lambda pid, sig: os.kill(pid, sig) if sig == 0 and os.name != 'nt' else\n"
             "                calls.append('supervisor'))\n"
             "for name, more in (('nokey', []), ('clockset', []), ('rekeyed', []), ('atonce', ['--kill-after', '0s']),\n"
@@ -2104,7 +2129,9 @@ def main():
             "                   ('hbdone', []), ('parent', []), ('keyblink', []), ('keyblinkend', []), ('hostblind', []),\n"
             "                   ('hostblindend', []), ('hostswap', []), ('swapped', []), ('reproof', []),\n"
             "                   ('hostfile', []), ('hostfileend', []), ('hbfile', []), ('hostgone', []),\n"
-            "                   ('rehomed', []), ('latealive', [])):\n"
+            "                   ('rehomed', []), ('latealive', []), ('hostfileold', []), ('hostfieldend', []),\n"
+            "                   ('recfile', []), ('lostlook', []), ('goneatonce', []), ('markgone', []),\n"
+            "                   ('fullreproof', []), ('fulllostlook', [])):\n"
             "    d = root / 'runs' / name\n    d.mkdir(parents=True)\n"
             "    host, bare, far = name.startswith('host'), name in ('hbdone', 'parent'), name in ('hostfile', 'hbfile')\n"
             "    # the process that the record names: this one, or the parent's number with a start time an hour off\n"
@@ -2116,8 +2143,9 @@ def main():
             "    if not (host or bare):  # a supervisor's record of the command's process\n"
             "        (d / 'pid.json').write_text(json.dumps(dict(sup, **({'pid': me} if name in ('nostart', 'nofit') else rec))))\n"
             "    (d / 'heartbeat.json').write_text(json.dumps(dict({'ts': time.time(), 'pid': me}, **(\n"
-            "        {'proc_start': born} if bare or far else {'proc_start': born - 60} if name == 'nofit' else {}))))\n"
-            "    del calls[:], gone[:], looks[:], reads[:], swap[:]\n"
+            "        {'proc_start': born} if bare or far or name == 'recfile' else\n"
+            "        {'proc_start': born - 60} if name == 'nofit' else {}))))\n"
+            "    del calls[:], gone[:], looks[:], reads[:], swap[:], lost[:]\n"
             "    buf, t0 = io.StringIO(), time.monotonic()\n"
             "    try:\n"
             "        with contextlib.redirect_stdout(buf):\n"
@@ -2135,11 +2163,12 @@ def main():
         rows = json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         pass
-    if not isinstance(rows, list) or len(rows) != 32:
-        rows = [[None, None, None, None, [], None, 0, "", (r.stdout + r.stderr)[-300:], None, None, None, None]] * 32
+    if not isinstance(rows, list) or len(rows) != 40:
+        rows = [[None, None, None, None, [], None, 0, "", (r.stdout + r.stderr)[-300:], None, None, None, None]] * 40
     (nokey, full, supfull, unfull, nothing, blink, blinkend, nothingfull, nostart, nofit, hostdone, hostdeaf, hostwait,
      ownsdone, hbdone, parent, keyblink, keyblinkend, hostblind, hostblindend, hostswap, swapped, reproof, hostfile,
-     hostfileend, hbfile, hostgone, rehomed, latealive) = rows[:1] + rows[4:]
+     hostfileend, hbfile, hostgone, rehomed, latealive, hostfileold, hostfieldend, recfile, lostlook, goneatonce,
+     markgone, fullreproof, fulllostlook) = rows[:1] + rows[4:]
     nt = os.name == "nt"
     ends = [0, True, "process", True, ["group"] if nt else ["leader", "group"]]  # the process is ended
     left = [0, True, "process", None, [] if nt else ["leader"]]  # the process is left: no kill
@@ -2228,6 +2257,15 @@ def main():
           f"({[x[:8] for x in (keyblink, keyblinkend, hostblind, hostblindend, hostgone)]}, of [keyblink, keyblinkend, "
           "hostblind, hostblindend, hostgone], each: exit code, ok, via, killed, the calls, whether it waited, "
           "seconds, the warning)")
+    check(markgone[:6] == left + [True] and not markgone[7] and markgone[12] == 2,
+          "a look of a stop's wait that gets no key or start time from a process which has ended by then is a look "
+          "at a process that is gone, not a look that does not tell: nothing is killed and nothing is said. Here the "
+          "process ends at the last look of the wait, between the look whether it lives and the read of its start "
+          "time (was since a start time that is missing is a look that does not tell, for three commits: the answer "
+          "said that the system gave no start time for the process with the run's number, so that it could not be "
+          "told from a later one and was not killed) "
+          f"({markgone[:8] + markgone[12:]}: exit code, ok, via, killed, the calls, whether it waited, seconds, the "
+          "warning, the call's sleeps of half a second)")
     check(hostswap[:6] == left + [True] and not hostswap[7],
           "a stop looks at the process last before it kills: of a process that only hosts the run it reads the run's "
           "status first, at each round of its wait, and then looks whether the process is still the one. Here the "
@@ -2236,41 +2274,73 @@ def main():
           "files, here to that other program with its group) "
           f"({hostswap[:8]}: exit code, ok, via, killed, the calls, whether it waited, seconds, the warning)")
     check(swapped[:6] == ([0, True, "process", None, [], False] if nt else left + [False])
-          and (not swapped[7] if nt else "start time that fits" in swapped[7])
+          and ("second look takes no live process" in swapped[7] if nt else "start time that fits" in swapped[7])
           and reproof[:6] == ([0, True, "process", None, [], False] if nt else ends + [True])
-          and ("killed nothing" in reproof[7] if nt else not reproof[7])
+          and ("second look did not tell" in reproof[7] if nt else not reproof[7])
           and rehomed[:6] == ([0, True, "process", None, [], False] if nt else ends + [True])
           and ("another process" in rehomed[7] if nt else not rehomed[7])
           and latealive[:6] == ([0, True, "process", None, [], False] if nt else [1, False, "file", None, [], False])
           and not latealive[7] and (nt or "provably" in latealive[8]),
           "on Windows a stop with no supervisor left has status look at the run once more after it has taken the "
           "process's start time, and waits for and kills only a process that both looks take for the run's: where "
-          "the number has gone to another program between status's look and the stop's own read, it kills nothing; "
-          "where the run's files cannot be read at that second look, or the look takes another process for the "
-          "run's, it waits for no end, kills nothing and says so; and where the first look took no live process, a "
-          "second one that takes one brings neither (was since the stop compares start times there, 20 November "
-          "2026: the start time that it compared was that of whatever had the number at its own read, whose tree was "
-          "killed after the wait). Where the run's records are all that names the process (macOS; the stand-ins "
-          "answer so here), no second look is taken: in the first, the rule of the record with a start time that "
-          "fits gives the process with the number the one signal, by status's look, with no wait and no kill, and "
-          "the answer says so; the second and the third have no read that differs, and their process is killed "
-          "after the wait; in the last, no process is provably the run's, and the answer is the error that says so "
+          "the number has gone to another program between status's look and the stop's own read, where the run's "
+          "files cannot be read at that second look, or where the look takes another process for the run's, it "
+          "waits for no end, kills nothing and says so; and where the first look took no live process, a second one "
+          "that takes one brings neither (was since the stop compares start times there, 20 November 2026: the "
+          "start time that it compared was that of whatever had the number at its own read, whose tree was killed "
+          "after the wait; and for one commit the first of these was left with no word). Where the run's records "
+          "are all that names the process (macOS; the stand-ins answer so here), no second look is taken: in the "
+          "first, the rule of the record with a start time that fits gives the process with the number the one "
+          "signal, by status's look, with no wait and no kill, and the answer says so; the second and the third "
+          "have no read that differs, and their process is killed after the wait; in the last, no process is "
+          "provably the run's, and the answer is the error that says so "
           f"({[x[:8] for x in (swapped, reproof, rehomed, latealive)]}, of [swapped, reproof, rehomed, latealive], "
           "each: exit code, ok, via, killed, the calls, whether it waited, seconds, the warning)")
+    check(lostlook[:6] == ([0, True, "process", None, [], False] if nt else ends + [True])
+          and ("second look takes no live process" in lostlook[7] if nt else not lostlook[7])
+          and goneatonce[:6] == ([0, True, "process", None, [], False] if nt else left + [False]) and not goneatonce[7]
+          and recfile[:6] == ends + [True] and not recfile[7] and recfile[6] >= 0.9
+          and all(x[:6] == [1, False, "process", None, [], False] and not x[9] and word in x[8]
+                  and "nothing was asked" in x[8] if nt else x[:6] == ends + [True] and "is not asked" in x[7]
+                  for x, word in ((fullreproof, "second look did not tell"),
+                                  (fulllostlook, "second look takes no live process"))),
+          "on Windows a second look of status that takes no live process for the run's proves nothing while a process "
+          "has the number that the first look took, whatever made the looks differ: the stop waits for no end, kills "
+          "nothing and says so; where no process has the number any more, the run's process has ended and nothing "
+          "is said. A second look that cannot open the supervisor's record and takes the same live process by its "
+          "heartbeat is a proof all the same: the wait and the kill. And where the request file could not be written "
+          "and the second look did not tell, or took no live process while one had the number, the answer is the "
+          "error, with that look's sentence in it (was, for one commit: the first answered ok with no wait, no kill "
+          "and no word, also where nothing had been asked; the others had no row). Where the run's records are all "
+          "that names the process (macOS; the stand-ins answer so here), no second look is taken: the process is "
+          "killed after the wait, and where it has ended by the stop's own first look at it there is no wait "
+          f"({[x[:9] for x in (lostlook, goneatonce, recfile, fullreproof, fulllostlook)]}, of [lostlook, goneatonce, "
+          "recfile, fullreproof, fulllostlook], each: exit code, ok, via, killed, the calls, whether it waited, "
+          "seconds, the warning, the error)")
     check(hostfile[:6] == ends + [True] and not hostfile[7] and hostfile[6] >= 0.9
           and hostfileend[:6] == left + [True] and hostfileend[6] >= 0.9 and "was not killed" in hostfileend[7]
+          and hostfileold[:6] == left + [True] and hostfileold[6] >= 0.9 and "was not killed" in hostfileold[7]
+          and hostfieldend[:6] == left + [True] and not hostfieldend[7] and hostfieldend[12] == 1
           and hbfile[:6] == ([0, True, "process", None, [], False] if nt else ends + [True])
-          and ("killed nothing" in hbfile[7] if nt else not hbfile[7]),
+          and ("second look did not tell" in hbfile[7] if nt else not hbfile[7]),
           "a look at which status cannot open a file of the run does not tell either, whatever state it gives. With "
           "the heartbeat unread at one look of the wait, where the heartbeat alone names the process that hosts the "
           "run, status gives the run as lost: the wait goes on, and the process is killed at its end. With the result "
           "unread at each look, status gives a run that has ended on the request as running: its host is left, and "
           "the answer says so (was, for one commit: the first ended the wait at once with no kill and no word, and "
-          "the second brought the kill of a host whose run had ended). And on Windows, where the heartbeat that alone "
-          "names the process cannot be opened at status's second look, the stop waits for no end, kills nothing and "
-          "says so; elsewhere that look is not taken, and the process is killed after the wait "
-          f"({[x[:8] for x in (hostfile, hostfileend, hbfile)]}, of [hostfile, hostfileend, hbfile], each: exit code, "
-          "ok, via, killed, the calls, whether it waited, seconds, the warning)")
+          "the second brought the kill of a host whose run had ended), also where the result could not be opened at "
+          "the stop's first look either: a file that stays unread is no proof that the run goes on (was, for one "
+          "commit: only an error that the first look had not named counted, and before it none, so that host was "
+          "killed after the wait with no word). An entry of the result that is no object is another matter: status "
+          "sets the entry aside and takes the state from the same file, so the wait is over at the first look that "
+          "finds the run ended, and nothing is said (was, for one commit: every look after such a result counted as "
+          "one that does not tell, the wait ran to its end, and the answer said that the host was not killed "
+          "because status did not tell). And on Windows, where the heartbeat that alone names the process cannot be "
+          "opened at status's second look, the stop waits for no end, kills nothing and says so; elsewhere that "
+          "look is not taken, and the process is killed after the wait "
+          f"({[x[:8] + x[12:] for x in (hostfile, hostfileend, hostfileold, hostfieldend, hbfile)]}, of [hostfile, "
+          "hostfileend, hostfileold, hostfieldend, hbfile], each: exit code, ok, via, killed, the calls, whether it "
+          "waited, seconds, the warning, the call's sleeps of half a second)")
     if os.name != "nt":
         # The same with processes: a command with a child of its own, in a session of its own as a launch gives it, the
         # run's folder in its environment and no supervisor. `deaf` ignores the signal, and the stop is asked with

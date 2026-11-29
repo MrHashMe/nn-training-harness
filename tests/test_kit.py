@@ -1067,24 +1067,33 @@ def main():
               f"stop still signals a script that was run directly, which holds its run's metrics file open ({stp6}, exit {ended})")
     # Whose process a stop ends where no /proc says which process is the run's. On Windows the tree is killed after a
     # wait, and by its end the number may be another program's: `reused` is a process that changes its start time
-    # during the wait. Elsewhere (macOS: proc_words is None there) the signal goes at once, but only to the process
-    # that status took for the run's: `other` is a run whose recorded process status did not take for it
+    # during the wait. Elsewhere (macOS: proc_words is None there) the signal goes at once, and since 29 November 2026
+    # the kill after the same wait, both only to the process that status took for the run's: `other` is a run whose
+    # recorded process status did not take for it, and `reused` is signalled and not killed. (The key by which Linux
+    # tells a process is a stand-in here, and none for `reused`, so that the start time decides as on macOS. Since
+    # 29 November 2026 the start time is a stand-in as well, read once: the true one moves on Linux when the clock is
+    # set, and on macOS it is asked of `ps`. And the wait is marked as begun by a sleep of the stop's own wait, through
+    # a time module that only expctl sees. Was: by any sleep of any module, and Python's own wait for `ps` sleeps too.)
     code = ("import json, os, sys, time\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[1])\nimport expctl\n"
             "root, me, calls, gone, out = Path(sys.argv[2]), os.getpid(), [], [], []\n"
             "(root / '.claude').mkdir(parents=True)\n"
             "(root / '.claude/nn-training.json').write_text(json.dumps({'runs_dir': 'runs', 'kill_after_s': 1,\n"
             "    'metric': {'name': 'val/acc', 'direction': 'maximize'}}))\n"
-            "real, nap, run = expctl.proc_start_time, time.sleep, expctl.load_run_safe\n"
+            "born, run = expctl.proc_start_time(me), expctl.load_run_safe\n"
+            "class Clock:  # the time module as expctl sees it: the sleeps of a stop's wait are short and mark it as begun\n"
+            "    def __getattr__(self, name):\n        return getattr(time, name)\n"
+            "    def sleep(self, s):\n        if s >= 0.5:\n            gone.append(1)\n        time.sleep(0.05)\n"
+            "expctl.time = Clock()\n"
             "expctl.signal_group = expctl.signal_leader = lambda pid, sig: calls.append(pid) or True\n"
             "expctl.proc_words = lambda pid, what: None\n"
-            "expctl.time.sleep = lambda s: gone.append(1) or nap(0.05)\n"
+            "expctl.proc_key = lambda pid: None if name == 'reused' else 'boot:1'\n"
+            "expctl.proc_start_time = lambda pid: born + (60 if gone and name == 'reused' else 0)\n"
             "for name in ('own', 'reused', 'other'):\n"
             "    d = root / 'runs' / name\n"
             "    d.mkdir(parents=True)\n"
-            "    (d / 'pid.json').write_text(json.dumps({'pid': me, 'proc_start': real(me)}))\n"
+            "    (d / 'pid.json').write_text(json.dumps({'pid': me, 'proc_start': born}))\n"
             "    (d / 'heartbeat.json').write_text(json.dumps({'ts': time.time(), 'pid': me}))\n"
             "    del gone[:]\n"
-            "    expctl.proc_start_time = lambda pid: real(pid) + (60 if gone and name == 'reused' else 0)\n"
             "    if name == 'other':\n"
             "        expctl.load_run_safe = lambda *a: dict(run(*a), alive=False)\n"
             "    expctl.main(['--root', str(root), 'stop', name])\n"
@@ -1092,10 +1101,12 @@ def main():
             "print(json.dumps(out))\n")
     r = sh([PY, "-c", code, str(proj / ".claude/skills/nn-training/scripts"), str(tmp / "stopown")], cwd=proj)
     got = r.stdout.strip().splitlines()[-1:] or [r.stderr[-300:]]
-    check(got == ["[1, 1, 1]" if os.name == "nt" else "[1, 2, 2]"],
-          "stop ends the run's own process and no other: not a process that took the number while stop waited (Windows), "
-          "and not a recorded process that status did not take for the run's where no /proc proves it (was: both) "
-          f"({got}, of [own, reused, other]: on Windows `reused` is not killed, elsewhere it is signalled at once)")
+    check(got == ["[1, 1, 1]" if os.name == "nt" else "[2, 3, 3]"],
+          "stop ends the run's own process and no other: not a process that took the number while stop waited, and not "
+          "a recorded process that status did not take for the run's where no /proc proves it (was: both; and until "
+          "29 November 2026 no kill after the wait but on Windows) "
+          f"({got}, the calls so far after each of [own, reused, other]: `own` is killed after the wait, on Windows by "
+          "the one call and elsewhere after a signal; `reused` is not killed, and elsewhere it is signalled at once)")
     # A run can write the request file too. The time that file gives a run to end does not move the end that the run's
     # deadline sets (was: the kill after the deadline waited that long as well, here for ever)
     late = jout(expctl(proj, "launch", "--name", "late", "--deadline", "2s", "--grace", "1s", "--",
@@ -1452,7 +1463,14 @@ def main():
     # The third reading of that day added three. The first start ends and the run's log is made before the second,
     # which is no stand-in: a supervisor as the kit starts one, which finds the log there and says so in
     # supervisor.log. And two where both starts end and the launch cannot write the exit record, as on a full disk:
-    # one where it has made the run's log, and one where it cannot make that either
+    # one where it has made the run's log, and one where it cannot make that either.
+    # 29 November 2026 added five. A launch through tmux: `which` names one, and in the place of tmux's new-session
+    # the session's line is started, a supervisor as the kit starts one; the manifest can be written once and no
+    # second time, as on a disk that filled up in between. One where both starts end after a line in
+    # supervisor.log that is not the kit's own for a second start or for a log that is there: the line that a
+    # supervisor leaves for a record which it could not write (SAYS), and one where that line names a full disk
+    # (SAYSFULL). And two launches through tmux that can make no session: `which` names no tmux, and one whose
+    # new-session fails; of these two the harness keeps the launch's own handle of supervisor.log, to see it closed
     wait = ('def wait(name):  # until that file is in the run\'s folder\n'
             '    end = time.monotonic() + 30\n'
             '    while not os.path.exists(os.path.join(d, name)) and time.monotonic() < end:\n'
@@ -1478,11 +1496,11 @@ def main():
     left = [leaves % ("lone.flag", "sys.exit(1)\n"), leaves % ("", 'wait("pid.json")\nsys.exit(3)\n'),
             leaves % ("", 'wait("pid.json")\nwait("seen.flag")\nsys.exit(1)\n')]
     sup_root = tmp / "suplaunch"
-    code = ("import contextlib, io, json, os, subprocess, sys, time\nfrom pathlib import Path\n"
+    code = ("import contextlib, io, json, os, shlex, subprocess, sys, time\nfrom pathlib import Path\n"
             "sys.path.insert(0, sys.argv[1])\nimport expctl\n"
             "root, real, real_read = Path(sys.argv[2]), expctl.subprocess.Popen, expctl.read_json\n"
-            "real_write = expctl.write_json_atomic\n"
-            "starts, procs, looks, out = [], [], [], []\n"
+            "real_write, real_which, real_run = expctl.write_json_atomic, expctl.shutil.which, expctl.subprocess.run\n"
+            "starts, procs, looks, manifests, logs, out = [], [], [], [], [], []\n"
             "(root / '.claude').mkdir(parents=True)\n"
             "(root / '.claude/nn-training.json').write_text(json.dumps({'runs_dir': 'runs', 'min_free_disk_gb': 0,\n"
             "    'metric': {'name': 'val/acc', 'direction': 'maximize'}}))\n"
@@ -1510,7 +1528,11 @@ def main():
             "    if mode == 'xb' and how == 'found':  # a supervisor makes the run's log just before the launch does\n"
             "        open(path, 'ab').close()\n"
             "    if mode == 'xb' and how in ('refused', 'neither'):\n        raise OSError(13, 'Permission denied')\n"
-            "    return open(path, mode, *a, **k)\n"
+            "    f = open(path, mode, *a, **k)\n"
+            "    # the launch's own handle of supervisor.log, of the two launches that can make no session\n"
+            "    if how in ('notmux', 'tmuxfails') and mode == 'ab' and str(path).endswith('supervisor.log'):\n"
+            "        logs.append(f)\n"
+            "    return f\n"
             "def read(path, *a, **k):\n"
             "    # the exit record: not before the launch has seen the stand-in gone, nor once after\n"
             "    if hide and Path(path).name == 'exit.json' and procs:\n"
@@ -1528,11 +1550,34 @@ def main():
             "def write(path, obj):  # an exit record that the launch cannot write, as on a full disk\n"
             "    if how in ('norecord', 'neither') and Path(path).name == 'exit.json':\n"
             "        raise OSError(28, 'No space left on device')\n"
+            "    if Path(path).name == 'manifest.json':  # and a manifest that it cannot write a second time\n"
+            "        manifests.append(1)\n"
+            "        if how == 'tmux' and len(manifests) > 1:\n            raise OSError(28, 'No space left on device')\n"
             "    return real_write(path, obj)\n"
+            "def which(name, *a, **k):  # a tmux for the launches that go through one, and none for the one that finds none\n"
+            "    if name == 'tmux' and 'tmux' in how:\n        return None if how == 'notmux' else 'tmux'\n"
+            "    return real_which(name, *a, **k)\n"
+            "def run(cmd, *a, **k):\n"
+            "    if how == 'tmuxfails' and isinstance(cmd, list) and cmd[1:2] == ['new-session']:  # a tmux that makes none\n"
+            "        return subprocess.CompletedProcess(cmd, 1, '', 'no session')\n"
+            "    # tmux's new-session as far as a launch needs it: the session's line is started, with its output at the\n"
+            "    # end of the file that the line names\n"
+            "    if how == 'tmux' and isinstance(cmd, list) and cmd[1:2] == ['new-session']:\n"
+            "        words = shlex.split(cmd[-1])\n"
+            "        with open(words[words.index('>>') + 1], 'ab') as f:\n"
+            "            start(words[:words.index('>>')], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,\n"
+            "                  cwd=cmd[cmd.index('-c') + 1],\n"
+            "                  **({'creationflags': 0x08000200} if os.name == 'nt' else {'start_new_session': True}))\n"
+            "        return subprocess.CompletedProcess(cmd, 0, '', '')\n"
+            "    return real_run(cmd, *a, **k)\n"
             "expctl.subprocess.Popen, expctl.open, expctl.read_json = start, opener, read\n"
-            "expctl.write_json_atomic = write\n"
+            "expctl.write_json_atomic, expctl.shutil.which, expctl.subprocess.run = write, which, run\n"
             "ENDS = 'import sys; sys.exit(3)'\n"
-            "OPENS = 'import os, sys; open(os.path.join(sys.argv[1], \"stdout.log\"), \"ab\").close(); sys.exit(3)'\n"
+            "SAYS = ('import sys; sys.stderr.write(\"expctl supervisor: could not write pid.json (PermissionError: '\n"
+            "        '[Errno 13] Permission denied); it would say {}\\\\n\"); sys.exit(3)')\n"
+            "SAYSFULL = SAYS.replace('PermissionError: [Errno 13] Permission denied',\n"
+            "                        'OSError: [Errno 28] No space left on device')\n"
+            "OPENS ='import os, sys; open(os.path.join(sys.argv[1], \"stdout.log\"), \"ab\").close(); sys.exit(3)'\n"
             "WROTE = ('import json, os, sys, time; json.dump({\"returncode\": 0, \"ended_ts\": time.time()}, '\n"
             "         'open(os.path.join(sys.argv[1], \"exit.json\"), \"w\"))')\n"
             "LIVES, RECORDS, STAYS = " + repr(left) + "\n"
@@ -1543,13 +1588,15 @@ def main():
             "        ('orphan', [ENDS, LIVES], 'lone'), ('outlived', [RECORDS], 'nopid'), ('first', [ENDS, STAYS], ''),\n"
             "        ('sealfound', [ENDS, ENDS], 'found'), ('sealfails', [ENDS, ENDS], 'refused'),\n"
             "        ('told', [ENDS], 'told'), ('exitfails', [ENDS, ENDS], 'norecord'),\n"
-            "        ('bothfail', [ENDS, ENDS], 'neither')):\n"
-            "    del starts[:], procs[:], looks[:]\n"
+            "        ('bothfail', [ENDS, ENDS], 'neither'), ('tmuxname', [], 'tmux'), ('quoted', [SAYS, SAYS], ''),\n"
+            "        ('tmuxnone', [], 'notmux'), ('tmuxfails', [], 'tmuxfails'), ('nospace', [SAYSFULL, SAYSFULL], '')):\n"
+            "    del starts[:], procs[:], looks[:], manifests[:], logs[:]\n"
             "    buf, raised, hide = io.StringIO(), None, [1] if how == 'unread' else []\n"
             "    try:\n"
             "        with contextlib.redirect_stdout(buf):\n"
-            "            rc = expctl.main(['--root', str(root), 'launch', '--name', name, '--snapshot', 'none', '--',\n"
-            "                              sys.executable, '-c', 'print(%r)' % name])\n"
+            "            rc = expctl.main(['--root', str(root), 'launch', '--name', name, '--snapshot', 'none'] +\n"
+            "                             (['--via', 'tmux'] if 'tmux' in how else []) +\n"
+            "                             ['--', sys.executable, '-c', 'print(%r)' % name])\n"
             "    except Exception as e:  # what a launch that did not catch it shows\n"
             "        rc, raised = None, '%s: %s' % (type(e).__name__, e)\n"
             "    try:\n        la = json.loads(buf.getvalue())\n    except ValueError:\n        la = {}\n"
@@ -1579,17 +1626,26 @@ def main():
             "                'held': [p.pid for p in procs], 'there': there, 'late': late,\n"
             "                # whether the run's log is there, and what status says of the run a minute on\n"
             "                'made': (d / 'stdout.log').exists() if d else None,\n"
-            "                'minute': expctl.load_run(root, d, {}, time.time() + 61).get('reason') if d else None})\n"
+            "                'minute': expctl.load_run(root, d, {}, time.time() + 61).get('reason') if d else None,\n"
+            "                # the run's name, how often the launch wrote the manifest, and the session that it names\n"
+            "                'run_id': la.get('run_id'), 'manifests': len(manifests),\n"
+            "                'session': (real_read(d / 'manifest.json') or {}).get('tmux_session') if d else None,\n"
+            "                # of a launch that names no run: what is in the folders that it left in the runs folder\n"
+            "                'left': None if d else [sorted(x.name for x in p.iterdir())\n"
+            "                                        for p in sorted((root / 'runs').glob('*-' + name + '-*'))],\n"
+            "                # and whether the launch has closed its own handle of supervisor.log\n"
+            "                'shut': [f.closed for f in logs]})\n"
             "print(json.dumps(out))\n")
-    # fifteen launches, and 25 s for each where the launch's look at its supervisor is broken: time for the FAIL lines
+    # twenty launches, and 25 s for each where the launch's look at its supervisor is broken: time for the FAIL lines
     r = sh([PY, "-c", code, str(proj / ".claude/skills/nn-training/scripts"), str(sup_root)], cwd=proj, timeout=600)
     try:
         (once, twice, began, later, nonote, nostart, reread, orphan, outlived, first, sealfound, sealfails, told,
-         exitfails, bothfail) = json.loads(r.stdout.strip().splitlines()[-1])
+         exitfails, bothfail, tmuxname, quoted, tmuxnone, tmuxfails, nospace) = json.loads(
+             r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         once = twice = began = later = nonote = nostart = reread = orphan = outlived = first = sealfound = sealfails = {
             "error": (r.stdout + r.stderr)[-300:]}
-        told = exitfails = bothfail = once
+        told = exitfails = bothfail = tmuxname = quoted = tmuxnone = tmuxfails = nospace = once
     check(once.get("rc") == 0 and once.get("ok") is True and isinstance(once.get("pid"), int) and once.get("starts") == 2
           and "started once more (supervisor.log has the line)" in (once.get("warning") or "")
           and "exit code 3 before it started the command" in (once.get("log") or "") and once.get("state") == "completed"
@@ -1685,6 +1741,37 @@ def main():
           "and says so, and the run reads as unknown: where it made the run's log, the answer says what status makes "
           "of that log a minute on, and where it could not make the log either, it names both (was: a traceback and "
           f"no answer, so a caller had no run id and the loop did not count the run) ({gave}; {exitfails}; {bothfail})")
+    # What 29 November 2026 added to that launch
+    check(tmuxname.get("rc") == 0 and tmuxname.get("raised") is None and tmuxname.get("ok") is True
+          and isinstance(tmuxname.get("pid"), int) and tmuxname.get("starts") == 1 and tmuxname.get("manifests") == 1
+          and bool(tmuxname.get("run_id")) and tmuxname.get("session") == f"exp-{tmuxname.get('run_id')}"
+          and tmuxname.get("state") == "completed",
+          "a launch through tmux writes the run's manifest once, before it starts anything, with the session's name in "
+          "it: where no second write is possible, as on a disk that filled up in between, it answers like any other and "
+          "the run completes (was: a second write after the session was made, and where that failed a traceback with "
+          f"the run started and no answer for the caller) ({tmuxname})")
+    check(quoted.get("rc") == 9 and quoted.get("starts") == 2 and "the command was not started" in (quoted.get("error") or "")
+          and quoted["error"].endswith("; supervisor.log: expctl supervisor: could not write pid.json (PermissionError: "
+                                       "[Errno 13] Permission denied); it would say {}"),
+          "the error of a launch whose supervisor left no record still ends with the last line of supervisor.log where "
+          "that is not the launch's own or that of a supervisor which found the run's log there: here the line that a "
+          f"supervisor leaves for a record which it could not write (no check ran this until 29 November 2026) ({quoted})")
+    check(nospace.get("rc") == 9 and nospace.get("starts") == 2
+          and "the command was not started" in (nospace.get("error") or "")
+          and nospace["error"].endswith("; supervisor.log: disk full"),
+          "where that line of a supervisor's names a full disk, the launch's error ends with \"supervisor.log: disk "
+          "full\": the kit's label for a log with \"No space left on device\" in it stands in the place of the line "
+          f"(no check ran this until 29 November 2026) ({nospace})")
+    check(all(x.get("rc") == 8 and x.get("raised") is None and x.get("ok") is False and x.get("starts") == 0
+              and x.get("left") == [] and x.get("shut") == [True] for x in (tmuxnone, tmuxfails))
+          and "tmux is not installed" in (tmuxnone.get("error") or "")
+          and "tmux new-session failed: no session" in (tmuxfails.get("error") or ""),
+          "a launch through tmux that can make no session, where there is no tmux or its new-session fails, answers "
+          "with exit code 8, starts nothing, closes its own handle of supervisor.log and leaves no folder of the run "
+          "(was on Windows: the folder stayed, with an empty supervisor.log that the launch held open, and read as an "
+          "unknown run for good; elsewhere the folder went and the handle stayed open to the launch's end, which did "
+          f"no harm: the closed handle is asked for so that this check tells the two on every system) ({tmuxnone}; "
+          f"{tmuxfails})")
     # One run folder and two supervisors, one after the other: the first runs the command, the second finds the run's
     # log there and ends. (Was: it ran the command again. A launch's second start is such a second supervisor where
     # the first is still there after all, which the launch cannot see on Windows under an environment's python.exe:
@@ -1795,6 +1882,534 @@ def main():
               "started and as the interpreter that runs it (was: no console, [False, 6], and where an environment's "
               f"python.exe is that program, a console with a window for the interpreter) ({seen}, of [console, a window "
               "that is shown])")
+    # What 29 November 2026 added, from here to the block's end. A supervisor whose records cannot be written, as on a
+    # full disk. (Was: a traceback. Where the record was the number of the command's process, the command had started
+    # by then, and it went on with no supervisor to end it at its deadline or on a stop.) Here expctl's write fails
+    # for a record's first tries, and expctl's own long sleeps are counted and take no time. `awhile`: the first two
+    # tries of each record fail, and the command ends once the record of its process is there. `never`: no try of the
+    # exit record succeeds. `nocmd` and `nostart`: a manifest without a command and a command that cannot be started, each
+    # with an exit record that cannot be written. `signalled`: a command that ends at once and of which no try
+    # of the exit record succeeds; at the first sleep between those tries this process raises SIGTERM for itself, as a
+    # stop's signal reaches a supervisor, and the supervisor's signal to the command is a stand-in that only counts
+    supw = tmp / "supwrites"
+    idle = ("import os, time\nend = time.monotonic() + 30\n"
+            "while not os.path.exists('go.flag') and time.monotonic() < end:\n    time.sleep(0.05)\n")
+    for name, man in (("awhile", {"cmd": [PY, "-c", idle]}), ("never", {"cmd": [PY, "-c", idle]}), ("nocmd", {}),
+                      ("nostart", {"cmd": [PY, "-c", "pass\0"]}), ("signalled", {"cmd": [PY, "-c", "pass"]})):
+        (supw / name).mkdir(parents=True)
+        (supw / name / "manifest.json").write_text(json.dumps(dict(man, cwd=str(supw / name))))
+    code = ("import contextlib, io, json, signal, sys, time\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[1])\n"
+            "import expctl\n"
+            "base, real, out = Path(sys.argv[2]), expctl.write_json_atomic, []\n"
+            "class Clock:  # the time module as expctl sees it: its long sleeps are counted and take no time\n"
+            "    def __getattr__(self, name):\n        return getattr(time, name)\n"
+            "    def sleep(self, s):\n"
+            "        if s >= 1 and case == 'signalled' and not naps:\n"
+            "            raised.append(s)\n            signal.raise_signal(signal.SIGTERM)\n"
+            "        naps.append(s) if s >= 1 else time.sleep(s)\n"
+            "def write(path, obj):\n"
+            "    name = Path(path).name\n"
+            "    tries[name] = tries.get(name, 0) + 1\n"
+            "    if tries[name] <= fails.get(name, 0):\n        raise OSError(28, 'No space left on device')\n"
+            "    real(path, obj)\n"
+            "    if name == 'pid.json':  # the command ends once the record of its process is written\n"
+            "        (Path(path).parent / 'go.flag').write_text('')\n"
+            "expctl.time, expctl.write_json_atomic = Clock(), write\n"
+            "expctl.signal_leader = lambda pid, sig: passed.append(pid) or True\n"
+            "for case, fails in (('awhile', {'pid.json': 2, 'exit.json': 2}), ('never', {'exit.json': 99}),\n"
+            "                    ('nocmd', {'exit.json': 99}), ('nostart', {'exit.json': 99}),\n"
+            "                    ('signalled', {'exit.json': 99})):\n"
+            "    tries, naps, raised, passed, err = {}, [], [], [], io.StringIO()\n"
+            "    try:\n"
+            "        with contextlib.redirect_stderr(err):\n"
+            "            rc = expctl.main(['_supervise', str(base / case)])\n"
+            "    except Exception as e:  # what a supervisor that did not catch it shows\n"
+            "        rc = '%s: %s' % (type(e).__name__, e)\n"
+            "    out.append([rc, tries, sum(naps), err.getvalue(), [len(raised), len(passed)]])\n"
+            "print(json.dumps(out))\n")
+    r = sh([PY, "-c", code, str(proj / ".claude/skills/nn-training/scripts"), str(supw)], cwd=proj, timeout=180)
+    try:
+        awhile, never, nocmd, nostart, signalled = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        awhile = never = nocmd = nostart = signalled = [None, {}, 0, (r.stdout + r.stderr)[-300:], None]
+    try:
+        ended = json.loads((supw / "awhile" / "exit.json").read_text()).get("returncode")
+    except (OSError, ValueError) as e:
+        ended = f"{type(e).__name__}: {e}"
+    lines = [[x[3].count(f"could not write {n} (") for n in ("pid.json", "exit.json")] for x in (awhile, never, nocmd, nostart)]
+    check(awhile[:3] == [0, {"pid.json": 3, "exit.json": 3}, 4] and ended == 0 and lines[0] == [1, 1]
+          and "it would say" in awhile[3] and "Traceback" not in awhile[3],
+          "a supervisor that cannot write the record of the command's process goes on with the command and tries the "
+          "record again at each of its rounds until it is written, and the record of the run's end likewise: one line "
+          "for each in supervisor.log with what the record would say, and no traceback (was: a traceback at the first, "
+          f"with the command started and no supervisor left for it) ({awhile[:3]}, the run's exit code {ended}, lines "
+          f"{lines[0]}; of the first: its exit code, the tries of each record, the seconds between the tries of the "
+          f"last; {awhile[3][-300:]})")
+    check(never[:3] == [1, {"pid.json": 1, "exit.json": 15}, 28] and lines[1] == [0, 1] and '"returncode": 0' in never[3]
+          and not (supw / "never" / "exit.json").exists(),
+          "a supervisor tries the record of a run's end fifteen times, two seconds apart, and where none is written it "
+          f"ends with exit code 1, the record's text in supervisor.log ({never[:3]}, lines {lines[1]}; {never[3][-300:]})")
+    check(nocmd[:3] == [1, {"exit.json": 1}, 0] and "manifest has no cmd" in nocmd[3] and nostart[:3] == [1, {"exit.json": 1}, 0]
+          and "could not start" in nostart[3] and lines[2:] == [[0, 1], [0, 1]],
+          "a supervisor that has no command, or cannot start it, and cannot write that into the run's exit record "
+          f"either says so in supervisor.log and ends with exit code 1 (was: a traceback) ({nocmd}; {nostart})")
+    check(signalled[:3] == [1, {"pid.json": 1, "exit.json": 15}, 28] and signalled[4] == [1, 0],
+          "a supervisor that a signal reaches while it tries the record of a run's end passes none on: it has taken the "
+          "command's exit by then, and that number is free for another program (in no commit: with the fifteen tries, "
+          "a stop's signal in that half minute went as SIGTERM to whatever had the number; before them the time from "
+          f"the command's end to the supervisor's was that of one write) ({signalled[:3]}, {signalled[4]}: exit code, "
+          "the tries of each record, the seconds between the tries of the last; then the signals raised, and passed on)")
+    try:
+        rec = json.loads((supw / "awhile" / "pid.json").read_text())
+        stamped = rec["started_at"] <= rec["recorded_ts"] <= rec["started_at"] + 60
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        stamped = f"{type(e).__name__}: {e}"
+    check(stamped is True,
+          "a supervisor's record of the command's process names the time at which it was taken, after that process's "
+          f"start and its own, which on Windows tells a later program with one of the two numbers ({stamped})")
+    # A supervisor closes its own handle of the run's log once the command has one, or cannot be started. (Was: left
+    # open to the process's end, on every path. Where Python shows its warnings about resources, as in its development
+    # mode, it wrote three lines about that into supervisor.log at every supervisor's end, and that log's last line
+    # is what a launch's error quotes.) Two supervisors with those warnings shown, one whose command ends and one
+    # whose command cannot be started; their stderr is what a launch puts into supervisor.log
+    for name, cmd in (("ends", [PY, "-c", "pass"]), ("nostart", [PY, "-c", "pass\0"])):
+        (tmp / "suphandle" / name).mkdir(parents=True)
+        (tmp / "suphandle" / name / "manifest.json").write_text(json.dumps({"cmd": cmd, "cwd": str(tmp / "suphandle" / name)}))
+    shown = [sh([PY, "-W", "always::ResourceWarning", str(proj / ".claude/skills/nn-training/scripts/expctl.py"),
+                 "_supervise", str(tmp / "suphandle" / name)], cwd=proj) for name in ("ends", "nostart")]
+    check([s.returncode for s in shown] == [0, 1] and not any("ResourceWarning" in s.stderr for s in shown),
+          "a supervisor leaves no handle of the run's log open: with Python's warnings about resources shown, as in "
+          "its development mode, it writes none of them, for a command that ends and for one that cannot be started "
+          "(was: three lines in supervisor.log at each supervisor's end, about the log that it had left open) "
+          f"({[s.returncode for s in shown]} {[s.stderr[-200:] for s in shown]})")
+    # A stop where no supervisor is left, and one whose request file cannot be written. As in the check of whose
+    # process a stop ends, further up: this check's own process holds the run's number, the signals are stand-ins that
+    # only count, proc_words answers as on macOS, and expctl's own sleeps are short and mark the wait as begun. The
+    # start time is a set number here, so that neither a clock that is set nor a call of `ps` moves it. The runs:
+    # `nokey` has no key, as on macOS and Windows; `clockset` keeps its key while its start time moves once the wait
+    # has begun, as on Linux when the clock is set; `rekeyed` keeps its start time while its key changes, as a later
+    # process with the number does there; `atonce` is asked with --kill-after 0s; `full` cannot write the request
+    # file, as on a full disk; `supfull` the same with a supervisor that is there, which is this process (a signal to
+    # it is counted and not sent); `unfull` the same with a process that status did not take for the run's. And three
+    # with no key whose start time is not to be had, as where a call of `ps` fails: `nothing` at no look, `blink` at
+    # the second look of the wait alone, `blinkend` from that look on.
+    # And nine more, none with a key. `nothingfull` is `nothing` with the request file of `full`. In `nostart` no
+    # record names a start time, and in `nofit` the heartbeat alone names one, a minute from the one that the system
+    # gives, as where a later process has the number. Every run but the three `host` runs has the manifest of a
+    # launch, so its process was started for it. Those three have the manifest that RunLog writes in a script that
+    # was run directly, which names the process, and no supervisor's record: `hostdone` writes its result at the
+    # first sleep of the wait, as a run that ends on the request does, and its process goes on; `hostwait` the same,
+    # asked with --wait 3s; `hostdeaf` writes none. `ownsdone` is a launched run that writes its result so and does
+    # not end, and `hbdone` the same where the heartbeat alone names the process, as after a supervisor that ended
+    # before it recorded it. `parent` is that run again with a supervisor that lives: the parent of this process, by
+    # a command line that only the stand-in gives it (a signal to it is counted and not sent)
+    code = ("import contextlib, io, json, os, sys, time\nfrom pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[1])\nimport expctl\n"
+            "root, me, calls, gone, looks, out = Path(sys.argv[2]), os.getpid(), [], [], [], []\n"
+            "(root / '.claude').mkdir(parents=True)\n"
+            "(root / '.claude/nn-training.json').write_text(json.dumps({'runs_dir': 'runs', 'kill_after_s': 1,\n"
+            "    'metric': {'name': 'val/acc', 'direction': 'maximize'}}))\n"
+            "class Own:  # a module as expctl sees it: the names given here, and the module's own for the rest\n"
+            "    def __init__(self, mod, **names):\n        self.__dict__.update(names, mod=mod)\n"
+            "    def __getattr__(self, name):\n        return getattr(self.mod, name)\n"
+            "born, run, write = expctl.proc_start_time(me), expctl.load_run_safe, expctl.write_json_atomic\n"
+            "def full(path, obj):  # a request file that cannot be written\n"
+            "    if 'full' in name and Path(path).name == 'stop.json':\n        raise OSError(28, 'No space left on device')\n"
+            "    return write(path, obj)\n"
+            "expctl.write_json_atomic = full\n"
+            "expctl.signal_group = lambda pid, sig: calls.append('group') or True\n"
+            "expctl.signal_leader = lambda pid, sig: os.name != 'nt' and (calls.append('leader') or True)\n"
+            "# the command line of a supervisor of the run, for this process's parent in the run `parent` alone\n"
+            "expctl.proc_words = lambda pid, what: (['python', 'expctl.py', '_supervise', str(root / 'runs' / name)]\n"
+            "                                       if (name, pid, what) == ('parent', os.getppid(), 'cmdline') else None)\n"
+            "expctl.ancestors = lambda pid, depth=25: [os.getppid()] if name == 'parent' else []\n"
+            "def started(pid):  # the start time, with the looks of the wait counted\n"
+            "    gone and looks.append(1)\n"
+            "    if (name in ('nothing', 'nothingfull') or name == 'blink' and len(looks) == 2\n"
+            "            or name == 'blinkend' and len(looks) >= 2):\n"
+            "        return None\n"
+            "    return born + (60 if gone and name == 'clockset' else 0)\n"
+            "expctl.proc_start_time = started\n"
+            "keyed = ('clockset', 'rekeyed', 'atonce', 'full', 'supfull', 'unfull')\n"
+            "expctl.proc_key = lambda pid: (None if name not in keyed else\n"
+            "                               'boot:2' if gone and name == 'rekeyed' else 'boot:1')\n"
+            "def nap(s):  # expctl's own sleeps: short, and the long ones kept, which marks the wait as begun. At the\n"
+            "    # first of them a run that ends on the request writes its result\n"
+            "    if s >= 0.5 and not gone and name in ('hostdone', 'hostwait', 'ownsdone', 'hbdone'):\n"
+            "        (root / 'runs' / name / 'result.json').write_text(json.dumps({'state': 'interrupted',\n"
+            "                                                                       'ended_ts': time.time()}))\n"
+            "    s >= 0.5 and gone.append(s)\n"
+            "    time.sleep(0.05)\n"
+            "expctl.time = Own(time, sleep=nap)\n"
+            "expctl.os = Own(os, kill=lambda pid, sig: os.kill(pid, sig) if sig == 0 and os.name != 'nt' else\n"
+            "                calls.append('supervisor'))\n"
+            "for name, more in (('nokey', []), ('clockset', []), ('rekeyed', []), ('atonce', ['--kill-after', '0s']),\n"
+            "                   ('full', []), ('supfull', ['--kill-after', '1s']), ('unfull', []), ('nothing', []),\n"
+            "                   ('blink', []), ('blinkend', []), ('nothingfull', []), ('nostart', []), ('nofit', []),\n"
+            "                   ('hostdone', []), ('hostdeaf', []), ('hostwait', ['--wait', '3s']), ('ownsdone', []),\n"
+            "                   ('hbdone', []), ('parent', [])):\n"
+            "    d = root / 'runs' / name\n    d.mkdir(parents=True)\n"
+            "    host, bare = name.startswith('host'), name in ('hbdone', 'parent')\n"
+            "    (d / 'manifest.json').write_text(json.dumps(\n"
+            "        {'launched_by': 'runlog', 'created_ts': time.time(), 'pid': me, 'proc_start': born} if host else\n"
+            "        {'cmd': ['python', 'train.py'], 'launched_by': 'expctl', 'created_ts': time.time()}))\n"
+            "    sup = {'supervisor_pid': me, 'supervisor_start': born} if name == 'supfull' else {}\n"
+            "    if not (host or bare):  # a supervisor's record of the command's process\n"
+            "        (d / 'pid.json').write_text(json.dumps(dict(sup, pid=me, **(\n"
+            "            {} if name in ('nostart', 'nofit') else {'proc_start': born}))))\n"
+            "    (d / 'heartbeat.json').write_text(json.dumps(dict({'ts': time.time(), 'pid': me}, **(\n"
+            "        {'proc_start': born} if bare else {'proc_start': born - 60} if name == 'nofit' else {}))))\n"
+            "    expctl.load_run_safe = (lambda *a: dict(run(*a), alive=False)) if name == 'unfull' else run\n"
+            "    del calls[:], gone[:], looks[:]\n"
+            "    buf, t0 = io.StringIO(), time.monotonic()\n"
+            "    try:\n"
+            "        with contextlib.redirect_stdout(buf):\n"
+            "            rc = expctl.main(['--root', str(root), 'stop', name] + more)\n"
+            "        ans = json.loads(buf.getvalue())\n"
+            "    except Exception as e:  # what a stop that did not catch it shows\n"
+            "        rc, ans = None, {'error': '%s: %s' % (type(e).__name__, e)}\n"
+            "    out.append([rc, ans.get('ok'), ans.get('via'), ans.get('killed'), list(calls), bool(gone),\n"
+            "                round(time.monotonic() - t0, 1), ans.get('warning') or '', ans.get('error') or '',\n"
+            "                (d / 'stop.json').exists(), ans.get('final_state'), gone.count(1), gone.count(0.5)])\n"
+            "print(json.dumps(out))\n")
+    r = sh([PY, "-c", code, str(proj / ".claude/skills/nn-training/scripts"), str(tmp / "stopmore")], cwd=proj)
+    rows = None
+    try:
+        rows = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        pass
+    if not isinstance(rows, list) or len(rows) != 19:
+        rows = [[None, None, None, None, [], None, 0, "", (r.stdout + r.stderr)[-300:], None, None, None, None]] * 19
+    (nokey, full, supfull, unfull, nothing, blink, blinkend, nothingfull, nostart, nofit, hostdone, hostdeaf, hostwait,
+     ownsdone, hbdone, parent) = rows[:1] + rows[4:]
+    nt = os.name == "nt"
+    ends = [0, True, "process", True, ["group"] if nt else ["leader", "group"]]  # the process is ended
+    left = [0, True, "process", None, [] if nt else ["leader"]]  # the process is left: no kill
+    check([x[:6] for x in rows[:4]] == [ends + [True], ([0, True, "process", None, []] if nt else ends) + [True],
+                                        (ends if nt else [0, True, "process", None, ["leader"]]) + [True], ends + [False]]
+          and nokey[6] >= 0.9,
+          "a stop with no supervisor left ends the run's process itself after the seconds that the run has to end in, on "
+          "Linux and macOS as on Windows: a signal, the wait, then the kill of the process that was proven, which Linux "
+          "tells by its key and the others by its start time; and a stop asked with --kill-after 0s does not wait "
+          "(was, on Linux and macOS: the one signal and no kill; and 0 s was read as none, so the wait was the "
+          f"configured one) ({[x[:7] for x in rows[:4]]}, of [nokey, clockset, rekeyed, atonce], each: exit code, ok, "
+          "via, killed, the calls, whether it waited, seconds)")
+    check(full[:6] == ends + [True] and "stop.json could not be written" in full[7] and "is not asked" in full[7]
+          and [x[9] for x in (full, supfull, unfull, nothingfull)] == [False] * 4
+          and supfull[:6] == ([1, False, "supervisor", None, [], False] if nt else
+                              [0, True, "supervisor", None, ["supervisor"], False])
+          and ("On Windows that file is the request" in supfull[8] if nt else supfull[7].endswith("--kill-after"))
+          and unfull[:6] == [1, False, "process" if nt else "file", None, [], False] and "nothing was asked" in unfull[8]
+          and (nothingfull[:6] == [1, False, "process", None, [], False] and "nothing was asked" in nothingfull[8] if nt else
+               nothingfull[:6] == left + [False] and "is not asked" in nothingfull[7] and "killed nothing" in nothingfull[7]),
+          "a stop whose request file cannot be written, as on a full disk, goes on with what needs no file and says "
+          "what was not asked: it ends a process with no supervisor left, it signals a supervisor where a signal "
+          "reaches one, and where the file was the only way (a supervisor on Windows, a process that is not provably "
+          "the run's, and on Windows one that the system gives no start time for, which gets no signal there) its "
+          "answer is an error (was: a traceback before any signal; and for the last, in no commit: ok with nothing asked "
+          f"and nothing ended) ({full}; {supfull}; {unfull}; {nothingfull})")
+    check(nothing[:6] == left + [False] and "killed nothing" in nothing[7]
+          and blink[:6] == ends + [True] and not blink[7] and blink[6] >= 0.9
+          and blinkend[:6] == left + [True] and blinkend[6] >= 0.9 and "was not killed" in blinkend[7],
+          "a stop with no supervisor left kills only by a look that tells the run's process from a later one with its "
+          "number, and not before its seconds are over, on every system: where the system gives neither a key nor a "
+          "start time it waits for no end, kills nothing and says so; a start time that is missing at one look neither "
+          "ends the wait nor brings the kill forward; one that stays missing leaves the process, and the answer says "
+          "so (was on Windows since the stop compares start times, 20 November 2026: no start time equalled no start "
+          "time, so the tree of whatever had the number after the wait was killed, and a look that failed between two "
+          "good ones brought the kill at once; Linux and macOS had no kill before this one) "
+          f"({[x[:8] for x in (nothing, blink, blinkend)]}, of [nothing, blink, blinkend], each: exit code, ok, via, "
+          "killed, the calls, whether it waited, seconds, the warning)")
+    check(all(x[:6] == (ends + [True] if nt else left + [False]) and (nt or "start time that fits" in x[7])
+              for x in (nostart, nofit)),
+          "where the run's own records are all that says whose a process is (macOS; the stand-ins answer so here), a "
+          "stop with no supervisor left waits and kills only where a record names the process with a start time that "
+          "fits the system's: records without one name whatever has its number, and so does one whose start time is "
+          "a minute from the system's; that process gets the signal as before, no kill, and the answer says so (in no "
+          "commit: killed with its group after the wait). On Windows such records still bring the kill of the tree, "
+          "as since the first publication "
+          f"({[x[:8] for x in (nostart, nofit)]}, of [nostart, nofit], each: exit code, ok, via, killed, the calls, "
+          "whether it waited, seconds, the warning)")
+    check(hostdone[:6] == left + [True] and hostdone[12] == 1
+          and hostwait[:6] == left + [True] and hostwait[10:] == ["interrupted", 0, 2]
+          and hostdeaf[:6] == ends + [True] and hostdeaf[6] >= 0.9
+          and ownsdone[:6] == ends + [True] and ownsdone[6] >= 0.9 and hbdone[:6] == ends + [True] and hbdone[6] >= 0.9,
+          "a stop with no supervisor left does not kill a process that only hosts the run, as a script that was run "
+          "directly does, once the run has ended on the request: the process goes on, the stop's wait is over at the "
+          "first look that finds the run ended, and a stop asked with --wait is back as soon as the run has ended; "
+          "while its run goes on, such a process is killed after the seconds like any other; and a process of a "
+          "launched run, which was started for it, is killed after them though its result is written, as its "
+          "supervisor would have done, also where the heartbeat alone names it (was on Windows since the first "
+          "publication, and on Linux and macOS in no commit: the host was killed after the wait with all it had "
+          "started, though it had ended its run) "
+          f"({[x[:7] + x[10:] for x in (hostdone, hostwait, hostdeaf, ownsdone, hbdone)]}, of [hostdone, hostwait, "
+          "hostdeaf, ownsdone, hbdone], each: exit code, ok, via, killed, the calls, whether it waited, seconds, the "
+          "final state where --wait asked for one, the rounds of that wait, the call's sleeps of half a second: one "
+          "a round of the wait before a kill, and one before the final state is read)")
+    check(parent[:6] == (ends + [True] if nt else [0, True, "supervisor", None, ["supervisor"], False]),
+          "a stop finds a supervisor that lives and that the run's records do not name among the parents of the run's "
+          "process, by its command line (Linux; the stand-ins answer so here), and signals it alone, so that the "
+          "command is asked once (was: the signal went to the run's process, beside the one that such a supervisor "
+          "sends on the request file, and RunLog takes a second SIGTERM as the order to end at once). On Windows, "
+          f"which has no such signal, the process has its seconds and is then ended, as before ({parent[:7]}: exit "
+          "code, ok, via, killed, the calls, whether it waited, seconds)")
+    if os.name != "nt":
+        # The same with processes: a command with a child of its own, in a session of its own as a launch gives it, the
+        # run's folder in its environment and no supervisor. `deaf` ignores the signal, and the stop is asked with
+        # --kill-after 1s; `hears` ends on it, under a configured wait of 30 s. The command's exit is taken as it comes,
+        # as a system's first process takes it for a run whose supervisor has gone. `untaken` is `hears` with a parent
+        # that takes the exit only when the stop is back: on a Mac without psutil such a process still counts as alive,
+        # and the stop asks `ps` (_ps_ended; on Linux /proc says it, so this case differs there only on a system that
+        # answers as a Mac does). `host` only hosts its run, as a script that was run directly does:
+        # no run's folder in its environment, the manifest that RunLog writes by itself in place of a launch's and of
+        # a supervisor's record, and the run's metrics file open. On the signal it writes the run's result and goes
+        # on; the stop is asked with --kill-after 3s
+        code = ("import contextlib, io, json, os, signal, subprocess, sys, threading, time\nfrom pathlib import Path\n"
+                "sys.path.insert(0, sys.argv[1])\nimport expctl\n"
+                "root, out = Path(sys.argv[2]), []\n"
+                "(root / '.claude').mkdir(parents=True)\n"
+                "(root / '.claude/nn-training.json').write_text(json.dumps({'runs_dir': 'runs', 'kill_after_s': 30,\n"
+                "    'metric': {'name': 'val/acc', 'direction': 'maximize'}}))\n"
+                "CMD = ('import json, os, signal, subprocess, sys, time\\n'\n"
+                "       'def done(*_):  # the run ends here, its process does not\\n'\n"
+                "       '    with open(\"result.tmp\", \"w\") as f:\\n'\n"
+                "       '        json.dump({\"state\": \"interrupted\", \"ended_ts\": time.time()}, f)\\n'\n"
+                "       '    os.replace(\"result.tmp\", \"result.json\")\\n'\n"
+                "       'if sys.argv[1] == \"deaf\":\\n    signal.signal(signal.SIGTERM, signal.SIG_IGN)\\n'\n"
+                "       'if sys.argv[1] == \"host\":\\n    signal.signal(signal.SIGTERM, done)\\n'\n"
+                "       '    held = open(\"metrics.jsonl\", \"a\")\\n'\n"
+                "       'kid = subprocess.Popen([sys.executable, \"-c\", \"import time; time.sleep(120)\"])\\n'\n"
+                "       'with open(\"kid.tmp\", \"w\") as f:\\n    f.write(str(kid.pid))\\n'\n"
+                "       'os.replace(\"kid.tmp\", \"kid\")\\ntime.sleep(120)\\n')\n"
+                "def there(pid, key, born):  # the process that had this number when it was read, not a later one with it\n"
+                "    return expctl.pid_alive(pid) and (expctl.proc_key(pid) == key if key else\n"
+                "                                      expctl.proc_start_time(pid) == born)\n"
+                "for name, more in (('deaf', ['--kill-after', '1s']), ('hears', []), ('untaken', []),\n"
+                "                   ('host', ['--kill-after', '3s'])):\n"
+                "    d, kid = root / 'runs' / name, None\n    d.mkdir(parents=True)\n"
+                "    (d / 'manifest.json').write_text(json.dumps({'cmd': ['python', 'train.py'], 'launched_by': 'expctl',\n"
+                "                                                 'created_ts': time.time()}))\n"
+                "    env = dict(os.environ, EXP_RUN_DIR=str(d))\n"
+                "    if name == 'host':\n        del env['EXP_RUN_DIR']\n"
+                "    child = subprocess.Popen([sys.executable, '-c', CMD, name], cwd=str(d), start_new_session=True,\n"
+                "                             env=env, stdin=subprocess.DEVNULL,\n"
+                "                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                "    taken = threading.Thread(target=child.wait, daemon=True)\n"
+                "    if name != 'untaken':\n        taken.start()\n"
+                "    try:\n"
+                "        end = time.monotonic() + 30\n"
+                "        while not (d / 'kid').exists() and time.monotonic() < end:\n            time.sleep(0.05)\n"
+                "        n = int((d / 'kid').read_text())\n"
+                "        kid = (n, expctl.proc_key(n), expctl.proc_start_time(n))\n"
+                "        rec = {'pid': child.pid, 'pgid': child.pid, 'started_at': time.time(),\n"
+                "               'proc_start': expctl.proc_start_time(child.pid), 'proc_key': expctl.proc_key(child.pid)}\n"
+                "        if name == 'host':\n"
+                "            rec = dict(rec, launched_by='runlog', created_ts=time.time())\n"
+                "        (d / ('manifest.json' if name == 'host' else 'pid.json')).write_text(json.dumps(rec))\n"
+                "        buf, t0 = io.StringIO(), time.monotonic()\n"
+                "        with contextlib.redirect_stdout(buf):\n"
+                "            rc = expctl.main(['--root', str(root), 'stop', name] + more)\n"
+                "        took = time.monotonic() - t0\n"
+                "        if name == 'untaken':\n            taken.start()\n"
+                "        taken.join(1 if name == 'host' else 10)\n"
+                "        ans = json.loads(buf.getvalue())\n"
+                "        end = time.monotonic() + 10  # a killed command's own child is gone a moment after it\n"
+                "        while name == 'deaf' and there(*kid) and time.monotonic() < end:\n            time.sleep(0.1)\n"
+                "        out.append([rc, ans.get('ok'), ans.get('via'), ans.get('killed'), child.returncode, there(*kid),\n"
+                "                    took < 15])\n"
+                "    except Exception as e:\n"
+                "        out.append('%s: %s' % (type(e).__name__, e))\n"
+                "    finally:  # nothing of this check's stays: the command's group while its exit is not taken, else\n"
+                "        try:  # its child\n"
+                "            if child.returncode is None:\n                os.killpg(child.pid, signal.SIGKILL)\n"
+                "            elif kid and there(*kid):\n                os.kill(kid[0], signal.SIGKILL)\n"
+                "        except OSError:\n            pass\n"
+                "print(json.dumps(out))\n")
+        r = sh([PY, "-c", code, str(proj / ".claude/skills/nn-training/scripts"), str(tmp / "stopreal")], cwd=proj, timeout=180)
+        got = r.stdout.strip().splitlines()[-1:] or [r.stderr[-300:]]
+        check(got == ["[[0, true, \"process\", true, -9, false, true], [0, true, \"process\", null, -15, true, true], "
+                      "[0, true, \"process\", null, -15, true, true], [0, true, \"process\", null, null, true, true]]"],
+              "a stop with no supervisor left, on a command and its child: one that does not end on the signal is killed "
+              "after the seconds of --kill-after, its child with it, as they are one group; one that ends on the signal is "
+              "not killed, nor its child, and the stop is back long before the configured wait is over, also where the "
+              "command's parent has not taken its exit yet (was: the signal and no more, so the first went on); and a "
+              "process that only hosts its run and ends the run on the signal is left as it is, with its child (in no "
+              "commit: killed with its group after the seconds, though the run had ended) "
+              f"({got}, of [deaf, hears, untaken, host], each: exit code, ok, via, killed, the command's exit code, "
+              "whether its child is there, whether the stop was back within 15 s)")
+    if sys.platform.startswith("linux"):  # a process's parents and their command lines are asked of /proc
+        # A supervisor that lives and that the run's records do not prove: a launched run whose
+        # record of its processes has lost the supervisor's part, as a run can rewrite it, and as it is where a
+        # supervisor could not write the record at all. Its trainer needs four seconds for its last save. The run is in
+        # a project of its own
+        slow = ("import sys, time\nsys.path.insert(0, sys.argv[1])\nfrom runlog import RunLog\n"
+                "with RunLog(total_steps=100000, metric='val/acc', direction='maximize', heartbeat_every=0.2) as rl:\n"
+                "    step = 0\n"
+                "    while not rl.should_stop():\n"
+                "        rl.log(step, **{'train/loss': 1.0})\n        step += 1\n        time.sleep(0.05)\n"
+                "    time.sleep(4)\n")
+        (tmp / "stopsup" / ".claude").mkdir(parents=True)
+        (tmp / "stopsup" / ".claude/nn-training.json").write_text(json.dumps({
+            "runs_dir": "runs", "min_free_disk_gb": 0, "metric": {"name": "val/acc", "direction": "maximize"}}))
+        ctl8 = [PY, str(proj / ".claude/skills/nn-training/scripts/expctl.py"), "--root", str(tmp / "stopsup")]
+        unproven, stp8, res8, ex8 = {}, {}, None, {}
+        udir = tmp / "stopsup"
+        try:
+            unproven = json.loads(sh(ctl8 + ["launch", "--name", "unproven", "--snapshot", "none", "--", PY, "-c", slow,
+                                             str(proj / "tools")], cwd=tmp / "stopsup").stdout)
+            udir = tmp / "stopsup" / unproven["run_dir"]
+            wait_for(lambda: (udir / "heartbeat.json").exists() and (udir / "pid.json").exists(), 15)
+            pj8 = {k: v for k, v in json.loads((udir / "pid.json").read_text()).items() if not k.startswith("supervisor")}
+            (udir / "pid.json").write_text(json.dumps(pj8))
+            stp8 = json.loads(sh(ctl8 + ["stop", unproven["run_id"], "--kill-after", "20s", "--wait", "30s"], cwd=proj,
+                                 timeout=90).stdout)
+            wait_for(lambda: (udir / "exit.json").exists(), 15)  # the supervisor writes it a moment after the run's end
+            ex8 = json.loads((udir / "exit.json").read_text())
+            res8 = json.loads((udir / "result.json").read_text()).get("state")
+        except (OSError, ValueError, KeyError) as e:
+            res8 = type(e).__name__
+        ex8 = [ex8.get(k) for k in ("returncode", "stopped_for", "escalated_to_sigkill")]
+        check([stp8.get(k) for k in ("ok", "via", "killed")] == [True, "supervisor", None] and res8 == "interrupted"
+              and ex8 == [0, "stop requested", False],
+              "a stop of a launched run whose records do not name its supervisor finds that supervisor, which lives, as "
+              "the parent of the run's process and asks it alone: the trainer gets one signal, ends its last save and "
+              "writes its result (was: the stop signalled the trainer itself, the supervisor signalled it again on the "
+              "request file, and a trainer with a RunLog, which takes a second SIGTERM as the order to end at once, "
+              f"ended in the middle of its save with no result) ({[stp8.get(k) for k in ('ok', 'via', 'killed')]}, "
+              f"{res8}, {ex8}: the stop's ok, via and killed; the state in result.json; the exit record's exit code, "
+              "reason, and whether a kill was needed)")
+        if unproven.get("run_id") and not (udir / "exit.json").exists():  # nothing of this check's stays
+            sh(ctl8 + ["stop", unproven["run_id"], "--kill-after", "0s"], cwd=proj, timeout=60)
+    # The loop's message for a launch that failed. Of an error that the launch composed it keeps both ends, the first
+    # 180 characters and the last 100, and of a launch that gave no answer the end of what it printed, 300 characters
+    # at most with its own first words. (Was: the last 300 characters of either, so a long error lost what had
+    # happened.) Three answers of a launch are put to the loop's `train` here: a short error, a long one, and no answer
+    # with a traceback. The long one is the launch's own error for a command that may have started, in its words, with
+    # the exit codes of two supervisors as Windows gives them and a long line of a log: its first 180 characters say
+    # that the command may have started, which the first 140 of an even split did not. A run that the answer names is
+    # counted. A fourth answer is a launch that went well, of a run that has ended: its exit record
+    # is there with exit code 3, and the number that the answer names for its supervisor is this process's, for which
+    # the system gives neither a key nor a start time here, as for a process of another account. The loop's sleeps
+    # take no time and move the clock that it reads by a minute
+    launch_says = ("the supervisor ended before it recorded the run's process (exit code ",
+                   "it had opened the run's log, so the command may have started: see stdout.log.")
+    may_run_err = (launch_says[0] + "0xC0000142, then 0xC000013A); " + launch_says[1] + " If it runs, no supervisor "
+                   "ends it after its deadline: look for it (status, the machine's processes) before you launch again; "
+                   "supervisor.log: " + "y" * 200 + " and the log's last words")
+    launch_src = (proj / ".claude/skills/nn-training/scripts/expctl.py").read_text(encoding="utf-8")
+    code = ("import json, os, sys, time, types\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[1])\nimport nnloop\n"
+            "nnloop.gpu_names = lambda: []\nnnloop.git = lambda *a, **k: 'abc123\\n'\n"
+            "long, root = sys.argv[2], Path(sys.argv[3])\n"
+            "trace = ('Traceback (most recent call last):\\n' + '  File \"expctl.py\", line 1, in main\\n' * 20\n"
+            "         + 'OSError: [Errno 28] No space left on device\\n')\n"
+            "(root / 'r4').mkdir(parents=True)\n"
+            "(root / 'r4' / 'exit.json').write_text(json.dumps({'returncode': 3}))\n"
+            "(root / 'r4' / 'stdout.log').write_text('boom')\n"
+            "class Clock:  # the time module as the loop sees it\n"
+            "    ahead = 0\n"
+            "    def __getattr__(self, name):\n        return getattr(time, name)\n"
+            "    def monotonic(self):\n        return time.monotonic() + self.ahead\n"
+            "    def sleep(self, s):\n        self.ahead += 60\n"
+            "nnloop.time = Clock()\n"
+            "nnloop.expctl.pid_alive = lambda pid: True\n"
+            "nnloop.expctl.proc_key = nnloop.expctl.proc_start_time = lambda pid: None\n"
+            "out = []\n"
+            "for ans, err in (({'ok': False, 'run_id': 'r1', 'error': 'short and whole'}, ''),\n"
+            "                 ({'ok': False, 'run_id': 'r2', 'error': long}, ''), (None, trace),\n"
+            "                 ({'ok': True, 'run_id': 'r4', 'run_dir': 'r4', 'supervisor_pid': os.getpid()}, '')):\n"
+            "    me = types.SimpleNamespace(\n"
+            "        check=lambda **k: None, verify=lambda **k: None, name='camp', wt='.', box_train=[],\n"
+            "        st={'conditions': {'gpus': []}, 'counters': {'runs': 0, 'gpu_s': 0}},\n"
+            "        L={'run_budget_s': 5, 'train_command': ['x']}, fill=lambda cmd, **k: list(cmd),\n"
+            "        root=root, dir=root, cfg={}, gpus=[], cap=lambda what: None, used=lambda: {'hours': 0},\n"
+            "        save=lambda: None, ro_hint=lambda said: '',\n"
+            "        expctl=lambda *a, **k: types.SimpleNamespace(stdout=json.dumps(ans) if ans else '', stderr=err))\n"
+            "    status, why, rid = nnloop.Campaign.train(me, 1, 'iter1')\n"
+            "    out.append([status, why, rid, me.st['counters']['runs']])\n"
+            "print(json.dumps(out))\n")
+    r = sh([PY, "-c", code, str(proj / ".claude/skills/nn-training/scripts"), may_run_err, str(tmp / "loopsup")], cwd=proj)
+    try:
+        short, long_, bare, noproc = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        short = long_ = bare = noproc = [None, (r.stdout + r.stderr)[-300:], None, None]
+    check(short == ["crash", "launch failed: short and whole", "r1", 1] and long_[0] == "crash" and long_[2:] == ["r2", 1]
+          and long_[1] == "launch failed: " + may_run_err[:180] + " ... " + may_run_err[-100:] and len(long_[1]) == 300
+          and "so the command may have started" in long_[1] and long_[1].endswith("and the log's last words")
+          and all(s in launch_src for s in launch_says)
+          and bare[0] == "crash" and bare[2:] == [None, 0] and bare[1].startswith("launch failed: ")
+          and bare[1].endswith("OSError: [Errno 28] No space left on device\n") and len(bare[1]) == 300,
+          "the loop's message for a launch that failed keeps both ends of an error that the launch composed, its "
+          "first 180 characters and its last 100: what happened, up to whether the command may have started, and what "
+          "the log says last, in 300 characters with its own first words; it counts the run that the answer names; "
+          "and of a launch that gave no answer it keeps the end of what was printed, where a traceback names its "
+          "error (was: the last 300 characters of either); the long error here is in the words that the launch's "
+          f"source has ({short}; {long_}; {bare}; {[s in launch_src for s in launch_says]})")
+    check(noproc == ["crash", "training failed: boom", "r4", 1],
+          "the loop takes no process for a run's supervisor where the system gave neither a key nor a start time for "
+          "the number that the launch named: the run's exit record alone ends its wait then, and the run is read by "
+          "that record (was since 15 November 2026: no start time equalled no start time, so whatever process had the "
+          "number kept a run that had ended waiting to the end of its time, and the loop asked for its stop and took "
+          f"it as \"the run did not end\") ({noproc}: status, message, run, the runs counted)")
+    if os.name == "nt":
+        # A number that Windows has given out again within the five seconds to which a start time is compared. Two
+        # processes of this check's own, started half a second apart; every record names the first one's start time,
+        # and the time at which a supervisor took it is one between the two starts. `own` names the first process.
+        # `later` names the second in its place, as where a run was killed with its supervisor and another program got
+        # its number. `older` the same in a record of before 29 November 2026, which has no such time. `setback` the
+        # first, with a time of record that a clock set back put before its start. `suplater` a process that is gone,
+        # and the second one as its supervisor. `supstop` the first with the second as its supervisor. A stop is asked
+        # of `later` and of `supstop`, and its kill is a stand-in that only counts
+        code = ("import contextlib, io, json, subprocess, sys, time\nfrom pathlib import Path\n"
+                "sys.path.insert(0, sys.argv[1])\nimport expctl\n"
+                "root, out, calls = Path(sys.argv[2]), [], []\n"
+                "(root / '.claude').mkdir(parents=True)\n"
+                "(root / '.claude/nn-training.json').write_text(json.dumps({'runs_dir': 'runs', 'kill_after_s': 1,\n"
+                "    'metric': {'name': 'val/acc', 'direction': 'maximize'}}))\n"
+                "expctl.signal_group = lambda pid, sig: calls.append(pid) or True\n"
+                "def start():\n"
+                "    p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdin=subprocess.DEVNULL,\n"
+                "                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                "    return p, expctl.proc_start_time(p.pid)\n"
+                "a, born = start()\n"
+                "taken = time.time()\ntime.sleep(0.5)\n"
+                "b, later = start()\n"
+                "sup = {'supervisor_pid': b.pid, 'supervisor_start': born, 'started_at': born, 'recorded_ts': taken}\n"
+                "try:\n"
+                "    for name, rec in (('own', {'pid': a.pid, 'recorded_ts': taken}), ('later', {'pid': b.pid, 'recorded_ts': taken}),\n"
+                "                      ('older', {'pid': b.pid}), ('setback', {'pid': a.pid, 'recorded_ts': born - 100}),\n"
+                "                      ('suplater', dict(sup, pid=99999996)), ('supstop', dict(sup, pid=a.pid))):\n"
+                "        d = root / 'runs' / name\n        d.mkdir(parents=True)\n"
+                "        (d / 'manifest.json').write_text(json.dumps({'cmd': ['python', 'train.py'], 'created_ts': time.time()}))\n"
+                "        (d / 'pid.json').write_text(json.dumps(dict(rec, proc_start=born)))\n"
+                "        r = expctl.load_run_safe(root, d, expctl.load_config(root), expctl.now())\n"
+                "        out.append([r.get('alive'), r.get('state')])\n"
+                "    for name in ('later', 'supstop'):\n"
+                "        buf = io.StringIO()\n"
+                "        with contextlib.redirect_stdout(buf):\n"
+                "            rc = expctl.main(['--root', str(root), 'stop', name, '--kill-after', '0s'])\n"
+                "        ans = json.loads(buf.getvalue())\n"
+                "        out.append([rc, ans.get('ok'), ans.get('error'), not calls] if name == 'later' else\n"
+                "                   [rc, ans.get('ok'), ans.get('via'), ans.get('killed'), calls == [a.pid], later - taken > 0.1,\n"
+                "                    later - born < 5])\n"
+                "except Exception as e:\n"
+                "    out.append('%s: %s' % (type(e).__name__, e))\n"
+                "finally:  # nothing of this check's stays\n"
+                "    for p in (a, b):\n        p.kill()\n        p.wait()\n"
+                "print(json.dumps(out))\n")
+        r = sh([PY, "-c", code, str(proj / ".claude/skills/nn-training/scripts"), str(tmp / "numagain")], cwd=proj)
+        got = r.stdout.strip().splitlines()[-1:] or [r.stderr[-300:]]
+        check(got == ['[[true, "starting"], [false, "lost"], [true, "starting"], [true, "starting"], [false, "lost"], '
+                      '[true, "starting"], [1, false, "run is not active", true], '
+                      '[0, true, "process", true, true, true, true]]'],
+              "on Windows a process that was created after a supervisor took the record of a run's process is not that "
+              "process, and not the supervisor: a run whose number another program has reads as lost and a stop of it "
+              "ends nothing, and a stop takes no later program for the run's supervisor and ends the run's process itself "
+              "(was: within five seconds of the recorded start any process with the number counted, so such a run read as "
+              "alive and a stop called the kill of that program's tree, which is a stand-in here); a record without that "
+              f"time reads as before ({got}, of [own, later, older, setback, suplater, supstop], each: alive, state; then "
+              "the stop of `later`: exit code, ok, error, whether no kill was called; then the stop of `supstop`: exit "
+              "code, ok, via, killed, whether the kill was for the run's process alone, whether the second process began "
+              "after the record, and within 5 s of the first)")
     # ---- end of that block ----
     # expctl's own writes leave no temporary file beside the record when they give up, whether the replace was refused
     # to the end or the write itself failed (a full disk)

@@ -353,6 +353,17 @@ def last_json(text):
     return None
 
 
+def both_ends(text, room=285, tail=100):
+    """A text as it fits into `room` characters: whole, or its beginning and its last `tail` characters with " ... "
+    between them. For a launch's error, whose first words say what happened and whose last ones quote a log. The
+    beginning gets the larger share, 180 characters: the launch's longest account of what happened, the one for a
+    command that may have started, says so within its first 167 where it names two exit codes with their signals."""
+    text = str(text)
+    if len(text) <= room:
+        return text
+    return text[:room - 5 - tail] + " ... " + text[len(text) - tail:]
+
+
 def score_of(e):
     """The score an evaluator run printed, or None: it timed out (e is None), failed, or printed no finite number."""
     s = (last_json(e.stdout) or {}).get("score") if e is not None and e.returncode == 0 else None
@@ -958,7 +969,15 @@ class Campaign:
         rid = out.get("run_id")
         if rid:
             c["runs"] += 1
-        failed = None if out.get("ok") else f"launch failed: {str(out.get('error') or r.stderr or r.stdout)[-300:]}"
+        # Of an error that the launch composed, both ends, the first 180 characters and the last 100: what happened is
+        # in its first words, and a log's line is quoted at its end. With the 15 characters in front the message has
+        # 300 at most, which the worker's prompt shows whole. (Was until 29 November 2026: the last 300 characters. Of
+        # a long error, as the one for a command that may be running, that was the advice and the quoted log without
+        # what had happened, and the prompt cut 15 characters from its end again.) The advice in the middle is what
+        # goes: it is for a caller that launches by hand, and the loop acts on command_may_run by itself, below.
+        # Where the launch gave no answer, the end of what it printed: a traceback names its error last
+        failed = None if out.get("ok") else "launch failed: " + (
+            both_ends(out["error"]) if out.get("error") else str(r.stderr or r.stdout)[-285:])
         # A launch that failed after its supervisor had opened the run's log says that the command may be running
         # (command_may_run), with no supervisor to end it at its deadline. The loop then waits out the run's time and
         # asks for the run's stop, as it does for one that does not end, before it goes on. (Was, for one commit: on at
@@ -967,12 +986,14 @@ class Campaign:
         # one is true. The wait counts on the monotonic clock, which on Linux and macOS leaves out time asleep (the
         # command has had its time awake), and against the campaign's GPU time, as if the command had run.
         # shortcut: with no supervisor left, that stop reaches a process only where status takes the one that the run's
-        # heartbeat names for the run's: it ends that one's tree on Windows and sends it one SIGTERM elsewhere. Under a
-        # wrapper (`uv run`, a script with more steps) that is the trainer: the wrapper is not ended, and a script goes
-        # on with its next step. A run without a heartbeat it refuses. In the loop's sandbox the command ends with its
-        # supervisor (bubblewrap's --die-with-parent), and with it what it started where the box has a process
-        # namespace; without one, a process that the command started goes on. What does not end stays beside the next
-        # run; upgrade when `expctl stop` can end a run's processes without the run's supervisor
+        # heartbeat names for the run's. It ends that one's tree on Windows after the 20 s. Elsewhere it signals it, and
+        # kills it after the 20 s where it has not ended, with its group where it leads one (since 29 November 2026;
+        # before, the one SIGTERM and no more). Under a wrapper (`uv run`, a script with more steps) that is the
+        # trainer: the wrapper is not ended, and a script goes on with its next step. A run without a heartbeat it
+        # refuses. In the loop's sandbox the command ends with its supervisor (bubblewrap's --die-with-parent), and with
+        # it what it started where the box has a process namespace; without one, a process that the command started
+        # goes on. What does not end stays beside the next run; upgrade when a launch puts a run's processes where a
+        # stop finds them all without the run's supervisor (a job object on Windows, a control group on Linux)
         if failed and not (out.get("command_may_run") and rid and out.get("run_dir")):
             return "crash", failed, rid
         run_dir = self.root / out["run_dir"]
@@ -983,8 +1004,13 @@ class Campaign:
         sup, t0 = out.get("supervisor_pid"), time.monotonic()
         born, key = expctl.proc_start_time(sup), expctl.proc_key(sup)
 
+        # Where the system gave neither for the supervisor (it had ended by then, or it is not this account's to ask),
+        # no process is taken for it and the exit record alone ends the wait. (Was until 29 November 2026: no start time
+        # equalled no start time, so whatever process had the number kept a run that had ended waiting to the end of
+        # its time, and its result read as "the run did not end".)
         def supervised():  # told from a later process with its number by the key on Linux, elsewhere by the start time
-            return expctl.pid_alive(sup) and (expctl.proc_key(sup) == key if key else expctl.proc_start_time(sup) == born)
+            return expctl.pid_alive(sup) and (expctl.proc_key(sup) == key if key else
+                                              born is not None and expctl.proc_start_time(sup) == born)
 
         end = t0 + budget + grace + float(self.cfg.get("kill_after_s") or 120) + 60
         try:

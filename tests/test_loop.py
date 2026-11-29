@@ -982,8 +982,9 @@ def refusal_tests(tmp, proj, exe):
     # it. No loop is started here: the checks and the start are replaced for the call, and what was handed on is read
     # by the kit's own parser in the folder that loop would stand in. Each form names --root: without one the kit
     # asks CLAUDE_PROJECT_DIR, which is the session's own project where a session runs these tests. The replacements
-    # go by name, as main() finds cmd_run when it is called: a start reached without the mark of the one for cmd_run
-    # says that main() finds it another way, and is an answer of its own, what was handed on not being read then
+    # go by name, as the function that main() sets for the command finds cmd_run when it is called in its turn: a start
+    # reached without the mark of the one for cmd_run says that it is found another way, and is an answer of its own,
+    # what was handed on not being read then
     def handed(cwd, *argv):
         seen = {}
 
@@ -1041,10 +1042,11 @@ def refusal_tests(tmp, proj, exe):
     # in the text, the line's end, or in a file of one line without a newline as a text that is not ended). The loop
     # names the file then, with the error (until 29 November 2026: that the "loop" section lacked every entry, the
     # kit's defaults having none). It speaks of backslashes where the error is an escape's and, with a sentence more
-    # in front, where it is of a text that does not end, and not for another: a file in UTF-16, as Windows
-    # PowerShell's > writes one, or JSON that is no object (until that day a traceback, or for an empty one the
-    # defaults without a word of the file, so that the "loop" section was said to lack every entry). The copy's work
-    # tree is not clean here: the file's refusal comes first
+    # in front, where it is one of the two by which a text that does not end is told (a tab inside a text is told by
+    # the first of them as well, and gets both sentences too), each sentence once and in that order, and not for the
+    # other errors here: a file in UTF-16, as Windows PowerShell's > writes one, or JSON that is no object (until that
+    # day a traceback, or for an empty one the defaults without a word of the file, so that the "loop" section was
+    # said to lack every entry). The copy's work tree is not clean here: the file's refusal comes first
     text = json.dumps(dict(cfg, runs_dir="RUNS-DIR-HERE"), indent=2) + "\n"
     lead, cure = "ends in a single backslash", "a backslash begins"
     for what, data, why, told in (
@@ -1061,13 +1063,15 @@ def refusal_tests(tmp, proj, exe):
         r = loop(proj5, "start", "--campaign", "n", "--agent", "claude", "--agent-exe", spaced, "--max-runs", "5")
         ok = (r.returncode == 2 and f".claude/nn-training.json cannot be read ({why}" in r.stderr
               and "in UTF-8 without a byte-order mark" in r.stderr and "lacks:" not in r.stderr
-              and [s for s in (lead, cure) if s in r.stderr] == told and "Traceback" not in r.stderr
+              # the two sentences as they come, each as often as it comes: one written twice, or the two the other
+              # way round, does not pass (was: each was asked for alone, whether it was there)
+              and re.findall(f"{lead}|{cure}", r.stderr) == told and "Traceback" not in r.stderr
               and not (proj5 / "experiments/loop/n").exists())
         check(ok, f"start with a settings file that cannot be read, {what}: exit 2, the file is named with the error, "
-              "a backslash is spoken of for an escape and, with a sentence more, for a text that does not end, and "
-              "for no other error, and nothing was created (was: the \"loop\" section was said to lack every entry; "
-              "for JSON that is no object and not empty, a traceback)"
-              + ("" if ok else f" ({r.stderr.strip()[-300:]})"))
+              "a backslash is spoken of for an escape and, with a sentence more in front, for a text that does not "
+              "end, each sentence once, and not for a file in another encoding or JSON that is no object, and nothing "
+              "was created (was: the \"loop\" section was said to lack every entry; for JSON that is no object and not "
+              "empty, a traceback)" + ("" if ok else f" ({r.stderr.strip()[-800:]})"))  # 800: the whole refusal
     r = loop(proj, "start", "--campaign", "n", "--agent", "codex", "--agent-exe", exe, "--max-usd", "1")
     check(r.returncode == 2 and "refusing --max-usd" in r.stderr, "start with a limit the agent cannot measure: exit 2")
     r = loop(proj, "start", "--campaign", "n", "--agent", "cursor", "--agent-exe", exe, "--max-runs", "3")

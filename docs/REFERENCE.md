@@ -791,10 +791,14 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   defaults, on such a file as on one that is no JSON: `expctl launch`, tried on both systems that day with four
   such files and one that is no JSON, started its run in the default `runs` folder each time, kept no sealed file
   out of the run's snapshot and said nothing of the settings file, where until that day it ended with a traceback
-  on `[1]` and `"x"`; `expctl status`, the session's status hook and the loop's start name the file. Inside the
-  object, `runs_dir` and `loop.seeds` are checked for their kind; a "loop" section that is a list of numbers, a
-  text, a number or `true`, or a `metric` that is a list, still ends the start with a traceback, an empty list
-  reads as a section without entries, and a file that holds `null` reads as no file. On
+  on three of the four (`[1]`, `"x"` and the settings inside a list); `expctl status`, the session's status hook
+  and the loop's start name the file. Inside the object, `runs_dir` and `loop.seeds` are checked for their kind. A
+  "loop" section and a `metric` are not: of the kinds a start was tried with on both systems that day, `[1]`,
+  `"x"`, `5` and `true` end the start with a traceback, as the one and as the other; `[]`, `""`, `0`, `false` and
+  `null` read as a "loop" section without entries, and as a `metric` let the start go on where the "loop" section
+  names its `direction`; and a "loop" section written as a list of pairs is read as the section. An object whose
+  own key `_error` or `_config_error` holds a text is told as a file that cannot be read, with that text for the
+  error (an empty one under `_config_error` is passed over). A file that holds `null` reads as no file. On
   the drive of the root's full path both read a path without a root from the project root, and it passes. A folder
   that is not there passes as before, also one two levels down: a launch makes it. And a campaign is still made, and
   stops at its first launch, where the check, which lists the folder and writes nothing, finds no fault: with a

@@ -1001,16 +1001,26 @@ class Campaign:
         # the true one as its last act, so the run has ended when that process has; and the GPU time is what this loop
         # counted itself, not the duration a record states (was: an early or made-up record ended the wait, and its
         # duration, or none for a run that was stopped or did not end, was what counted against the GPU-hours limit)
-        sup, t0 = out.get("supervisor_pid"), time.monotonic()
+        sup, t0, asked = out.get("supervisor_pid"), time.monotonic(), time.time()
         born, key = expctl.proc_start_time(sup), expctl.proc_key(sup)
 
         # Where the system gave neither for the supervisor (it had ended by then, or it is not this account's to ask),
         # no process is taken for it and the exit record alone ends the wait. (Was until 29 November 2026: no start time
         # equalled no start time, so whatever process had the number kept a run that had ended waiting to the end of
-        # its time, and its result read as "the run did not end".)
+        # its time, and its result read as "the run did not end".) One read that fails is not the last word, though:
+        # while the loop has neither, it asks again, and it takes a start time that is no later than its first asking.
+        # A process that began before then and has the number now had it then too; a later one with the number began
+        # after. (Was, for one commit: asked once, so one read that failed left an exit record, which a run can write
+        # itself, to end the wait while the supervisor lived.)
         def supervised():  # told from a later process with its number by the key on Linux, elsewhere by the start time
-            return expctl.pid_alive(sup) and (expctl.proc_key(sup) == key if key else
-                                              born is not None and expctl.proc_start_time(sup) == born)
+            nonlocal born, key
+            if not expctl.pid_alive(sup):
+                return False
+            if not key and born is None:
+                began = expctl.proc_start_time(sup)
+                if began is not None and began <= asked:
+                    born, key = began, expctl.proc_key(sup)
+            return expctl.proc_key(sup) == key if key else born is not None and expctl.proc_start_time(sup) == born
 
         end = t0 + budget + grace + float(self.cfg.get("kill_after_s") or 120) + 60
         try:

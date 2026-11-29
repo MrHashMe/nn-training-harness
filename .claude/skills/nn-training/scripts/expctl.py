@@ -2620,6 +2620,14 @@ def cmd_stop(args):
     # that was run directly, whose process then hosts the run
     man = read_json(d / "manifest.json")
     launched = isinstance(man, dict) and man.get("launched_by") in ("expctl", "nnremote")
+    # A later look of status tells only where its state is not `unknown` and it names no error in the run's files that
+    # this call's first look did not name. With a file that cannot be read, as where the open is refused, status takes
+    # a run that has ended for one that goes on, or a process that lives for one that is gone, and gives a state all
+    # the same
+    known = set(r.get("file_errors") or [])
+
+    def blind(run):
+        return run["state"] == "unknown" or bool(set(run.get("file_errors") or []) - known)
 
     def ended():
         """Whether the run has ended while a process that only hosts it is still there: a script that was run directly
@@ -2627,9 +2635,17 @@ def cmd_stop(args):
         only while the run goes on: status no longer takes the run as active once its result is written. (Was on
         Windows since the first publication, and on Linux and macOS in no commit: killed after the wait, with all it
         had started, though it had ended the run cleanly on the request.) A process that was started for the run is
-        killed after the wait unless it has ended, as its supervisor would have done."""
-        return hosted and load_run_safe(root, d, cfg, now())["state"] not in ACTIVE_STATES
+        killed after the wait unless it has ended, as its supervisor would have done.
+        None: status does not tell at this look (blind() above). Such a look neither ends the wait nor brings the
+        kill. (Was, for one commit: the state `unknown` was taken for a run that had ended, so the wait was over at
+        once, with no kill and no word.)"""
+        if not hosted:
+            return False
+        run = load_run_safe(root, d, cfg, now())
+        return None if blind(run) else run["state"] not in ACTIVE_STATES
 
+    unread = ("by the end of the wait status did not tell whether the run that this process hosts goes on (the state "
+              "`unknown`, or a file of the run that could not be read), so the process was not killed")
     # The seconds that a run with no supervisor left has to end in: this call's own where it names them, 0 s among
     # them, else the configured ones. (Was: a call for 0 s was read as one that names none, and waited those.)
     patience = float(req["kill_after_s"] if finite(req.get("kill_after_s")) else cfg.get("kill_after_s") or 120)
@@ -2641,12 +2657,21 @@ def cmd_stop(args):
             # shortcut: this tells a number that went to another program, not a run that names another program in its
             # own records, which only /proc proves; upgrade when a launch on Windows puts its process into a job object
             born = proc_start_time(pid)
+            # Status took the process for the run's before this call read that start time, and the number can have
+            # gone to another program in between. So status looks once more, now that the start time is taken: the
+            # process is this call's to wait for and to kill only where that look takes it for the run's too. Where
+            # it does not, nothing is proven: no wait and no kill, and the answer says so where the look could not
+            # tell (blind() above) or took another process for the run's. (Was since the stop compares start times
+            # here, 20 November 2026: the start time of whatever had the number at this call's own read, which was
+            # killed after the wait with its tree.)
+            again = load_run_safe(root, d, cfg, now())
+            proven = bool(r.get("alive") and again.get("alive") and again.get("pid") == pid)
             hosted = not launched  # by the run's manifest; ended() above
 
             def still_ours():
                 """True: the process that status took for the run's is there. False: it has ended, or its number is
                 another program's. None: the system gives no start time at this look, so the look does not tell."""
-                if not (r.get("alive") and pid_alive(pid)):
+                if not (proven and pid_alive(pid)):
                     return False
                 began = proc_start_time(pid)
                 return None if born is None or began is None else began == born
@@ -2662,23 +2687,34 @@ def cmd_stop(args):
             if look is None and born is None:
                 untold = ("the system gives no start time for the process that status takes for this run's, so nothing "
                           "tells it from a later one with its number: this call waited for no end and killed nothing")
+            elif r.get("alive") and not proven and blind(again):
+                untold = ("status's second look did not tell whose the process with the run's number is (the state "
+                          "`unknown`, or a file of the run that could not be read), so nothing proved that it is the "
+                          "run's still: this call waited for no end and killed nothing")
+            elif r.get("alive") and again.get("alive") and not proven:  # both took a live one, and not the same
+                untold = ("status's second look takes another process for this run's than its first, so this call "
+                          "waited for no end and killed nothing: a further stop goes by that process")
             else:
                 # these waits count on the clock that is never set, like the supervisor's: one that is set forward
                 # does not cut short the seconds a run has to save in (was: the system's clock)
                 t_end = time.monotonic() + patience
-                while look is not False and not over and time.monotonic() < t_end:
+                while look is not False and over is not True and time.monotonic() < t_end:
                     time.sleep(0.5)
-                    look, over = still_ours(), ended()
-                killed = look is True and not over and signal_group(pid, signal.SIGTERM)
-                if look is None and not over:
+                    # the read of the run first: the look at the process is the last thing before a kill (was, for
+                    # one commit: the look first, so that it was older by that read when the kill came)
+                    over = ended()
+                    look = still_ours()
+                killed = look is True and over is False and signal_group(pid, signal.SIGTERM)
+                if look is None and over is not True:
                     untold = ("by the end of the wait the system gave no start time for the process with the run's "
                               "number, so it could not be told from a later one and was not killed")
+                elif look is True and over is None:
+                    untold = unread
             # no file for a trainer to see, and no process that this call ended or could tell
             if unasked and (untold or not r.get("alive")):
                 sent, why, untold = False, f"{unasked}, and " + (
-                    "the system gives no start time for the process with the run's number, which could therefore not "
-                    "be told from a later one" if untold else "status takes no live process for this run's"
-                ) + ", so nothing was asked and nothing was ended", None
+                    f"{untold}. So" if untold else "status takes no live process for this run's, so"
+                ) + " nothing was asked and nothing was ended", None
         elif unasked:  # the file is all that reaches a supervisor on Windows
             sent, why = False, (f"{unasked}. On Windows that file is the request to the run's supervisor, so nothing was "
                                 "asked and nothing was signalled")
@@ -2710,13 +2746,13 @@ def cmd_stop(args):
                 # which pid_alive does not see on a Mac without psutil (_ps_ended)
                 def whose():
                     """True: the proven process is there. False: it has ended, or its number is another's. None: the
-                    system gives no start time at this look, as where a call of `ps` fails, so it does not tell."""
+                    system gives no key at this look, or no start time where there is no key to compare, as where a
+                    read of /proc or a call of `ps` fails, so it does not tell. (Was, for one commit: a key that
+                    could not be read counted as another process's, which ended the wait with no kill and no word.)"""
                     if not pid_alive(pid) or _ps_ended(pid):
                         return False
-                    if key:
-                        return proc_key(pid) == key
-                    began = proc_start_time(pid)
-                    return None if began is None else began == born
+                    mark = proc_key(pid) if key else proc_start_time(pid)
+                    return None if mark is None else mark == (key if key else born)
 
                 sent, via = signal_leader(pid, signal.SIGTERM), "process"
                 # A kill needs a proof at its own moment, and only a look that gives one brings it. Where the system
@@ -2740,13 +2776,17 @@ def cmd_stop(args):
                 elif sent:
                     t_end = time.monotonic() + patience
                     look = whose()
-                    while look is not False and not over and time.monotonic() < t_end:
+                    while look is not False and over is not True and time.monotonic() < t_end:
                         time.sleep(0.5)
-                        look, over = whose(), ended()
-                    killed = look is True and not over and signal_group(pid, signal.SIGKILL)
-                    if look is None and not over:
-                        untold = ("by the end of the wait the system gave no start time for the process with the run's "
-                                  "number, so it could not be told from a later one and was not killed")
+                        over = ended()  # first, as on Windows above: the look is the last thing before a kill
+                        look = whose()
+                    killed = look is True and over is False and signal_group(pid, signal.SIGKILL)
+                    if look is None and over is not True:
+                        untold = (f"by the end of the wait the system gave no {'key' if key else 'start time'} for the "
+                                  "process with the run's number, so it could not be told from a later one and was "
+                                  "not killed")
+                    elif look is True and over is None:
+                        untold = unread
             else:
                 via, why = "file", ("no process that this run's records name is provably the run's own, so none was "
                                     "signalled. " + (f"And {unasked}, so nothing was asked" if unasked else

@@ -857,70 +857,90 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   Windows since the first publication: killed after the wait with all that it had started, though it had ended its run
   on the request). Started for the run is, on Linux, a process with the run's folder in its environment
   (`EXP_RUN_DIR`), which a launch gives its command; on macOS and Windows, where a stop cannot read a process's
-  environment (and on Linux for a process whose environment it cannot read), the process of a run whose manifest a
-  launch wrote (`launched_by` is `expctl` or `nnremote`). Where RunLog wrote the manifest by itself, or it names no
-  maker, or there is none, the process hosts the run. Of the ways that were open this is the one the kit takes: by the
-  supervisor's record alone, a launched run that only its heartbeat names would have lost the kill that it had on
-  Windows; by the manifest every launched run keeps it, and a run that no launch made loses it once it has ended. What
-  follows from it: on macOS and Windows the word is a file that the run can write; there a script that was run
-  directly in the folder of a launched run counts as started for it; a command that was started by hand with
-  `EXP_RUN_DIR` naming a folder that no launch made counts as started on Linux and as a host elsewhere; and
-  `--kill-after 0s` kills a host at once, as asked. (Run as whole commands on Windows, in WSL and in WSL on the copy
-  that answers as a Mac does, each on a trial's own processes: a script that was run directly, one with `EXP_RUN_DIR`
-  set, one with a launch's records and no supervisor, and one of a launched run that only its heartbeat names, which
-  end their run on the request and go on, and one that never ends its run; and the first of them with `--kill-after
-  0s`. On no Mac.) On a Mac it also asks `ps` whether that process has ended with its exit not taken by its parent
-  yet, because without psutil such a process still counts as alive there (by the manual of macOS's `ps`; run in WSL on
-  a copy of the kit that answers as a Mac does, on no Mac). The kill goes only by a look at the wait's end that tells
-  the run's process from a later one with its number, by the key that no step of the clock moves where the system has
-  one (Linux), else by the start time. Where the system gave neither for the run's process, as on a Mac without psutil
-  at a moment when `ps` gives no answer, the stop sends its signal (on Windows it has none to send), waits for no end,
-  kills nothing and says so in `warning`. A look that gives no start time neither ends the wait nor brings the kill,
-  and a wait that ends on such a look leaves the process, which `warning` says too. The loop does not read the stop's
-  answer: what such a stop leaves stays beside the campaign's next run. (Before, on Windows, since the stop compares
-  start times there, 20 November 2026: no start time equalled no start time, so after the wait the tree of whatever
-  had the number was killed, and one look that failed between two good ones brought the kill before the seconds were
-  over. Run with stand-ins on Windows and in WSL, and in WSL as the whole command on the copy that answers as a Mac
-  does, with a `ps` of the trial's own that gives no start time; on no Mac. On Windows the case needs a call of the
-  system to fail for a process that it has just shown as alive, and was run with stand-ins alone.) On a Mac the wait
-  and the kill need one thing more, a record of the run, the supervisor's, a manifest of RunLog's or the heartbeat,
-  that names the process with a start time within five seconds of the one that the system gives for it: a stop cannot
-  read a process's environment there, so a number in a file that the run can write is all that names the process.
-  Where no record does, as with the heartbeat of a vendored `runlog.py` of before 20 November 2026, the process gets
-  the signal as before, and the stop waits for no end, kills nothing and says so in `warning` (run in WSL as the whole
-  command on the copy that answers as a Mac does, with a record with and without a start time; on no Mac). On Windows
-  a record without a start time still brings the kill of the tree after the wait: there a process that was created
-  after the heartbeat was written does not count as the run's, and the kill of the tree is the only way to end a
-  process, which a run that an older `runlog.py` follows would lose. A supervisor that lives and that the run's
-  records do not prove, because its record of the command's process could not be written or the run has rewritten it,
-  is found on Linux among the parents of the run's process, by its command line, and gets the signal alone, as a
-  recorded one does. (Before, for a run that had rewritten its record: the signal went to the run's process too,
-  beside the one that such a supervisor sends on the request file, and RunLog takes a second SIGTERM as the order to
-  end at once, so a trainer ended at once, before or in the middle of its last save, and left no result. Run in WSL as
-  whole commands, a launch whose supervisor cannot write that record and then a stop.) On a Mac, where a stop cannot
-  read a command line, the run's process still gets the stop's signal beside the supervisor's (run in WSL on the copy
-  that answers as a Mac does, where the trainer ended with no result written; on no Mac). With no supervisor left
-  `--kill-after 0s` is a wait of no seconds, as it was with one (on Windows it was read as none named, so the
-  configured wait applied; `kill_after_s: 0` in the configuration still reads as the 120 s of one that names none). A
-  request file that cannot be written, as on a full disk, no longer ends the stop in a traceback before any signal:
-  what needs no file is done all the same, the signals and the kill after the wait, and the answer says in `warning`
-  what was not asked. Where the file was the only way, the answer is an error with exit code 1 that says so: to a
-  supervisor on Windows; to a process that is not provably the run's, where the error was there before and said that
-  the request was in the file; and on Windows with no supervisor, where status takes no live process for the run's or
-  the system gives no start time for that process, so that the stop could not tell it from a later one. In the loop's
-  sandbox the command ends with its supervisor, by bubblewrap's `--die-with-parent`, and with it what it started where
-  the box has a process namespace; without one, a process that the command started goes on (tried in WSL in both
-  forms). The launch's answer names the supervisor for a caller that waits until it has ended (`supervisor_pid`): the
-  process that the launch started; or the one that recorded the run, where that process has ended or was the second of
-  two (since 21 November 2026; before, the process started, which could be gone while the supervisor was at work), and
-  through tmux, where the launch starts none. Where no record of the run's process is there, the number is that of the
-  process started (through tmux there is none), also where that process has ended: in the launch's errors after a
-  supervisor's end, after which the loop does not wait on it. The loop takes the process with that number for the
-  supervisor only while the system gives it the key, or else the start time, that it had at the launch's answer; where
-  the system gave neither then, the loop takes no process for it, and the run's exit record alone ends its wait (since
-  29 November 2026; before, since 15 November 2026, no start time equalled no start time, so a live process with that
-  number of which the system gives no start time kept a run that had ended waiting to the end of its time, after which
-  the loop asked for its stop and counted a run that did not end; run with stand-ins, not seen). Not repaired: a small
+  environment, the process of a run whose manifest a launch wrote (`launched_by` is `expctl` or `nnremote`). Where
+  RunLog wrote the manifest by itself, or it names no maker, or there is none, the process hosts the run. On Linux a
+  process whose environment and open files the stop cannot read, as one of another account, is neither: nothing proves
+  it the run's, so it gets no signal, and the stop's answer is the error that says so, with the request in the file.
+  Of the ways that were open this is the one the kit takes: by the supervisor's record alone, a launched run that only
+  its heartbeat names would have lost the kill that it had on Windows; by the manifest every launched run keeps it,
+  and a run that no launch made loses it once it has ended. What follows from it: on macOS and Windows the word is a
+  file that the run can write; there a script that was run directly in the folder of a launched run counts as started
+  for it; a command that was started by hand with `EXP_RUN_DIR` naming a folder that no launch made counts as started
+  on Linux and as a host elsewhere; and `--kill-after 0s` kills a host at once, as asked. (Run as whole commands on
+  Windows, in WSL and in WSL on the copy that answers as a Mac does, each on a trial's own processes: a script that
+  was run directly, one with `EXP_RUN_DIR` set, one with a launch's records and no supervisor, and one of a launched
+  run that only its heartbeat names, which end their run on the request and go on, and one that never ends its run;
+  and the first of them with `--kill-after 0s`. On no Mac.) On a Mac it also asks `ps` whether that process has ended
+  with its exit not taken by its parent yet, because without psutil such a process still counts as alive there (by the
+  manual of macOS's `ps`; run in WSL on a copy of the kit that answers as a Mac does, on no Mac). The kill goes only
+  by a look at the wait's end that tells the run's process from a later one with its number, by the key that no step
+  of the clock moves where the system has one (Linux), else by the start time. Where the system gave neither for the
+  run's process, as on a Mac without psutil at a moment when `ps` gives no answer, the stop sends its signal (on
+  Windows it has none to send), waits for no end, kills nothing and says so in `warning`. A look that does not tell
+  neither ends the wait nor brings the kill, and a wait that ends on such a look leaves the process, which `warning`
+  says too. A look does not tell where the system gives no start time for the process, or on Linux no key; and, for a
+  process that only hosts the run, where status does not tell whether the run goes on: it gives the state `unknown`,
+  or it names an error in a file of the run that it did not name at the stop's first look, as where the file cannot be
+  opened (with the heartbeat unread a live run can read as lost, and with the result unread an ended one as running).
+  At each half second of the wait the stop reads a hosted run's status first and looks at the process last, so that
+  this look is the last thing before a kill. The loop does not read the stop's answer: what such a stop leaves stays
+  beside the campaign's next run. (Before, on Windows, since the stop compares start times there, 20 November 2026: no
+  start time equalled no start time, so after the wait the tree of whatever had the number was killed, and one look
+  that failed between two good ones brought the kill before the seconds were over. Run with stand-ins on Windows and
+  in WSL, and in WSL as the whole command on the copy that answers as a Mac does, with a `ps` of the trial's own that
+  gives no start time; on no Mac. On Windows the case needs a call of the system to fail for a process that it has
+  just shown as alive, and was run with stand-ins alone.) On Windows the stop takes the process's start time after
+  status has taken the process for the run's, and the number can have gone to another program in between. So status
+  looks at the run once more then, and the stop waits for and kills only a process that this second look takes for the
+  run's too. Where it does not, the stop waits for no end and kills nothing; `warning` says so where that look could
+  not tell, by the state `unknown` or a new error in a file of the run as above, and where it takes another live
+  process for the run's, by which a further stop goes. (Before, since the stop compares start times there, 20 November
+  2026: the start time was that of whatever had the number at the stop's own read, whose tree was killed after the
+  wait. Run with stand-ins on Windows; not seen.) On a Mac the wait and the kill need one thing more, a record of the
+  run, the supervisor's, a manifest of RunLog's or the heartbeat, that names the process with a start time within five
+  seconds of the one that the system gives for it: a stop cannot read a process's environment there, so a number in a
+  file that the run can write is all that names the process. Where no record does, as with the heartbeat of a vendored
+  `runlog.py` of before 20 November 2026, the process gets the signal as before, and the stop waits for no end, kills
+  nothing and says so in `warning` (run in WSL as the whole command on the copy that answers as a Mac does, with a
+  record with and without a start time; on no Mac). On Windows a record without a start time still brings the kill of
+  the tree after the wait: there a process that was created after the heartbeat was written does not count as the
+  run's, and the kill of the tree is the only way to end a process, which a run that an older `runlog.py` follows
+  would lose. A supervisor that lives and that the run's records do not prove, because its record of the command's
+  process could not be written or the run has rewritten it, is found on Linux among the parents of the run's process,
+  by its command line, and gets the signal alone, as a recorded one does. (Before, for a run that had rewritten its
+  record: the signal went to the run's process too, beside the one that such a supervisor sends on the request file,
+  and RunLog takes a second SIGTERM as the order to end at once, so a trainer ended at once, before or in the middle
+  of its last save, and left no result. Run in WSL as whole commands, a launch whose supervisor cannot write that
+  record and then a stop.) On a Mac, where a stop cannot read a command line, the run's process still gets the stop's
+  signal beside the supervisor's (run in WSL on the copy that answers as a Mac does, where the trainer ended with no
+  result written; on no Mac). With no supervisor left `--kill-after 0s` is a wait of no seconds, as it was with one
+  (on Windows it was read as none named, so the configured wait applied; `kill_after_s: 0` in the configuration still
+  reads as the 120 s of one that names none). A request file that cannot be written, as on a full disk, no longer ends
+  the stop in a traceback before any signal: what needs no file is done all the same, the signals and the kill after
+  the wait, and the answer says in `warning` what was not asked. Where the file was the only way, the answer is an
+  error with exit code 1 that says so: to a supervisor on Windows; to a process that is not provably the run's, where
+  the error was there before and said that the request was in the file; and on Windows with no supervisor, where
+  status takes no live process for the run's, or where the stop ended nothing because a look did not tell, in which
+  case the error carries the sentence that `warning` would. In the loop's sandbox the command ends with its
+  supervisor, by bubblewrap's `--die-with-parent`, and with it what it started where the box has a process namespace;
+  without one, a process that the command started goes on (tried in WSL in both forms). The launch's answer names the
+  supervisor for a caller that waits until it has ended (`supervisor_pid`): the process that the launch started; or
+  the one that recorded the run, where that process has ended or was the second of two (since 21 November 2026;
+  before, the process started, which could be gone while the supervisor was at work), and through tmux, where the
+  launch starts none. Where no record of the run's process is there, the number is that of the process started
+  (through tmux there is none), also where that process has ended: in the launch's errors after a supervisor's end,
+  after which the loop does not wait on it. The loop takes the process with that number for the supervisor only while
+  the system gives it the key, or else the start time, that it had at the launch's answer; where the system gave
+  neither then, the loop asks once more when the run's exit record is there, and takes a start time that is no later
+  than its first asking, since a process that began before then and has the number now had it then too. Where it still
+  has neither, or the start time is a later one, the loop takes no process for the supervisor, and the run's exit
+  record alone ends its wait (since 29 November 2026; before, since 15 November 2026, no start time equalled no start
+  time, so a live process with that number of which the system gives no start time kept a run that had ended waiting
+  to the end of its time, after which the loop asked for its stop and counted a run that did not end; run with
+  stand-ins, not seen). Both are readings of the system's clock. One that is set back between the two askings, by more
+  than the time from the first to the start of a later process with the number, can make that process read as the
+  supervisor; one that is set forward between them can, on Linux, where a start time is reckoned from the clock, make
+  the supervisor read as a later process, after which the exit record alone ends the wait. Not repaired: a small
   program that ends after the answer, ahead of its interpreter, leaves the loop with the number of a process that is
   gone, and an exit record alone then ends the run for it. Nor is this: the record that the launch takes in those
   cases, for its `ok` after the look of five seconds and for the supervisor's number, is a file in the run's folder,

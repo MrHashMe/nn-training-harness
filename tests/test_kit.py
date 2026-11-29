@@ -1000,7 +1000,7 @@ def main():
     # finds it among the parents of the run's process, by its command line, and signals it alone (since 29 November
     # 2026; was: the signal to the run's process, beside the one that this supervisor sends on the request file).
     # Elsewhere a stop reads no command line, and the run is stopped by its own process, as before
-    way ="supervisor" if sys.platform.startswith("linux") else "process"
+    way = "supervisor" if sys.platform.startswith("linux") else "process"
     reuse = jout(expctl(proj, "launch", "--name", "reuse", "--", PY, "train.py", "--steps", "5000", "--sleep", "0.02"))
     wait_for(lambda: state_of(proj, reuse["run_id"])[0] == "running", 15)
     by = subprocess.Popen([PY, "-c", "import time; time.sleep(120)"])
@@ -2007,17 +2007,35 @@ def main():
     # asked with --wait 3s; `hostdeaf` writes none. `ownsdone` is a launched run that writes its result so and does
     # not end, and `hbdone` the same where the heartbeat alone names the process, as after a supervisor that ended
     # before it recorded it. `parent` is that run again with a supervisor that lives: the parent of this process, by
-    # a command line that only the stand-in gives it (a signal to it is counted and not sent)
+    # a command line that only the stand-in gives it (a signal to it is counted and not sent).
+    # And seven more, of looks that give no answer and of a number that changes hands. `keyblink` and `keyblinkend`
+    # have a key that cannot be read, at the second look of the wait alone and from that look on. `hostblind` and
+    # `hostblindend` are `hostdeaf` with a read of the run's files that fails, at the first look of the wait alone
+    # and at each one, which status gives as the state `unknown`. `hostswap` is `hostdeaf` where the number goes to
+    # another program during the last read of the wait: the stop's clock moves by its own sleeps alone there, so
+    # that its wait of one second has two rounds. In `swapped` the number is another program's by the time the stop
+    # itself reads the start time, right after its request file is written, and in `reproof` the second read of the
+    # run's files fails, which on Windows is the look that status takes once more.
+    # And three more, of one file of the run that cannot be opened, where status gives a state all the same. In
+    # `hostfile` and `hbfile` the record names a number that is another program's by its start time, and the heartbeat
+    # alone names the run's process, as after a run that was resumed in place, or after a virtual environment's
+    # python.exe that has gone: `hostfile` hosts the run, and its heartbeat cannot be opened at the first look of the
+    # wait alone; `hbfile` is a launched run whose heartbeat cannot be opened at status's second look. `hostfileend` is
+    # `hostdone` where the result cannot be opened at any look of the wait.
+    # And three more, one for each test of the two rules that those rows have not pinned alone. `hostgone` is `hostdeaf`
+    # whose files are gone at each look of the wait, as where the run's folder is taken away: status gives the state
+    # `unknown` and names no error. `rehomed` and `latealive` are launched runs of which status's looks differ: in
+    # the first the second look takes another process for the run's, in the second the first look takes none
     code = ("import contextlib, io, json, os, sys, time\nfrom pathlib import Path\n"
             "sys.path.insert(0, sys.argv[1])\nimport expctl\n"
-            "root, me, calls, gone, looks, out = Path(sys.argv[2]), os.getpid(), [], [], [], []\n"
+            "root, me, calls, gone, looks, reads, swap, out = Path(sys.argv[2]), os.getpid(), [], [], [], [], [], []\n"
             "(root / '.claude').mkdir(parents=True)\n"
             "(root / '.claude/nn-training.json').write_text(json.dumps({'runs_dir': 'runs', 'kill_after_s': 1,\n"
             "    'metric': {'name': 'val/acc', 'direction': 'maximize'}}))\n"
             "class Own:  # a module as expctl sees it: the names given here, and the module's own for the rest\n"
             "    def __init__(self, mod, **names):\n        self.__dict__.update(names, mod=mod)\n"
             "    def __getattr__(self, name):\n        return getattr(self.mod, name)\n"
-            "born, run, write = expctl.proc_start_time(me), expctl.load_run_safe, expctl.write_json_atomic\n"
+            "born, run, write, read = expctl.proc_start_time(me), expctl.load_run_safe, expctl.write_json_atomic, expctl.load_run\n"
             "def full(path, obj):  # a request file that cannot be written\n"
             "    if 'full' in name and Path(path).name == 'stop.json':\n        raise OSError(28, 'No space left on device')\n"
             "    return write(path, obj)\n"
@@ -2033,39 +2051,73 @@ def main():
             "    if (name in ('nothing', 'nothingfull') or name == 'blink' and len(looks) == 2\n"
             "            or name == 'blinkend' and len(looks) >= 2):\n"
             "        return None\n"
-            "    return born + (60 if gone and name == 'clockset' else 0)\n"
+            "    moved = (gone and name == 'clockset' or swap\n"
+            "             or name == 'swapped' and (root / 'runs' / name / 'stop.json').exists())\n"
+            "    return born + (60 if moved else 0)\n"
             "expctl.proc_start_time = started\n"
-            "keyed = ('clockset', 'rekeyed', 'atonce', 'full', 'supfull', 'unfull')\n"
-            "expctl.proc_key = lambda pid: (None if name not in keyed else\n"
-            "                               'boot:2' if gone and name == 'rekeyed' else 'boot:1')\n"
+            "keyed = ('clockset', 'rekeyed', 'atonce', 'full', 'supfull', 'unfull', 'keyblink', 'keyblinkend')\n"
+            "def keyof(pid):  # the key, with the looks of the wait counted\n"
+            "    if name not in keyed:\n        return None\n"
+            "    gone and looks.append(1)\n"
+            "    if name == 'keyblink' and len(looks) == 2 or name == 'keyblinkend' and len(looks) >= 2:\n"
+            "        return None\n"
+            "    return 'boot:2' if gone and name == 'rekeyed' else 'boot:1'\n"
+            "expctl.proc_key = keyof\n"
+            "def reading(*a):  # status's read of the run's files, with those of the wait counted\n"
+            "    reads.append(bool(gone))\n"
+            "    if (name == 'hostblind' and sum(reads) == 1 or name == 'hostblindend' and gone\n"
+            "            or name == 'reproof' and len(reads) == 2):\n"
+            "        raise OSError(5, 'Input/output error')\n"
+            "    try:\n        return read(*a)\n"
+            "    finally:  # from the end of this read on, the number is another program's\n"
+            "        name == 'hostswap' and sum(reads) == 2 and swap.append(1)\n"
+            "expctl.load_run = reading\n"
+            "readj = expctl.read_json\n"
+            "def refused(path):  # one file of the run that cannot be opened at some looks of status, or all that are gone\n"
+            "    what = Path(path).name\n"
+            "    if (name == 'hostfile' and what == 'heartbeat.json' and sum(reads) == 1\n"
+            "            or name == 'hostfileend' and what == 'result.json' and gone\n"
+            "            or name == 'hbfile' and what == 'heartbeat.json' and len(reads) == 2):\n"
+            "        return {'_error': 'PermissionError: [Errno 13] Permission denied'}\n"
+            "    return None if name == 'hostgone' and gone and Path(path).parent.name == name else readj(path)\n"
+            "expctl.read_json = refused\n"
+            "def seen(*a):  # status's look as the stop gets it: of no live process, or of another one\n"
+            "    got = run(*a)\n"
+            "    if name == 'unfull' or name == 'latealive' and len(reads) == 1:\n"
+            "        return dict(got, alive=False)\n"
+            "    return dict(got, pid=os.getppid()) if name == 'rehomed' and len(reads) == 2 else got\n"
+            "expctl.load_run_safe = seen\n"
             "def nap(s):  # expctl's own sleeps: short, and the long ones kept, which marks the wait as begun. At the\n"
             "    # first of them a run that ends on the request writes its result\n"
-            "    if s >= 0.5 and not gone and name in ('hostdone', 'hostwait', 'ownsdone', 'hbdone'):\n"
+            "    if s >= 0.5 and not gone and name in ('hostdone', 'hostwait', 'ownsdone', 'hbdone', 'hostfileend'):\n"
             "        (root / 'runs' / name / 'result.json').write_text(json.dumps({'state': 'interrupted',\n"
             "                                                                       'ended_ts': time.time()}))\n"
             "    s >= 0.5 and gone.append(s)\n"
             "    time.sleep(0.05)\n"
-            "expctl.time = Own(time, sleep=nap)\n"
+            "expctl.time = Own(time, sleep=nap, monotonic=lambda: sum(gone) if name == 'hostswap' else time.monotonic())\n"
             "expctl.os = Own(os, kill=lambda pid, sig: os.kill(pid, sig) if sig == 0 and os.name != 'nt' else\n"
             "                calls.append('supervisor'))\n"
             "for name, more in (('nokey', []), ('clockset', []), ('rekeyed', []), ('atonce', ['--kill-after', '0s']),\n"
             "                   ('full', []), ('supfull', ['--kill-after', '1s']), ('unfull', []), ('nothing', []),\n"
             "                   ('blink', []), ('blinkend', []), ('nothingfull', []), ('nostart', []), ('nofit', []),\n"
             "                   ('hostdone', []), ('hostdeaf', []), ('hostwait', ['--wait', '3s']), ('ownsdone', []),\n"
-            "                   ('hbdone', []), ('parent', [])):\n"
+            "                   ('hbdone', []), ('parent', []), ('keyblink', []), ('keyblinkend', []), ('hostblind', []),\n"
+            "                   ('hostblindend', []), ('hostswap', []), ('swapped', []), ('reproof', []),\n"
+            "                   ('hostfile', []), ('hostfileend', []), ('hbfile', []), ('hostgone', []),\n"
+            "                   ('rehomed', []), ('latealive', [])):\n"
             "    d = root / 'runs' / name\n    d.mkdir(parents=True)\n"
-            "    host, bare = name.startswith('host'), name in ('hbdone', 'parent')\n"
+            "    host, bare, far = name.startswith('host'), name in ('hbdone', 'parent'), name in ('hostfile', 'hbfile')\n"
+            "    # the process that the record names: this one, or the parent's number with a start time an hour off\n"
+            "    rec = {'pid': os.getppid(), 'proc_start': born - 3600} if far else {'pid': me, 'proc_start': born}\n"
             "    (d / 'manifest.json').write_text(json.dumps(\n"
-            "        {'launched_by': 'runlog', 'created_ts': time.time(), 'pid': me, 'proc_start': born} if host else\n"
+            "        dict(rec, launched_by='runlog', created_ts=time.time()) if host else\n"
             "        {'cmd': ['python', 'train.py'], 'launched_by': 'expctl', 'created_ts': time.time()}))\n"
             "    sup = {'supervisor_pid': me, 'supervisor_start': born} if name == 'supfull' else {}\n"
             "    if not (host or bare):  # a supervisor's record of the command's process\n"
-            "        (d / 'pid.json').write_text(json.dumps(dict(sup, pid=me, **(\n"
-            "            {} if name in ('nostart', 'nofit') else {'proc_start': born}))))\n"
+            "        (d / 'pid.json').write_text(json.dumps(dict(sup, **({'pid': me} if name in ('nostart', 'nofit') else rec))))\n"
             "    (d / 'heartbeat.json').write_text(json.dumps(dict({'ts': time.time(), 'pid': me}, **(\n"
-            "        {'proc_start': born} if bare else {'proc_start': born - 60} if name == 'nofit' else {}))))\n"
-            "    expctl.load_run_safe = (lambda *a: dict(run(*a), alive=False)) if name == 'unfull' else run\n"
-            "    del calls[:], gone[:], looks[:]\n"
+            "        {'proc_start': born} if bare or far else {'proc_start': born - 60} if name == 'nofit' else {}))))\n"
+            "    del calls[:], gone[:], looks[:], reads[:], swap[:]\n"
             "    buf, t0 = io.StringIO(), time.monotonic()\n"
             "    try:\n"
             "        with contextlib.redirect_stdout(buf):\n"
@@ -2083,10 +2135,11 @@ def main():
         rows = json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         pass
-    if not isinstance(rows, list) or len(rows) != 19:
-        rows = [[None, None, None, None, [], None, 0, "", (r.stdout + r.stderr)[-300:], None, None, None, None]] * 19
+    if not isinstance(rows, list) or len(rows) != 32:
+        rows = [[None, None, None, None, [], None, 0, "", (r.stdout + r.stderr)[-300:], None, None, None, None]] * 32
     (nokey, full, supfull, unfull, nothing, blink, blinkend, nothingfull, nostart, nofit, hostdone, hostdeaf, hostwait,
-     ownsdone, hbdone, parent) = rows[:1] + rows[4:]
+     ownsdone, hbdone, parent, keyblink, keyblinkend, hostblind, hostblindend, hostswap, swapped, reproof, hostfile,
+     hostfileend, hbfile, hostgone, rehomed, latealive) = rows[:1] + rows[4:]
     nt = os.name == "nt"
     ends = [0, True, "process", True, ["group"] if nt else ["leader", "group"]]  # the process is ended
     left = [0, True, "process", None, [] if nt else ["leader"]]  # the process is left: no kill
@@ -2158,6 +2211,66 @@ def main():
           "sends on the request file, and RunLog takes a second SIGTERM as the order to end at once). On Windows, "
           f"which has no such signal, the process has its seconds and is then ended, as before ({parent[:7]}: exit "
           "code, ok, via, killed, the calls, whether it waited, seconds)")
+    check(keyblink[:6] == ends + [True] and not keyblink[7] and keyblink[6] >= 0.9
+          and keyblinkend[:6] == (ends if nt else left) + [True] and keyblinkend[6] >= 0.9
+          and (not keyblinkend[7] if nt else "was not killed" in keyblinkend[7])
+          and hostblind[:6] == ends + [True] and not hostblind[7] and hostblind[6] >= 0.9
+          and all(x[:6] == left + [True] and x[6] >= 0.9 and "was not killed" in x[7] for x in (hostblindend, hostgone)),
+          "a look of a stop's wait that does not tell neither ends the wait nor brings the kill, whatever it is that "
+          "gives no answer: the key of the run's process where it cannot be read at one look (Linux; the stand-ins "
+          "answer so here, and Windows asks for no key), and for a process that only hosts the run a read of the "
+          "run's files that fails, which status gives as the state `unknown`. The wait goes on to its end, and the "
+          "process is killed by a look that tells; where the answer stays away to the end of the wait, the process "
+          "is left and the answer says so, also where the run's files are gone, for which status gives that state "
+          "and names no error (was, for one commit: a key that could not be read counted as another process's, and "
+          "the state `unknown` as a run that had ended, so one such look ended the wait at once with no kill and no "
+          "word) "
+          f"({[x[:8] for x in (keyblink, keyblinkend, hostblind, hostblindend, hostgone)]}, of [keyblink, keyblinkend, "
+          "hostblind, hostblindend, hostgone], each: exit code, ok, via, killed, the calls, whether it waited, "
+          "seconds, the warning)")
+    check(hostswap[:6] == left + [True] and not hostswap[7],
+          "a stop looks at the process last before it kills: of a process that only hosts the run it reads the run's "
+          "status first, at each round of its wait, and then looks whether the process is still the one. Here the "
+          "number goes to another program during the last read of the wait, and nothing is killed (was, for one "
+          "commit: the look came before the read, so the kill went by a look that was older by a read of the run's "
+          "files, here to that other program with its group) "
+          f"({hostswap[:8]}: exit code, ok, via, killed, the calls, whether it waited, seconds, the warning)")
+    check(swapped[:6] == ([0, True, "process", None, [], False] if nt else left + [False])
+          and (not swapped[7] if nt else "start time that fits" in swapped[7])
+          and reproof[:6] == ([0, True, "process", None, [], False] if nt else ends + [True])
+          and ("killed nothing" in reproof[7] if nt else not reproof[7])
+          and rehomed[:6] == ([0, True, "process", None, [], False] if nt else ends + [True])
+          and ("another process" in rehomed[7] if nt else not rehomed[7])
+          and latealive[:6] == ([0, True, "process", None, [], False] if nt else [1, False, "file", None, [], False])
+          and not latealive[7] and (nt or "provably" in latealive[8]),
+          "on Windows a stop with no supervisor left has status look at the run once more after it has taken the "
+          "process's start time, and waits for and kills only a process that both looks take for the run's: where "
+          "the number has gone to another program between status's look and the stop's own read, it kills nothing; "
+          "where the run's files cannot be read at that second look, or the look takes another process for the "
+          "run's, it waits for no end, kills nothing and says so; and where the first look took no live process, a "
+          "second one that takes one brings neither (was since the stop compares start times there, 20 November "
+          "2026: the start time that it compared was that of whatever had the number at its own read, whose tree was "
+          "killed after the wait). Where the run's records are all that names the process (macOS; the stand-ins "
+          "answer so here), no second look is taken: in the first, the rule of the record with a start time that "
+          "fits gives the process with the number the one signal, by status's look, with no wait and no kill, and "
+          "the answer says so; the second and the third have no read that differs, and their process is killed "
+          "after the wait; in the last, no process is provably the run's, and the answer is the error that says so "
+          f"({[x[:8] for x in (swapped, reproof, rehomed, latealive)]}, of [swapped, reproof, rehomed, latealive], "
+          "each: exit code, ok, via, killed, the calls, whether it waited, seconds, the warning)")
+    check(hostfile[:6] == ends + [True] and not hostfile[7] and hostfile[6] >= 0.9
+          and hostfileend[:6] == left + [True] and hostfileend[6] >= 0.9 and "was not killed" in hostfileend[7]
+          and hbfile[:6] == ([0, True, "process", None, [], False] if nt else ends + [True])
+          and ("killed nothing" in hbfile[7] if nt else not hbfile[7]),
+          "a look at which status cannot open a file of the run does not tell either, whatever state it gives. With "
+          "the heartbeat unread at one look of the wait, where the heartbeat alone names the process that hosts the "
+          "run, status gives the run as lost: the wait goes on, and the process is killed at its end. With the result "
+          "unread at each look, status gives a run that has ended on the request as running: its host is left, and "
+          "the answer says so (was, for one commit: the first ended the wait at once with no kill and no word, and "
+          "the second brought the kill of a host whose run had ended). And on Windows, where the heartbeat that alone "
+          "names the process cannot be opened at status's second look, the stop waits for no end, kills nothing and "
+          "says so; elsewhere that look is not taken, and the process is killed after the wait "
+          f"({[x[:8] for x in (hostfile, hostfileend, hbfile)]}, of [hostfile, hostfileend, hbfile], each: exit code, "
+          "ok, via, killed, the calls, whether it waited, seconds, the warning)")
     if os.name != "nt":
         # The same with processes: a command with a child of its own, in a session of its own as a launch gives it, the
         # run's folder in its environment and no supervisor. `deaf` ignores the signal, and the stop is asked with
@@ -2295,7 +2408,10 @@ def main():
     # counted. A fourth answer is a launch that went well, of a run that has ended: its exit record
     # is there with exit code 3, and the number that the answer names for its supervisor is this process's, for which
     # the system gives neither a key nor a start time here, as for a process of another account. The loop's sleeps
-    # take no time and move the clock that it reads by a minute
+    # take no time and move the clock that it reads by a minute. A fifth and a sixth answer are the fourth again
+    # where the system gives no start time at the loop's first asking alone, right after the launch's answer, and
+    # one from then on: in the fifth a start an hour before that asking, as the supervisor's own is, and in the
+    # sixth one an hour after it, as a later program with the number has
     launch_says = ("the supervisor ended before it recorded the run's process (exit code ",
                    "it had opened the run's log, so the command may have started: see stdout.log.")
     may_run_err = (launch_says[0] + "0xC0000142, then 0xC000013A); " + launch_says[1] + " If it runs, no supervisor "
@@ -2307,9 +2423,10 @@ def main():
             "long, root = sys.argv[2], Path(sys.argv[3])\n"
             "trace = ('Traceback (most recent call last):\\n' + '  File \"expctl.py\", line 1, in main\\n' * 20\n"
             "         + 'OSError: [Errno 28] No space left on device\\n')\n"
-            "(root / 'r4').mkdir(parents=True)\n"
-            "(root / 'r4' / 'exit.json').write_text(json.dumps({'returncode': 3}))\n"
-            "(root / 'r4' / 'stdout.log').write_text('boom')\n"
+            "for d in ('r4', 'r5', 'r6'):\n"
+            "    (root / d).mkdir(parents=True)\n"
+            "    (root / d / 'exit.json').write_text(json.dumps({'returncode': 3}))\n"
+            "    (root / d / 'stdout.log').write_text('boom')\n"
             "class Clock:  # the time module as the loop sees it\n"
             "    ahead = 0\n"
             "    def __getattr__(self, name):\n        return getattr(time, name)\n"
@@ -2317,11 +2434,19 @@ def main():
             "    def sleep(self, s):\n        self.ahead += 60\n"
             "nnloop.time = Clock()\n"
             "nnloop.expctl.pid_alive = lambda pid: True\n"
-            "nnloop.expctl.proc_key = nnloop.expctl.proc_start_time = lambda pid: None\n"
-            "out = []\n"
+            "nnloop.expctl.proc_key = lambda pid: None\n"
+            "def started(pid):  # the start time of the process with the supervisor's number, with the askings counted\n"
+            "    asks.append(1)\n"
+            "    return None if len(asks) == 1 or cur not in ('r5', 'r6') else base + (3600 if cur == 'r6' else -3600)\n"
+            "nnloop.expctl.proc_start_time = started\n"
+            "out, asks = [], []\n"
             "for ans, err in (({'ok': False, 'run_id': 'r1', 'error': 'short and whole'}, ''),\n"
             "                 ({'ok': False, 'run_id': 'r2', 'error': long}, ''), (None, trace),\n"
-            "                 ({'ok': True, 'run_id': 'r4', 'run_dir': 'r4', 'supervisor_pid': os.getpid()}, '')):\n"
+            "                 ({'ok': True, 'run_id': 'r4', 'run_dir': 'r4', 'supervisor_pid': os.getpid()}, ''),\n"
+            "                 ({'ok': True, 'run_id': 'r5', 'run_dir': 'r5', 'supervisor_pid': os.getpid()}, ''),\n"
+            "                 ({'ok': True, 'run_id': 'r6', 'run_dir': 'r6', 'supervisor_pid': os.getpid()}, '')):\n"
+            "    cur, base = (ans or {}).get('run_id'), time.time()\n"
+            "    del asks[:]\n"
             "    me = types.SimpleNamespace(\n"
             "        check=lambda **k: None, verify=lambda **k: None, name='camp', wt='.', box_train=[],\n"
             "        st={'conditions': {'gpus': []}, 'counters': {'runs': 0, 'gpu_s': 0}},\n"
@@ -2334,9 +2459,9 @@ def main():
             "print(json.dumps(out))\n")
     r = sh([PY, "-c", code, str(proj / ".claude/skills/nn-training/scripts"), may_run_err, str(tmp / "loopsup")], cwd=proj)
     try:
-        short, long_, bare, noproc = json.loads(r.stdout.strip().splitlines()[-1])
+        short, long_, bare, noproc, lateborn, laterborn = json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
-        short = long_ = bare = noproc = [None, (r.stdout + r.stderr)[-300:], None, None]
+        short = long_ = bare = noproc = lateborn = laterborn = [None, (r.stdout + r.stderr)[-300:], None, None]
     check(short == ["crash", "launch failed: short and whole", "r1", 1] and long_[0] == "crash" and long_[2:] == ["r2", 1]
           and long_[1] == "launch failed: " + may_run_err[:180] + " ... " + may_run_err[-100:] and len(long_[1]) == 300
           and "so the command may have started" in long_[1] and long_[1].endswith("and the log's last words")
@@ -2355,6 +2480,14 @@ def main():
           "that record (was since 15 November 2026: no start time equalled no start time, so whatever process had the "
           "number kept a run that had ended waiting to the end of its time, and the loop asked for its stop and took "
           f"it as \"the run did not end\") ({noproc}: status, message, run, the runs counted)")
+    check(lateborn == ["crash", "the run did not end", "r5", 1] and laterborn == ["crash", "training failed: boom", "r6", 1],
+          "the loop asks for the start time of a run's supervisor again where the system gave none at its first asking, "
+          "right after the launch's answer, and takes a later answer only where that process began before the first "
+          "asking: it then waits for the supervisor as where the first asking had told, here to the end of the run's "
+          "time, when it asks for the run's stop; a process that began after the first asking is a later one with the "
+          "number, and the exit record alone ends the wait (was, for one commit: asked once, so one read that failed "
+          "left an exit record, which a run can write itself, to end the wait while the supervisor lived) "
+          f"({lateborn}; {laterborn}: each status, message, run, the runs counted)")
     if os.name == "nt":
         # A number that Windows has given out again within the five seconds to which a start time is compared. Two
         # processes of this check's own, started half a second apart; every record names the first one's start time,

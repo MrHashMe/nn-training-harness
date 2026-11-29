@@ -858,20 +858,38 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   on the request). Started for the run is, on Linux, a process with the run's folder in its environment
   (`EXP_RUN_DIR`), which a launch gives its command; on macOS and Windows, where a stop cannot read a process's
   environment, the process of a run whose manifest a launch wrote (`launched_by` is `expctl` or `nnremote`). Where
-  RunLog wrote the manifest by itself, or it names no maker, or there is none, the process hosts the run. On Linux a
-  process whose environment and open files the stop cannot read, as one of another account, is neither: nothing proves
-  it the run's, so it gets no signal, and the stop's answer is the error that says so, with the request in the file.
-  Of the ways that were open this is the one the kit takes: by the supervisor's record alone, a launched run that only
-  its heartbeat names would have lost the kill that it had on Windows; by the manifest every launched run keeps it,
-  and a run that no launch made loses it once it has ended. What follows from it: on macOS and Windows the word is a
-  file that the run can write; there a script that was run directly in the folder of a launched run counts as started
-  for it; a command that was started by hand with `EXP_RUN_DIR` naming a folder that no launch made counts as started
-  on Linux and as a host elsewhere; and `--kill-after 0s` kills a host at once, as asked. (Run as whole commands on
-  Windows, in WSL and in WSL on the copy that answers as a Mac does, each on a trial's own processes: a script that
-  was run directly, one with `EXP_RUN_DIR` set, one with a launch's records and no supervisor, and one of a launched
-  run that only its heartbeat names, which end their run on the request and go on, and one that never ends its run;
-  and the first of them with `--kill-after 0s`. On no Mac.) On a Mac it also asks `ps` whether that process has ended
-  with its exit not taken by its parent yet, because without psutil such a process still counts as alive there (by the
+  RunLog wrote the manifest by itself, or it names no maker, the process hosts the run. Where the manifest gives no
+  word on that, because it is not there, cannot be read or holds no object, the supervisor's record says it
+  (`pid.json`, which a launch's supervisor and the controller of a remote run write and RunLog does not): the process
+  that this record names was started for the run, and one that it does not name, or that has no such record, hosts it.
+  On Linux a process whose environment and open files the stop cannot read, as one of another account, is neither:
+  nothing proves it the run's, so it gets no signal, and the stop's answer is the error that says so, with the request
+  in the file. Of the ways that were open this is the one the kit takes: by the supervisor's record alone, a launched
+  run that only its heartbeat names would have lost the kill that it had on Windows; by the manifest every launched
+  run keeps it whose manifest says so, and a run that no launch made loses it once it has ended; and by the record
+  where the manifest gives no word, a launched run keeps it there too, as it had it on Windows whatever its manifest
+  held. A launched run with neither word counts as hosted, as one whose record names a wrapper that has ended while
+  the heartbeat names the trainer, and goes as a host does. Where its manifest cannot be read or holds no object, no
+  look of the wait tells whether its run goes on, so it is left, and `warning` says so, as below, in its words for a
+  process that hosts a run. Where it has no manifest, the looks tell: it is killed after the wait while its run goes
+  on, and left once the run has ended. What follows from it: on macOS and Windows the word is a file that the run can
+  write; there a script that was run directly in the folder of a launched run counts as started for it, by the
+  launch's manifest, and where that gives no word, only if a record that the launch left there names the very number
+  that the script's process has got, with no start time that tells the two processes apart (both writers of that
+  record name one wherever the system gives it); a command that was started by hand with `EXP_RUN_DIR` naming a folder
+  that no launch made counts as started on Linux and as a host elsewhere; and `--kill-after 0s` kills a host at once,
+  as asked. (Run as whole commands on Windows, in WSL and in WSL on the copy that answers as a Mac does, each on a
+  trial's own processes: a script that was run directly, one with `EXP_RUN_DIR` set, one with a launch's records and
+  no supervisor, and one of a launched run that only its heartbeat names, which end their run on the request and go
+  on, and one that never ends its run; and the first of them with `--kill-after 0s`. And with a manifest that holds a
+  list: a launched run with its supervisor's record that never ends its run, one that ends its run on the request and
+  goes on, a script that was run directly, and a launched run whose record names a process that has ended; the first
+  also with a manifest that is cut short, and the first two with none, the file under another name. And with no
+  manifest: a launched run whose record names a process that has ended, which never ends its run, and which ends it on
+  the request and goes on; a launched run with no record, which ends its run and goes on; and a script that was run
+  directly whose folder holds a record with its number and no start time, which ends its run and goes on, that one
+  also with a manifest that holds a list. On no Mac.) On a Mac it also asks `ps` whether that process has ended with
+  its exit not taken by its parent yet, because without psutil such a process still counts as alive there (by the
   manual of macOS's `ps`; run in WSL on a copy of the kit that answers as a Mac does, on no Mac). The kill goes only
   by a look at the wait's end that tells the run's process from a later one with its number, by the key that no step
   of the clock moves where the system has one (Linux), else by the start time. Where the system gave neither for the

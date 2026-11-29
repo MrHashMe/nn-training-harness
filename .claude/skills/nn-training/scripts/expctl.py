@@ -2618,9 +2618,18 @@ def cmd_stop(args):
     # What was started for the run, and what only hosts it. A launch gives its command the run's folder in the
     # environment, and where the system shows a process's environment (Linux) that is asked, further down. Where it
     # does not (Windows, macOS), the run's manifest says who made the run: a launch, or RunLog by itself in a script
-    # that was run directly, whose process then hosts the run
+    # that was run directly, whose process then hosts the run. A manifest that is not there, cannot be read or holds
+    # no object gives no word on that, and then a supervisor's record that names the process says it: a launch's
+    # supervisor and the controller of a remote run write pid.json, and RunLog writes none. (Was, for four commits:
+    # the manifest alone, and with one that gave no word the process counted as one that only hosts its run. So the
+    # process of a launched run with no manifest was left once its run had ended. And in the last of the four, since
+    # which a file that cannot be read makes a look of the wait tell nothing, blind() below, the process of a launched
+    # run whose manifest could not be read or held no object was left after the wait whatever its run did, where the
+    # three before had killed it while its run went on, as Windows had since the first publication whatever the
+    # manifest held.)
     man = read_json(d / "manifest.json")
-    launched = isinstance(man, dict) and man.get("launched_by") in ("expctl", "nnremote")
+    told = isinstance(man, dict) and "_error" not in man
+    launched = man.get("launched_by") in ("expctl", "nnremote") if told else bool(pid) and pj.get("pid") == pid
     # A look of status tells only where its state is not `unknown` and it could read each file of the run. With a file
     # that cannot be read, as where the open is refused, status takes a run that has ended for one that goes on, or a
     # process that lives for one that is gone, and gives a state all the same; and a file that this call's first look
@@ -2670,7 +2679,7 @@ def cmd_stop(args):
             # the number at this call's own read, which was killed after the wait with its tree.)
             again = load_run_safe(root, d, cfg, now())
             proven = bool(r.get("alive") and again.get("alive") and again.get("pid") == pid)
-            hosted = not launched  # by the run's manifest; ended() above
+            hosted = not launched  # by the run's manifest or a supervisor's record; ended() above
 
             def still_ours():
                 """True: the process that status took for the run's is there. False: it has ended, or its number is
@@ -2748,7 +2757,8 @@ def cmd_stop(args):
             key, born = proc_key(pid), proc_start_time(pid)
             env = proc_words(pid, "environ")
             # Started for the run is a process with the run's folder in its environment (Linux), and where there is no
-            # /proc to ask (macOS) a process of a run that a launch made, by the manifest. Any other hosts the run
+            # /proc to ask (macOS) a process of a run that a launch made, by the manifest or, where that gives no
+            # word, by a supervisor's record (`launched` above). Any other hosts the run
             mine = launched if env is None else any(w.startswith("EXP_RUN_DIR=") and names_run(w[12:]) for w in env)
             # where there is no /proc to ask (macOS), the process is at least the one that status took for the run's
             # (was: whatever had the recorded number)

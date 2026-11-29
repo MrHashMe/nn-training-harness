@@ -4928,6 +4928,129 @@ which that commit does not change, conflicts in the three places of this branch'
 it, and this entry's commit conflicts with it in REPORT.md alone, in the same three places, where
 both sides add at one spot; no state that joins those six commits with another branch has run; the
 records are joined by hand.
+(Added with "The loop's own sentences", the next entry: the first four of this entry's questions are
+decided and done, under the user's goal as the starting session sent it on and after the user's "Try
+again" of 28 November. A reader went through what this reading changed, and the loop refuses a start
+where the agent's `--help` did not run and has sentences of its own for a runs folder that it cannot
+use, for the folder comparison and for an agent's path with a session's names. By the starting
+session's notes this entry's commit is in `test/round-9` since 24 November, and all six of GitHub's
+jobs passed on that state.)
+
+## The loop's own sentences (29 November): the three changes that the last entry named are made; five fresh readers one after another, thirty findings, each run; no fault that breaks a start that worked; three local commits, nothing pushed by this session
+
+The work of the pilot's session, on its branch `claude/brave-robinson-27cbd9`, after `7046b64`. The
+user's words: a goal set on 24 November at about 20:38 UTC in the session that started this one,
+which that session sent on here as typed, "keep doing all the recommended actions to make sure that
+it get fixed from all issues and run perfectly in all platform including nested sessions, make sure
+they finish everything and keep going until everything is perfect"; and "Try again", typed here on
+28 November at about 22:00 UTC, after every session had stopped on 24 November, and twice more on 29
+November, at about 06:19 and at about 08:59 UTC, after this session had stopped. The three changes
+and their first tests are of 24 November, the first two readers of 28 November and the rest of 29
+November; the times are UTC.
+
+Done (REPORT.md, "The loop's own sentences", has it in full):
+- The three changes in the loop's check before a campaign (`preflight`). A start is refused where
+  the agent's `--help` ends with an exit code other than 0, with the code and what the program wrote
+  to its error stream, or to its output where that stream is empty; a Claude Code whose help names
+  `--restricted` passes whatever the code. A runs folder that the loop cannot use is refused before
+  anything starts, with what the system says of it, and a `runs_dir` that is no text with a sentence
+  of its own. Where the folder that the loop is called in cannot be compared with the project root,
+  the refusal says that. And the path of the agent's batch file is asked with the two names that the
+  loop gives a session too. The one line of `4efc8f3`, the way back for a rooted runs folder, is
+  taken back with its check, since such a folder is refused now.
+- The readers: five agents of this session on Opus with read access only, one after another, each
+  with a brief for correctness on what the reading before it had changed, told not to read
+  `docs/upgrade`, to run nothing and never to print or list environment variables. The first four
+  read the change before it was committed, the fifth the commit `a39d72f`. Each began by saying that
+  it had found no fault that makes something wrong that worked before. Seven, six, six, five and six
+  findings, thirty in all. I ran every one: six led to a change of the kit's code, six to a change
+  of the tests, seventeen to a sentence of a comment, a refusal or the reference, and one did not
+  hold.
+- What came of the readings in the kit's code. On Windows a `runs_dir` with a drive's letter and no
+  root on another drive than the project's (`E:runs`) is refused by its form: the loop's process and
+  a launch's read it from different folders, run under four Pythons. The refusal's cure is a forward
+  slash, since in the settings file a backslash begins an escape. A settings file that cannot be
+  read is refused at the top of the check with the error (my decision), where the loop had said that
+  the "loop" section lacked every entry; for an escape's error the refusal says to write a backslash
+  twice, and for a text that does not end it first says that a text may end in a single backslash.
+  `--detach` hands the project root on as the call read it, in front of the command's name, takes
+  `--detach` out in any length that the parser reads as it, and stops its search at a bare `--` (my
+  decision): with a relative `--root`, typed in another folder, the start had answered `"ok": true`
+  and the loop in the background had read another folder. And four lines in `expctl.load_config` (my
+  decision): a settings file whose JSON is no object counts as one that cannot be read, where the
+  loop's start and `expctl status` had ended with a traceback.
+- The reach of those four lines, run with the kit before and with `a39d72f` on both systems:
+  `expctl launch` goes on with the kit's defaults on such a file and says nothing of it, where on
+  three of four such files it had ended with a traceback; `nnremote launch` is refused;
+  `expctl status`, the session's status hook and the loop's start name the file. The guard reads the
+  settings by the same call: not run by me.
+- What came of the fifth reading, in the tests and the reference alone (`0869ed0`): the check of the
+  six rows of a settings file asks for the two sentences on backslashes as they come, with their
+  count and their order, where a sentence written twice or the two the other way round had passed; a
+  failing row shows 800 characters; and the reference names the values with which a "loop" section
+  and a `metric` were tried as 29 whole starts on each system, and says that a key `_error` or
+  `_config_error` of the settings object's own is told as a file that cannot be read.
+- Found by me before a reader, and repaired before the commit: the first form of the drive's
+  condition, which decided differently by Python; `--det` and `--deta`, which the parser reads as
+  `--detach` and which were not taken out of what is handed on; my first repair of that, which ended
+  with an error on a bare `--`; and a comment.
+- Tests: the refusal section of `tests/test_loop.py` has 59 checks on Windows and 49 in WSL (44 and
+  36 before). On the final files it passes under Python 3.11.7, 3.12.9, 3.14.0 and the 3.8.20
+  environment on Windows and under 3.12.3, 3.8.20, 3.13.0 and 3.14.2 in WSL. 46 copies of the kit
+  and the tests, 39 of them altered, were put to it on the files of `a39d72f`, and 16 more, fifteen
+  altered, on the repaired tests: a check fails on every altered copy that was to fail one, under
+  each interpreter under which its part runs.
+- The eight test files on clones of `a39d72f`: Windows, Python 3.11.7, 1,949 checks; Windows from a
+  virtual environment without psutil, 3.8.20, 1,936; WSL, 3.12.3, 1,947; WSL from a virtual
+  environment without psutil, 3.8.20, 1,934. None failed. `tests/test_loop.py`, the one test file
+  that `0869ed0` changes, passes in full on clones of it under the same four interpreters: 292
+  checks on Windows and 293 in WSL, none failed.
+- The commits: `a39d72f` for the code, 458 lines added and 88 taken out in five files (`nnloop.py`,
+  `expctl.py`, `tests/test_loop.py`, `tests/fake_agent.py`, `docs/REFERENCE.md`); `0869ed0` for what
+  the fifth reading found, 23 added and 15 taken out in `tests/test_loop.py` and
+  `docs/REFERENCE.md`; and this record's.
+- REPORT.md has the section "The loop's own sentences", point 75 of "Read this first" (72 is in the
+  starting session's branch; 73 and 74 are claimed in the other two sessions' notes for records that
+  no branch held at my look), a sentence in the introduction, and a dated note at ten places of the
+  last section and at point 71. The ledger is not touched.
+
+Not done: no push, no merge, nothing on the real install, nothing installed; no reader for
+`0869ed0`, which changes no code of the kit and is read by nobody but me; GitHub's machines and
+macOS have run none of this round's three commits, which are in no pushed state (by the starting
+session's notes the six commits before them, as far as `7046b64`, are in `test/round-9` since 24
+November, and all six of GitHub's jobs passed on that state); no real agent session has run on it;
+Cursor's agent is not installed, so how its `--help` ends is not measured; a share taken away, a
+`subst` drive and a drive that is there and not ready were not tried; the kit before the change was
+not started with a `runs_dir` on another drive or with a key `_config_error`; the guard was not run
+on a settings file whose JSON is no object; `cmd_launch` is not changed; a "loop" section or a
+`metric` that is `[1]`, a text that is not empty, a number other than 0 or `true` still ends the
+start with a traceback; a file that holds `null` reads as no file; four kinds of runs folder still
+pass the check and stop a campaign at its first launch; the two cases with `=ExitCode` as far as the
+kit's rules go, the refusals too many, a state's model at `resume`, the older checks under a
+temporary folder whose path holds a variable's name and the `"` in a named form are as they are.
+Slips of mine: three headings in the shared notes with a time written before the clock was read,
+durations announced there that did not hold, short runs on 28 November that fell into another
+session's timings, and a clause of the message of `a39d72f` that says more than the code. Nothing
+was removed by me in this round: I searched my 870 commands and written scripts since it began, and
+what I overwrote was my own uncommitted text and scratch files.
+
+Next, each a separate word of the user's: whether a reader goes through `0869ed0` (I would not start
+one); whether a "loop" section and a `metric` are checked for their kind (I would take it with the
+next change of the check); whether a key `_error` or `_config_error` of the settings object's own
+stays the kit's mark (I would leave it); whether `expctl launch` refuses where the settings file
+cannot be read (I would have it refuse, once the session that works on `cmd_launch` has joined its
+changes); whether the check of a runs folder refuses four more kinds without writing, by the first
+reader's way (I would leave the check as it is); whether a path that ends in a backslash with a
+further text behind it on its line gets the sentences on backslashes (I would leave it); whether the
+refusals' checks are made to hold under a temporary folder whose path holds a variable's name (I
+would leave it); and from the entries before what this one does not restate: the kit's other starts
+of a program that the user names, the family with `.` or `..` behind the file's name, a batch-file
+evaluator named with forward slashes, and what the entries before those list. The merge is no
+question of this entry: by the starting session's notes it merged this branch as far as `7046b64` on
+24 November (`b6a30ce`, in `test/round-9` since); tried in memory at 09:02 UTC on 29 November, this
+entry's commit conflicts with `b6a30ce`, with the other two sessions' tips `372b84b` and `fa5d1bb`
+and with `main` as this clone has it in REPORT.md alone, in three places where both sides add at one
+spot; the records are joined by hand.
 
 ## The merge of the three branches and its reading (21 November): local only
 

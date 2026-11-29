@@ -15,6 +15,8 @@ guard hook, as the agent's own tool call would be, and is skipped when the guard
 shown to the guard and reported, and nothing runs it. An op that starts with "!"
 skips the guard, like an agent whose hooks are not loaded; the transcript still reports it. In a path, {notes} is the notes file the prompt names
 and {main} the checkout that holds this worktree. FAKE_AGENT picks the output format (claude, codex or cursor).
+For --help, FAKE_RESTRICTED=0 leaves --restricted out of the text, FAKE_HELP_RC is the exit code it ends with and
+FAKE_HELP_ERR a text it writes to stderr.
 """
 import json
 import os
@@ -32,7 +34,8 @@ def main():
     argv, kind = sys.argv[1:], os.environ.get("FAKE_AGENT") or "claude"
     if "--help" in argv:
         print("Usage: agent [options]" + ("" if os.environ.get("FAKE_RESTRICTED") == "0" else "\n  --restricted  Restricted mode"))
-        return 0
+        sys.stderr.write(os.environ.get("FAKE_HELP_ERR") or "")
+        return int(os.environ.get("FAKE_HELP_RC") or 0)
     cwd, plan_path = Path.cwd(), Path(os.environ["FAKE_PLAN"])
     counter = Path(str(plan_path) + ".n")
     n = int(counter.read_text()) if counter.exists() else 0

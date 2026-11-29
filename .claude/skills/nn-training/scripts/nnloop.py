@@ -1901,6 +1901,22 @@ def batch_args(what, word, env, rest, cure):
 
 def preflight(C: Campaign, agent, limits, args):
     root, cfg, L = C.root, C.cfg, C.L
+    # a settings file that cannot be read leaves the kit's defaults, which have no "loop" section: until 29 November
+    # 2026 the loop said that the section lacked every entry, and nothing of the file. A Windows path written there
+    # with single backslashes is one case, and backslashes are spoken of by the error's own words. An escape's
+    # ("D:\Runs" is no JSON) gets the sentence that one is written twice. A text that does not end gets one more in
+    # front of it: a path that ends in one backslash is read so ("D:\", the closing quotation mark counting as part
+    # of the text), as is a text whose mark is missing; a tab in a text is told alike, hence that sentence's "If".
+    # Such a path with a further text behind it on its line is told as a missing comma and gets neither, like a file in
+    # another encoding, one that may not be read or JSON that is no object: the error and the first two sentences alone
+    why = str(cfg.get("_config_error") or "")
+    if why:
+        ends = why.startswith(("JSONDecodeError: Invalid control character", "JSONDecodeError: Unterminated string"))
+        fail(f".claude/nn-training.json cannot be read ({why}), so none of its settings would count. The kit reads it "
+             f"as JSON, in UTF-8 without a byte-order mark." + (" If a text in it ends in a single backslash, the "
+             "quotation mark behind that backslash counts as part of the text, which then does not end there." if ends
+             else "") + (" In a JSON text a backslash begins an escape and is written twice, and a path may be "
+             "written with forward slashes instead." if ends or why.startswith("JSONDecodeError: Invalid \\") else ""))
     miss = [k for k in ("task", "train_command", "eval_command", "seeds", "run_budget_s", "editable_paths") if not L.get(k)]
     if miss:
         fail(f'the "loop" section of .claude/nn-training.json lacks: {", ".join(miss)} (see references/loop.md)')
@@ -2009,13 +2025,23 @@ def preflight(C: Campaign, agent, limits, args):
         # file fails or another one runs, so it is refused here, before any start. The evaluator's path is asked as
         # evaluate() will hand it over: as written from the project root, where the loop in the background stands too
         ev = C.fill(L["eval_command"])[0]
-        if os.name == "nt" and os.path.dirname(ev) and not (args.detach or os.path.samefile(".", root)):
-            ev = os.path.join(root, ev)
+        try:
+            if os.name == "nt" and os.path.dirname(ev) and not (args.detach or os.path.samefile(".", root)):
+                ev = os.path.join(root, ev)
+        except OSError as e:  # was: given as the reason why the agent's --help did not run
+            fail(f"the folder the loop is called in cannot be compared with the project root ({type(e).__name__}: "
+                 f"{e}), and on Windows that decides by which path loop.eval_command's program is started. Call the "
+                 f"loop in the project root, or with --detach; where it was called so, the error is the project "
+                 f"root's own.")
+        # the agent's path is handed to two starts: its --help below, with the loop's whole environment, and a session,
+        # which lacks the names of a session above the loop and has two of the loop's own. A variable of either counts
+        # (until 29 November 2026 the loop's alone were asked, and a path that holds one of those two names passed)
         for what, word, env, cure in (
                 ("loop.eval_command's program", ev, C.run_env, "A path without it starts. Called in the project root "
                  "or with --detach the loop hands Windows the path as loop.eval_command writes it, elsewhere with the "
                  "project root's path in front"),
-                ("the agent's program", C.exe, os.environ, "Pass --agent-exe with a path without it")):
+                ("the agent's program", C.exe, dict(os.environ, NN_UNATTENDED="", NN_GUARD_BEACON=""),
+                 "Pass --agent-exe with a path without it")):
             cut = expctl.batch_split(subprocess.list2cmdline([word]), env)
             if cut:
                 fail(f"{what} is a batch file, and cmd.exe, which runs it, does not take its path as written: it acts "
@@ -2023,26 +2049,68 @@ def preflight(C: Campaign, agent, limits, args):
         # and its arguments: the evaluator's with a run's folder and with the self-test's, which lies in the project;
         # the agent's below, once its --help has said which ones a session hands it. A run's folder is asked by the
         # path a launch reports: where the runs folder is a link, the path it leads to (until 24 November 2026 it was
-        # asked by the link's own path, which shows nothing of a sign in the folder behind it). Where that path is
-        # not to be had, the folder is asked as the settings name it, joined to the project as a launch joins it and
-        # not resolved, and it is expctl's selftest below or the first launch that ends on it: that day's change
-        # first ended the check there, with a traceback or with that error laid on the agent's --help. Which values
-        # those are depends on the Python and the system: one that is no text under every one tried; links that lead
-        # back to each other, a name the system refuses, a NUL in a name, a folder that cannot be read under some only
+        # asked by the link's own path, which shows nothing of a sign in the folder behind it). Two kinds of runs
+        # folder are refused here, before anything starts: one whose path is not to be had, and one that the system
+        # does not list for another reason than that it is not there. Those are a file in its place, links that lead
+        # back to each other, a name the system refuses, a NUL in a name, a folder that may not be read, a share that
+        # cannot be reached unless the system only calls it not found and, outside Windows, a folder under a file or
+        # under one that may not be read; which of the two calls ends on which depends on the Python and the system,
+        # so both are asked. One that is not there passes: a launch makes it. (Until 29 November 2026 such a folder
+        # passed, and the campaign that was then made stopped at its first launch with the end of a traceback; a
+        # runs_dir that is no text ended on expctl's selftest below, with a sentence about the guard.) The check
+        # lists the folder and writes nothing, so it passes folders on which the first launch still ends: one that
+        # can be listed and not written, one that is not there in such a folder, and on Windows one under a file, on
+        # a drive or a share that is not there, and under some Pythons the device NUL and a junction to a folder that
+        # is not there
+        if not isinstance(C.cfg["runs_dir"], str):
+            fail(f"runs_dir in .claude/nn-training.json must be a text, the folder in which every run gets a folder of "
+                 f"its own; it is {C.cfg['runs_dir']!r}")
+        # a drive and a path that does not begin at its root (E:runs, the project on another drive) is read from the
+        # folder a process has on that drive. The loop's is the one its caller kept for that drive, as cmd.exe does
+        # once it has stood there, and else the drive's root; a launch's is the drive's root, since its environment
+        # is made from os.environ, which lacks the names Windows keeps those folders under. The check would ask one
+        # folder, and the loop look there for a run's files (failure(), the self-test's run), and a launch use
+        # another (the two readings so measured on 28 November 2026). The form is refused also where the two agree:
+        # which it is depends on where the caller's prompt has been. A drive's letter alone counts: what else one
+        # Python or another calls a drive is left to the calls below. The cure names a forward slash, since the
+        # settings file is JSON: "E:\runs" there is E:, a carriage return and uns, and got the same refusal
+        named = root / C.cfg["runs_dir"]
+        if re.fullmatch("[A-Za-z]:", named.drive) and not named.root:
+            fail(f"runs_dir in .claude/nn-training.json is {C.cfg['runs_dir']!r}: a drive, and a path that does not "
+                 f"begin at that drive's root. Windows reads such a path from the folder each process has on that "
+                 f"drive, and a launch's process is not given the loop's, so the two can mean different folders. "
+                 f"Write the path from the drive's root, with a forward slash behind the colon ({named.drive}/runs, "
+                 f"say): in that file a backslash begins an escape and would have to be written twice.")
         try:
             runs = expctl.runs_root(root, C.cfg)
-        except (OSError, RuntimeError, TypeError, ValueError):
-            runs = root / str(C.cfg["runs_dir"])
+            try:
+                os.scandir(runs).close()
+            except FileNotFoundError:
+                pass
+        except (OSError, RuntimeError, ValueError) as e:
+            fail(f"runs_dir in .claude/nn-training.json is {C.cfg['runs_dir']!r}, and the loop cannot use that folder "
+                 f"({type(e).__name__}: {e}): every run gets a folder of its own in it, so a launch would fail. Name "
+                 f"a folder that can be read and written, or one that is not there yet, which a launch makes.")
         for d in (runs / "0", C.dir / "selftest-0"):
             batch_args("loop.eval_command's program", ev, C.run_env, C.fill(L["eval_command"], run_dir=d)[1:],
                        "Take it out of loop.eval_command, or keep the project and its runs folder where their paths "
                        "have none (a run's folder stands for {run_dir}, and the self-test's lies in the project), or "
                        "name the program that the batch file starts")
         usage = subprocess.run([C.exe, "--help"], capture_output=True, encoding="utf-8", errors="replace",
-                               timeout=60, **NOWIN).stdout
+                               timeout=60, **NOWIN)
     except (OSError, subprocess.TimeoutExpired) as e:
         fail(f"{C.exe} --help did not run: {e}")
-    C.restricted = agent == "claude" and "--restricted" in usage
+    C.restricted = agent == "claude" and "--restricted" in usage.stdout
+    # how the start ended counts too (until 29 November 2026 only what it printed was read: a program that did not
+    # get as far as its help, as a batch file that cmd.exe did not find, passed as an agent without --restricted).
+    # Of a long text both ends are given: a program's own error stands at the end, an interpreter's at the beginning
+    if usage.returncode and not C.restricted:
+        said = usage.stderr.strip() or usage.stdout.strip()
+        said = said if len(said) <= 600 else said[:300] + " ... " + said[-300:]
+        fail(f"{C.exe} --help ended with exit code {usage.returncode}, so the loop cannot tell whether the agent's "
+             f"program runs, nor which options it has (for Claude Code: --restricted, which keeps a session's file "
+             f"tools inside its worktree). Run that command to see what it reports, or pass --agent-exe with the "
+             f"program to start. It printed: {said or 'nothing'}")
     # a variable is one of a session's environment: the loop's without the names of a session above it, which
     # session() drops (until 24 November 2026 those were asked too), and with the two names a session is given
     own = [k for k in os.environ if not PARENT_ENV.match(k)] + ["NN_UNATTENDED", "NN_GUARD_BEACON"]
@@ -2079,7 +2147,18 @@ def cmd_run(args, resume):
     preflight(C, agent, limits, args)
     if args.detach:
         C.dir.mkdir(parents=True, exist_ok=True)
-        argv = [sys.executable, os.path.abspath(__file__)] + [a for a in sys.argv[1:] if a != "--detach"]
+        # the arguments as typed, without --detach in whichever length the parser took it (until 29 November 2026 the
+        # full word alone was taken out: --det was handed on, and the loop in the background started a further one)
+        rest = [a for a in sys.argv[1:] if not (len(a) > 2 and "--detach".startswith(a))]
+        # where the command's name stands: in front of it come the options of every command, as `--root X` or
+        # `--root=X`, and then perhaps one bare `--`, which the parser of some Pythons lets pass there (3.12.9 and 3.14
+        # did, 3.8, 3.11, 3.12.3 and 3.13.0 did not): behind it nothing is read as an option of every command
+        k = 0
+        while rest[k].startswith("-") and rest[k] != "--":
+            k += 1 if "=" in rest[k] else 2
+        # the project root as this call read it, behind the caller's own, where the later one counts (until that day
+        # a relative --root was handed on as typed: the start answered ok, and that loop read another folder)
+        argv = [sys.executable, os.path.abspath(__file__), *rest[:k], "--root", str(root), *rest[k:]]
         argv += ["--agent-exe", C.exe]  # as this call read it: the loop in the background starts in the project root
         kw = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
         with open(C.dir / "loop.log", "ab") as log:

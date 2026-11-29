@@ -557,6 +557,23 @@ def main():
                       ("bash `\n-c echo`\n'kill 1'", "deny"),
                       # (a sign inside a quoted text of the line, which '...' keeps for the shell that gets it)
                       ("pwsh -c 'iex `\n\"kill 1\"'", "deny"),
+                      # (and right behind a word's character inside such a text. The glue's form of the line
+                      # puts its pair of quotes there, which ends the outer text, so the line was read as two
+                      # and each of these passed, as in every earlier form and in the public version: the
+                      # finding of the record-keeping session's reader of 29 November 2026. A text that is
+                      # handed on gets the three forms of its own now. A signal, PowerShell's other name, a
+                      # write, a Windows line end (the reading without the carriage returns takes it off first,
+                      # as Git Bash does; PowerShell itself ends the line there, the cost named above), the text
+                      # one shell further in behind eval, and the program's name in quotes)
+                      ("pwsh -c 'iex echo`\n\"kill 1\"'", "deny"),
+                      ("powershell -Command 'iex echo`\n\"kill 1\"'", "deny"),
+                      ("pwsh -c 'iex echo`\n\"touch notes.md\"'", "deny"),
+                      ("pwsh -c 'iex echo`\r\n\"kill 1\"'", "deny"),
+                      ("eval 'pwsh -c '\\''iex echo`\n\"kill 1\"'\\'''", "deny"),
+                      ("pwsh -c '& \"iex\" echo`\n\"kill 1\"'", "deny"),
+                      # (a harmless text with the sign right behind a closing quote inside the text, where
+                      # PowerShell joins the two lines as a blank does: passed before as well)
+                      ("pwsh -c 'Write-Output \"x\"`\n\"kill switch\"'", None),
                       # (an ordinary line that goes on over the sign: passed before as well, and passes in
                       # every altered copy)
                       ("Get-Content runs/x/log.txt `\n  | Select-String -Pattern \"loss\" `\n"
@@ -574,6 +591,11 @@ def main():
                       ("eval : ';' 'rm eval/metrics.py'\necho \"it's", "deny"),
                       ("bash -c 'touch notes.md'\necho a;\"it's", "deny"),
                       ("bash -c \"bash -c 'touch notes.md'\necho it's\"", "deny"),
+                      # (the same behind a shell that the line does not name for certain, whose text is a line
+                      # only in the form with its command words named: that form is read up to the word too.
+                      # Passed where only the texts that are handed on for certain are read up to it, a copy of
+                      # the guard that no row had noticed: the record-keeping session's of 29 November 2026)
+                      ("bash --init-file setup.sh -c \"'bash' -c \\\"touch notes.md\\\"\necho it's\"", "deny"),
                       ("pwsh -c 'iex `\n\"kill 1\"'\necho \"it's", "deny"),
                       # (a cost: with that word on the command's own line no shell runs anything of the line,
                       # and it is refused all the same: the text is read up to that word, not up to its line.

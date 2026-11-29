@@ -366,8 +366,11 @@ WIN_ESCAPE = re.compile(r"[`^](?=[\w./\\:-])")
 # PowerShell's quoted texts, its comment that ends on the line, and its escape character with what it escapes
 PS_PART = re.compile(r"'[^']*'|\"(?:`.|[^\"`])*\"|<#.*?#>|`.", re.S)
 PS_LINE = re.compile(PS_PART.pattern + r"|#[^\n]*", re.S)  # and, in the same pass, a comment to the end of the line
-# PowerShell's escape character right before a line's end: every one, the one that stands apart (behind a blank or
-# at the text's start), and the one right behind a word's character before a plain line feed. See readings()
+# PowerShell's escape character right before a line's end: every one; the one that stands apart (behind a blank,
+# which a line's end is too, or at the text's start); and the one right behind a character that is no blank,
+# before a plain line feed: a word's character, and a sign, a bracket or a quote as well, behind which PowerShell
+# joins the two lines as a blank does, so that the first form is its reading there and the third is one more.
+# See ps_joined() and readings()
 PS_JOIN = re.compile(r"`\r?\n")
 PS_APART = re.compile(r"(?<!\S)`\r?\n")
 PS_GLUE = re.compile(r"(?<=\S)`\n")
@@ -1568,6 +1571,14 @@ def named(text: str) -> str:
     return COMMAND_WORD.sub(bare, text) if re.search(r"['\"\\]", text) and WORD_ANY.search(text) else text
 
 
+def ps_joined(t: str):
+    """A text in the three more forms in which PowerShell's escape character right before a line's end is read:
+    every such sign a blank; those that stand apart blanks and the others as they came; those right behind a
+    character that is no blank, before a plain line feed, the line's end as a quoted part of the word, and the
+    others blanks. What PowerShell does where, and why three: see readings()"""
+    return [PS_JOIN.sub(" ", t), PS_APART.sub(" ", t), PS_JOIN.sub(" ", PS_GLUE.sub("'\n'", t))]
+
+
 def readings(cmd: str):
     """The line as another shell reads it, where that is another text, and whether a word of it was too long to
     write out. check_bash reads a backslash as a folder separator, as PowerShell and cmd do. A POSIX shell leaves
@@ -1696,14 +1707,19 @@ def readings(cmd: str):
         # text of two lines to bash); behind a parameter, and before a carriage return behind a word's character,
         # the line ends. So three more forms, each where it is another text: every such sign a blank; those that
         # stand apart blanks and the others as they came; those behind a word's character before a line feed the
-        # line's end as a quoted part of the word, the others blanks. A sign inside a quoted text of the line is
-        # read the same way: '...' keeps it for the shell that gets the text (pwsh -c 'iex ` with "kill 1"' on the
-        # next line), and in "..." PowerShell keeps the line's end, which is read as a join all the same.
+        # line's end as a quoted part of the word, the others blanks (ps_joined()). A sign inside a quoted text
+        # of the line is read the same way: '...' keeps it for the shell that gets the text (pwsh -c 'iex ` with
+        # "kill 1"' on the next line), and in "..." PowerShell keeps the line's end, which is read as a join all
+        # the same. Inside '...' the third form's pair of quotes ends that text, so that form reads such a line as
+        # two (pwsh -c 'iex echo` with "kill 1"' on the next line): the text that the line hands on is read in the
+        # three forms of its own, by check_bash with all its readings and by check_readonly(), see there.
+        # A sign that another one escapes (two of them before a line's end: PowerShell ends the line there, 7.7 and
+        # 5.1 asked) is read as one that joins all the same, and the third form is made behind a sign, a bracket
+        # or a quote too, where PowerShell joins as a blank does: more forms than PowerShell reads, beside its own.
         # shortcut: a form reads every such sign of the text by one rule, and PowerShell each by its own place
         # (behind a closing quote or bracket it joins, behind a parameter it does not), so a text that mixes those
         # places may be read in none of the forms as PowerShell reads it; that takes PowerShell's own tokens
-        for w in dict.fromkeys((win, PS_JOIN.sub(" ", win), PS_APART.sub(" ", win),
-                                PS_JOIN.sub(" ", PS_GLUE.sub("'\n'", win)))):
+        for w in dict.fromkeys([win] + ps_joined(win)):
             out.append(WIN_ESCAPE.sub("", w).replace("\0", ""))
     # A text with a word that lex() cannot read to its end is split at its blanks alone there, so no rule saw a
     # text that it hands to a shell: each reading once more up to that word. A POSIX shell runs the lines in front
@@ -3201,18 +3217,24 @@ def check_readonly(tool, ti):
     has one (front(), since 29 November 2026): inner_code() hands nothing sound on from a text that is split at
     its blanks alone, so a write one shell further in was not read where the text went on with  echo it's  on
     its next line.
-    shortcut: a text that is handed on is read as it stands and with its command words named, not once more as
-    each shell may read it, which readings() does for the line alone (a backslash in a name, r\\m, is seen on the
-    line and not in a text behind bash -c, as before; PowerShell's join of two lines is read wherever its sign
-    stands on the line as it came, in a quoted text of it too, and not where only an escape inside a text that
-    is handed on makes the sign or the line's end); and a text that reaches a shell from a variable, from
+    Each text that is handed on is a line once more in the three forms of PowerShell's sign before a line's end
+    (ps_joined(), since the fourth change of 29 November 2026), three levels deep. The line's own third form
+    puts its pair of quotes where they end a text in '...', so  pwsh -c 'iex echo`  with  "kill 1"'  on the next
+    line, which hands iex two lines, passed here in every earlier form.
+    shortcut: a text that is handed on is read as it stands, with its command words named and in those three
+    forms, not once more as each shell may read it otherwise, which readings() does for the line alone (a
+    backslash in a name, r\\m, is seen on the line and not in a text behind bash -c, as before; PowerShell's
+    join of two lines is read wherever its sign stands before the line's end, on the line as it came or in a
+    text as it is handed on, and not where only an escape inside such a text makes the sign or the line's
+    end); and a text that reaches a shell from a variable, from
     standard input or from a program's text in another language (c='kill 1'; $c  and  echo 'kill 1' | sh  and
     os.system('kill 1')) is searched by the rules for writes and is no line: the rule for signals does not see a
     kill at its start (the main session's rules, which read the line too, ask about it). Upgrade with the walk
     that check_bash makes of every text, which costs a reading of each.
-    shortcut: a text that is handed on a fourth time is a line only where named() changes it, as before, so there
-    these rules do not see a kill right behind a quote, and a write one shell further in than that is not read
-    (check_bash asks about a fourth level, deeper than it reads). Without that end every bracket in a line of
+    shortcut: a text that is handed on a fourth time is a line only where named() changes it, as before, and in
+    none of the three forms, so there these rules do not see a kill right behind a quote, and a write one shell
+    further in than that is not read (check_bash asks about a fourth level, deeper than it reads). Without that
+    end every bracket in a line of
     brackets inside one another was a line of its own, and the time grew with the square of their number: 800 of
     them, echo $(echo $(echo ...)), took 4.5 seconds where they had taken 0.2. Upgrade with the shell's own
     splitting of words, which gives each command once"""
@@ -3230,10 +3252,15 @@ def check_readonly(tool, ti):
         # that shell for certain, three levels deep, and with its command words named (bash -c "'touch' notes.md")
         # wherever that is another text, at every depth. Each has fewer characters that are no blank than the line
         # that hands it on (the flag, the brackets or the quotes are gone, and eval's words are joined by blanks),
-        # so this ends. Each of them once more up to the word that lex() cannot read to its end, where it has one:
-        # inner_code() hands nothing sound on from a text that is split at its blanks alone (bash -c "bash -c
+        # so this ends. Each of them, three levels deep, in the three forms of PowerShell's sign before a line's
+        # end (pwsh -c 'iex echo`  with  "kill 1"'  on the next line: see the docstring); a form may have more
+        # such characters than its text, one for each sign that becomes a pair of quotes, and the depth is its
+        # end. And each of all these once more up to the word that lex() cannot read to its end, where it has
+        # one: inner_code() hands nothing sound on from a text that is split at its blanks alone (bash -c "bash -c
         # 'touch notes.md'  with  echo it's  on the next line of the outer text)
         handed = (sure if level < 3 else []) + [n for n in map(named, shell) if n not in shell]
+        if level < 3:
+            handed += [w for t in handed for w in ps_joined(t)]
         for t in handed + [x for x in map(front, handed) if x.strip()]:
             if t not in seen:
                 seen.add(t)

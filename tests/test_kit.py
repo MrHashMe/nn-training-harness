@@ -2936,6 +2936,11 @@ def main():
         ("Bash", {"command": "rm eval/metr\rics.py"}, "ask"),
         ("Bash", {"command": "bash -c 'ki\rll 1'"}, "ask"),
         ("PowerShell", {"command": "cmd /c \"echo x> eval\\metr\rics.py\""}, "ask"),
+        # (and a list in braces that is too long to write out only once the two lines are joined, as on the line
+        # without the carriage return: None until that day, in the public version too, and None again where the
+        # reading without the carriage returns hands its "too long" mark no further, a copy of the guard that no
+        # row had noticed: the record-keeping session's of 29 November 2026)
+        ("Bash", {"command": "echo {a,b}{c,d}{e,f}\\\r\n{g,h}{i,j}{k,l}{m,n}"}, "ask"),
         # (ordinary texts with Windows line ends: None before as well, and in every altered copy)
         ("Bash", {"command": "python train.py --out runs/x\r\npython train.py --out runs/y\r\n"}, None),
         ("PowerShell", {"command": "Get-Content runs/x/log.txt `\r\n  | Select-String -Pattern \"loss\" `\r\n"

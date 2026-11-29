@@ -664,12 +664,22 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   apart as blanks; and the signs right behind a word's character before a plain line feed as that glue, the
   others as blanks. With them `eval`, the sign, and a quoted text on the next line is asked about as in the
   public version (the form of eval's reading right before this one, of 29 November and in no public version,
-  passed it). Within one form every sign of the text is read by one rule, where PowerShell reads
+  passed it). A text in single quotes keeps the sign for the shell that gets the text, and the third form of
+  the line puts its pair of quotes where they end such a text: `pwsh -c 'iex echo`, the sign, and
+  `"kill 1"'` on the next line, which hands `iex` two lines, was asked about in the main session and passed
+  for a read-only subagent, as in every form before and in the public `main` (found by a reader of the
+  repair on 29 November 2026 and repaired that day). So the read-only rules read each text that a line
+  hands to a shell in the three forms of its own, three levels deep (a text that is handed on a fourth time
+  in none of them, and no sign or line's end that only an escape inside such a text writes); the main rules
+  read each such text with all their readings already. Within one form every sign of the text is read by one
+  rule, where PowerShell reads
   each by its own place, so a text that mixes the places may be read in none of the forms as PowerShell
   reads it. Costs, all on the strict side: a sign inside a text in double quotes is read as a join, where
   PowerShell keeps the line's end (`pwsh -c "iex`, the sign, and `'kill 1'"` on the next line is asked
-  about); behind a closing quote and behind a parameter a form reads a join or a glue that PowerShell does
-  not make; and a POSIX line that ends in a closing backtick is joined with its next line in these forms.
+  about); behind a closing quote or bracket, behind `,`, `|` or `;` and behind a parameter a form reads a
+  join or a glue that PowerShell does not make; a sign that the sign before it escapes (two of them before a
+  line's end, where PowerShell ends the line, 7.7 and 5.1 asked) is read as one that joins all the same;
+  and a POSIX line that ends in a closing backtick is joined with its next line in these forms.
   cmd's caret before a line's end is read as before.
   A carriage return is a blank to the guard's splitting, and that to no shell (each run on 29 November 2026
   with texts that only write empty files): the Bash tool's shell on Windows (Git Bash) and cmd drop every

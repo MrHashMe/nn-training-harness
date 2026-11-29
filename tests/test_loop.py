@@ -149,11 +149,11 @@ def near(a, b, tol=1e-9):
     return isinstance(a, (int, float)) and abs(a - b) < tol
 
 
-def loop(proj, *args, env=None, timeout=600, cwd=None):
+def loop(proj, *args, env=None, timeout=600, cwd=None, root=None):
     e = {"FAKE_PLAN": str(proj.parent / "plan.json"), "FAKE_AGENT": "", "CLAUDECODE": "1",
          "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH": "1"}
     e.update(env or {})
-    return tk.sh([PY, str(proj / ".claude/skills/nn-training/scripts/nnloop.py"), "--root", str(proj), *args],
+    return tk.sh([PY, str(proj / ".claude/skills/nn-training/scripts/nnloop.py"), "--root", root or str(proj), *args],
                  cwd=cwd or proj, env=e, timeout=timeout)
 
 
@@ -224,6 +224,11 @@ def refuse(proj, over=None, loop=None, agent="claude", tweak=None, in_container=
         except SystemExit:
             pass
     return err.getvalue()
+
+
+def quiet(C):
+    """A tweak for refuse(): the kit's own self-test follows the checks, and is not what is asked there."""
+    C.expctl = lambda *a: argparse.Namespace(returncode=0)
 
 
 # ---------------------------------------------------------------- 1. parsers and command lines
@@ -663,6 +668,34 @@ def batch_file_tests(tmp, proj, exe):
           and "--help did not run" in got[1] and "batch file" not in got[1])
     check(ok, "an agent's batch file whose path cmd.exe would cut is refused before it is started; a path with a space, "
           "which is handed over in quotes, is not" + ("" if ok else f" ({[g.strip()[-160:] for g in got]})"))
+    # that path is handed to a session's start too, which has two names of the loop's own: a path that holds one of
+    # them is refused (until 29 November 2026 the loop's environment alone was asked, and such a path passed). Where
+    # a session under the loop runs this test, its environment holds those names: they are taken out for the check
+    kept = {k: os.environ.pop(k) for k in ("NN_GUARD_BEACON", "NN_UNATTENDED") if k in os.environ}
+    try:
+        got = refuse(proj, runs=5, exe=str(tmp / "ag%NN_GUARD_BEACON%ent" / "no-such-agent.cmd"))
+    finally:
+        os.environ.update(kept)
+    ok = "the agent's program is a batch file" in got and "acts on '%NN_GUARD_BEACON%'" in got
+    check(ok, "an agent's batch file whose path names a variable that a session is given is refused before it is "
+          "started" + ("" if ok else f" ({got.strip()[-160:]})"))
+
+    # where the folder the loop is called in cannot be compared with the project root, the start is refused with a
+    # sentence of its own (was: that error given as the reason why the agent's --help did not run); with --detach the
+    # two are not compared, and neither are they for an evaluator named without a folder: this project's is the
+    # interpreter's full path
+    def away(*a):
+        raise OSError("away")
+    same, os.path.samefile = os.path.samefile, away
+    try:
+        got = [refuse(proj, runs=5), refuse(proj, runs=5, detach=True)]
+    finally:
+        os.path.samefile = same
+    ok = ("cannot be compared with the project root (OSError: away)" in got[0] and "--help did not run" not in got[0]
+          and "--help did not run" in got[1])
+    check(ok, "a folder that cannot be compared with the project root is refused with a sentence of its own, and "
+          "with --detach, where the two are not compared, the check goes on"
+          + ("" if ok else f" ({[g.strip()[-200:] for g in got]})"))
     # the evaluator's arguments. A run's folder, which stands for {run_dir}, lies in the project, so here it holds the
     # variable; a sign of the configuration's own is refused outside quotes and handed on in them; and a variable is
     # one of the evaluator's environment
@@ -711,10 +744,6 @@ def batch_file_tests(tmp, proj, exe):
         check(ok, "a run's folder is asked by the path a launch reports: a runs folder that is a link to a folder whose "
               "name holds a variable is refused, though the project's own path holds none; with the runs folder in the "
               "project it passes" + ("" if ok else f" ({[g.strip()[-200:] for g in got]})"))
-
-    def quiet(C):  # the kit's own self-test follows the checks, and is not what is asked here
-        C.expctl = lambda *a: argparse.Namespace(returncode=0)
-
     # the agent's arguments are a session's: with --restricted the worktree's settings file, which lies in the
     # project, and --model as the call gives it; a variable is one of a session's environment, which has two names
     # of the loop's own and lacks those of a session above the loop (the second name is one of both kinds: a session
@@ -795,12 +824,17 @@ def refusal_tests(tmp, proj, exe):
     check("--help did not run" in got, "a sound configuration passes every check up to the agent's own program"
           + ("" if "--help did not run" in got else f" (got: {got.strip()[:200]})"))
     check(py in " ".join(nnloop.expctl.load_config(proj)["final_eval_commands"]), "the config names the interpreter")
-    # a runs folder whose path is not to be had is not this check's to stop: links that lead back to each other, a
-    # name that Windows refuses, a NUL in the name, a value that is no text (the last under every Python, the others
-    # under some only: the rest give a path for them, which passes as well). The kit's own self-test, which follows
-    # the checks, or the first launch is what ends on such a folder. Windows' own call makes the links, as junctions,
-    # and wants the folder a junction leads to in place: that one is renamed afterwards
-    loops, places = tmp / "loops", ["ru<n|s", "ru\0ns", 5]
+    # a runs folder whose path is not to be had, or that the system does not list for another reason than that it is
+    # not there, is refused before anything starts: a file in its place, a NUL in the name, on Windows a name that
+    # Windows refuses, links that lead back to each other and a folder that may not be read; a value that is no text
+    # gets a sentence of its own. (Until 29 November 2026 those folders passed, and the campaign that was then made
+    # stopped at its first launch; on a value that is no text the kit's own self-test ended, with a sentence about
+    # the guard.) Which of the check's two calls ends on which depends on the Python and the system; the sentence is
+    # the same. Windows' own call makes the links, as junctions, and wants the folder a junction leads to in place:
+    # that one is renamed afterwards. The folder that may not be read is the system's own on Windows, and elsewhere
+    # one of the test's without any permission, which gets its own back; where this user lists it all the same, as
+    # root does, it is left out
+    loops, places = tmp / "loops", ["eval.py", "ru\0ns"] + (["ru<n|s"] if os.name == "nt" else [])
     loops.mkdir()
     try:
         if os.name == "nt":
@@ -815,40 +849,109 @@ def refusal_tests(tmp, proj, exe):
         places.append(str(loops / "a"))
     except OSError:
         print("SKIP a runs folder whose links lead back to each other: this volume makes no link")
+    shut = tmp / "shut"
+    if os.name == "nt":
+        shut = Path(os.environ.get("SystemDrive", "C:") + "\\System Volume Information")
+    else:
+        shut.mkdir()
+        shut.chmod(0)
+    try:
+        os.scandir(shut).close()
+        print("SKIP a runs folder that may not be read: this user lists the one tried")
+    except PermissionError:
+        places.append(str(shut))
+    except OSError:
+        print("SKIP a runs folder that may not be read: the one tried is not there")
 
-    def passes(d, tweak=None):
+    def said(d):
         try:
-            return bool(re.search(r"--help did not run: \[(WinError|Errno) 2\]",
-                                  refuse(proj, runs=5, over={"runs_dir": d}, tweak=tweak)))
+            return refuse(proj, runs=5, over={"runs_dir": d})
         except Exception as e:  # an error that leaves the check is the fault
             return repr(e)
-    got = [passes(d) for d in places]
-    check(got == [True] * len(places),
-          "a runs folder whose path is not to be had passes every check up to the agent's own program, as one in the "
-          "project does: a name that Windows refuses, a NUL in the name, a number, and links that lead back to each "
-          "other (was, after 24 November 2026's change to the path a launch reports: a traceback, or that error "
-          f"given as the reason why the agent's --help did not run) ({got})")
-    # and such a folder is asked as the settings name it, joined to the project as a launch joins it: a rooted one is
-    # a folder outside the project (was: asked with the slashes at its ends taken off, which names a folder in the
-    # project). The resolving is made to fail here, as for a share that is away for a moment, so that the check is
-    # the same under every Python: by itself the NUL, with which no such folder can be made, ends it under every one
-    # tried but 3.14 on Windows, which gives a path for it
-    asked, rooted = [], "/nnkit-none/ru\0ns"
+    try:
+        got = [said(d) for d in places] + [said(5)]
+    finally:
+        if os.name != "nt":
+            shut.chmod(0o700)  # the test's own clean-up takes the folder away
+    ok = (all("the loop cannot use that folder" in g and "--help did not run" not in g for g in got[:-1])
+          and "runs_dir in .claude/nn-training.json must be a text" in got[-1])
+    check(ok, "a runs folder whose path is not to be had, or that the system does not list for another reason than "
+          "that it is not there, is refused before anything starts: a file in its place, a NUL in the name, a name "
+          "that Windows refuses, links that lead back to each other, a folder that may not be read; and a number"
+          + ("" if ok else f" ({[g.strip()[-200:] for g in got]})"))
+    got = [bool(re.search(r"--help did not run: \[(WinError|Errno) 2\]", said(d)))
+           for d in ("none", "none/yet", "data")]
+    check(got == [True] * 3, "a runs folder that is not there yet, also one two levels down, passes every check up to "
+          f"the agent's own program, since a launch makes it; and so does one that is there ({got})")
+    # a drive and a path that does not begin at its root is read from the folder each process has on that drive, and
+    # a launch's is not the loop's: on another drive than that of the project root's full path it is refused, and
+    # the refusal names the cure, a forward slash behind the colon (in the settings file a backslash begins an
+    # escape), with which the drive's sentence does not come. On the root's own drive both read it from the project
+    # root, and it passes. A drive's letter alone counts: what else one Python or another calls a drive gets the
+    # system's own word, be it a refusal. Outside Windows such a text is a folder's name. The other drive's letter is
+    # one that no drive of the machine has, where one is free: the last two forms get past the drive's sentence and
+    # are resolved and listed, and a drive that is there and not ready (a card reader) could make that wait, or ask
+    other = "E" if proj.drive.upper() != "E:" else "F"
+    if os.name == "nt":
+        import ctypes
+        used = ctypes.windll.kernel32.GetLogicalDrives()  # a bit for each letter that a drive has, A the lowest
+        other = ([c for c in "ZYXWVUTSRQPONMLKJIHGFED" if not used >> (ord(c) - 65) & 1] + [other])[0]
+    got = [said(other + ":none"), said((proj.drive if proj.drive.endswith(":") else "") + "none"), said("1:none"),
+           said("\\\\?\\" + other + ":none"), said(other + ":/none")]
+    ok = (["does not begin at that drive's root" in g for g in got] == [True, False, False, False, False]
+          and "--help did not run" not in got[0] and "--help did not run" in got[1]
+          and f"with a forward slash behind the colon ({other}:/runs, say)" in got[0]
+          and all("--help did not run" in g or "the loop cannot use that folder" in g for g in got[2:])
+          ) if os.name == "nt" else all("--help did not run" in g for g in got)
+    check(ok, "a runs folder named with a drive's letter and no root is refused on another drive than that of the "
+          "project root's full path, where the loop and a launch would read it from two folders, with the cure named, "
+          "a forward slash behind the colon, which that sentence does not meet; it passes on the root's own drive; "
+          "what else a Python calls a drive is left to the system; outside Windows each is a folder's name"
+          + ("" if ok else f" ({[g.strip()[-200:] for g in got]})"))
 
-    def spy(C):
-        fill = C.fill
-        C.fill = lambda xs, seed="", run_dir="": asked.append(run_dir) or fill(xs, seed, run_dir)
-
+    # the resolving is made to fail here with a plain error of the system's, as a share that cannot be reached gives
+    # one (which is refused too, until it is back), so that this check is the same under every Python: by itself
+    # each of them ends on the kinds above in the one call or in the other
     def away(*a):
         raise OSError("away")
     resolve, nnloop.expctl.runs_root = nnloop.expctl.runs_root, away
     try:
-        got = passes(rooted, spy)
+        got = said("runs")
     finally:
         nnloop.expctl.runs_root = resolve
-    ok = got is True and proj / rooted / "0" in asked
-    check(ok, "a runs folder whose path is not to be had is asked as the settings name it: a rooted one as a folder "
-          "outside the project, not as one of that name in it" + ("" if ok else f" ({got}, {asked})"))
+    check("the loop cannot use that folder (OSError: away)" in got, "a runs folder whose path is not to be had is "
+          "refused with the error that says why" + ("" if "(OSError: away)" in got else f" ({got.strip()[-200:]})"))
+    # how the agent's --help ended counts too: with an exit code other than 0 the loop cannot tell whether the program
+    # runs, nor for Claude Code whether it has --restricted, and refuses; unless the text names --restricted, which
+    # is the answer the loop reads there. (Until 29 November 2026 only the text was read: an agent's batch file that
+    # cmd.exe did not find passed as an agent without --restricted.) The agent is a copy in a folder with a space,
+    # so that cmd.exe takes its path wherever the temporary folder lies; and only that one sentence is asked, since a
+    # session's arguments, which follow, hold paths under that folder
+    (tmp / "an agent").mkdir()
+    spaced, want = str(shutil.copy(exe, tmp / "an agent")), "--help ended with exit code 3"
+    os.environ.update(FAKE_HELP_RC="3", FAKE_RESTRICTED="0")
+    try:
+        got = [refuse(proj, runs=5, exe=spaced), refuse(proj, runs=5, exe=spaced, agent="codex")]
+        os.environ["FAKE_HELP_ERR"] = "first " + "x" * 700 + " last"
+        long = refuse(proj, runs=5, exe=spaced, agent="codex")
+        del os.environ["FAKE_HELP_ERR"], os.environ["FAKE_RESTRICTED"]
+        got += [refuse(proj, runs=5, exe=spaced, agent="codex"), refuse(proj, runs=5, exe=spaced, tweak=quiet)]
+        del os.environ["FAKE_HELP_RC"]
+        got.append(refuse(proj, runs=5, exe=spaced, agent="codex", tweak=quiet))
+    finally:
+        for k in ("FAKE_HELP_RC", "FAKE_RESTRICTED", "FAKE_HELP_ERR"):
+            os.environ.pop(k, None)
+    ok = (all(want in g for g in got[:3]) and "It printed: Usage: agent [options]" in got[0]
+          and not any("--help ended" in g for g in got[3:]))
+    check(ok, "an agent whose --help ends with an exit code other than 0 is refused before anything starts, with what "
+          "it printed: Claude Code where the text names no --restricted, another agent in any case; with --restricted "
+          "named the code does not count, and neither does it refuse an agent whose --help ends with 0"
+          + ("" if ok else f" ({[g.strip()[-200:] for g in got]})"))
+    # an interpreter that does not get to the program says why at the beginning of what it writes, and a program at
+    # the end: of a long text the refusal gives both, and what came on stderr where something did
+    ok = long.strip().endswith("It printed: first " + "x" * 294 + " ... " + "x" * 295 + " last")
+    check(ok, "of a long text that such a --help wrote to stderr the refusal gives the first and the last 300 "
+          "characters" + ("" if ok else f" ({long.strip()[-700:]})"))
     if os.name == "nt":
         batch_file_tests(tmp, proj, exe)
     else:
@@ -859,6 +962,112 @@ def refusal_tests(tmp, proj, exe):
     check(r.returncode == 2 and "refusing to start without a limit" in r.stderr
           and not (proj / "experiments/loop/n").exists() and git(proj, "branch", "--list", "nnloop/*") == "",
           "start without a limit: exit 2, and nothing was created")
+    r = loop(proj, "start", "--campaign", "n", "--agent", "codex", "--agent-exe", spaced, "--max-runs", "5",
+             env={"FAKE_HELP_RC": "3"})
+    check(r.returncode == 2 and want in r.stderr and not (proj / "experiments/loop/n").exists()
+          and git(proj, "branch", "--list", "nnloop/*") == "",
+          "start with an agent whose --help ends with an exit code other than 0: exit 2, and nothing was created")
+    proj5 = tmp / "no-runs"  # a copy of the project whose settings name a file as the runs folder
+    shutil.copytree(proj, proj5)
+    cfg = json.loads((proj5 / ".claude/nn-training.json").read_text(encoding="utf-8"))
+    put(proj5 / ".claude/nn-training.json", json.dumps(dict(cfg, runs_dir="eval.py"), indent=2) + "\n")
+    git(proj5, "commit", "-q", "-am", "a runs folder that is a file")
+    r = loop(proj5, "start", "--campaign", "n", "--agent", "claude", "--agent-exe", spaced, "--max-runs", "5")
+    check(r.returncode == 2 and "the loop cannot use that folder" in r.stderr and "Traceback" not in r.stderr
+          and not (proj5 / "experiments/loop/n").exists() and git(proj5, "branch", "--list", "nnloop/*") == "",
+          "start with a runs folder that is a file: exit 2 with the reason, and nothing was created")
+
+    # what --detach hands to the loop it starts in the background, which stands in the project root: the arguments
+    # as typed, without --detach in whichever length the parser took it, and with the project root as the call read
+    # it. No loop is started here: the checks and the start are replaced for the call, and what was handed on is read
+    # by the kit's own parser in the folder that loop would stand in. Each form names --root: without one the kit
+    # asks CLAUDE_PROJECT_DIR, which is the session's own project where a session runs these tests. The replacements
+    # go by name, as main() finds cmd_run when it is called: a start reached without the mark of the one for cmd_run
+    # says that main() finds it another way, and is an answer of its own, what was handed on not being read then
+    def handed(cwd, *argv):
+        seen = {}
+
+        class Started(Exception):
+            pass
+
+        def popen(a, **kw):
+            seen.update(argv=list(a)[2:], cwd=kw["cwd"])
+            raise Started
+
+        class Sub:  # the module, with the one start replaced
+            def __getattr__(self, name):
+                return popen if name == "Popen" else getattr(subprocess, name)
+
+        def reached(a, resume):  # the kit's own, and the mark that the parser let the line as typed pass
+            seen["read"] = True
+            return kept[2](a, resume)
+        kept = nnloop.preflight, nnloop.subprocess, nnloop.cmd_run, sys.argv, os.getcwd()
+        nnloop.preflight, nnloop.subprocess, nnloop.cmd_run = (lambda C, *a: setattr(C, "exe", "agent")), Sub(), reached
+        sys.argv = ["nnloop.py", *argv]
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                os.chdir(cwd)
+                try:
+                    nnloop.main(list(argv))
+                except Started:
+                    if "read" not in seen:  # the replacement by name was passed by: the mark above would be void
+                        return "the start was reached and the mark of cmd_run's replacement was not left"
+                    os.chdir(seen["cwd"])
+                    nnloop.cmd_run = lambda a, resume: (nnloop.expctl.find_root(a.root), a.detach)
+                    return nnloop.main(seen["argv"])
+        except (Exception, SystemExit) as e:  # an error that leaves the call is the fault, and where it arose counts
+            return repr(e) + (" of what was handed on" if "argv" in seen else " behind the parser" if seen else "")
+        finally:
+            nnloop.preflight, nnloop.subprocess, nnloop.cmd_run, sys.argv = kept[:4]
+            os.chdir(kept[4])
+    typed = [(tmp, ["--root", "no-runs"], "--detach"), (tmp, ["--root=no-runs"], "--detach"),
+             (tmp, ["--roo", "no-runs"], "--det"), (proj5 / "data", ["--root", ".."], "--d"),
+             (proj5, ["--root", "."], "--detach"), (tmp, ["--root", "no-runs", "--"], "--detach")]
+    got = [handed(cwd, *root, "start", flag, "--campaign", f"h{n}", "--agent", "claude", "--max-runs", "5")
+           for n, (cwd, root, flag) in enumerate(typed)]
+    # the last form has a bare -- in front of the command's name: the parser of some Pythons lets it pass (3.12.9 and
+    # 3.14 did, 3.8, 3.11, 3.12.3 and 3.13.0 did not), and the root is then handed on in front of it. Where the
+    # parser refuses the line as typed, nothing is handed on, and the answer is the parser's exit alone: an exit of
+    # the kit behind the parser, or the parser's refusal of what was handed on, says so and is no such answer
+    ok = got[:-1] == [(proj5.resolve(), False)] * 5 and got[-1] in ((proj5.resolve(), False), "SystemExit(2)")
+    check(ok, "--detach hands the loop in the background the project root as the call read it, also where --root was "
+          "typed as a relative path in another folder, and no --detach, in whichever length it was typed, also with a "
+          "bare -- in front of the command's name where the parser lets one pass (was: a relative --root as typed, so "
+          "that loop read another folder, the start having answered ok; and --det as typed, so that loop started a "
+          "further one in the background, and that one the next)" + ("" if ok else f" ({got})"))
+    # the settings file is JSON, where a backslash begins an escape: a Windows path written there with single
+    # backslashes is no JSON ("E:\Runs"), or another text ("E:\runs" holds a carriage return), or a text that does
+    # not end ("E:\", where the quotation mark behind the backslash counts as part of it: told as a control character
+    # in the text, the line's end, or in a file of one line without a newline as a text that is not ended). The loop
+    # names the file then, with the error (until 29 November 2026: that the "loop" section lacked every entry, the
+    # kit's defaults having none). It speaks of backslashes where the error is an escape's and, with a sentence more
+    # in front, where it is of a text that does not end, and not for another: a file in UTF-16, as Windows
+    # PowerShell's > writes one, or JSON that is no object (until that day a traceback, or for an empty one the
+    # defaults without a word of the file, so that the "loop" section was said to lack every entry). The copy's work
+    # tree is not clean here: the file's refusal comes first
+    text = json.dumps(dict(cfg, runs_dir="RUNS-DIR-HERE"), indent=2) + "\n"
+    lead, cure = "ends in a single backslash", "a backslash begins"
+    for what, data, why, told in (
+            ("a Windows path with a single backslash", text.replace("RUNS-DIR-HERE", "E:\\Runs").encode(),
+             "JSONDecodeError: Invalid \\escape", [cure]),
+            ("a path that ends in a single backslash", text.replace("RUNS-DIR-HERE", "E:\\").encode(),
+             "JSONDecodeError: Invalid control character", [lead, cure]),
+            ("such a path at the end of a file of one line", b'{"runs_dir": "E:\\"}',
+             "JSONDecodeError: Unterminated string", [lead, cure]),
+            ("a file in UTF-16", (json.dumps(cfg, indent=2) + "\n").encode("utf-16"), "UnicodeDecodeError: ", []),
+            ("JSON that is no object", b"[1]\n", "the file's JSON is no object", []),
+            ("JSON that is an empty list", b"[]\n", "the file's JSON is no object", [])):
+        (proj5 / ".claude/nn-training.json").write_bytes(data)
+        r = loop(proj5, "start", "--campaign", "n", "--agent", "claude", "--agent-exe", spaced, "--max-runs", "5")
+        ok = (r.returncode == 2 and f".claude/nn-training.json cannot be read ({why}" in r.stderr
+              and "in UTF-8 without a byte-order mark" in r.stderr and "lacks:" not in r.stderr
+              and [s for s in (lead, cure) if s in r.stderr] == told and "Traceback" not in r.stderr
+              and not (proj5 / "experiments/loop/n").exists())
+        check(ok, f"start with a settings file that cannot be read, {what}: exit 2, the file is named with the error, "
+              "a backslash is spoken of for an escape and, with a sentence more, for a text that does not end, and "
+              "for no other error, and nothing was created (was: the \"loop\" section was said to lack every entry; "
+              "for JSON that is no object and not empty, a traceback)"
+              + ("" if ok else f" ({r.stderr.strip()[-300:]})"))
     r = loop(proj, "start", "--campaign", "n", "--agent", "codex", "--agent-exe", exe, "--max-usd", "1")
     check(r.returncode == 2 and "refusing --max-usd" in r.stderr, "start with a limit the agent cannot measure: exit 2")
     r = loop(proj, "start", "--campaign", "n", "--agent", "cursor", "--agent-exe", exe, "--max-runs", "3")
@@ -1504,15 +1713,16 @@ def campaign_b(tmp, proj, exe):
 
     plan(tmp, [edit("SLEEP = 0", "SLEEP = 30", title="slow")])
     before = {d.name for d in (proj / "runs").glob("*")}
-    # typed in a subfolder, with the agent's program named by a relative path from there
+    # typed in a subfolder, with the project root and the agent's program named by relative paths from there
     r = loop(proj, "resume", "--campaign", "b", "--agent-exe", os.path.relpath(exe, proj / "experiments"), "--max-runs", "20",
-             "--detach", cwd=proj / "experiments")
+             "--detach", cwd=proj / "experiments", root="..")
     info = json.loads(r.stdout) if r.stdout.strip().startswith("{") else {}
     new = tk.wait_for(lambda: [d for d in (proj / "runs").glob("*-b-i*") if d.name not in before
                                and (d / "pid.json").exists()], timeout=120)
     check(bool(info.get("ok") and new),
           "--detach, typed in a subfolder: the loop in the background reads a relative path to the agent's program from "
-          "that subfolder, as the call did (was: from the project root, where the loop in the background starts)")
+          "that subfolder, as the call did (was: from the project root, where the loop in the background starts), and "
+          "a relative --root likewise (was: from the project root too, where it named another folder)")
     r2 = loop(proj, "stop", "--campaign", "b")
     done = tk.wait_for(lambda: state(proj, "b").get("status") == "stopped" and not nnloop.expctl.pid_alive(info.get("pid") or 0),
                        timeout=120) if info and new else None

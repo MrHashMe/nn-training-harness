@@ -414,6 +414,10 @@ def find_root(explicit=None) -> Path:
 
 def load_config(root: Path):
     raw = read_json(root / CONFIG_REL)
+    # JSON that is no object is told like a file that is no JSON: until 29 November 2026 it was a traceback from this
+    # call, or for an empty one ([], 0, "", false) the defaults without a word. A file that holds null reads as none
+    if raw is not None and not isinstance(raw, dict):
+        raw = {"_error": "the file's JSON is no object: the settings stand between { and }"}
     if isinstance(raw, dict) and "_error" in raw:
         cfg = deep_merge(DEFAULT_CONFIG, {})
         cfg["_config_error"] = raw["_error"]

@@ -744,33 +744,86 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   that holds a `%`: until then it read that text to the first `%` and named nothing for such an argument. The
   sentence names such a variable as far as the `%` behind the `=`, which is the text `cmd.exe` acts on. A run's
   folder is asked by the path a launch reports, which for a link is the folder it leads to: until then it was asked
-  by the link's own path, which shows nothing of a sign in that folder's name. Where the path a launch reports is
-  not to be had, the folder is asked as `runs_dir` names it, joined to the project as a launch joins it and not
-  resolved, and the check does not end on it, as it did not before that day. Which folders those are depends on the
-  Python: a `runs_dir` that is no text is one under every Python tried, and links that lead back to each other, a
-  name that Windows refuses and a NUL in a name are under some only. With one of those three a campaign stops at its
-  first launch, also where the Python gives a path for the folder: the loop ends with exit code 1, and the line that
-  says why it stopped carries the last 300 characters of that launch's traceback (with `--detach` the start has
-  returned by then, and the line stands in `loop.log`). A `runs_dir` that is no text gets to no launch: the check's
-  last step, `expctl selftest`, fails on it, and the start is refused with that step's sentence. And a variable in
-  the agent's arguments is one of a session's environment, which is the loop's without the names of a session above
-  the loop (`CLAUDECODE` and others) and with the two names the loop gives a session: until then those names were
-  asked too, and a `--model` that names one was refused though it arrives as written. `final-eval` needed no change:
-  its older check refuses each of those signs, as needing a shell, in its command and in the arguments behind it.
-  (Measured on 21 November 2026 on Windows 11 under Python 3.8 and 3.11, alike under both: 7,597 starts of three
-  batch files, with 144 signs and words in up to nineteen forms of an argument list. 2,835 of them were of a batch
-  file that hands on all its arguments (`%*`): the rule names something in each start where they did not arrive as
-  written, and in 77 where they did, because it refuses whatever follows `:~` behind a name (`%CD:~x%`) and `%=D:%`
-  for every drive. The rule as repaired answers each of those starts as before. On 22 November 2026, 83 further
-  starts of such a batch file, alike under both Pythons, had a `%` in the text in front of the `=` and the other
-  words a reader had asked about. In 21 of them the arguments were changed and the rule named nothing; it names each
-  since the repair. In two the kit's rules still name nothing, one for an argument and one for a batch file's path:
-  there the start inherits an environment with `=ExitCode`, a name that `cmd.exe` sets once it has run a program and
-  that Python's `os.environ` does not show, so the environments the loop makes for its evaluator and for a session
-  lack it. Of the starts read here only the agent's `--help` inherits the loop's environment: where the loop is
-  called at such a prompt and the agent's batch file lies in a folder named with `%=ExitCode%` and a space, `--help`
-  finds no file, the check says nothing and the loop takes the agent for one without `--restricted` (found that day,
-  and left as it is). And the rule refuses nine that arrived as written: two with `:~` behind a name, one with a
+  by the link's own path, which shows nothing of a sign in that folder's name. And a variable in the agent's
+  arguments is one of a session's environment, which is the loop's without the names of a session above the loop
+  (`CLAUDECODE` and others) and with the two names the loop gives a session: until then those names were asked too,
+  and a `--model` that names one was refused though it arrives as written. Three more are so since 29 November 2026.
+  The check refuses a runs folder that the loop cannot use, before anything starts and with what the system says of
+  it: one whose path is not to be had, and one that the system does not list for another reason than that it is not
+  there. Those are a file in the folder's place, links that lead back to each other, a NUL in a name, a folder that
+  may not be read, on Windows a name that Windows refuses and a share's address that Windows calls invalid, and
+  outside Windows (tried in WSL) a folder under a file or under a folder that may not be read. Until then each of
+  those passed the check, and a campaign was made and stopped at its first launch: the loop ended with exit code 1,
+  and the line that says why it stopped carried the end of that launch's traceback (with `--detach` the start had
+  returned by then, and the line stood in `loop.log`). A `runs_dir` that is no text is refused with a sentence of
+  its own; until then it got to no launch, since the check's last step, `expctl selftest`, failed on it, and the
+  start was refused with that step's sentence, which is about the guard. A share that cannot be reached at that
+  moment is refused as well, unless Windows only says that the path or the name is not found, and the start works
+  once the share is back: until then it passed the check, and the campaign stopped at its first launch if the share
+  was still away. No share was taken away to try this; it rests on the class of error that each of the four Pythons
+  makes of 17 of Windows' error numbers, asked on 28 November 2026. On Windows the check also refuses a `runs_dir`
+  that names a drive and a path that does not begin at that drive's root, where the drive is another than that of
+  the project root's full path, as the kit resolves it (`E:runs`). Windows reads such a path from the folder each
+  process has on that drive, and a launch's process is not given the loop's: its environment is made from
+  `os.environ`, which shows none of the names Windows keeps those folders under. So measured on 28 November 2026
+  under Python 3.8, 3.11, 3.12 and 3.14, alike: called where `cmd.exe` had stood in a folder on `E:`, the loop's
+  process read `E:runs` as a folder in that one, and a process started the way a launch is read it as `E:\runs`;
+  until then the check asked the one folder and a launch used the other. Called from Git Bash, from PowerShell or
+  from a `cmd.exe` that had not stood on `E:`, both read it as `E:\runs` (measured under the same four Pythons, from
+  PowerShell that day and from the other two on 29 November 2026): there such a setting worked, and it is refused
+  now as well, so that the answer does not depend on where the prompt has been. The refusal names the cure, a
+  forward slash behind the colon (`E:/runs`). The settings file is JSON, where a backslash begins an escape:
+  `"E:\runs"` there is `E:`, a carriage return and `uns`, which gets the same refusal, and `"E:\Runs"` is no JSON at
+  all. Of a settings file that cannot be read the loop says so, with the error, since 29 November 2026; until then
+  it said that the "loop" section lacked every entry, the kit's defaults having none. It speaks of backslashes by
+  the error's own words. Where the error is an escape's, it says that a backslash is written twice. Where it is of
+  a text that does not end, it says first that a text which ends in a single backslash is read so: in `"E:\"` the
+  quotation mark behind the backslash counts as part of the text. Of the 23 kinds of such a file that a start was
+  tried with that day (22 of them on Windows too), the two with a wrong escape got the one sentence, the one with a
+  tab inside a text both, and the others neither. Of ten kinds in which a text ends in one backslash, eight Pythons
+  told eight as a control character in a text (the line's end) or as a text that is not ended, and a start gave
+  those both sentences; the two with a further text behind it on the same line were told as a missing comma and got
+  neither. A file whose JSON is no object (`[1]`, `"x"`, `5`, `true`) counts as one that cannot be read since that
+  day: until then the loop's start and `expctl status` ended with a traceback on it, and with an empty one (`[]`,
+  `0`, `""`, `false`) the kit took its defaults without a word of the file: the loop's start said that the "loop"
+  section lacked every entry, and `expctl status` said nothing (run on Windows and in WSL, with the kit of the
+  commit before and with this one). A command that does not ask whether the file was read goes on with the kit's
+  defaults, on such a file as on one that is no JSON: `expctl launch`, tried on both systems that day with four
+  such files and one that is no JSON, started its run in the default `runs` folder each time, kept no sealed file
+  out of the run's snapshot and said nothing of the settings file, where until that day it ended with a traceback
+  on `[1]` and `"x"`; `expctl status`, the session's status hook and the loop's start name the file. Inside the
+  object, `runs_dir` and `loop.seeds` are checked for their kind; a "loop" section that is a list of numbers, a
+  text, a number or `true`, or a `metric` that is a list, still ends the start with a traceback, an empty list
+  reads as a section without entries, and a file that holds `null` reads as no file. On
+  the drive of the root's full path both read a path without a root from the project root, and it passes. A folder
+  that is not there passes as before, also one two levels down: a launch makes it. And a campaign is still made, and
+  stops at its first launch, where the check, which lists the folder and writes nothing, finds no fault: with a
+  folder that can be listed and not written or one that is not there in such a folder (tried in WSL), and on Windows
+  with one under a file, on a drive or a share that is not there, and, depending on the Python, one named as a
+  device (`NUL`) or behind a junction to a folder that is not there. For the path of the agent's batch file a
+  variable is one of either start that gets it, `--help` with the loop's own environment and a session with its own:
+  until then the loop's alone counted, and with a batch file in a folder named with one of the two names the loop
+  gives a session (`%NN_GUARD_BEACON%`) a campaign was made in which no session started. And the loop refuses a
+  start where the agent's `--help` ends with an exit code other than 0, unless the agent is Claude Code and the text
+  names `--restricted`; the refusal gives the code and what the program wrote to its error stream, or to its output
+  where that stream is empty, of a long text the first and the last 300 characters. Until then only the text was
+  read, and a program that did not get as far as its help passed as an agent without `--restricted`. `final-eval`
+  needed no change: its older check refuses each of those signs, as needing a shell, in its command and in the
+  arguments behind it. (Measured on 21 November 2026 on Windows 11 under Python 3.8 and 3.11, alike under both:
+  7,597 starts of three batch files, with 144 signs and words in up to nineteen forms of an argument list. 2,835 of
+  them were of a batch file that hands on all its arguments (`%*`): the rule names something in each start where
+  they did not arrive as written, and in 77 where they did, because it refuses whatever follows `:~` behind a name
+  (`%CD:~x%`) and `%=D:%` for every drive. The rule as repaired answers each of those starts as before. On 22
+  November 2026, 83 further starts of such a batch file, alike under both Pythons, had a `%` in the text in front of
+  the `=` and the other words a reader had asked about. In 21 of them the arguments were changed and the rule named
+  nothing; it names each since the repair. In two the kit's rules still name nothing, one for an argument and one
+  for a batch file's path: there the start inherits an environment with `=ExitCode`, a name that `cmd.exe` sets once
+  it has run a program and that Python's `os.environ` does not show, so the environments the loop makes for its
+  evaluator and for a session lack it. Of the starts read here only the agent's `--help` inherits the loop's
+  environment: where the loop is called at such a prompt and the agent's batch file lies in a folder named with
+  `%=ExitCode%` and a space, `--help` finds no file. Until 29 November 2026 the check said nothing then, the loop
+  took the agent for one without `--restricted`, and a session ran without it; since that day the start is refused
+  by how `--help` ended. And the rule refuses nine that arrived as written: two with `:~` behind a name, one with a
   name that only an environment made for the trial had (`%=::%`), and six whose name has a letter that Python's
   capitals change and Windows' do not (`ß`, for one). It compares names by Python's capitals, which put together
   every pair of letters that Windows' own table does (973 in the first plane, all tried), so no name is missed that
@@ -782,14 +835,35 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   number and a list, which give no path under any of them; two links that lead back to each other, which give none
   up to 3.12; a name with a NUL, which gives none under any but 3.14 on Windows; and on Windows a name that Windows
   refuses and a folder that cannot be read, which give none under 3.8, and a share's address that Windows calls
-  invalid, which gives none under any of the four. The check ends on none of them. What a campaign then does was
-  seen in 60 real starts with a stand-in agent, nine of them with a plain runs folder, before that day's changes and
-  after them. Not refused: a comma, `;`, `=` and a space sign other than a space, which change nothing there and
-  part two arguments for a batch file that reads them by number (`%1`), which is that file's own affair; and the
-  arguments of the other starts named above, which no check reads. The agent's arguments were put to the check for
-  Claude Code, with a stand-in agent; Codex's and Cursor's lists were put to the rule alone, with and without a
-  model, and hold no sign of their own. Delayed expansion was off here too.) The agent's program, and the loop's
-  evaluator where the loop is called outside the project root, need
+  invalid, which gives none under any of the four. The check ended on none of them that day, and refuses each since
+  29 November 2026. What a campaign did with them was seen in 60 real starts with a stand-in agent, nine of them
+  with a plain runs folder, before that day's changes and after them. For the refusals of 29 November 2026, 197
+  further real starts with a stand-in agent were made on 24 November, with the kit before that change and with it:
+  each kind of runs folder named here (the system's own folder that may not be read with the changed kit alone), on
+  Windows under Python 3.11 and 3.14, and under 3.8 the kinds on which no run is launched, and in WSL under 3.8,
+  3.12 and 3.14; and on Windows under 3.11 and 3.14 an agent's batch file in a folder named with one of a session's
+  two names, and one in a folder named with `%=ExitCode%` and a space, with the loop called by a batch file. How
+  `--help` ends was measured that day for the agents installed: Claude Code's and Codex's end with 0 where the
+  program runs (both on Windows, Claude Code's in WSL too; the `codex` that WSL found was the Windows installation's
+  file, which lacks its Linux part and ends with 1 there, for `--version` too, and is refused now); Cursor's agent
+  was not installed, and how its `--help` ends was not measured. With `--detach` the check runs a second time, in
+  the loop in the background, which stands in the project root, without a console on Windows and in a session of its
+  own elsewhere; a refusal that comes there alone stands in `loop.log`, after the start has answered. The installed
+  agents' `--help` ended there as in the foreground (measured on 28 November 2026 on Windows and in WSL). That loop
+  is handed the project root and the agent's program as the call read them, since 29 November 2026 the root too:
+  until then a relative `--root`, typed in another folder than the project root, was handed on as typed, the start
+  answered `"ok": true`, and the loop in the background read another folder: with `--root proj` typed in the folder
+  above the project it found no settings there and ended with one line in `loop.log` (the one case tried, on 28
+  November 2026). And `--detach` is taken out in whichever length it was typed:
+  until then `--det`, which the kit's parser reads as `--detach`, was handed on, so that the loop in the background
+  would have started a further one, and that one the next (read in the code, and seen in what one call hands on;
+  no such chain was started). Not
+  refused: a comma, `;`, `=` and a space sign other than a space, which change nothing there and part two arguments
+  for a batch file that reads them by number (`%1`), which is that file's own affair; and the arguments of the other
+  starts named above, which no check reads. The agent's arguments were put to the check for Claude Code, with a
+  stand-in agent; Codex's and Cursor's lists were put to the rule alone, with and without a model, and hold no sign
+  of their own. Delayed expansion was off here too.) The agent's program, and the loop's evaluator where the loop is
+  called outside the project root, need
   no backslashes since 21 November 2026: the kit makes their relative path a full one, so the program, a batch
   file too, starts whichever way its slashes point, where the full path is none that is refused. Called in the
   project root, as a loop started with `--detach` is, the evaluator's path goes to Windows as written, so a

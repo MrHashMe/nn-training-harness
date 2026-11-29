@@ -531,7 +531,77 @@ def main():
                       # backticks, and two of them pair, so with a second such command behind it the third line
                       # above is refused still. A reader's finding of 29 November 2026, left and named in the
                       # reference; passed in the public version)
-                      ("eval \"echo `date`\"; echo 'kill switch'; echo \"`hostname`\"", "deny")]:
+                      ("eval \"echo `date`\"; echo 'kill switch'; echo \"`hostname`\"", "deny"),
+                      # PowerShell's escape character right before a line's end joins that line with the next:
+                      # the two lines were two commands here and one to PowerShell (its own parser asked, 7.7
+                      # and 5.1), so each of these passed until 29 November 2026, in the public version too.
+                      # Behind a blank, before a carriage return and a line feed, behind a closing quote, behind
+                      # a pipe sign, and behind eval
+                      ("iex `\n'kill 1'", "deny"),
+                      ("pwsh -Command `\r\n\"kill 1\"", "deny"),
+                      ("bash '-c'`\n'kill 1'", "deny"),
+                      ("bash \"-c\"`\r\n'kill 1'", "deny"),
+                      ("echo 'rm eval/metrics.py' |`\nbash", "deny"),
+                      ("eval `\n'kill 1'", "deny"),
+                      # (behind a parameter the line ends for PowerShell, and the join on the next line holds:
+                      # these two are read by the form that joins only the signs that stand apart)
+                      ("Write-Output -NoEnumerate`\niex `\n'kill 1'", "deny"),
+                      ("Write-Output -NoEnumerate`\r\niex `\r\n'kill 1'", "deny"),
+                      # (right behind a character of a bare word the line feed becomes a part of that word and
+                      # the next line's first word is glued on, quotes and all; with a carriage return before
+                      # the line feed PowerShell glues nothing and ends the line, and the second is refused all
+                      # the same, through the reading without the carriage returns, see below: a cost where
+                      # PowerShell reads the line itself, named in the reference; it passed in every earlier form)
+                      ("bash -c echo`\n'kill 1'", "deny"),
+                      ("bash -c echo`\r\n'kill 1'", "deny"),
+                      ("bash `\n-c echo`\n'kill 1'", "deny"),
+                      # (a sign inside a quoted text of the line, which '...' keeps for the shell that gets it)
+                      ("pwsh -c 'iex `\n\"kill 1\"'", "deny"),
+                      # (an ordinary line that goes on over the sign: passed before as well, and passes in
+                      # every altered copy)
+                      ("Get-Content runs/x/log.txt `\n  | Select-String -Pattern \"loss\" `\n"
+                       "  | Select-Object -Last 5", None),
+                      # A text with a word that cannot be read to its end (a quote that never closes, a
+                      # backslash as the text's last character) was split at its blanks alone, so no rule saw a
+                      # text that such a line hands to a shell. A POSIX shell runs the lines in front of that
+                      # word's line, and all of a line that ends in a lone backslash (bash and dash in WSL and
+                      # Git Bash, each run). Each of these passed until 29 November 2026, in the public version
+                      # too. An apostrophe, a double quote, the backslash, eval's words, the word right behind a
+                      # sign, one shell in, and with PowerShell's join in front
+                      ("bash -c 'kill 1'\necho it's", "deny"),
+                      ("bash -c 'kill 1'\necho \"done", "deny"),
+                      ("bash -c 'touch notes.md'; echo \\", "deny"),
+                      ("eval : ';' 'rm eval/metrics.py'\necho \"it's", "deny"),
+                      ("bash -c 'touch notes.md'\necho a;\"it's", "deny"),
+                      ("bash -c \"bash -c 'touch notes.md'\necho it's\"", "deny"),
+                      ("pwsh -c 'iex `\n\"kill 1\"'\necho \"it's", "deny"),
+                      # (a cost: with that word on the command's own line no shell runs anything of the line,
+                      # and it is refused all the same: the text is read up to that word, not up to its line.
+                      # Named in the reference)
+                      ("bash -c \"bash -c 'touch notes.md'; echo it's\"", "deny"),
+                      # (an ordinary line in front of such a word: passed before as well, and passes in every
+                      # altered copy)
+                      ("cat runs/x/log.txt\necho \"it's", None),
+                      # A carriage return was a blank here, and that to no shell (each run on 29 November 2026):
+                      # the Bash tool's shell on Windows (Git Bash) and cmd drop every one of a text that they
+                      # read, inside quotes too, and PowerShell takes one that stands alone as a line's end. So a
+                      # backslash before a Windows line end joins two lines in Git Bash and joined none here,
+                      # and a word with one in it was two words here and is one there. Each of these passed in
+                      # every version, the public one too
+                      ("bash -c \\\r\n'kill 1'", "deny"),
+                      ("eval \\\r\n'kill 1'", "deny"),
+                      ("bash -c \\\r\n'touch notes.md'", "deny"),
+                      ("ki\rll 1", "deny"),
+                      ("eval 'ki\rll 1'", "deny"),
+                      # (a lone one between two commands is a line's end to PowerShell, and the second command
+                      # was a word of the first here. The second line has PowerShell's join before a Windows
+                      # line end besides, which stays one line's end)
+                      ("Write-Output a\riex 'kill 1'", "deny"),
+                      ("echo a\riex `\r\n'kill 1'", "deny"),
+                      # (ordinary texts with Windows line ends, and a lone one between two commands that only
+                      # read: passed before as well, and pass in every altered copy)
+                      ("cat runs/x/log.txt\r\necho done\r\n", None),
+                      ("Get-Content runs/x/log.txt\rSelect-String loss runs/x/log.txt", None)]:
         got = readonly(proj, cmd)
         check(got == want, f"read-only hook: {cmd[:50]} -> {got} (want {want})")
     # named() itself, where the hook's answer does not show it, because the text of a $( ) is read as a line of
@@ -549,6 +619,17 @@ def main():
                         env={"CLAUDE_PROJECT_DIR": str(proj)}))
     for (text, want), have in zip(pairs, got):
         check(have == want, f"read-only hook: named({text!r}) -> {have!r} (want {want!r})")
+    # front() itself: the text in front of the word that lex() cannot read to its end, and nothing where every
+    # word is read. Behind the last blank or sign in front of that word, nothing where the word starts the text,
+    # the first such word of the text, and across a line's end
+    pairs = [("a 'b", "a "), ("a \"b", "a "), ("a b\\", "a "), ("a;'b", "a;"), ("'b", ""),
+             ("a 'b' \"c", "a 'b' "), ("a\n'b", "a\n")]
+    code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import nn_guard\n"
+            "print(json.dumps([nn_guard.front(t) for t in json.loads(sys.argv[2])]))")
+    got = tk.jout(tk.sh([PY, "-c", code, str(proj / ".claude/hooks"), json.dumps([t for t, _ in pairs])], cwd=proj,
+                        env={"CLAUDE_PROJECT_DIR": str(proj)}))
+    for (text, want), have in zip(pairs, got):
+        check(have == want, f"read-only hook: front({text!r}) -> {have!r} (want {want!r})")
 
     # 11. selftest
     frag = json.loads((tk.KIT / "settings.fragment.json").read_text())

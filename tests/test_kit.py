@@ -2879,6 +2879,67 @@ def main():
         # two of them pair, so with a second such command behind it the second line above is asked about still. A
         # reader's finding of 29 November 2026, left and named in the reference; None in the public version)
         ("Bash", {"command": "eval \"echo `date`\"; echo 'kill switch'; echo \"`hostname`\""}, "ask"),
+        # PowerShell's escape character right before a line's end joins that line with the next: the two lines
+        # were two commands here and one to PowerShell (its own parser asked, 7.7 and 5.1), so each of these was
+        # None until 29 November 2026, in the public version too. Behind a blank, before a carriage return and a
+        # line feed, behind a closing quote, behind a pipe sign
+        ("PowerShell", {"command": "iex `\n'kill 1'"}, "ask"),
+        ("PowerShell", {"command": "bash -c `\n'rm eval/metrics.py'"}, "ask"),
+        ("PowerShell", {"command": "pwsh -Command `\r\n\"kill 1\""}, "ask"),
+        ("PowerShell", {"command": "bash '-c'`\n'kill 1'"}, "ask"),
+        ("PowerShell", {"command": "bash \"-c\"`\r\n'kill 1'"}, "ask"),
+        ("PowerShell", {"command": "echo 'kill 1' |`\niex"}, "ask"),
+        # (right behind a character of a bare word the line feed becomes a part of that word and the next line's
+        # first word is glued on, quotes and all: bash gets a text of two lines. With a carriage return before the
+        # line feed PowerShell glues nothing and ends the line; the second is asked about all the same, through the
+        # reading without the carriage returns, see below: Git Bash drops the one of a quoted text too, and to
+        # PowerShell that text has a plain line feed then. A cost where PowerShell reads the line itself, named in
+        # the reference; None in every earlier form)
+        ("PowerShell", {"command": "bash -c echo`\n'kill 1'"}, "ask"),
+        ("PowerShell", {"command": "bash -c echo`\r\n'kill 1'"}, "ask"),
+        ("PowerShell", {"command": "bash -c `\necho`\n'kill 1'"}, "ask"),
+        ("PowerShell", {"command": "bash `\n-c echo`\n'kill 1'"}, "ask"),
+        # (eval: "ask" in the public version and None in the form before this one, of the same day, in which a
+        # quoted word of a later line is no word of eval's: with the sign it is one)
+        ("PowerShell", {"command": "eval `\n'rm eval/metrics.py'"}, "ask"),
+        # (a sign inside a quoted text of the line: '...' keeps it for the shell that gets the text. In "..."
+        # PowerShell keeps the line's end, and the line is asked about all the same: a cost, named in the reference)
+        ("PowerShell", {"command": "pwsh -c 'iex `\n\"kill 1\"'"}, "ask"),
+        ("PowerShell", {"command": "pwsh -c \"iex `\n'kill 1'\""}, "ask"),
+        # (an ordinary line that goes on over the sign: None before as well, and in every altered copy)
+        ("PowerShell", {"command": "python train.py `\n  --epochs 3 `\n  --out runs/x"}, None),
+        # A text with a word that cannot be read to its end (a quote that never closes, a backslash as the text's
+        # last character) was split at its blanks alone, so no rule saw a text that such a line hands to a shell,
+        # and a POSIX shell runs the lines in front of that word's line (bash and dash in WSL and Git Bash, each
+        # run). Each of these was None until 29 November 2026, in the public version too. An apostrophe, a double
+        # quote, eval's words, one shell in, the word right behind a sign, and with PowerShell's join in front
+        ("Bash", {"command": "bash -c 'touch eval/metrics.py'\necho \"it's"}, "ask"),
+        ("Bash", {"command": "bash -c 'kill 1'\necho it's"}, "ask"),
+        ("Bash", {"command": "bash -c 'kill 1'\necho \"done"}, "ask"),
+        ("Bash", {"command": "eval : ';' 'rm eval/metrics.py'\necho \"it's"}, "ask"),
+        ("Bash", {"command": "bash -c \"bash -c 'touch eval/metrics.py'\necho it's\""}, "ask"),
+        ("Bash", {"command": "bash -c 'kill 1'\necho a;\"it's"}, "ask"),
+        ("Bash", {"command": "pwsh -c 'iex `\n\"kill 1\"'\necho \"it's"}, "ask"),
+        # (a cost: with that word on the command's own line no shell runs anything of the line, and it is asked
+        # about all the same: the text is read up to that word, not up to its line. Named in the reference)
+        ("Bash", {"command": "bash -c 'touch eval/metrics.py'; echo \"it's"}, "ask"),
+        # (an ordinary line in front of such a word: None before as well, and in every altered copy)
+        ("Bash", {"command": "python train.py --out runs/x\necho \"it's"}, None),
+        # A carriage return was a blank here, and that to no shell (each run on 29 November 2026): the Bash tool's
+        # shell on Windows (Git Bash) and cmd drop every one of a text that they read, inside quotes too, and
+        # PowerShell takes one that stands alone as a line's end. So a backslash before a Windows line end joins
+        # two lines in Git Bash and joined none here: the first was None in every version, the public one too; the
+        # second was "ask" in the public version and None in the two forms before this one, of the same day
+        ("Bash", {"command": "bash -c \\\r\n'kill 1'"}, "ask"),
+        ("Bash", {"command": "eval \\\r\n'rm eval/metrics.py'"}, "ask"),
+        # (and a word with one in it was two words here and is one there: each None in every version)
+        ("Bash", {"command": "rm eval/metr\rics.py"}, "ask"),
+        ("Bash", {"command": "bash -c 'ki\rll 1'"}, "ask"),
+        ("PowerShell", {"command": "cmd /c \"echo x> eval\\metr\rics.py\""}, "ask"),
+        # (ordinary texts with Windows line ends: None before as well, and in every altered copy)
+        ("Bash", {"command": "python train.py --out runs/x\r\npython train.py --out runs/y\r\n"}, None),
+        ("PowerShell", {"command": "Get-Content runs/x/log.txt `\r\n  | Select-String -Pattern \"loss\" `\r\n"
+                                   "  | Select-Object -Last 5"}, None),
         ("Bash", {"command": "trap -- 'rm eval/metrics.py' EXIT"}, "ask"),
         ("PowerShell", {"command": "powershell -NoProfile -com \"gc dat?\\tes?\\lab*\""}, "deny"),
         # $(...) as a shell closes it: a bracket in quotes, a pattern of case, a command behind a here-document

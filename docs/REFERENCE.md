@@ -636,14 +636,63 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   ``eval "echo `date`"; echo 'kill switch'; echo "`hostname`"`` is asked about and refused to a read-only
   subagent (a reader's finding of 29 November 2026, run and left: the guard does not tell its readings apart
   where it reads eval's words, and with `$(date)` in place of either pair the line passes).
-  A text with a quote that never closes is split at its blanks alone, for every rule: its words keep their
-  quotes, so a text that such a line hands to a shell is not read. A POSIX shell runs the lines before the one
-  with that quote. So `bash -c 'touch eval/metrics.py'` with `echo "it's` on the next line passes unasked,
-  where the first line alone is asked about, and a read-only subagent is let run `bash -c 'kill 123'` and
-  `bash -c 'touch notes.md'` in front of such a line; a program that stands bare on the line is seen all the
-  same (`rm eval/metrics.py` in front of it is asked about). That is older than this repair. It was run on
-  28 November 2026 and left: a repair changes what every rule reads on such a text and wants a round of its
-  own.
+  A text with a word that cannot be read to its end (a quote that never closes, a backslash as the text's
+  last character) is split at its blanks alone, for every rule: its words keep their quotes, so a text that
+  such a line hands to a shell was not read. A POSIX shell runs the lines in front of the line with that
+  word, and all of a line that ends in a lone backslash; of the word's own line it runs nothing (bash and
+  dash in WSL and Git Bash, each run on 29 November 2026 with texts that only write empty files; PowerShell
+  runs nothing at all of a text with a quote that never closes). So `bash -c 'touch eval/metrics.py'` with
+  `echo "it's` on the next line passed unasked, where the first line alone is asked about, and a read-only
+  subagent was let run `bash -c 'kill 123'` and `bash -c 'touch notes.md'` in front of such a line (in the
+  public `main` until this repair; a program that stands bare on the line was seen all the same). Since
+  29 November 2026 the guard reads such a text, and each of its other readings of it, once more up to that
+  word, and the read-only rules do so for each text that a line hands to a shell. The cost: that reading
+  ends at the word and not at its line, so a line of which no shell runs anything is asked about too and
+  refused to a read-only subagent (`bash -c 'touch eval/metrics.py'; echo "it's` on one line), and so is
+  such a text for the PowerShell tool, of which PowerShell runs nothing.
+  PowerShell's escape character right before a line's end joins that line with the next, and no reading
+  took it off there: `iex`, the sign, and `'kill 1'` on the next line were two commands to the guard and one
+  to PowerShell, and passed unasked in the main session and for a read-only subagent (in the public `main`
+  until this repair, of 29 November 2026). What PowerShell does was asked of its own parser, versions 7.7 and
+  5.1, which agree. Where a word could start (behind a blank, at the text's start, behind a closing quote or
+  bracket, behind `,`, `|` or `;`) the two lines are joined as by a blank, before a line feed and before a
+  carriage return and a line feed. Right behind a character of a bare word, before a plain line feed, the
+  line's end becomes a part of that word and the next line's first word goes on in it, quotes and all:
+  `bash -c echo`, the sign, and `'kill 1'` on the next line hands bash a text of two lines. Behind a
+  parameter, and behind a word's character before a carriage return, the line ends. The guard reads each of
+  PowerShell's readings of a line in three more forms: every such sign a blank; only the signs that stand
+  apart as blanks; and the signs right behind a word's character before a plain line feed as that glue, the
+  others as blanks. With them `eval`, the sign, and a quoted text on the next line is asked about as in the
+  public version (the form of eval's reading right before this one, of 29 November and in no public version,
+  passed it). Within one form every sign of the text is read by one rule, where PowerShell reads
+  each by its own place, so a text that mixes the places may be read in none of the forms as PowerShell
+  reads it. Costs, all on the strict side: a sign inside a text in double quotes is read as a join, where
+  PowerShell keeps the line's end (`pwsh -c "iex`, the sign, and `'kill 1'"` on the next line is asked
+  about); behind a closing quote and behind a parameter a form reads a join or a glue that PowerShell does
+  not make; and a POSIX line that ends in a closing backtick is joined with its next line in these forms.
+  cmd's caret before a line's end is read as before.
+  A carriage return is a blank to the guard's splitting, and that to no shell (each run on 29 November 2026
+  with texts that only write empty files): the Bash tool's shell on Windows (Git Bash) and cmd drop every
+  one of a text that they read, inside quotes too; PowerShell (7.7 and 5.1) takes one that stands alone as a
+  line's end; bash and dash in WSL keep it as a character of its word. So a backslash before a Windows line
+  end joins two lines in Git Bash and joined none in the guard: `bash -c`, a backslash, and `'kill 1'` on the
+  next line passed unasked in the main session and for a read-only subagent, and so did `kill` and a kept
+  file's name written with a carriage return inside (in the public `main` until this repair); `eval` in the
+  same place was asked about in the public version and passed in the two forms of eval's reading before this
+  one. Since 29 November 2026 a text with a carriage return is read once more without them and once more
+  with each lone one as a line feed, each with all the readings above. They are added readings, so such a
+  text answers at least as the same text with plain line feeds does. (The guard's own note until then, that a
+  backslash before a Windows line end continues a line in no shell, was wrong for Git Bash.) Two costs. Time:
+  a text with Windows line ends is read twice and one with lone carriage returns up to four times, and the
+  guard takes accordingly longer on it; a text without one is read as before. And a line that PowerShell lets
+  end: the text without them is read in PowerShell's forms too, since Git Bash drops the carriage return of a
+  quoted text as well and PowerShell glues over the plain line feed that is left, so `bash -c echo`,
+  PowerShell's sign, a Windows line end and `'kill 1'` on the next line is asked about and refused to a
+  read-only subagent, though PowerShell, reading that line itself, ends it there and glues nothing. Limits:
+  such a reading takes every carriage return of the text by one rule, so a text in which one shell reads
+  them by one rule and hands a part on to a shell with another may be read in none of the forms as it runs;
+  and one that an escape writes (`$'\r'`, PowerShell's `` `r ``) is read as its letter, as every such escape
+  is.
   Limits. Not seen as a write of a frozen file: a git command that replaces the working tree as a whole
   (`git stash`, a change of branch, `pull`, `merge`, `rebase`; `git reset --hard` is asked about as destructive,
   and a change of branch while a run executes from the working tree); the files that an archive or a patch

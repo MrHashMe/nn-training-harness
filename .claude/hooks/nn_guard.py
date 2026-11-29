@@ -166,7 +166,8 @@ GIT_DESTRUCTIVE = re.compile(
 # is more than an undo of the session's own work (see ROUTINE). Its -x is read on the command's own line and on the
 # lines that continue it: chmod -x on the next line is no option of the clean. A ` or ^ before the line's end
 # continues it here; a backslash does in the reading that joins such lines (readings), and none stands in the form
-# that the rules read. A backslash before \r\n continues a line in no shell
+# that the rules read. A backslash before \r\n continues a line in Git Bash, which drops every carriage return
+# (measured on 29 November 2026; "in no shell", this said until then): readings() gives the text without them
 GIT_CLEAN_IGNORED = re.compile(_GIT_CLEAN + r"(?=(?:[^;&|\n]|(?<=[`^])\r?\n)*?(?<=\s)-[a-zA-Z]*[xX])")
 GIT_PUSH = re.compile(r"\bgit\s+push\b")
 GIT_TREE_CHANGE = re.compile(
@@ -365,6 +366,11 @@ WIN_ESCAPE = re.compile(r"[`^](?=[\w./\\:-])")
 # PowerShell's quoted texts, its comment that ends on the line, and its escape character with what it escapes
 PS_PART = re.compile(r"'[^']*'|\"(?:`.|[^\"`])*\"|<#.*?#>|`.", re.S)
 PS_LINE = re.compile(PS_PART.pattern + r"|#[^\n]*", re.S)  # and, in the same pass, a comment to the end of the line
+# PowerShell's escape character right before a line's end: every one, the one that stands apart (behind a blank or
+# at the text's start), and the one right behind a word's character before a plain line feed. See readings()
+PS_JOIN = re.compile(r"`\r?\n")
+PS_APART = re.compile(r"(?<!\S)`\r?\n")
+PS_GLUE = re.compile(r"(?<=\S)`\n")
 # patterns of zsh and ksh that no rule here knows: see wild(). $(..), <(..) and =(..) are no groups: they run commands
 GLOB_GROUP = re.compile(r"(?<![$<>=])([@!+?*]?)\(([^()\s]*)\)")
 GLOB_FLAG = re.compile(r"\(#[^()\s]*\)[^\s;&|<>()]*")
@@ -1184,6 +1190,29 @@ def lex(c: str):
         return c.split()
 
 
+def front(c: str) -> str:
+    """The text in front of the word that lex() cannot read to its end (a quote that never closes, a backslash as
+    the text's last character), or "" where lex() reads the whole text. Such a word runs to the text's end, and
+    lex() then splits the whole text at its blanks alone, the words in front of it too, with their quotes left
+    on them: no rule that goes by lex()'s words saw a text that such a line hands to a shell. readings() gives
+    this text as one more reading, and check_readonly() reads it for each text that a line hands on.
+    The quick test first: with KEPT's quoted texts, escaped characters and comments out, a quote or a backslash
+    is left over exactly where shlex gives up (put to 200,000 short texts under each of six interpreters)."""
+    if not re.search(r"['\"\\]", KEPT.sub("", c)):
+        return ""
+    lx, at = shlex.shlex(c, posix=True, punctuation_chars=";&|<>()"), 0
+    lx.whitespace_split = True
+    try:
+        while True:
+            at = lx.instream.tell()
+            if lx.get_token() is None:
+                return ""
+    except ValueError:
+        # the word starts at that place, or one character before it: shlex has read one ahead where the word
+        # before it ended at a sign and not at a blank
+        return c[:at - 1 if at and c[at - 1] not in lx.whitespace else at]
+
+
 def own_signs(c: str, toks, marks=False):
     """What lex(c) does not show of its words toks: (own, ends, ticks, rows, begins, tail). own[j]: the word is a
     sign of the line's own (; && | >& ( and their like), not one that the line quotes or escapes, which is a word
@@ -1253,21 +1282,24 @@ def eval_words(toks, signs, i):
     holds no sign: a POSIX shell runs no line with such a one, and another shell's reading of a line leaves one
     over (PowerShell's takes the first of `date` off as its escape sign), so that
     eval "echo `date`"; echo 'kill switch'  was asked about and refused to a read-only agent in the first form
-    of this reading (never in a public one). Two that are left over pair by this count, so with a second command
-    in backticks behind it that line is asked about and refused still:
+    of this reading (never in a public one). One right before its line's end is PowerShell's join of that line
+    with the next, which readings() reads as one line: eval ` with 'kill 1' on the next line passed between this
+    form and that reading, both of 29 November 2026. Two that are left over pair by this count, so with a second
+    command in backticks behind it that line is asked about and refused still:
     eval "echo `date`"; echo 'kill switch'; echo "`hostname`"  (a reader's finding of 29 November 2026, left
     and named in docs/REFERENCE.md: a text here does not say whether it is another shell's reading. Upgrade with
     that word from readings(), and count no backtick there). signs: what own_signs() gives; where that is None,
     all that follows eval counts, as one text with its signs in it, and besides it the words up to the first sign
     that lex() shows, which were eval's whole text until 29 November 2026: where the quote that does not close
     stands behind that sign, they can be read and the whole cannot (eval ls sub bash -c 'kill 1' & echo "it's  is
-    asked about through them). Two shortcuts there. Its redirections are in
+    asked about through them). A shortcut there: its redirections are in
     that text too, so a text behind one is read as an argument and not where a command starts:  eval 2>&1
-    'touch x'  is not refused to a read-only agent on a line that holds one of the stand-in letters. And where
+    'touch x'  is not refused to a read-only agent on a line that holds one of the stand-in letters, as before.
+    Upgrade with a second text without the redirections. And where
     lex() gave up on the line (a quote that does not close), its words are split at blanks alone and keep their
     quotes, so a quoted word of eval's is read as a quoted argument and not as the command that eval makes of
-    it:  eval : ';' 'rm x'  passes on such a line. Both passed before. Upgrade with a second text without the
-    redirections, and with a reading of such a line up to the quote that does not close.
+    it:  eval : ';' 'rm x'  passed on such a line, as before, until readings() gave the line once more up to the
+    word that lex() cannot read (front()), where eval's words are read as on any line.
     Until 29 November 2026 eval's words ended at the first sign that lex() gave and went on over a line's end,
     and where the line had a sign behind a backslash anywhere, all that followed eval counted. So a text behind
     a quoted sign, a redirection or a bracket was not read (eval : ';' 'rm x'  and  eval 2>&1 'rm x'), a quoted
@@ -1549,11 +1581,18 @@ def readings(cmd: str):
     PowerShell reads `" as a quote that opens and ends nothing, inside "..." too, and a quote inside <# #> as a part
     of that comment (echo "a `" b"; <# it's #>): the rules would pair both, so the line is read once more as
     PowerShell pairs its quotes, also without its other comments and the lone quotes of its here-documents.
+    Its escape character right before a line's end joins that line with the next (iex ` with 'kill 1' on the
+    next line, two commands here until 29 November 2026): each of PowerShell's readings in three more forms, see
+    below.
     Each reading may name more than the shell would (an escape that stands for a control character is read as its
     letter; a POSIX line with a command in backticks right before a closing quote, "`date`", is paired otherwise
-    in PowerShell's reading): it is checked in addition to the line as it came.
-    The line and each of these readings is read once more with its command words named plainly, where that is
-    another text: see named().
+    in PowerShell's reading; a POSIX line that ends in a closing backtick is joined with its next line in
+    PowerShell's forms): it is checked in addition to the line as it came.
+    The line and each of these readings is read once more up to the word that lex() cannot read to its end, where
+    it has one (a quote that never closes, a backslash as the text's last character): see front(). And each of
+    all these once more with its command words named plainly, where that is another text: see named().
+    A text with a carriage return is read in all these ways once more without them, as Git Bash and cmd read it,
+    and once more with each lone one as a line's end, as PowerShell does: see below.
     shortcut: text only, so a name put together from variables, {a..b} or a command's output passes; that takes
     running the line in a sandbox"""
     held, long, loose = [], [], []  # loose: the "..." of this form of the line that a substitution reaches out of
@@ -1649,8 +1688,45 @@ def readings(cmd: str):
     # a text, so that a quote in a comment misleads neither the pairing behind it nor the search for the comment
     for win in dict.fromkeys((text, ps(PS_PART, text), uncommented(ps(PS_PART, bodies)), ps(PS_LINE, bodies))):
         win = re.sub(r"`u\{([0-9a-fA-F]{1,6})\}", lambda m: chr(min(int(m.group(1), 16), 0x10FFFF)), win)
-        out.append(WIN_ESCAPE.sub("", win).replace("\0", ""))
+        # PowerShell's escape character right before a line's end, which no reading took off until 29 November
+        # 2026, so that the two lines were two commands here and one to PowerShell (iex ` and on the next line
+        # 'kill 1' passed unasked). Where a word could start, PowerShell joins the two lines as a blank does; right
+        # behind a word's character, before a plain line feed, the line's end becomes a part of that word and the
+        # next line's first word, quotes and all, goes on in it (bash -c echo` and 'kill 1' on the next line is one
+        # text of two lines to bash); behind a parameter, and before a carriage return behind a word's character,
+        # the line ends. So three more forms, each where it is another text: every such sign a blank; those that
+        # stand apart blanks and the others as they came; those behind a word's character before a line feed the
+        # line's end as a quoted part of the word, the others blanks. A sign inside a quoted text of the line is
+        # read the same way: '...' keeps it for the shell that gets the text (pwsh -c 'iex ` with "kill 1"' on the
+        # next line), and in "..." PowerShell keeps the line's end, which is read as a join all the same.
+        # shortcut: a form reads every such sign of the text by one rule, and PowerShell each by its own place
+        # (behind a closing quote or bracket it joins, behind a parameter it does not), so a text that mixes those
+        # places may be read in none of the forms as PowerShell reads it; that takes PowerShell's own tokens
+        for w in dict.fromkeys((win, PS_JOIN.sub(" ", win), PS_APART.sub(" ", win),
+                                PS_JOIN.sub(" ", PS_GLUE.sub("'\n'", win)))):
+            out.append(WIN_ESCAPE.sub("", w).replace("\0", ""))
+    # A text with a word that lex() cannot read to its end is split at its blanks alone there, so no rule saw a
+    # text that it hands to a shell: each reading once more up to that word. A POSIX shell runs the lines in front
+    # of the line that it cannot read (bash -c 'touch eval/metrics.py' and on the next line echo "it's passed
+    # unasked until 29 November 2026); on that word's own line it runs nothing, and this form is asked about there
+    # all the same
+    out += [x for x in map(front, dict.fromkeys([text] + out)) if x.strip()]
     out += [named(t) for t in dict.fromkeys([text] + out)]
+    # A carriage return is a blank to lex() and to the rules, and that to no shell (each measured on 29 November
+    # 2026): the Bash tool's shell on Windows (Git Bash) and cmd drop every one of a text that they read, PowerShell
+    # takes one that stands alone as a line's end, and the POSIX shells elsewhere keep it as a character of its
+    # word. So a backslash before \r\n joined two lines there and none here (bash -c \ and 'kill 1' on the next
+    # line passed unasked, in the public version too), and a word with one in it was two words here and one there.
+    # The text once more without them, and once more with each lone one as a line feed, each with all the readings
+    # above.
+    # shortcut: such a reading takes every carriage return of the text by one rule, and one that an escape writes
+    # ($'\r', `r) is read as its letter, as above; a text that one shell hands on to another with another rule is
+    # read in none of them as it runs. That takes following each text to the shell that gets it
+    for t in dict.fromkeys((text.replace("\r", ""), re.sub(r"\r(?!\n)", "\n", text))):
+        if t != text:
+            more, more_long = readings(t)
+            out += [t] + more
+            long.append(more_long)
     return [t for t in dict.fromkeys(out) if t != cmd], any(long)
 
 
@@ -3121,9 +3197,15 @@ def check_readonly(tool, ti):
     with kill behind a flag that inner_code() takes for a shell's (-e, -c, -E, -ec, /c and their like), wherever
     the name stands before it:  grep -w -e bash -e "kill" log.txt,  grep -w bash -E "kill|oom" log.txt  and
     grep -n -e cmd -e "kill" x.py. Upgrade with the shell's own splitting of words.
+    Each text that is handed on is a line once more up to the word that lex() cannot read to its end, where it
+    has one (front(), since 29 November 2026): inner_code() hands nothing sound on from a text that is split at
+    its blanks alone, so a write one shell further in was not read where the text went on with  echo it's  on
+    its next line.
     shortcut: a text that is handed on is read as it stands and with its command words named, not once more as
     each shell may read it, which readings() does for the line alone (a backslash in a name, r\\m, is seen on the
-    line and not in a text behind bash -c, as before); and a text that reaches a shell from a variable, from
+    line and not in a text behind bash -c, as before; PowerShell's join of two lines is read wherever its sign
+    stands on the line as it came, in a quoted text of it too, and not where only an escape inside a text that
+    is handed on makes the sign or the line's end); and a text that reaches a shell from a variable, from
     standard input or from a program's text in another language (c='kill 1'; $c  and  echo 'kill 1' | sh  and
     os.system('kill 1')) is searched by the rules for writes and is no line: the rule for signals does not see a
     kill at its start (the main session's rules, which read the line too, ask about it). Upgrade with the walk
@@ -3148,8 +3230,11 @@ def check_readonly(tool, ti):
         # that shell for certain, three levels deep, and with its command words named (bash -c "'touch' notes.md")
         # wherever that is another text, at every depth. Each has fewer characters that are no blank than the line
         # that hands it on (the flag, the brackets or the quotes are gone, and eval's words are joined by blanks),
-        # so this ends
-        for t in (sure if level < 3 else []) + [n for n in map(named, shell) if n not in shell]:
+        # so this ends. Each of them once more up to the word that lex() cannot read to its end, where it has one:
+        # inner_code() hands nothing sound on from a text that is split at its blanks alone (bash -c "bash -c
+        # 'touch notes.md'  with  echo it's  on the next line of the outer text)
+        handed = (sure if level < 3 else []) + [n for n in map(named, shell) if n not in shell]
+        for t in handed + [x for x in map(front, handed) if x.strip()]:
             if t not in seen:
                 seen.add(t)
                 lines.append((t, level + 1))

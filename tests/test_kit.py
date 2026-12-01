@@ -2670,6 +2670,36 @@ def main():
               "the stop of `later`: exit code, ok, error, whether no kill was called; then the stop of `supstop`: exit "
               "code, ok, via, killed, whether the kill was for the run's process alone, whether the second process began "
               "after the record, and within 5 s of the first)")
+    # A supervisor that is still there after the run's process has gone: status knows it by the supervisor's own start
+    # time where the record names one, as a stop does, and else by the launch's time. Stand-ins: no process is asked.
+    # Each row is the record of a run whose process (11) is gone and whose supervisor's number (12) a process has, with
+    # the launch's time 100, and the start time that the system gives for that process. `own`: the record names 94 as
+    # the supervisor's start time, and the process has it. `other`: the same record, and a process that was created
+    # 5.5 s after the supervisor, within 5 s of the launch's time. `older`, `none`, `text`: that process, and a record
+    # without the supervisor's start time, with None for it, and with a text for it. `notime`: that process, and a
+    # record with neither time, which proves no supervisor, as before
+    code = ("import json, sys\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[1])\nimport expctl\n"
+            "d, out = Path(sys.argv[2]), []\nd.mkdir()\n"
+            "expctl.pid_alive = lambda pid: pid == 12\n"
+            "for extra, start in (({'supervisor_start': 94}, 94), ({'supervisor_start': 94}, 99.5), ({}, 99.5),\n"
+            "                     ({'supervisor_start': None}, 99.5), ({'supervisor_start': '94'}, 99.5),\n"
+            "                     ({'started_at': None}, 99.5)):\n"
+            "    rec = dict({'pid': 11, 'supervisor_pid': 12, 'started_at': 100}, **extra)\n"
+            "    (d / 'pid.json').write_text(json.dumps(rec))\n"
+            "    expctl.proc_start_time = lambda pid: start\n"
+            "    out.append(expctl.load_run(d.parent, d, {}, 110)['state'])\n"
+            "print(json.dumps(out))\n")
+    r = sh([PY, "-c", code, str(proj / ".claude/skills/nn-training/scripts"), str(tmp / "supstart")], cwd=proj)
+    got = r.stdout.strip().splitlines()[-1:] or [r.stderr[-300:]]
+    check(got == ['["starting", "lost", "starting", "starting", "starting", "lost"]'],
+          "status knows a supervisor that is still there after the run's process has gone by the supervisor's own "
+          "start time where its record names one, as a stop does, and else by the launch's time, as before (was: by "
+          "the launch's time alone, which the supervisor takes after its start-up: where five seconds or more lay "
+          "between the two, a run whose process had gone read as lost until the exit record was written, and a later "
+          "process with the supervisor's number counted as the supervisor where it was created within five seconds of "
+          f"the launch's time) ({got}, of [own, other, older, none, text, notime], each the state: the supervisor's "
+          "start time in the record and a process that has it; the same record and a process that was created 5.5 s "
+          "later; then that process with a record that has no such time, None for it, a text for it, and neither time)")
     # ---- end of that block ----
     # expctl's own writes leave no temporary file beside the record when they give up, whether the replace was refused
     # to the end or the write itself failed (a full disk)

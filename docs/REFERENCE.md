@@ -1004,17 +1004,26 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   the launch's own record were compared by start time to within five seconds only, so a run that was killed together
   with its supervisor within five seconds of its start read as alive where another program got its number within those
   seconds, and `expctl stop` would have ended that program's tree after `kill_after_s`. Run with two processes of a
-  check's own, where the stop's kill is a stand-in that only counts; not seen outside it.) Not repaired: `nnloop start
-  --detach` and the controller of a remote run are started as before, without a console, and nothing looks whether
-  they came up. Under an environment's `python.exe` each of those two then has a terminal window of its own on the
-  screen for as long as it runs, as the supervisor had (seen beside the loop's and the remote module's tests on 21
+  check's own, where the stop's kill is a stand-in that only counts; not seen outside it.) While a launch's supervisor
+  is there after the run's process has gone, status does not take the run for ended: the supervisor has yet to write
+  the exit record. Status takes a process that has the supervisor's number for the supervisor by the start time that
+  the supervisor's record names for it (`supervisor_start`), to within five seconds, as `expctl stop` does, since 1
+  December 2026; where the record names none, by the time of the launch, as before; and on Linux by the key first.
+  (Before, by the time of the launch alone, which the supervisor takes after its start-up. Where five seconds or more
+  lay between the two, as on a loaded machine, a run whose process had gone and that had written no result read as
+  `lost` until the exit record was there, on Windows and on a Mac, where there is no key. Run with stand-ins in a
+  check, and as the whole command `expctl status --run` with a process of a trial's own for the supervisor, on
+  Windows, in WSL and in WSL on the copy that answers as a Mac does; not seen in a real run.) Not repaired: `nnloop
+  start --detach` and the controller of a remote run are started as before, without a console, and nothing looks
+  whether they came up. Under an environment's `python.exe` each of those two then has a terminal window of its own on
+  the screen for as long as it runs, as the supervisor had (seen beside the loop's and the remote module's tests on 21
   November 2026). On a Mac, what has run of this is the kit's tests on GitHub's macOS runners: 20 of this bullet's
   checks passed there on 24 November 2026, under the system's Python 3.9.6 and under 3.15.2, in the run on `main`.
-  What 29 November 2026 added had run on no Mac when it was written. Where there is no `/proc`, the first heartbeat of
-  a process asks `ps` once for its start time, and a stop with no supervisor left asks `ps` about the run's process at
-  each half second of its wait: once, and once more for the start time where psutil is not installed; of a process
-  that only hosts the run it reads the run's status at each half second too, which asks `ps` again where psutil is not
-  installed.
+  What 29 November and 1 December 2026 added had run on no Mac when it was written. Where there is no `/proc`, the
+  first heartbeat of a process asks `ps` once for its start time, and a stop with no supervisor left asks `ps` about
+  the run's process at each half second of its wait: once, and once more for the start time where psutil is not
+  installed; of a process that only hosts the run it reads the run's status at each half second too, which asks `ps`
+  again where psutil is not installed.
 - A plain `expctl launch` hands the run your whole environment. The loop withholds variables whose names look like
   secrets, and a remote run gets only the variables you name.
 - What counts as a run's source, since 14 November 2026: agent configuration (`AGENTS.md`, `.mcp.json`, `.codex/`,

@@ -1463,13 +1463,17 @@ def load_run(root: Path, d: Path, cfg, t: float):
         # start time, as an older vendored runlog.py writes it, is taken as before elsewhere
         pid, alive = hb["pid"], True
     # The supervisor writes the exit record a moment after the process has gone, so while it is there the run has not
-    # ended. Only where its start time shows that the pid is still the supervisor's: a pid is given out again
+    # ended. Only where its start time shows that the pid is still the supervisor's: a pid is given out again. That
+    # is the supervisor's own start time where its record names one, as `stop` reads it, and else the time of the
+    # launch, which the supervisor takes after its start-up. (Was: the launch's time alone. Where five seconds or more
+    # lay between the two, as on a loaded machine or with a clock that was set in between, a run whose process had gone
+    # read as lost until the exit record was written, where no key decides: Windows, macOS.)
     sup = pidj.get("supervisor_pid")
     sup_up = not alive and pid_alive(sup) and not born_after(sup, pidj.get("recorded_ts"), pidj.get("supervisor_start"))
     ending = bool(sup_up and pidj.get("supervisor_key") and proc_key(sup) == pidj["supervisor_key"])
     sup_start = proc_start_time(sup) if sup_up and not ending else None  # the key first, then the time, as same_process
-    ending = ending or (sup_start is not None and is_num(pidj.get("started_at"))
-                        and abs(sup_start - pidj["started_at"]) < 5)
+    sup_at = pidj.get("supervisor_start") if is_num(pidj.get("supervisor_start")) else pidj.get("started_at")
+    ending = ending or (sup_start is not None and is_num(sup_at) and abs(sup_start - sup_at) < 5)
     # The records of the end are read after the looks at the processes: a process that is gone has written all it
     # ever will. Read before them, a run that wrote its result and ended between the two looks read as lost
     res = _dict_or_none(read_json(d / "result.json"), "result", errors)

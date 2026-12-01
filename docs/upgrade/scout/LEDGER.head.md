@@ -568,6 +568,9 @@ round are UTC.
   its tests on this machine; REPORT.md, "The goal's work up to the joined state". The sessions' records did not touch
   this ledger, and a reading, a join and a pass of the tests decide nothing that has a row here. The last two merges
   are not pushed when this is written.)
+  (Added on 1 December, later: the joined state is pushed, to `test/round-9` and to `main`, and the kit's installer
+  ran a ninth time on the user's real install; REPORT.md, "The goal's last steps". A push, a run of GitHub's jobs and
+  an installer run decide nothing that has a row here.)
 
 ## Coverage map
 

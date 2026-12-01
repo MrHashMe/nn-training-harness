@@ -338,6 +338,17 @@ ninth installer run on your real install and the local `main` follow, and until 
 and your real install have the guard's five faults. Its section, "The goal's work up to the joined
 state", is the last before "1. What changed and why" now. In it and in this statement "I" and "this
 branch" are those of the statement "On your "Push main" of 24 November".
+Under the same goal the steps that the statement above names as to follow are taken, on 1 December: the
+joined state, `28c0261`, is on the test branch and on `main`, each as a fast-forward, and all six of
+GitHub's jobs pass on it on each (runs 46745420935 and 46754080908; the two Mac jobs of the first at the
+second attempt, after GitHub had cancelled both without a machine); the installer's ninth run on your
+real install is done, from the public `main`, and its thirteen files are one local commit there, not
+pushed; and the local `main` of the main checkout is at GitHub's. With that the public `main` and your
+real install have the repairs of the guard's five faults. The goal's word "perfect" is not met by this,
+and I cannot meet it alone: what is left is yours to decide, needs your accounts or a Mac, or is a cost
+that a session chose and named. Its section, "The goal's last steps", is the last before "1. What changed
+and why" now. In it and in this statement "I" and "this branch" are those of the statement "On your "Push
+main" of 24 November".
 Decision record: `docs/upgrade/LEDGER.md`.
 
 ## Read this first
@@ -2995,6 +3006,35 @@ Decision record: `docs/upgrade/LEDGER.md`.
     record leaves (point 75); whether a reader goes through the commits that had none, `0d4d6de` and
     `bc78842` among them; a real session on a Mac; and the scratch of this work, of which nothing is
     deleted.
+    (Added with point 77: what this point names as to follow is done, on 1 December: the test branch
+    and GitHub's run on it, `main` and its run, the installer's ninth run on your real install with
+    a local commit there, and the local `main`. The public `main` and your real install have the
+    guard's five repairs since then. What this point leaves for your decision stands. Point 77.)
+77. **The joined state is on `main` and passes in GitHub's jobs, the installer's ninth run on your
+    real install is done and committed there, and the local `main` is moved; what is left under the
+    goal is yours** (1 December; "The goal's last steps"). `28c0261`, the record of point 76, went
+    to the test branch at 21:07 UTC and to `main` at 21:54, each as a fast-forward and without
+    force; `main` took 31 commits. On the test branch all six of GitHub's jobs pass on it, run
+    46745420935: both Mac jobs at the second attempt, since GitHub had cancelled both at the first
+    after fifteen minutes without a machine, and I asked for the two again under the goal. On `main`
+    all six pass at the first attempt, run 46754080908, with the same checks job by job. The jobs
+    run 2,352 to 2,370 checks each; against the run on `9ee7f12` the kit's file has 98 or 99 more,
+    the review-fixes file 118 and the remote file one. With `main` the public guard has the repairs
+    of the five faults of point 74. The installer's ninth run on your real install came from a clean
+    clone of the public `main`, after a look, a rehearsal on copies and a dry run that named no
+    removal: eleven kit files, the settings file (four allow entries more, for `expctl compare`) and
+    the manifest changed, each with a backup; the self-test passes there with the same two optional
+    checks not met as before; of 55 made-up calls that I put to its guard before and after, none
+    carried out, eight are answered differently: seven that were allowed now get a question, and one
+    of a read-only agent, allowed before, a refusal. The thirteen files are one local commit in that
+    repository, by its own identity, not pushed; its message is out of date in one number, which the
+    section corrects. Its registered scripts, a launch, a final evaluation and an agent session were
+    not run there, and no file below a sealed path was opened. The local `main` of the main checkout
+    went from `992f436` to `28c0261`. I removed nothing and started no reader and no session for
+    these steps. Left, and not mine to settle: a real session on a Mac; what needs your accounts, a
+    purchase or an install (section 9); what the guard's repairs cost and whether the sessions'
+    answers stand (points 73 to 75); a reader for the commits that had none; and the scratch of this
+    work. None of it is a failing check. This record is read by nobody but me.
 
 ## The reading of the lines with many words that set a variable (21 November 2026): the change had made long loops slow; repaired, at a price on other long lines; its record corrected
 
@@ -29933,6 +29973,10 @@ seven other test files every job has the checks that it had.
   machine"). And the whole loop file was not run with the reader of a child's output wrapped, for the
   tracebacks that are traced above.
 - **This record is read by nobody but me.**
+- (Added with point 77: the first two items of this list are done. This branch is on the test branch and
+  on `main`, GitHub's machines and a Mac among them have run the last two merges' code and `cc325a9`, the
+  installer's ninth run on your real install is done and the local `main` is moved; "The goal's last
+  steps". The other items stand.)
 
 ### What needs your decision
 
@@ -29969,6 +30013,218 @@ the rehearsal for the installer run (`install9`) beside them; the other sessions
 notes in the sessions' shared folder, which I only read, and from which I have what they ran, what they
 left and when they said done; and a search of my own commands and helpers for removals, run right before
 this record.
+
+## The goal's last steps (1 December 2026): the joined state is on `main` and passes in GitHub's jobs, the installer's ninth run on your real install is done and committed there, the local `main` is moved; what is left is yours
+
+This section is the end of what "The goal's work up to the joined state" began: the steps that it names
+as to follow, taken on 1 December 2026 under your goal of 24 November, in the order that it gives. "I"
+and "this branch" are those of that section, and the times are UTC. Nothing in it changes a file of the
+kit: the commit that it reports on, `28c0261`, is that section's own record, and what this record adds is
+this section, point 77 and notes.
+
+In short:
+
+1. **The joined state is public.** `28c0261` went to the test branch at 21:07 and to `main` at 21:54,
+   each as a fast-forward and without force. `main` took 31 commits; the test branch had held eleven of
+   them before, the last since 29 November.
+2. **All six of GitHub's jobs pass on it on the test branch** (run 46745420935), the two Mac jobs at the
+   second attempt: at the first GitHub cancelled both after fifteen minutes in which neither got a
+   machine, and I asked for the two again under the goal.
+3. **All six pass on it on `main` too** (run 46754080908), at the first attempt, with the same checks job
+   by job.
+4. **With that the public guard has the repairs of the five faults that point 74 names**, and the public
+   kit has the answers to the open points of the two process faults (point 73) and my repair `cc325a9`.
+5. **The installer's ninth run on your real install is done**, from a clean clone of the public `main`:
+   thirteen files changed, none removed, each with a backup, and the thirteen are one local commit in
+   that repository, not pushed. Your real install has the guard's repairs from the next tool call of a
+   session there.
+6. **The local `main` of the main checkout is at GitHub's `main`**, moved from `992f436` as a
+   fast-forward.
+7. **I removed nothing**, and I started no reader, no paid run and no session for these steps.
+8. **The goal's word "perfect" is not met by this, and I cannot meet it alone.** What is left is yours to
+   decide, needs your accounts or a machine that I do not have, or is a cost that the sessions chose and
+   named. "What is left" below lists it; none of it is a failing check.
+
+### The test branch, and GitHub's run on it
+
+- **The push.** At 21:07:51 the test branch went from `9ee7f12` to `28c0261`: 20 commits, which are the
+  nine of the session for names in quotes, the seven of the session for the process faults, my repair
+  `cc325a9`, the seventh and the eighth merge, and the last record. Right before it I searched the 20
+  commits' trees and messages for names, addresses, this machine's paths, the ids of sessions, the shapes
+  of tokens, a time zone and this machine's offset from UTC: one new line matches, the last record's own
+  sentence that describes that search, and it holds no such detail. Every author's and committer's
+  address is the no-reply one and every date is in UTC.
+- **The first attempt of run 46745420935.** Both Ubuntu jobs and both Windows jobs passed, between 21:20
+  and 21:32. Both Mac jobs stood in the queue from 21:07:53 and were cancelled by GitHub at 21:22:54,
+  with no step run and no runner named. GitHub's own notes on each: "The job was not acquired by Runner
+  of type hosted even after multiple attempts", and a second one on capacity for macOS arm64 runners.
+  That is what happened to one Mac job of `main`'s run on 24 November, which you had run again with
+  "Re-run it".
+- **The second attempt.** At 21:32:09 I asked GitHub for the jobs without success again, once, after a
+  check that none of them had run a step. I read the goal as your word for that; the reading is mine.
+  Both Mac jobs got a machine at 21:32:14 and passed, at 21:50:11 and 21:52:05. The run stands as passed
+  in all six jobs.
+- **The checks**, read from each job's log: no line that begins with FAIL, eight result lines in each job
+  and each of them "ALL PASS", and nothing behind the last.
+
+| Job | Interpreter | Units | Kit | Review fixes | Ports | Loop | Remote | Benchmarks | Real shells | All |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ubuntu-latest, Python 3.x | 3.15.2 | 19 | 1,427 | 346 | 136 | 294 | 101 | 42 | 3 | 2,368 |
+| ubuntu-24.04, Python 3.8 | 3.8.18 | 19 | 1,427 | 346 | 135 | 283 | 101 | 42 | 3 | 2,356 |
+| windows-latest, Python 3.x | 3.15.2 | 19 | 1,426 | 344 | 138 | 294 | 101 | 42 | 6 | 2,370 |
+| windows-latest, Python 3.8 | 3.8.10 | 19 | 1,426 | 344 | 137 | 294 | 101 | 42 | 6 | 2,369 |
+| macos-latest, Python 3.x | 3.15.2 | 19 | 1,427 | 346 | 136 | 283 | 101 | 42 | 6 | 2,360 |
+| macos-latest, Python system | 3.9.6 | 19 | 1,422 | 344 | 135 | 283 | 101 | 42 | 6 | 2,352 |
+
+- **Against the run on `9ee7f12`** (46249269323), job by job and by the checks' names: the kit's file has
+  98 checks more in the Windows and the Mac jobs and 99 more in the Ubuntu jobs, the review-fixes file
+  118 more in every job, the remote file one more, which is the check of `cc325a9`; the units, ports,
+  loop and benchmarks files and the live guard checks have the checks they had. One check of the kit's
+  file counts once as gone and once as new: its name got longer. No other check of the older run is
+  missing in a job.
+- **This is the first time that a machine other than this one, and a Mac, ran the last two merges' code
+  and `cc325a9`.** "Not done" of the last section named that as open. No agent session, no training and
+  no sleep has run on a Mac; GitHub's macOS runner runs the tests.
+
+### `main`, and GitHub's run on it
+
+- **The push.** At 21:54:48 `main` went from `5068634` to `28c0261`: 31 commits, a fast-forward, no
+  force. The helper pushed only after a fetch had shown that this work tree was clean and at that commit,
+  that the test branch on GitHub was at the same commit, so that the push made nothing newly public, and
+  that GitHub's `main` was still at `5068634` and an ancestor.
+- **Run 46754080908** passes in all six jobs at its first attempt; the jobs ended between 22:07 and
+  22:25. One Mac job stood in the queue for ten minutes before it got a machine, at 22:04:55. A helper of
+  mine waited to ask again for a job that got none, and had nothing to ask for.
+- **The checks** are those of the test branch's run, job by job: the numbers of the table above, and by
+  the checks' names no check that only one of the two runs has. No line begins with FAIL, and each job
+  has eight result lines, each of them "ALL PASS".
+
+### The installer's ninth run on your real install
+
+It went as the eighth run did: a read-only look, a rehearsal on a fresh copy of the install's files, a
+dry run on the install, the run, the checks, and a local commit there. The installer came from a clean
+clone of `28c0261`, which was GitHub's `main` when it ran. The eighth run's commit there was on your
+"Yes, commit there" of 19 November; this one is under the goal, by my reading of it.
+
+- **Before the run.** The install was as the eighth run's commit had left it: of the 315 files that I
+  list there none was added, removed or changed since 24 November, when I had looked last, and its kit
+  files had the hashes of its manifest. None of its five runs was live, no process on this machine named
+  it, and nothing was staged in that repository.
+- **The rehearsal**, on two fresh copies of those 315 files: the installer's dry run and its run named
+  the same thirteen files and no removal, and a commit limited to those thirteen paths held on a copy
+  that was a repository of its own.
+- **What changed there**, at 21:55: eleven kit files, the settings file and the manifest, each with a
+  backup in a new folder under the install's `.claude/backups/`. The eleven are the guard `nn_guard.py`,
+  the scripts `expctl.py`, `nnloop.py`, `nnremote.py` and `runlog.py`, `SKILL.md`, the references
+  `evaluation.md`, `loop.md`, `uncertainty.md` and `validity.md`, and the agent `experiment-reviewer.md`.
+  None of them had been edited there. `settings.json` got four allow entries, for `expctl compare` in the
+  four spellings of the interpreter that its other entries have; no entry went, and its hooks are as
+  before. The installer's other twenty files were up to date. The config, `CLAUDE.md`, `.gitignore`,
+  journal and runs are byte for byte as before. Each of the thirteen files is, byte for byte, what the
+  rehearsal had produced.
+- **Checked by running, there.** `expctl selftest` passes; the two optional checks that fail are those of
+  the runs before: no metric is configured, and other checkouts of that repository are without the guard.
+  `expctl status` gives the same answer with the old and the new `expctl.py`, key by key: five runs, four
+  completed and one failed. Through the command that its settings register, the guard lets a harmless
+  read pass, refuses input it cannot read, refuses both configured final commands typed directly and asks
+  for `expctl final-eval`. The 27 files of its skill, hooks and agents folders equal the kit's, apart
+  from lines in five of them that name its interpreter. `runlog.py` has the same public names and call
+  signatures as before the run, and `expctl.py` has one subcommand more, `compare`, with its other eleven
+  as they were, so your scripts bind to nothing new.
+- **What the new guard decides differently there.** I put 55 made-up calls to its guard before and after
+  the run, with that install's own config; none was carried out. They are the 55 calls of the rehearsal
+  of 24 November: rows of the kit's tests and the smallest variations of them, with that install's own
+  frozen files and sealed folder in them. 47 get the answer they got; 8 get another:
+
+| Made-up call | Before | After |
+|---|---|---|
+| `tee` onto a frozen file, its own output sent to `/dev/null` | allowed | question |
+| `echo x` piped into `tee` onto a frozen file, its errors sent to `/dev/null` | allowed | question |
+| `touch.exe` of a frozen file | allowed | question |
+| `black.exe .` at the project's top | allowed | question |
+| `tar -xf` of an archive | allowed | question |
+| `cmd /K` with `tar xf` of an archive | allowed | question |
+| `git apply` of a patch | allowed | question |
+| A read-only agent's `touch.exe` of a new file | allowed | refused |
+
+- Each of the eight is a place where the guard of the eighth run let pass what it is there to ask about
+  or to refuse, and the rehearsal on the copy gave the same answers to all 55. A call took the guard 0.3
+  s there before and after the run, each measured once.
+- **Committed there.** The thirteen files are one local commit in that repository, made at 21:58: exactly
+  those paths, by that repository's own identity, with no hook skipped, its parent the commit that was
+  newest before, not pushed (its branch has no upstream). Right before it the thirteen changed entries
+  were the paths of the installer's backup folder, the eleven kit files had the hashes of the kit's
+  manifest and nothing was staged. After it that repository's other status entries number 418 as before,
+  nothing is staged, and of the 328 files that I list in the install (the 315 and the thirteen backups)
+  none but the guard's record changed on disk. Git counts 2,306 lines added and 219 removed in the
+  thirteen files. To undo the commit while it is the newest one there: `git reset --soft HEAD~1`; and
+  since each backup equals my copy of that file from before the run, copying the thirteen back would undo
+  the run.
+- **One number in that commit's message is out of date.** It says that the guard's record has 84 lines
+  more, 79 from my calls and 5 from the checks' own probes. That held when I wrote it. I then ran the
+  checks a second time, to read the list of subcommands in full, and at the commit the record had 92
+  lines more: 82 from my calls, marked `upgrade-check`, and 10 from the probes. Git ignores the record. I
+  did not amend the commit for it.
+- **Not done there.** Its two registered scripts, a launch and a final evaluation were not run, no agent
+  session was started, `install.py --worktrees` was not run, and that repository was not pushed. No file
+  below a sealed path was opened. `expctl status` there names one alert, with the old controller and the
+  new one alike; I did not read what it is, since it is that project's state and not the kit's.
+- **To know.** The guard there is the new one from the next tool call on. A session in that project may
+  be asked about a command that passed before: the eight rows above, and what "What it costs" in "The
+  guard's open points" names.
+
+### The local `main`
+
+The main checkout was on `main`, clean, at `992f436`. At 21:59 I moved it to GitHub's `main`, `28c0261`,
+as a fast-forward. It follows once more when this record is on `main`; this record cannot say that it
+did.
+
+### What I removed: nothing
+
+By a search of my own commands and of the helpers that I wrote, from the record of 24 November on, 1,556
+calls up to 22:13 on 1 December: no command of mine removed a file or a folder. Against the search for
+the last record one place more matches, a replacement of words inside a command of mine that the shell
+refused to read, so that it did not run. The installer makes backups and removes nothing, and its dry run
+on the install named no removal before I let it run. The scratch of this work stands and has grown by the
+clone, the copies and the lists of the installer run and by the logs of GitHub's two runs.
+
+### What is left
+
+None of this is a failing check, and none of it is mine to settle. The lists of the last section stand,
+less what this section reports as done:
+
+- **A real session on a Mac.** GitHub's macOS runner runs the tests, in two jobs; no agent session, no
+  training and no sleep has run on a Mac.
+- **What needs your accounts, a purchase or an install** (section 9): Claude Code in WSL, a paid run on
+  Hugging Face Jobs, Cursor, Codex and Docker Desktop. And section 10's items, which need a measurement
+  or a build.
+- **What the guard's repairs cost** (point 74 and "What it costs"), and "Where the final guard passes
+  what the joined guard asks about": the session for names in quotes chose and named each, and whether
+  they stand is yours to say.
+- **What the process session's record leaves for you** (point 73): whether its answers stand, and its
+  follow-ups. One of them I would take first: `SKILL.md` advises `expctl stop <run> --wait 5m`, which is
+  longer than an agent's shell lets a command run.
+- **What the pilot's record leaves for you** (point 75).
+- **A reader for the commits that had none**: the guard's `0d4d6de` and the four after it, the process
+  session's `bc78842`, the pilot's round, my `cc325a9`, and the hand joins of the two record files in the
+  four merges, which nobody but me has read. I started nine readers under the goal and decided against
+  more; that decision is mine and can be taken back.
+- **The eighth and ninth readers' smaller findings** that are named and not repaired ("The readers that I
+  started under the goal").
+- **The eight test files did not run on this machine on `28c0261`'s own tree**: they ran on a trial
+  commit whose tree differs from it in the record files alone, and GitHub's jobs ran on the commit
+  itself.
+- **Whether the notes at the seven places are put in the order of their numbers**: open since 24
+  November; I would not.
+- **The scratch of this work**: whether it goes is yours to say.
+- **This record is read by nobody but me.**
+
+Sources: this session's own commands and their outputs on 1 December 2026; GitHub's runs 46745420935 and
+46754080908, read through `gh` (the runs' jobs, each job's log and the notes on the cancelled jobs); `git
+fetch` before and after each push; the helpers of the installer run and their outputs, which name nothing
+of the install but masked places; and a search of my own commands and helpers for removals, run right
+before this record. The logs and the helpers are in this session's scratch folder, which a restart or a
+cleanup of the machine may clear.
 
 ## 1. What changed and why
 

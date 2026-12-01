@@ -156,6 +156,14 @@ two are local, and the eight test files pass on their joined code on this machin
 test branch and to `main`, the ninth installer run and the local `main` follow under the goal. Where
 a line above says that a session's commits are in no other branch or not merged, that held until
 these merges; the public `main` has the guard's five faults until the push.
+Under the same goal the steps that the paragraph above names as to follow are taken, on 1 December
+("The goal's last steps" below): `28c0261` is on `test/round-9` and on `main`, each as a
+fast-forward, and all six of GitHub's jobs pass on it on each (runs 46745420935 and 46754080908; the
+two Mac jobs of the first at the second attempt, after GitHub had cancelled both without a machine);
+the installer's ninth run on the real install is done from the public `main`, with its thirteen
+files as one local commit there; and the local `main` of the main checkout is at GitHub's. The
+public `main` and the real install have the repairs of the guard's five faults with that. Left under
+the goal is what the user decides or what needs the user's accounts or a Mac.
 
 # Upgrade progress
 
@@ -6557,6 +6565,43 @@ Next, under the goal and in this order: this branch to `test/round-9`, with GitH
 `main` as a fast-forward once they pass; the ninth installer run on the real install from the public
 `main`; the local `main`; and the record of those. The user's to say: what the three sessions'
 entries leave open, a real session on a Mac, and what becomes of the scratch.
+(Added with the entry "The goal's last steps", by the same session: each step of this "Next" is
+taken, on 1 December; that entry follows.)
+
+## The goal's last steps (1 December): `main` has the joined state, GitHub's jobs pass, the ninth installer run is done, the local `main` is moved
+
+The steps that the entry above names as next, each taken on 1 December under the user's goal of 24
+November, by the session that keeps the records. No file of the kit changes with this entry.
+REPORT.md, "The goal's last steps" and point 77.
+
+Done:
+- `test/round-9` went from `9ee7f12` to `28c0261` at 21:07 (20 commits, a fast-forward, no force),
+  after a search of the commits' trees and messages for private details that found none. GitHub's
+  run 46745420935 on it passes in all six jobs: both Ubuntu and both Windows jobs at the first
+  attempt; both Mac jobs at the second, since GitHub had cancelled both after fifteen minutes
+  without a machine and I asked for the two again at 21:32.
+- The jobs run 2,352 to 2,370 checks each, none failing. Against the run on `9ee7f12` the kit's file
+  has 98 or 99 checks more, the review-fixes file 118 and the remote file one.
+- `main` went from `5068634` to `28c0261` at 21:54 (31 commits, a fast-forward, no force), once the
+  test branch's run had passed. GitHub's run 46754080908 on it passes in all six jobs at the first
+  attempt, with the same checks job by job.
+- The installer's ninth run on the real install, at 21:55, from a clean clone of the public `main`,
+  after a read-only look, a rehearsal on copies and a dry run that named no removal: eleven kit
+  files, the settings file and the manifest changed, each with a backup. The self-test passes there
+  with the same two optional checks not met as before; `status` answers alike from the old and the
+  new controller; of 55 made-up calls to its guard, none carried out, eight are answered differently
+  (seven from allowed to a question, one of a read-only agent from allowed to refused). The thirteen
+  files are one local commit in that repository (21:58), not pushed. Its scripts, a launch, a final
+  evaluation and an agent session were not run there.
+- The local `main` of the main checkout went from `992f436` to `28c0261` at 21:59, a fast-forward.
+- Nothing removed, by a search of my own commands and helpers; no reader, no session and no paid run
+  started for these steps.
+
+Left, and the user's to say or to make possible: a real session on a Mac; the items that need the
+user's accounts, a purchase or an install; what the guard's repairs cost and whether the three
+sessions' answers stand; the process session's follow-ups, of which the advice `expctl stop <run>
+--wait 5m` in `SKILL.md` would be my first; a reader for the commits that had none; and what becomes
+of the scratch. None of it is a failing check. The goal's word "perfect" is not met by me alone.
 
 ## Not done, and why
 - Live checks: Codex (hooks need trust in `/hooks`), Cursor terminal agent (not installed), Hugging Face Jobs
@@ -7126,6 +7171,10 @@ entries leave open, a real session on a Mac, and what becomes of the scratch.
   `965aa34` and `26f9c9a`, and when the guard's and the process code's commits are joined. Under the
   goal and still to come when this is written: the test branch, `main`, the ninth installer run, the
   local `main`. The user's to say: whether the sessions' answers and their costs stand.)
+  (Added on 1 December, later, by the same session: the test branch, `main`, the ninth installer run
+  and the local `main` are done; "The goal's last steps" above. Open with that, and the user's to
+  say: whether the sessions' answers and their costs stand, a reader for the commits that had none,
+  a real session on a Mac, and what becomes of the scratch.)
 - Open, from round 8: whether the clock of this machine's WSL is mended, which is configuration
   outside this folder (the remedies are in REPORT.md, "What needs your decision" of the section "The
   second reading's fixes on the test branch"); whether further readers of my own fixes are wanted

@@ -571,6 +571,11 @@ def main():
                       ("pwsh -c 'iex echo`\r\n\"kill 1\"'", "deny"),
                       ("eval 'pwsh -c '\\''iex echo`\n\"kill 1\"'\\'''", "deny"),
                       ("pwsh -c '& \"iex\" echo`\n\"kill 1\"'", "deny"),
+                      # (and such a text with a word behind it that lex() cannot read to its end, here a quote
+                      # that PowerShell's escape character makes a letter: each form of a handed text is read
+                      # up to that word too. Passed where the forms are not, a copy of the guard that no row
+                      # had noticed until 1 December 2026)
+                      ("pwsh -c 'iex echo`\n\"kill 1\"; echo \"a `\" b\"'", "deny"),
                       # (a harmless text with the sign right behind a closing quote inside the text, where
                       # PowerShell joins the two lines as a blank does: passed before as well)
                       ("pwsh -c 'Write-Output \"x\"`\n\"kill switch\"'", None),

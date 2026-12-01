@@ -692,7 +692,7 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   one. Since 29 November 2026 a text with a carriage return is read once more without them and once more
   with each lone one as a line feed, each with all the readings above. They are added readings, so such a
   text answers at least as the same text with plain line feeds does. (The guard's own note until then, that a
-  backslash before a Windows line end continues a line in no shell, was wrong for Git Bash.) Two costs. Time:
+  backslash before a Windows line end continues a line in no shell, was wrong for Git Bash.) Three costs. Time:
   a text with Windows line ends is read twice and one with lone carriage returns up to four times, and each
   text that it hands to a shell in the same way again. The main session's check takes about twice as long
   with Windows line ends and three to four times with a lone carriage return besides (the figures are under
@@ -700,7 +700,11 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   the text without them is read in PowerShell's forms too, since Git Bash drops the carriage return of a
   quoted text as well and PowerShell glues over the plain line feed that is left, so `bash -c echo`,
   PowerShell's sign, a Windows line end and `'kill 1'` on the next line is asked about and refused to a
-  read-only subagent, though PowerShell, reading that line itself, ends it there and glues nothing. Limits:
+  read-only subagent, though PowerShell, reading that line itself, ends it there and glues nothing. And one
+  refusal that the unattended loop counted as routine: a forced `git clean -f`, a backslash, a Windows line
+  end and `-x` on the next line is one line without its carriage return, so the `-x` counts for the clean,
+  and the refusal names what git ignores and is not marked routine (it was, until then; a POSIX shell
+  elsewhere keeps the two lines apart, and there the answer is more careful than the line). Limits:
   such a reading takes every carriage return of the text by one rule, so a text in which one shell reads
   them by one rule and hands a part on to a shell with another may be read in none of the forms as it runs;
   and one that an escape writes (`$'\r'`, PowerShell's `` `r ``) is read as its letter, as every such escape

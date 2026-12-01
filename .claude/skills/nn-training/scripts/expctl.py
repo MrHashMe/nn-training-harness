@@ -610,6 +610,21 @@ def _ps_start(pid):
         return None
 
 
+def _ps_ended(pid) -> bool:
+    """Where there is no /proc to read (macOS): whether `ps` shows the process as ended with its exit not taken yet,
+    which is the state Z in its manual. Without psutil, pid_alive counts such a process as alive there: its number still
+    takes a signal. False on Linux and on Windows, where pid_alive tells it, and where `ps` gives no answer. Asked by
+    `stop` alone, while it waits for a process to end (since 29 November 2026)."""
+    if os.name == "nt" or sys.platform.startswith("linux"):
+        return False
+    try:
+        out = subprocess.run(["ps", "-o", "stat=", "-p", str(int(pid))], capture_output=True, text=True, timeout=10,
+                             env=dict(os.environ, LC_ALL="C")).stdout
+    except Exception:  # noqa: BLE001 - no answer is no proof of an end
+        return False
+    return out.strip().startswith("Z")
+
+
 def proc_key(pid):
     """On Linux, what tells a process from a later one with its number whatever the clock does: the id of the boot
     and the process's start in ticks since that boot. The start time above is the boot time plus those ticks, and the
@@ -647,7 +662,10 @@ def born_after(pid, ts, start=None) -> bool:
     clock that was set back between a process's start and its record makes the two read the other way round, so a run
     read as lost on every heartbeat that it wrote before the clock had caught up with its start.) A record without a
     start time, as an older vendored runlog.py writes it, still reads so after such a step. False elsewhere: a number
-    comes back late there, and on Linux the start time is the boot time plus ticks, which moves with the clock."""
+    comes back late there, and on Linux the start time is the boot time plus ticks, which moves with the clock.
+    Asked of a supervisor's record too, since 29 November 2026, with the time at which the supervisor took it
+    (recorded_ts): the run's process and the supervisor had both started by then, so a process that was created after
+    it is neither."""
     if os.name != "nt" or not is_num(ts):
         return False
     actual = proc_start_time(pid)
@@ -1437,6 +1455,12 @@ def load_run(root: Path, d: Path, cfg, t: float):
         hb_age = t - shb["ts"]
     alive = bool(pid) and pid_alive(pid) and same_process(pid, pidj.get("proc_start") or man.get("proc_start"),
                                                           (pidj if pidj.get("pid") else man).get("proc_key"))
+    # Windows gives a number out again within seconds, sooner than the five that same_process allows. A supervisor's
+    # record names the time at which it was taken (recorded_ts, since 29 November 2026): a process that was created
+    # after it is not the run's, and further down not the supervisor (born_after). (Was: a run that was killed together
+    # with its supervisor within five seconds of its start read as alive where another program got its number within
+    # those seconds, and `stop` would have ended that program's tree.) A record without that time is read as before
+    alive = alive and not born_after(pid, pidj.get("recorded_ts"), pidj.get("proc_start"))
     # (not for the mirror of a remote run: the pid in its heartbeat belongs to another machine. Nor for a run whose
     # command gave it a process namespace of its own, as the loop's sandbox does: that pid is the namespace's)
     # shortcut: only bubblewrap's flag in the run's command is recognised, not a namespace from docker or unshare;
@@ -1455,17 +1479,22 @@ def load_run(root: Path, d: Path, cfg, t: float):
         # start time, as an older vendored runlog.py writes it, is taken as before elsewhere
         pid, alive = hb["pid"], True
     # The supervisor writes the exit record a moment after the process has gone, so while it is there the run has not
-    # ended. Only where its start time shows that the pid is still the supervisor's: a pid is given out again
+    # ended. Only where its start time shows that the pid is still the supervisor's: a pid is given out again. That
+    # is the supervisor's own start time where its record names one, as `stop` reads it, and else the time of the
+    # launch, which the supervisor takes after its start-up. (Was: the launch's time alone. Where five seconds or more
+    # lay between the two, as on a loaded machine or with a clock that was set in between, a run whose process had gone
+    # read as lost until the exit record was written, where no key decides: Windows, macOS.)
     sup = pidj.get("supervisor_pid")
-    sup_up = not alive and pid_alive(sup)
+    sup_up = not alive and pid_alive(sup) and not born_after(sup, pidj.get("recorded_ts"), pidj.get("supervisor_start"))
     ending = bool(sup_up and pidj.get("supervisor_key") and proc_key(sup) == pidj["supervisor_key"])
     sup_start = proc_start_time(sup) if sup_up and not ending else None  # the key first, then the time, as same_process
-    ending = ending or (sup_start is not None and is_num(pidj.get("started_at"))
-                        and abs(sup_start - pidj["started_at"]) < 5)
+    sup_at = pidj.get("supervisor_start") if is_num(pidj.get("supervisor_start")) else pidj.get("started_at")
+    ending = ending or (sup_start is not None and is_num(sup_at) and abs(sup_start - sup_at) < 5)
     # The records of the end are read after the looks at the processes: a process that is gone has written all it
     # ever will. Read before them, a run that wrote its result and ended between the two looks read as lost
     res = _dict_or_none(read_json(d / "result.json"), "result", errors)
     ex = _dict_or_none(read_json(d / "exit.json"), "exit", errors)
+    # an entry's error is named "file.entry", after those of whole files: a stop tells the two by that (blind there)
     for name, obj in (("heartbeat", hb), ("result", res)):
         if isinstance(obj, dict):
             for key in ("best", "last_ckpt", "latest", "metrics", "meta"):
@@ -2097,6 +2126,14 @@ def cmd_launch(args):
     if resume_of:
         manifest["resume_of"] = resume_of.name
         manifest["resume_of_source_hash"] = was_hash
+    via = args.via or "setsid"
+    # A tmux session's name goes into the manifest here, before anything is started. (Was: written into it in a second
+    # write, after the session was made. Where that write failed, as on a full disk, the launch ended in a traceback
+    # with the run started and no answer for its caller. Since 29 November 2026.) A launch that makes no session takes
+    # the run's folder away again, the manifest with it.
+    session = re.sub(r"[^A-Za-z0-9_-]", "-", f"exp-{run_id}")[:80] if via == "tmux" else None
+    if session:
+        manifest["tmux_session"] = session
     write_json_atomic(run_dir / "manifest.json", manifest)
     env = os.environ.copy()
     env.update({"EXP_RUN_DIR": str(run_dir), "EXP_RUN_ID": run_id, "PYTHONUNBUFFERED": "1",
@@ -2116,10 +2153,13 @@ def cmd_launch(args):
         env["PYTHONPATH"] = os.pathsep.join(front + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
     sup_cmd = [sys.executable, os.path.abspath(__file__), "_supervise", str(run_dir)]
     sup_log = open(run_dir / "supervisor.log", "ab")
-    via = args.via or "setsid"
     if via == "tmux":
         tmux = shutil.which("tmux")
         if not tmux:
+            # The launch's own handle of supervisor.log is closed first: Windows takes no folder away while a file in
+            # it is open. (Was until 29 November 2026: on Windows the folder stayed, with that file empty in it, and
+            # the launch that had answered with this error left a run that read as unknown for good.)
+            sup_log.close()
             shutil.rmtree(run_dir, ignore_errors=True)
             return fail(8, "--via tmux requested but tmux is not installed")
         # The full environment goes through a private file (0600) that the supervisor reads and deletes, so the run
@@ -2129,16 +2169,14 @@ def cmd_launch(args):
         fd = os.open(str(env_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(env, f)
-        session = re.sub(r"[^A-Za-z0-9_-]", "-", f"exp-{run_id}")[:80]
         shell_cmd = shlex.join([*sup_cmd, "--env-file", str(env_file)]) + \
             f" >> {shlex.quote(str(run_dir / 'supervisor.log'))} 2>&1"
         r = subprocess.run([tmux, "new-session", "-d", "-s", session, "-c", str(cwd), shell_cmd],
                            capture_output=True, text=True)
         if r.returncode != 0:
+            sup_log.close()  # as above, for a tmux on Windows that makes no session
             shutil.rmtree(run_dir, ignore_errors=True)
             return fail(8, f"tmux new-session failed: {(r.stderr or r.stdout).strip()[:300]}")
-        manifest["via"], manifest["tmux_session"] = "tmux", session
-        write_json_atomic(run_dir / "manifest.json", manifest)
         sp = None
     else:
         kw = dict(stdin=subprocess.DEVNULL, stdout=sup_log, stderr=subprocess.STDOUT, cwd=str(cwd), env=env,
@@ -2388,8 +2426,29 @@ def cmd_supervise(args):
                 pass
     man = read_json(run_dir / "manifest.json") or {}
     cmd, cwd = man.get("cmd"), man.get("cwd")
+    said = set()
+
+    def record(name, obj):
+        """Write one of the run's records and say whether it is written. A write that fails, as on a full disk, does not
+        end the supervisor: supervisor.log gets one line with what the record would say, and the caller tries again.
+        (Was until 29 November 2026: a traceback. Where the record was the number of the command's process, the command
+        had started by then, and it went on with no supervisor to end it at its deadline or on a stop.)"""
+        try:
+            write_json_atomic(run_dir / name, obj)
+            return True
+        except OSError as e:
+            if name not in said:
+                said.add(name)
+                try:
+                    sys.stderr.write(f"expctl supervisor: could not write {name} ({type(e).__name__}: {e}); it would "
+                                     f"say {json.dumps(obj, default=str)}\n")
+                    sys.stderr.flush()
+                except Exception:  # noqa: BLE001 - the log takes no line either
+                    pass
+            return False
+
     if not cmd:
-        write_json_atomic(run_dir / "exit.json", {"returncode": None, "error": "manifest has no cmd", "ended_ts": now()})
+        record("exit.json", {"returncode": None, "error": "manifest has no cmd", "ended_ts": now()})
         return 1
     # {run_dir} in a command is this run's folder, which no caller knows before the launch: the loop binds it into the
     # sandbox of its run. The manifest keeps the placeholder, so `resume` fills in the folder of the new run
@@ -2422,19 +2481,36 @@ def cmd_supervise(args):
     except Exception as e:  # not OSError alone: after any failed start the log is there, and with no record of the
         # failure the launch says that the command may be running, on which the loop waits out the run's time
         # (seen with a null character in a word of the command, which gives a ValueError)
-        write_json_atomic(run_dir / "exit.json", {"returncode": None, "error": f"could not start: {e}",
-                                                  "ended_ts": now(), "ended_at": iso(now())})
+        record("exit.json", {"returncode": None, "error": f"could not start: {e}", "ended_ts": now(),
+                             "ended_at": iso(now())})
         return 1
+    finally:
+        # The command has its own handle of the run's log by now, or there is no command to have one: this process's
+        # handle is closed. (Was until 29 November 2026: left open to the process's end, on every path. Where Python
+        # shows its warnings about resources, as in its development mode, it wrote three lines about that into
+        # supervisor.log at every supervisor's end, and the last line of that log is what a launch's error quotes.)
+        # A close that fails does not end a supervisor whose command runs
+        try:
+            log.close()
+        except OSError:
+            pass
     awake = keep_awake(child.pid)
-    write_json_atomic(run_dir / "pid.json", {"pid": child.pid, "pgid": child.pid, "supervisor_pid": os.getpid(),
-                                             "started_at": t0, "proc_start": proc_start_time(child.pid),
-                                             "proc_key": proc_key(child.pid), "supervisor_key": proc_key(os.getpid()),
-                                             "supervisor_start": proc_start_time(os.getpid()),
-                                             **({"keep_awake_pid": awake.pid} if awake else {})})
+    # The command runs from here on, so nothing below ends this process before the command has ended: a record of its
+    # process that cannot be written now is tried again at each round of the loop below. recorded_ts is this moment,
+    # after both starts: on Windows a process that was created later and holds one of the two numbers is another
+    # program (load_run, and `stop` for the supervisor's)
+    pid_rec = {"pid": child.pid, "pgid": child.pid, "supervisor_pid": os.getpid(), "started_at": t0,
+               "proc_start": proc_start_time(child.pid), "proc_key": proc_key(child.pid),
+               "supervisor_key": proc_key(os.getpid()), "supervisor_start": proc_start_time(os.getpid()),
+               "recorded_ts": now(), **({"keep_awake_pid": awake.pid} if awake else {})}
+    recorded = record("pid.json", pid_rec)
     state = {"stop_at": None, "late_at": None, "why": None, "killed": False}  # the two times: time.monotonic()
 
     def on_signal(signum, _frame):
-        if state["stop_at"] is None:
+        # Nothing once the command's exit has been taken: its number is free from then on, and the tries of the exit
+        # record at the end of this function last up to half a minute, in which a stop's signal would be passed on to
+        # whatever program has the number by then
+        if state["stop_at"] is None and child.returncode is None:
             state["stop_at"], state["why"] = time.monotonic(), "stop requested"
             signal_leader(child.pid, signal.SIGTERM)
 
@@ -2461,6 +2537,7 @@ def cmd_supervise(args):
             break
         except subprocess.TimeoutExpired:
             pass
+        recorded = recorded or record("pid.json", pid_rec)
         m = time.monotonic()
         if due is not None and state["late_at"] is None and max(now() - t0, m - m0) > due + grace:
             state["late_at"] = m
@@ -2489,11 +2566,16 @@ def cmd_supervise(args):
         awake.kill()
         awake.wait()
     t1 = now()
-    write_json_atomic(run_dir / "exit.json", {
-        "returncode": rc, "signal": (-rc if is_num(rc) and rc < 0 else None),
-        "ended_ts": t1, "ended_at": iso(t1), "duration_s": round(t1 - t0, 1),
-        "stopped_for": state["why"], "escalated_to_sigkill": state["killed"]})
-    return 0
+    end = {"returncode": rc, "signal": (-rc if is_num(rc) and rc < 0 else None),
+           "ended_ts": t1, "ended_at": iso(t1), "duration_s": round(t1 - t0, 1),
+           "stopped_for": state["why"], "escalated_to_sigkill": state["killed"]}
+    # The record of the end is tried for half a minute: without it a run with no result of its own reads as lost
+    for left in range(15, 0, -1):
+        if record("exit.json", end):
+            return 0
+        if left > 1:
+            time.sleep(2)
+    return 1
 
 
 def cmd_stop(args):
@@ -2513,12 +2595,21 @@ def cmd_stop(args):
         req["kill_after_s"] = parse_duration(args.kill_after, 120)
     # RunLog.should_stop() polls this file, so the request also reaches a trainer behind a wrapper that does not
     # forward signals, and a trainer on Windows, where it is the only graceful route.
-    write_json_atomic(d / "stop.json", req)
+    # A file that cannot be written, as on a full disk, which is a reason for a stop, does not end this call: the
+    # signals below need no file, and the answer says what was not asked. (Was until 29 November 2026: a traceback
+    # before any signal.)
+    try:
+        write_json_atomic(d / "stop.json", req)
+        unasked = None
+    except OSError as e:
+        unasked = f"the request file stop.json could not be written ({type(e).__name__}: {e})"
     # The supervisor's pid may by now belong to another program (after a restart, or a long time): signal it only
     # while it is the process that the launch recorded. A record without the supervisor's start time (an older
-    # launch) has the launch's own, moments after it, as status compares; one with neither is taken as before.
+    # launch) has the launch's own, moments after it, as status compares; one with neither is taken as before. Nor,
+    # on Windows, a process that was created after the record was taken (since 29 November 2026; load_run says why)
     start = pj.get("supervisor_start") if is_num(pj.get("supervisor_start")) else pj.get("started_at")
-    sent = bool(sup) and pid_alive(sup) and same_process(sup, start, pj.get("supervisor_key"))
+    sent = (bool(sup) and pid_alive(sup) and same_process(sup, start, pj.get("supervisor_key"))
+            and not born_after(sup, pj.get("recorded_ts"), pj.get("supervisor_start")))
     # A run can write its own records, so a pid that only they name may be any program of this account. On Linux a
     # signal goes only to a process that the system says was started for this run: the supervisor, and the controller of
     # a remote run, with the run's folder as an argument; a launched command with it in its environment; a script that
@@ -2529,10 +2620,69 @@ def cmd_stop(args):
     def names_run(path):
         return bool(path) and os.path.realpath(path) == here
 
+    def runs_it(words):  # the command line of this run's supervisor, or of the controller of a remote run
+        return bool({"_supervise", "_control"} & set(words)) and any(names_run(w) for w in words)
+
     words = proc_words(sup, "cmdline") if sent else None
     if words is not None:
-        sent = bool({"_supervise", "_control"} & set(words)) and any(names_run(w) for w in words)
-    via, killed, why = "supervisor", None, None
+        sent = runs_it(words)
+    # A supervisor that lives and that the records do not prove is found among the parents of the run's process, by
+    # the same words (Linux): its record of the command's process can fail to be written, as on a full disk, and a run
+    # can rewrite it. (Was until 29 November 2026: the signal then went to the run's process itself, beside the one
+    # that such a supervisor sends on the request file. RunLog takes a second SIGTERM as the order to end at once, so
+    # a trainer ended in the middle of its last save and left no result.)
+    if not sent and os.name != "nt":
+        sup = next((a for a in ancestors(pid) if runs_it(proc_words(a, "cmdline") or [])), None)
+        sent = sup is not None
+    via, killed, why, untold, hosted, over = "supervisor", None, None, None, False, False
+    # What was started for the run, and what only hosts it. A launch gives its command the run's folder in the
+    # environment, and where the system shows a process's environment (Linux) that is asked, further down. Where it
+    # does not (Windows, macOS), the run's manifest says who made the run: a launch, or RunLog by itself in a script
+    # that was run directly, whose process then hosts the run. A manifest that is not there, cannot be read or holds
+    # no object gives no word on that, and then a supervisor's record that names the process says it: a launch's
+    # supervisor and the controller of a remote run write pid.json, and RunLog writes none. (Was, for four commits:
+    # the manifest alone, and with one that gave no word the process counted as one that only hosts its run. So the
+    # process of a launched run with no manifest was left once its run had ended. And in the last of the four, since
+    # which a file that cannot be read makes a look of the wait tell nothing, blind() below, the process of a launched
+    # run whose manifest could not be read or held no object was left after the wait whatever its run did, where the
+    # three before had killed it while its run went on, as Windows had since the first publication whatever the
+    # manifest held.)
+    man = read_json(d / "manifest.json")
+    told = isinstance(man, dict) and "_error" not in man
+    launched = man.get("launched_by") in ("expctl", "nnremote") if told else bool(pid) and pj.get("pid") == pid
+    # A look of status tells only where its state is not `unknown` and it could read each file of the run. With a file
+    # that cannot be read, as where the open is refused, status takes a run that has ended for one that goes on, or a
+    # process that lives for one that is gone, and gives a state all the same; and a file that this call's first look
+    # could not read either proves no more by that. An entry of a file that is no object is another matter: status
+    # sets the entry aside, and none of those entries goes into the state or into the process that it takes for the
+    # run's. load_run names a file's error by the file and an entry's by "file.entry". (Was, for one commit: any error
+    # that the first look had not named, and none that it had. So a result with such an entry, written by a run that
+    # ended on the request, made every later look one that does not tell; a sixth error was not seen, as status
+    # names five; and a process that only hosts a run whose result could not be opened before the stop either was
+    # killed after the wait, as before.)
+    def blind(run):
+        return run["state"] == "unknown" or any("." not in e.split(":")[0] for e in run.get("file_errors") or [])
+
+    def ended():
+        """Whether the run has ended while a process that only hosts it is still there: a script that was run directly
+        and goes on with other work, a study's next trial, a notebook's kernel. Such a process is this call's to kill
+        only while the run goes on: status no longer takes the run as active once its result is written. (Was on
+        Windows since the first publication, and on Linux and macOS in no commit: killed after the wait, with all it
+        had started, though it had ended the run cleanly on the request.) A process that was started for the run is
+        killed after the wait unless it has ended, as its supervisor would have done.
+        None: status does not tell at this look (blind() above). Such a look neither ends the wait nor brings the
+        kill. (Was, for one commit: the state `unknown` was taken for a run that had ended, so the wait was over at
+        once, with no kill and no word.)"""
+        if not hosted:
+            return False
+        run = load_run_safe(root, d, cfg, now())
+        return None if blind(run) else run["state"] not in ACTIVE_STATES
+
+    unread = ("by the end of the wait status did not tell whether the run that this process hosts goes on (the state "
+              "`unknown`, or a file of the run that could not be read), so the process was not killed")
+    # The seconds that a run with no supervisor left has to end in: this call's own where it names them, 0 s among
+    # them, else the configured ones. (Was: a call for 0 s was read as one that names none, and waited those.)
+    patience = float(req["kill_after_s"] if finite(req.get("kill_after_s")) else cfg.get("kill_after_s") or 120)
     if os.name == "nt":
         if not sent:  # no supervisor is left to escalate: give the loop its time to save and exit, then kill the tree
             # A pid is given out again, on Windows soon. The kill after the wait is for the process that status took
@@ -2541,17 +2691,80 @@ def cmd_stop(args):
             # shortcut: this tells a number that went to another program, not a run that names another program in its
             # own records, which only /proc proves; upgrade when a launch on Windows puts its process into a job object
             born = proc_start_time(pid)
+            # Status took the process for the run's before this call read that start time, and the number can have
+            # gone to another program in between. So status looks once more, now that the start time is taken: the
+            # process is this call's to wait for and to kill only where that look takes it for the run's too. Where
+            # it does not, nothing is proven: no wait and no kill, and the answer says so in all but one of the cases
+            # below. (Was since the stop compares start times here, 20 November 2026: the start time of whatever had
+            # the number at this call's own read, which was killed after the wait with its tree.)
+            again = load_run_safe(root, d, cfg, now())
+            proven = bool(r.get("alive") and again.get("alive") and again.get("pid") == pid)
+            hosted = not launched  # by the run's manifest or a supervisor's record; ended() above
 
             def still_ours():
-                return bool(r.get("alive")) and pid_alive(pid) and proc_start_time(pid) == born
+                """True: the process that status took for the run's is there. False: it has ended, or its number is
+                another program's. None: the system gives no start time at this look for a process that is there, so
+                the look does not tell. (Was, since this look has a third answer, for three commits: None also for a
+                process that ended between the look's two questions, so a wait that ended there said that the system
+                gave no start time for the process, which could therefore not be told and was not killed.)"""
+                if not (proven and pid_alive(pid)):
+                    return False
+                began = proc_start_time(pid)
+                if began is None and not pid_alive(pid):
+                    return False
+                return None if born is None or began is None else began == born
 
             sent, via = True, "process"
-            # these waits count on the clock that is never set, like the supervisor's: one that is set forward does
-            # not cut short the seconds a run has to save in (was: the system's clock)
-            t_end = time.monotonic() + float(req.get("kill_after_s") or cfg.get("kill_after_s") or 120)
-            while still_ours() and time.monotonic() < t_end:
-                time.sleep(0.5)
-            killed = still_ours() and signal_group(pid, signal.SIGTERM)
+            look = still_ours()
+            # A kill needs a proof at its own moment, and only a look that gives one brings it. Where the system gives
+            # no start time for the process, there is nothing to compare a later look with: no wait and no kill, and
+            # the answer says so. A look that does not tell goes on with the wait, and no kill follows a wait that ends
+            # on such a look. (Was until 29 November 2026: no start time equalled no start time, so the tree of
+            # whatever had the number was killed after the wait; and one look without an answer between two with one
+            # ended the wait and killed before the seconds were over, as the kill looked once more.)
+            if look is None and born is None:
+                untold = ("the system gives no start time for the process that status takes for this run's, so nothing "
+                          "tells it from a later one with its number: this call waited for no end and killed nothing")
+            elif r.get("alive") and not proven and blind(again):
+                untold = ("status's second look did not tell whose the process with the run's number is (the state "
+                          "`unknown`, or a file of the run that could not be read), so nothing proved that it is the "
+                          "run's still: this call waited for no end and killed nothing")
+            elif r.get("alive") and again.get("alive") and not proven:  # both took a live one, and not the same
+                untold = ("status's second look takes another process for this run's than its first, so this call "
+                          "waited for no end and killed nothing: a further stop goes by that process")
+            elif r.get("alive") and not proven and pid_alive(pid):
+                # The second look takes no live process for the run's, and a process has the number: another
+                # program's by now, or the run's still, where the look differs for a reason of its own, as with a
+                # heartbeat that alone names the process and grew too old between the two. Where no process has the
+                # number, the run's has ended and nothing is said. (Was, for one commit: no wait, no kill and no
+                # word in either case, and the answer was ok also where no request file had been written.)
+                untold = ("status's second look takes no live process for this run's, while a process has the number "
+                          "that its first look took: nothing proves that it is the run's, so this call waited for no "
+                          "end and killed nothing")
+            else:
+                # these waits count on the clock that is never set, like the supervisor's: one that is set forward
+                # does not cut short the seconds a run has to save in (was: the system's clock)
+                t_end = time.monotonic() + patience
+                while look is not False and over is not True and time.monotonic() < t_end:
+                    time.sleep(0.5)
+                    # the read of the run first: the look at the process is the last thing before a kill (was, for
+                    # one commit: the look first, so that it was older by that read when the kill came)
+                    over = ended()
+                    look = still_ours()
+                killed = look is True and over is False and signal_group(pid, signal.SIGTERM)
+                if look is None and over is not True:
+                    untold = ("by the end of the wait the system gave no start time for the process with the run's "
+                              "number, so it could not be told from a later one and was not killed")
+                elif look is True and over is None:
+                    untold = unread
+            # no file for a trainer to see, and no process that this call ended or could tell
+            if unasked and (untold or not r.get("alive")):
+                sent, why, untold = False, f"{unasked}, and " + (
+                    f"{untold}. So" if untold else "status takes no live process for this run's, so"
+                ) + " nothing was asked and nothing was ended", None
+        elif unasked:  # the file is all that reaches a supervisor on Windows
+            sent, why = False, (f"{unasked}. On Windows that file is the request to the run's supervisor, so nothing was "
+                                "asked and nothing was signalled")
     else:
         if sent:
             try:
@@ -2559,23 +2772,93 @@ def cmd_stop(args):
             except OSError:
                 sent = False
         if not sent:
+            # what tells the process that the next lines prove from a later one with its number, taken before the proof:
+            # on Linux the key that no step of the clock moves, elsewhere the start time
+            key, born = proc_key(pid), proc_start_time(pid)
             env = proc_words(pid, "environ")
+            # Started for the run is a process with the run's folder in its environment (Linux), and where there is no
+            # /proc to ask (macOS) a process of a run that a launch made, by the manifest or, where that gives no
+            # word, by a supervisor's record (`launched` above). Any other hosts the run
+            mine = launched if env is None else any(w.startswith("EXP_RUN_DIR=") and names_run(w[12:]) for w in env)
             # where there is no /proc to ask (macOS), the process is at least the one that status took for the run's
             # (was: whatever had the recorded number)
-            if (r.get("alive") if env is None else any(w.startswith("EXP_RUN_DIR=") and names_run(w[12:]) for w in env)
-                    or holds_open(pid, d / "metrics.jsonl")):
+            if r.get("alive") if env is None else mine or holds_open(pid, d / "metrics.jsonl"):
+                hosted = not mine
+                # No supervisor is left to escalate, so this call does it, as on Windows above: the process has
+                # kill_after_s to end in after the signal, and is then killed, with its group where it leads one, as a
+                # launched command does. (Was until 29 November 2026: the one signal and no more. A trainer that does
+                # not end on it stayed on the machine, beside the next run of a campaign whose loop asks for this stop
+                # where a launch's supervisor has ended.) Killed is the process that was proven: not one that has its
+                # number by the end of the wait, and not one that hosts a run which has ended by then (ended() above).
+                # And the wait is over when that process has ended, also where its parent has not taken its exit yet,
+                # which pid_alive does not see on a Mac without psutil (_ps_ended)
+                def whose():
+                    """True: the proven process is there. False: it has ended, or its number is another's. None: the
+                    system gives no key at this look, or no start time where there is no key to compare, as where a
+                    read of /proc or a call of `ps` fails, for a process that is there, so it does not tell. (Was,
+                    for one commit: a key that could not be read counted as another process's, which ended the wait
+                    with no kill and no word. And since a start time that is missing does not tell, and then a key:
+                    None also for a process that ended between this look's two questions, so a wait that ended
+                    there said that the process could not be told and was not killed.)"""
+                    if not pid_alive(pid) or _ps_ended(pid):
+                        return False
+                    mark = proc_key(pid) if key else proc_start_time(pid)
+                    if mark is None and not pid_alive(pid):
+                        return False
+                    return None if mark is None else mark == (key if key else born)
+
                 sent, via = signal_leader(pid, signal.SIGTERM), "process"
+                # A kill needs a proof at its own moment, and only a look that gives one brings it. Where the system
+                # gave neither a key nor a start time for the proven process, there is nothing to compare a later look
+                # with: the signal is all, as it was before the kill came, and the answer says so. A look that does not
+                # tell goes on with the wait, and no kill follows a wait that ends on such a look.
+                # Where the environment cannot be read (macOS), the proof is a record of the run's own, and one without
+                # a start time names whatever has its number: status takes that process as before, and the signal goes
+                # to it as before. The wait and the kill need more: a record that names this process with a start time
+                # which fits the one that the system gives for it
+                fits = env is not None or any(
+                    isinstance(x, dict) and x.get("pid") == pid and is_num(x.get("proc_start")) and born is not None
+                    and abs(born - x["proc_start"]) < 5.0
+                    for x in (pj, man, read_json(d / "heartbeat.json")))
+                if sent and not key and (born is None or not fits):
+                    untold = (("the system gives nothing that tells the run's process from a later one with its number "
+                               "(no start time)" if born is None else
+                               "no record of this run names a start time that fits the process with the run's number, "
+                               "and the system has no other word on whose that process is")
+                              + ", so this call sent the signal, waited for no end and killed nothing")
+                elif sent:
+                    t_end = time.monotonic() + patience
+                    look = whose()
+                    while look is not False and over is not True and time.monotonic() < t_end:
+                        time.sleep(0.5)
+                        over = ended()  # first, as on Windows above: the look is the last thing before a kill
+                        look = whose()
+                    killed = look is True and over is False and signal_group(pid, signal.SIGKILL)
+                    if look is None and over is not True:
+                        untold = (f"by the end of the wait the system gave no {'key' if key else 'start time'} for the "
+                                  "process with the run's number, so it could not be told from a later one and was "
+                                  "not killed")
+                    elif look is True and over is None:
+                        untold = unread
             else:
                 via, why = "file", ("no process that this run's records name is provably the run's own, so none was "
-                                    "signalled. The request is in stop.json, which the run's supervisor and RunLog act on")
+                                    "signalled. " + (f"And {unasked}, so nothing was asked" if unasked else
+                                                     "The request is in stop.json, which the run's supervisor and RunLog "
+                                                     "act on"))
     out = {"ok": sent, "run_id": r["run_id"], "signal": None if os.name == "nt" or why else "SIGTERM", "via": via,
            "killed": killed or None, **({"error": why} if why else {})}
+    if unasked and not why:
+        out["warning"] = (f"{unasked}: a trainer that only polls RunLog.should_stop() is not asked" + (
+            ", and the run's supervisor does not know this call's --kill-after" if via == "supervisor" and args.kill_after
+            else ""))
+    if untold:  # a process that this call could not tell from a later one, and so did not kill
+        out["warning"] = "; ".join(x for x in (out.get("warning"), untold) if x)
     if args.wait and (sent or why):
         t_end = time.monotonic() + parse_duration(args.wait, 300)
         while time.monotonic() < t_end:
             if (d / "exit.json").exists() or (d / "result.json").exists() and not pid_alive(r.get("pid")):
                 break
-            if via == "process" and not pid_alive(r.get("pid")):
+            if via == "process" and (over or not pid_alive(r.get("pid"))):  # over: a host goes on, its run has ended
                 break
             time.sleep(1)
         time.sleep(0.5)

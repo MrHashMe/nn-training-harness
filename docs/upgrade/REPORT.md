@@ -117,6 +117,15 @@ only where the box has a process namespace, and that commands of mine had remove
 own, of which these records said "nothing deleted". The fourth commit is again read by nobody but its
 author, and nothing is pushed; "The third reading of the two faults' repairs", the section after those
 three.)
+(Added with point 73: the three questions that this reading left with you, what the loop's stop does where
+no supervisor is left, whether the loop keeps the head of a launch's error and whether two unguarded writes
+are guarded, are answered in six local commits, by me, on a word of yours that the session which started
+this one forwarded and that I did not see typed. With no supervisor left a stop ends the run's process on
+Linux and macOS too, after the time named; a supervisor goes on where it cannot write a record; and the
+loop keeps both ends of a launch's error. Five readers of the starting session's read the change, state by
+state, and what I took for a fault of their findings is repaired in the commit that followed each reading.
+The last of the six, `bc78842`, has been read by the starting session and by no reader, and nothing is
+pushed; the section "The open points of the two faults' repairs".)
 On 20 November a session of its own ran the first of round 9's next steps, the proof pilot with a real
 agent on the kit's two benchmark tasks: its section, "The proof pilot", follows "Round 9 on the test branch"
 and is the last before "1. What changed and why". It is one local commit, and nothing of it is pushed.
@@ -256,6 +265,18 @@ six of GitHub's jobs pass on it at the first attempt. Its section, "`main` has t
 last before "1. What changed and why" now. In it and in this statement "I" and "this branch" are those of
 the three statements before this one. Your real install is as it was. The pilot's session's four later
 commits are not in `main`.
+(Added with point 73: "`main` has the joined round" is not the last section before "1. What changed and
+why" any more: the section that the next statement names follows it.)
+On a word of yours that the session of the four statements before this one forwarded on 24 November, the
+session of the two faults' repairs has finished what its point 62 left open in the run controller, in six
+local commits: with no supervisor left a stop ends the run's process on Linux and macOS too and leaves a
+process that only hosts the run; a supervisor goes on where it cannot write one of the run's records; and
+the loop keeps both ends of a launch's error. Three of those answer questions that were yours, and each can
+be taken back by itself. Its section, "The open points of the two faults' repairs", is the last before "1.
+What changed and why" now. In it and in this statement "I" is that session, the one of points 48, 51, 57
+and 62, and "this branch" its local branch `claude/fervent-gould-8d0820`, which holds seven commits after
+`5068634`, this record the seventh. Nothing of them is pushed, GitHub's machines have run none of it, and
+your real install is as it was.
 Decision record: `docs/upgrade/LEDGER.md`.
 
 ## Read this first
@@ -1657,6 +1678,11 @@ Decision record: `docs/upgrade/LEDGER.md`.
     (Added with point 70, by the session that joined the four branches: this point's commits are on
     the public branch `test/round-9` since, with the joined round, on your "Push test branch" of 24
     November, and all six of GitHub's jobs pass on that state; point 70. `main` is as it was.)
+    (Added with point 73: two of this point's open questions are answered since, by me, on a word of
+    yours that the record-keeping session forwarded: with no supervisor left the stop that the loop
+    asks for ends the run's process on Linux and macOS too, after the time named, and the loop keeps
+    both ends of a launch's error. So this point's "Not done" is done for a change to what `stop`
+    kills and for the 300 characters; point 73.)
 58. **Lines with many words that set a variable are answered in time now, three kinds of them. No
     rule's answer changed: the timer's question went away on 21 lines made for this change and came
     in on two made-up lines. Read by nobody but me; nothing is pushed** (21 November; "Lines with
@@ -1963,6 +1989,10 @@ Decision record: `docs/upgrade/LEDGER.md`.
     (Added with point 70, by the session that joined the four branches: this point's commits are on
     the public branch `test/round-9` since, with the joined round, on your "Push test branch" of 24
     November, and all six of GitHub's jobs pass on that state; point 70. `main` is as it was.)
+    (Added with point 73: this point's last three open questions before "the questions of point 57"
+    are answered since, by me, on a word of yours that the record-keeping session forwarded, and of
+    its "Not done" the change to what `stop` kills and the repair of the two unguarded writes are
+    made; point 73. Whether those answers stand is yours to say.)
 63. **One fresh reader went through the joined function, on your "After the merge", and found no
     fault of the join. The guard's code stays as it is. Nine checks stand where no row stood, and
     three kinds of sentence are corrected. The tests pass on this machine; nothing is pushed** (21
@@ -2322,6 +2352,100 @@ Decision record: `docs/upgrade/LEDGER.md`.
     and go to the test branch and to `main`; whether a reader goes through `f2338d6`, `965aa34` and
     `26f9c9a`; whether the local `main` is moved to the public one; and what point 70 left open,
     less `main`.
+73. **The three questions that point 62 left with you are answered in six local commits, by me, on a
+    word of yours that reached me through another session. With no supervisor left a stop ends the
+    run's process on Linux and macOS too and leaves a process that only hosts the run; a supervisor
+    goes on where it cannot write a record; the loop keeps both ends of a launch's error. Five
+    readers of the session that started this one read the change, state by state, and what I took
+    for a fault of their findings is repaired in the commit that followed each reading. Nothing is
+    pushed or merged by me, GitHub's machines and a Mac have run none of it, and the sixth commit
+    has been read by the starting session and by no reader** (24 November to 1 December; "The open
+    points of the two faults' repairs"). This point is 73 because the session that started this one
+    gave me the number on 24 November, when by its note 72 was the last that a commit held. The
+    three that this branch lacks before it, 66, 67 and 71, are the proof pilot's and stand on the
+    public test branch with its 75; 74 is the guard session's, in a local commit of 1 December
+    (`69d0b24`) that the starting session has merged into its own local branch; and the starting
+    session takes 76 or later for its record. This branch holds none of them. No word that you typed
+    here asked for this. The record-keeping session, which started this one, sent it on 24 November
+    under a word of yours that it forwarded: "keep doing all the recommended actions to make sure
+    that it get fixed from all issues and run perfectly in all platform including nested sessions,
+    make sure they finish everything and keep going until everything is perfect". Under it that
+    session asked me to finish what point 62 left open in the run controller and to take the way
+    that I would recommend where a point is a choice. My turn stopped five times in this work, the
+    first time on 24 November with the work uncommitted and the last for two days on the usage
+    limit, and went on each time on a "Try again": four that you typed here and one that the
+    starting session passed on. The choices, each mine and each one that you can take back: with no
+    supervisor left, `expctl stop` sent the run's process one SIGTERM on Linux and macOS and came
+    back at once, so a trainer that did not end on the signal stayed beside a campaign's next run;
+    now it waits the seconds that the run has to end in and then kills that process, with its group
+    where it leads one, as it ended the tree on Windows. A supervisor that could not write the
+    record of its command's process ended in a traceback and left the command with nothing to end
+    it; now no write of a record ends a supervisor, and the command is not ended for a record that
+    cannot be written. And the loop kept the last 300 characters of a failed launch's error; of a
+    longer one it keeps the first 180 and the last 100 now. Faults, repaired: a launch through tmux
+    wrote the manifest a second time after it had started the run, and one that could make no
+    session left a run's folder behind on Windows; a stop whose request file could not be written
+    ended in a traceback before any signal; on Windows `--kill-after 0s` was read as no time named;
+    and on Windows a process that got a killed run's number within five seconds read as that run.
+    Three things were wrong in the change itself before it was a commit, and the session that
+    started this one or its reader saw each: the kill after the wait compared a start time that the
+    system did not give with another that it did not give, which holds for any process, on Windows
+    since `b593bd0` of 20 November; the stop killed a process that only hosts the run, a script that
+    was run directly or a notebook's kernel, after that run had ended, on Windows since the first
+    publication; and on a Mac a record without a start time brought the new kill to whatever had its
+    number. Now the kill goes by a look that tells the run's process from a later one, and where the
+    system gives nothing to compare the stop kills nothing and says so; a process that was not
+    started for the run is left once the run has ended; and on a Mac the wait and the kill need a
+    record with a start time that fits. What tells a process that was started for a run from one
+    that hosts it is, on Linux, the run's folder in its environment, and on macOS and Windows the
+    run's manifest: that rule is mine too, and so is its second word since `00633e8`, the
+    supervisor's record where the manifest gives none. Five more commits followed `8467c55`, four of
+    them on 29 November, each after a reading of what stood before it. `372b84b`, the kit's test
+    file alone: two older checks expected the stop's old way on Linux. `38bcf10`, after the third
+    reader's nine findings: a look of the stop's wait that does not tell, because a key cannot be
+    read or because status cannot say whether the run has ended, neither ends the wait nor brings
+    the kill, where one such look had ended the wait with no kill and no word; the stop reads a
+    hosted run's status before it looks at the process; on Windows status looks at the run a second
+    time after the stop has taken the process's start time, and only a process that both looks take
+    for the run's is waited for and killed, where the tree of a program that had got an ended
+    trainer's number in that moment would have been killed, in the public kit since `b593bd0`; and
+    the loop asks a second time for the start time of a run's supervisor. `3347e06`, after the
+    fourth reader's nine: three faults that `38bcf10` had brought, among them that a host which had
+    ended its run as asked ran the wait to its end; and a look that gets no start time or key from a
+    process which has ended by then takes that for its end. `00633e8`, after the fifth reader's
+    five: a step back that `3347e06` had brought on Windows and macOS, where the process of a
+    launched run that ignores the request was left after the wait if the run's manifest could not be
+    read; a sixth reader read this change before it was a commit and found no fault in the changed
+    code that would kill a process not proven to be the run's. And `bc78842`, of 1 December, from
+    rows of the starting session's own: status knows a supervisor that is still there, after the
+    run's process has gone, by the supervisor's own start time, as the stop does; it compared the
+    launch's time, so that on Windows and macOS a run whose supervisor took five seconds or more to
+    start read as `lost` for the moment before its exit record, since the first publication. Left,
+    and said in the reference: on Windows a record without a start time still brings the kill of the
+    tree; on a Mac a trainer whose live supervisor left no record can get two signals for one stop;
+    such a stop can take the 120 seconds of `kill_after_s`, so a caller with a shorter limit of its
+    own names `--kill-after`; a process that only hosts a run and ignores the request is not killed
+    while a file of its run stays unread; and on macOS and Windows a launched run with neither the
+    manifest's word nor the record's goes as a host does. Thirty new checks in the block of the
+    kit's test file, which has 51 now; each fails on a copy of the kit with its change taken out. On
+    the last commit the eight test files pass on Windows under Python 3.11.7 and, from a virtual
+    environment, under 3.8.20 and 3.15.0rc3, and in WSL under 3.12.3 (2,175, 2,162, 2,163 and 2,177
+    checks, none failed); the kit's file and the loop's pass in WSL under the environments of 3.8.20
+    and 3.15.0b3 too. All of that on this machine only, beside other sessions' tests. The code is
+    the six commits from `8467c55` to `bc78842`, 1,544 lines added and 156 removed in four files,
+    after `5068634`. Your real install is untouched, no package was installed, and no command of
+    mine removed a file. The tests put terminal windows on your screen again. A watcher's lists,
+    which name no owner for a window this time, have 95 beside the passes on the last commit (1
+    December, 17:10 to 18:26 UTC), 72 of them of 1.6 to 11.1 seconds while the remote file and the
+    loop file ran under the two environments, as beside each full pass of the records before; on 29
+    November 110 and 21 beside the passes on `38bcf10` and `3347e06`, and 363 beside those on
+    `8467c55` (03:18 to 04:54 UTC), which were the proof pilot's session's tests and mine at once.
+    Not done: a place that holds all of a run's processes, which a stop without a supervisor would
+    need to end a wrapper or a worker that left its group; a stop that answers at once and leaves
+    its kill to a helper; the starts of `nnloop start --detach` and of a remote run's controller,
+    which are not looked at; a disk that is really full. Open: whether these answers stand; whether
+    a further reader goes through these commits, which change what a stop kills; whether GitHub's
+    machines run them, a Mac among them; the follow-ups that the section lists.
 
 ## The reading of the lines with many words that set a variable (21 November 2026): the change had made long loops slow; repaired, at a price on other long lines; its record corrected
 
@@ -13332,6 +13456,10 @@ In short:
    where the loop's box has a process namespace of its own, which it has where the system gives one, as
    this machine's WSL does; in the same box without one a worker went on after the command had ended.
    "Beside the findings" of the third reading's section.)
+   (Added with point 73: with no supervisor left that stop waits now on Linux and macOS too and then
+   kills the run's process, with its group where it leads one; a run without a heartbeat it still
+   refuses. Item 1 of "The open points of the two faults' repairs", the fifth of this session's sections
+   and the last before "1. What changed and why" when this note was written.)
 2. **One supervisor at most starts a run's command now.** The first repair's record says of the launch's
    second start that nothing runs twice, because a supervisor that has not opened the run's log has not
    started the command. The reader doubted that for Windows under an environment: there the launch sees
@@ -13500,6 +13628,10 @@ says so now.
 command's process one SIGTERM and killed nothing: a command that ignores the signal stayed, and a worker
 in the command's process group stayed where the command obeyed. On Windows it ended the tree after the
 time named. Finding 4 of the section after this one.)
+(Added with point 73: on Linux and macOS that stop now waits the time named and then kills the process,
+with its group where it leads one. In WSL a command that ignores the signal was killed after the
+seconds, and its child with it; a worker of a command that obeys the signal stays as before, since
+nothing is killed then. Item 1 of "The open points of the two faults' repairs".)
 
 **2. Two supervisors for one run.** Under an environment on Windows `python.exe` is a small program that
 starts the base interpreter as a second process, and the launch holds the small program's process. The
@@ -13873,6 +14005,8 @@ passes on Windows ended at 02:36. None is from the time of my passes on Windows.
   asleep; findings 4 to 6 of the section after this one, and its decisions.)
   (Added with point 62: and the way "in the sandbox, go on at once" would leave a worker of the command
   beside the next run where the box has no process namespace; the third reading's section.)
+  (Added with point 73: the stop at the end of that wait kills on Linux and macOS too now, after the 20
+  s that the loop names for it; item 1 of "The open points of the two faults' repairs".)
 - **Once more, or an error at once**, for a supervisor that ended before the log: as the first record
   puts it. This reading changes one thing about it: a second start can no longer run a command twice,
   also where the first supervisor is still there.
@@ -13947,6 +14081,10 @@ In short:
    command" and "the command's tree", and the stop acts on the process that the heartbeat names, which
    under a wrapper is the trainer: a wrapper that goes on stayed on both systems. The comment says that
    now; finding 7 of the section after this one.)
+   (Added with point 73: changed since, by me, on a word of yours that the record-keeping session
+   forwarded: on Linux and macOS that stop waits the time named and then kills the run's process, with
+   its group where it leads one. Under a wrapper it still reaches the trainer alone. Item 1 of "The open
+   points of the two faults' repairs".)
 6. **The wait counts as GPU time, and on a clock that leaves out time asleep on Linux and macOS**
    (findings 5 and 6). Both hold, and both stay as they are: the command may have had the GPU for that
    time, and a command that slept with the machine has had the run's time awake. The loop's check now
@@ -14149,6 +14287,12 @@ reaches as a limit that is known, and the reference says the same.
 that stop reaches. It reaches the process that the run's heartbeat names: under a wrapper that is the
 trainer, and the wrapper goes on. The comment says that now, and the reference names the wrapper;
 finding 7 of the section after this one.)
+(Added with point 73: I have taken that decision since, on a word of yours that the record-keeping
+session forwarded and that names no way. With no supervisor left `stop` kills the run's process on Linux
+and macOS after the time named, and its group only where the process leads it. What tells that process
+from a later one with its number is a look by the system's key or start time at each round of the wait;
+where the system gives neither, nothing is killed. Items 1 and 2 of "The open points of the two faults'
+repairs", which has the ways that I did not take.)
 
 **5. The wait counts as GPU time.** `train` adds the time of each step, times the number of GPUs, to the
 campaign's GPU time, so the wait for such a run counts too. With the loop file's stand-ins for the
@@ -14239,6 +14383,8 @@ mount that a program serves, and NFS version 2. Finding 6 of the section after t
   worse by this reading in that one case, so it is among the decisions.
   (Added with point 62: that case has 282 characters now and is kept whole, because the launch quotes no
   line of the kit's own from `supervisor.log`; finding 1 of the section after this one.)
+  (Added with point 73: the loop keeps both ends of a longer error now, the first 180 characters and the
+  last 100; item 8 of "The open points of the two faults' repairs".)
 - **A run that the launch gave up as not started now has an empty `stdout.log`.** It reads as `failed`
   by the launch's exit record, as before. A launch that is killed between the making of the log and the
   exit record would leave a manifest and an empty log, which `status` reads after a minute as a run
@@ -14561,6 +14707,8 @@ no window that is not that pass's own. That is what the folder held when I count
   and the two states compile to the same code ("Beside the findings").
 - What `stop` kills where no supervisor is left (finding 4), the count of GPU time and the loop's wait
   in its sandbox (5), the clock of the wait (6): left, each for the reason at its finding.
+  (Added with point 73: the first is changed since; item 1 of "The open points of the two faults'
+  repairs".)
 - The answer's number where a small program ends after the answer, ahead of its interpreter: the loop
   then holds the number of a process that is gone, and an exit record alone ends the run for it. Not
   repaired: it would take the loop to follow the supervisor by the run's record, which is the next
@@ -14580,6 +14728,8 @@ no window that is not that pass's own. That is what the folder held when I count
   launch it again" where the run has no log: left. `status` reads and writes nothing, so it cannot make
   the log as the launch does. An interpreter that came to such a run would have to be a minute late.
 - The last 300 characters that the loop keeps of a launch's error: left ("Beside the findings").
+  (Added with point 73: changed since, to both ends; item 8 of "The open points of the two faults'
+  repairs".)
 - `SKILL.md`: unchanged (finding 9).
 - The reader's way out of the section before this one, a supervisor started with the base interpreter;
   the small program of Python's own `venv`, which was not tried, because I install nothing without your
@@ -14612,6 +14762,10 @@ no window that is not that pass's own. That is what the folder held when I count
   (Added with point 62: more is known. Under a wrapper that stop reaches the trainer and not the
   wrapper, and for a command in a process namespace of its own it signals nothing; finding 7 and "Beside
   the findings" of the section after this one.)
+  (Added with point 73: answered since, by me, on a word of yours that the record-keeping session
+  forwarded: the first of the other ways, as a kill of the run's process after the time named, with its
+  group only where it leads one. Whether that answer stands is yours to say; "What needs your decision"
+  of "The open points of the two faults' repairs".)
 - **Whether that wait counts as GPU time, and whether the loop waits at all in its sandbox** (finding
   5). Now it waits and counts everywhere. This is the second bullet of the section before this one's
   decisions, with what is known now.
@@ -14622,6 +14776,8 @@ no window that is not that pass's own. That is what the folder held when I count
   (Added with point 62: smaller than it was. The case that lost its head has 282 characters now. Longer
   than 300 are the two errors of a launch that cannot write its exit record, and an error with a line of
   another program from `supervisor.log`.)
+  (Added with point 73: answered since, by me: both ends, the first 180 characters and the last 100;
+  item 8 of "The open points of the two faults' repairs".)
 - **Whether these commits go to `test/round-9`**, where GitHub's six jobs would run them on macOS, on
   bare Linux and on a second Windows for the first time. `test/round-9` stands at `409182f`, so neither
   of the earlier two repairs has run there either. The other way is the record-keeping session's merged
@@ -14715,6 +14871,10 @@ In short:
    in each of 30 rounds, on NTFS, on ext4 and on a Windows folder as WSL mounts it. It is not
    established for a mount that a program serves or for NFS version 2, and the comment and the reference
    say that.
+   (Added with point 73: a trainer that does not end on that stop's signal is killed after the time
+   named on Linux and macOS too now. Its group is killed with it only where it leads one, which under a
+   wrapper it does not, by the code; no wrapper was run again. Item 1 of "The open points of the two
+   faults' repairs".)
 6. **"In the loop's sandbox the command ends with its supervisor" holds for what the command started
    only where the box has a process namespace.** I found that beside finding 7; it is not the reader's.
    The two sections before this one say the sentence, on a trial in WSL, and it is true of the command.
@@ -14944,6 +15104,9 @@ stayed, and the wrappers did as on Windows. Every process was the trial's own, a
 was left. The loop's comment now says that under a wrapper the stop reaches the trainer, that the
 wrapper is not ended and that a script goes on with its next step; the reference, which had the process
 right, names the wrapper too.
+(Added with point 73: since then that stop waits on Linux and macOS too and kills a trainer that has not
+ended after the time named. The wrapper is still not ended. Item 1 of "The open points of the two
+faults' repairs".)
 
 ### Beside the findings
 
@@ -15005,6 +15168,9 @@ right, names the wrapper too.
   run's process is unguarded: where it fails after the command was started, the supervisor ends in a
   traceback and the command goes on with no supervisor. Both are for a disk that takes no write, as
   finding 2 is, and both are older than this reading. They are among the decisions.
+  (Added with point 73: both are repaired since. A launch through tmux writes the manifest once, before
+  it starts anything, and no write of a record ends a supervisor: it goes on, says so in
+  `supervisor.log` and tries again. Items 6 and 7 of "The open points of the two faults' repairs".)
 - **Other sessions' work beside this.** When I looked last (14:53; the local branches, GitHub's refs and
   the newest notes in the sessions' shared folder), the record-keeping session's branch
   `claude/kit-commit-verification-e52f2b` and GitHub's `test/round-9` stood at `f08b6dd` (12:01), with
@@ -15242,9 +15408,17 @@ removed before then is not in it.
   a push needs your word.
 - What `stop` kills, also under a wrapper and for a command in a process namespace: not changed without
   your word.
+  (Added with point 73: changed since for the run's process on Linux and macOS, on a word of yours that
+  the record-keeping session forwarded. Under a wrapper and for a command in a process namespace it is
+  as it was. Item 1 of "The open points of the two faults' repairs".)
 - The two unguarded writes of "Beside the findings": noted, not run, not repaired.
+  (Added with point 73: run and repaired since; items 6 and 7 of "The open points of the two faults'
+  repairs".)
 - A check that an error still quotes the last line of another program in `supervisor.log`: none; read in
   the code.
+  (Added with point 73: two checks assert it now, for the line that a supervisor leaves about a record
+  which it could not write and for such a line that names a full disk. None has a line of another
+  program. "The change, and its tests" of "The open points of the two faults' repairs".)
 - A supervisor that ends in the moment in which the loop's box starts: not tried.
 - The loop's count of a run whose launch answered with the new error: read, not run.
 - The ledger: not touched. It is the record-keeping session's, and this record adds one word of yours,
@@ -15272,14 +15446,24 @@ removed before then is not in it.
   worker either, and for a command in a process namespace of its own it reaches nothing. The ways are
   the ones named there: leave it; let `stop` end the tree of the heartbeat's process on Linux and macOS
   as it does on Windows; or stop the campaign after such a launch.
+  (Added with point 73: answered since, by me, on a word of yours that the record-keeping session
+  forwarded: the second way, as a kill of the run's process after the time named, with its group only
+  where it leads one. Whether it stands is yours to say; "What needs your decision" of "The open points
+  of the two faults' repairs".)
 - **Whether the loop keeps the head of a launch's error.** Smaller than it was: the error that lost its
   head in the section before this one fits now. Longer than 300 characters are the two errors of a
   launch that cannot write its exit record, and an error with a line of another program from
   `supervisor.log`. The loop could keep the first 300 characters in the place of the last, or both ends.
+  (Added with point 73: answered since, by me: both ends, the first 180 characters and the last 100.
+  Item 8 of "The open points of the two faults' repairs".)
 - **Whether the two unguarded writes are guarded**: the manifest that a launch through tmux writes once
   more after it started the session, and a supervisor's record of the run's process. Each needs a
   decision on what the launch or the supervisor does when the write fails, and for the second on whether
   the command that is already running is ended.
+  (Added with point 73: both are guarded since, and the decisions in it are mine. The launch writes the
+  manifest once, before it starts anything. A supervisor that cannot write a record goes on and tries
+  again, and the command is not ended for it. Items 6 and 7 of "The open points of the two faults'
+  repairs".)
 - **The questions of the section before this one that this reading does not touch:** whether the loop's
   wait counts as GPU time and whether the loop waits at all in its sandbox, and whether the launch's
   look for a record and the record's supervisor in the answer stay on all three systems.
@@ -23159,6 +23343,1532 @@ and `SKIP` and split at the `RESULT:` lines; run 45455885298, read the same way 
 the comparison; `git rev-list` and `git diff --stat` between `e587b4f` and `94f763a`; the tips of the
 sessions' local branches and the sessions' shared notes, read on this machine at 19:29, at 19:32, at
 19:46 and at 19:57.
+
+## The open points of the two faults' repairs (24 November to 1 December 2026): with no supervisor left a stop ends the run's process on Linux and macOS too and leaves a process that only hosts the run, a supervisor outlives a record that it cannot write, and the loop keeps both ends of a launch's error
+
+In this section "I" is the session of the two faults' repairs, the one of points 48, 51, 57 and 62,
+"here" is that session, and "this branch" is its local branch `claude/fervent-gould-8d0820`. No word
+that you typed here asked for this section's work. The session that started this one, the record-keeping
+session, sent it on 24 November at about 20:45, under a word of yours that it forwarded and that I did
+not see typed: "keep doing all the recommended actions to make sure that it get fixed from all issues
+and run perfectly in all platform including nested sessions, make sure they finish everything and keep
+going until everything is perfect". Under it that session asked me to finish what point 62 left open in
+the run controller, in its words: "the two unguarded writes; whether the loop keeps the head of a
+launch's error; what the loop's stop does with no supervisor left. Repair what is a fault, with rows in
+`tests/test_kit.py` in that file's style. Where a point is a choice, take the one you would recommend
+and say so in the record and in the reference; where you would change nothing, say why." And to finish
+anything else that my records leave open and that is a fault of the kit in my area. Its limits: the run
+controller, the loop's lines that call a launch or a stop, my block of the kit's test file, my bullet of
+the reference and these two records; local commits; nothing pushed, and nothing merged but a
+fast-forward of this branch to the public `main`, from `533690b` to `5068634`, which holds the joined
+round; no deletion, nothing on your real install, no package. So three questions that point 62 put to
+you are answered here by me, on a forwarded word: each answer is named as mine below, with the ways that
+I did not take. My turn stopped on 24 November at about 23:30 with the work uncommitted. On 28 November
+at about 22:00 you typed "Try again" here, which I took as: go on with that work. That evening a reader
+of the starting session's went through the change as it stood and reported eight findings. I ran each,
+or read it where it is a matter of reading, and what held is repaired in the same change, which took the
+work into 29 November and became the commit `8467c55` at 03:09. Two more readers of the starting
+session's each read what was committed by then, and each reported nine findings. Of the readers that the
+starting session put to my files, the one of the eight findings is the second and these two are the
+third and the fourth: below, "finding 1" to "finding 8" are the second reader's, and a later finding is
+named with its reader. The first of the two read `8467c55`, and what I repaired of its findings is the
+commit `38bcf10` (09:17). The second read the difference from `8467c55` to `38bcf10`, and what I
+repaired of its findings, three of them faults that `38bcf10` had brought, is the commit `3347e06`
+(11:23). A fifth reader read the difference from `38bcf10` to `3347e06` and reported five findings and a
+remark, one of the five a step back that `3347e06` had brought; what I repaired of them is the commit
+`00633e8` (13:40), which a sixth reader of that session read as it stood in my work tree, before it was
+a commit, with six findings. And from rows of its own the starting session passed on a case in how
+status knows a supervisor, a fault of the kit since its first publication; its repair is the commit
+`bc78842`, of 1 December at 16:30. Between the first two stands `372b84b` (03:50), the kit's test file
+alone: two older checks that expected the stop's old way on Linux. So the change is six local commits,
+and this record a seventh, after `5068634`. On 29 November my turn stopped three times more: at about
+05:13, after which the starting session passed on at about 06:18 that you had said "Try again", a word
+that I did not see typed; and at about 06:38 and at 07:11, after each of which you typed "Try again"
+here, at 06:42 and at 08:59. A further stop came at 13:51 of that day, on the usage limit, eleven
+minutes after the fifth commit: nothing of mine ran or was written for two days, until you typed "Try
+again" here on 1 December, shortly before 15:49. No run of mine was cut by any of those stops. Dates and
+times in this section are UTC. Items 1 to 11 below say what `8467c55` changed, and name the later commit
+where one changed it again; items 12 to 19 say what the three commits after it did, and items 20 to 22
+what the last two did. Below, "the stop" is `expctl stop`, and "with no supervisor left" is said of a
+run whose supervisor has ended while a heartbeat of its command still makes the run read as active: what
+a launch leaves where its supervisor ended after it had started the command, and the case in which the
+loop asks for a stop after such a launch. A script that was run directly, which never had a supervisor,
+goes the same way through the stop.
+
+In short:
+
+1. **With no supervisor left, the stop ends the run's process on Linux and macOS too** (a choice, and
+   mine). It sent that process one SIGTERM there and came back at once, so a trainer that did not end on
+   the signal stayed on the machine, beside the next run of a campaign whose loop asks for this stop. On
+   Windows the stop waited and then ended the process's tree. Now it does the like on Linux and macOS:
+   the signal, a wait of the seconds that the run has to end in (those of `--kill-after`, of which the
+   loop names 20, else the configured `kill_after_s`), then a kill of that process, with its group where
+   it leads one, as a launched command does. Of the three ways that "The third reading of the two
+   faults' repairs" names, this is the second. The third, to end the campaign after such a launch, gives
+   up a night's work for one supervisor's end. And the stop does not kill the group of a process that
+   does not lead it: that group is the one of whatever started the process, a wrapper or, for a script
+   that was run by hand, a shell's job, and it can hold programs that are not the run's. So what the
+   stop does not reach is as it was, and the reference says it: a wrapper, a command in a process
+   namespace of its own, a run without a heartbeat.
+2. **The kill goes only by a look that tells the run's process from a later one with its number** (a
+   fault of this change, seen by the session that started this one; and the same fault on Windows, in
+   the public kit). That session read the change before it was committed and wrote that, where the
+   system gives neither a key nor a start time for the process, my comparison of start times was of none
+   with none, which holds for any process, so that the kill after the wait went to whatever had the
+   number then. It had not run it. Run with stand-ins on 28 November, it holds, and a second fault stood
+   beside it: the wait looked and the kill looked once more, so one look without a start time between
+   two with one ended the wait and brought the kill at once, after 0.1 to 0.2 s of a wait of 1 s. Both
+   were in the stop's Windows form too, which is the older one: there the comparison and the one look
+   more are in the kit since `b593bd0` of 20 November, a commit of round 9, and so in the public `main`.
+   Now there is one look a round on all three systems, the kill goes by the look that the wait ended on,
+   and a start time that is missing proves nothing. A stop that has nothing to compare, no key and no
+   start time, waits for no end, kills nothing and says so in its answer's `warning`; a look without a
+   start time goes on with the wait; a wait that ends on such a look kills nothing and says so. The
+   Windows part is a hunk of its own and my decision: the observation named the other path. Its first
+   form ended the wait on a look without a start time with no kill and no word, which the reader's
+   finding 4 named; it goes as the other two now. Items 13, 15 and 16 have what `38bcf10` and `3347e06`
+   made of a look that does not tell.
+3. **A process that only hosts the run is left once its run has ended** (the reader's finding 1: a fault
+   of this change on Linux and macOS, and on Windows of the kit since its first publication; repaired,
+   by a rule that is my choice). The stop is for a run. A script that was run directly, a study's runner
+   or a notebook's kernel ends its run on the request and goes on with other work; with no supervisor
+   left the stop took its process for the run's and killed it after the wait, with all that it had
+   started. Now a process that was started for the run is killed after the wait unless it has ended, as
+   its supervisor would have done, and one that only hosts the run is killed only while status still
+   takes the run as active: once the run has ended, the stop comes back and leaves the process. Started
+   for a run is, on Linux, a process with the run's folder in its environment, which a launch gives its
+   command. On macOS and Windows a stop cannot read another process's environment, and there it is the
+   process of a run whose manifest a launch wrote. That rule is mine; the other way that I weighed, to
+   go by the supervisor's record alone, would have taken the kill from a launched run that only its
+   heartbeat names, which it had on Windows. What follows from the rule is under "The points" below and
+   in the reference. Where status cannot tell whether the run has ended, the process is left since
+   `38bcf10`: item 13. And where the manifest gives no word, a supervisor's record says since `00633e8`
+   what was started for the run: item 20.
+4. **On a Mac the wait and the kill need a record with a start time that fits** (finding 2; repaired,
+   and left as it is on Windows, with the reason). Where there is no `/proc` to ask, the proof of whose
+   a process is comes from the run's own records, and a record without a start time names whatever has
+   its number. Such a process gets the signal, as before this change. The wait and the kill, which are
+   new, need more: a record of the run, the supervisor's, a manifest of RunLog's or the heartbeat, that
+   names the process with a start time within five seconds of the one that the system gives for it.
+   Where none does, the stop says so in `warning`. On Windows a record without a start time still brings
+   the kill of the tree after the wait, as it has since the first publication: a process that was
+   created after the heartbeat was written does not count as the run's there, and the kill of the tree
+   is the only way to end a process on Windows, which a run that an older `runlog.py` follows would
+   lose.
+5. **A supervisor that lives and that the run's records do not name gets the stop's signal alone**
+   (finding 5; repaired on Linux, left on a Mac). Item 6 lets a supervisor live without its record of
+   the command's process. A stop of such a run found no supervisor in the records and signalled the
+   run's process itself, beside the signal that the supervisor sends on the request file. RunLog takes a
+   second SIGTERM as the order to end at once, so the trainer ended in the middle of its last save and
+   left no result. Now the stop looks for the supervisor among the parents of the run's process, by its
+   command line, and signals it alone. That takes `/proc`: on a Mac both signals still reach the
+   trainer, and the reference says so.
+6. **A supervisor that cannot write one of the run's records goes on** (a fault; repaired). A supervisor
+   wrote the record of the command's process right after it had started the command, and the write was
+   unguarded: where it failed, as on a disk that takes no write, the supervisor ended in a traceback and
+   the command went on, with nothing to end it at its deadline or on a stop. Now no write of a record
+   ends a supervisor. It says so in `supervisor.log`, once for each record and with what the record
+   would say; it tries the record of the command's process again every two seconds while the command
+   runs, and the record of the run's end fifteen times, two seconds apart, with exit code 1 where none
+   is written. The choice in it, which point 62 names, is mine: the command is not ended for a record
+   that cannot be written. While that record is missing, the launch answers `ok` without a `pid` and
+   with a warning, the run reads as `unknown` unless its command writes a heartbeat, and the stop
+   refuses it as not active; its supervisor still ends it at its deadline. And a signal that reaches a
+   supervisor in the half minute of those fifteen tries is passed on to no process (finding 3): the
+   command has ended by then, and its number is free for another program.
+7. **A launch through tmux writes the manifest once, and one that can make no session leaves no run
+   behind** (two faults; repaired). The launch wrote the manifest a second time after `tmux new-session`
+   had started the supervisor, to add the session's name, and where that write failed it ended in a
+   traceback with the run started and no answer. The name is in the first write now, before anything is
+   started; the second write held nothing else that the first had not. A launch whose session cannot be
+   made answers with exit code 8 and takes the run's folder away again. Running that sentence of the
+   reference as the whole command, I found that on Windows it did not: the launch held `supervisor.log`
+   open, Windows takes no folder away while a file in it is open, and so `--via tmux` on a machine
+   without tmux left a folder with that empty file, which read as an `unknown` run for good. The launch
+   closes its handle first now.
+8. **The loop keeps both ends of a launch's error, and takes no process for a supervisor that it cannot
+   tell** (a choice, and mine; and finding 7, an older fault). `nnloop.train` kept the last 300
+   characters of a failed launch's error. Of a longer error it keeps the first 180 and the last 100 now,
+   with " ... " between them, which with its own 15 characters in front is 300: what happened, up to
+   whether the command may have started, and what the log says last. What goes is the advice between
+   them, which is for a caller that launches by hand; the loop acts on `command_may_run` by itself. The
+   head alone, which the question names, would lose the log's last line, and that line is what tells why
+   a supervisor ended. Of a launch that gave no answer the loop keeps the end of what was printed, since
+   a traceback names its error last. And where the system gave neither a key nor a start time for the
+   supervisor that a launch's answer names, the loop compared no start time with no start time, since
+   `25f5a24` of 15 November: whatever process had that number kept a run that had ended waiting to the
+   end of its time, and its result read as "the run did not end". `8467c55` took no process for the
+   supervisor there, so that the run's exit record alone ended the loop's wait; since `38bcf10` the loop
+   asks once more first (item 17).
+9. **Two faults of the stop that I found on the way** (repaired). A request file that cannot be written,
+   as on a full disk, ended the stop in a traceback before any signal. Now the stop does what needs no
+   file, the signals and the kill after the wait, and says in `warning` what was not asked; where the
+   file was the only way, its answer is an error with exit code 1. And with no supervisor left
+   `--kill-after 0s` was read on Windows as a call that names no time, so the configured wait applied;
+   it is a wait of no seconds now, on all three systems.
+10. **On Windows a process that was created after a supervisor took its record is neither the run's
+    process nor the supervisor** (a fault that I found on the way; repaired). The numbers in the
+    launch's own record were compared by start time to within five seconds. Windows gives a number out
+    again within seconds, so a run that was killed together with its supervisor within five seconds of
+    its start read as alive where another program got its number in those seconds, and a stop would have
+    ended that program's tree after `kill_after_s`. The record names the time at which it was taken now
+    (`recorded_ts`), after both starts, and a process that was created later is neither. Run with two
+    processes of a check's own and a stand-in for the kill; not seen outside it.
+11. **A supervisor closes its own handle of the run's log** (a finding of the starting session's first
+    reader; repaired). That reader, on the joined tree, reported two things in my files. One is the
+    first half of item 8. The other: a supervisor left its handle of the run's log open to its end, and
+    where Python shows its warnings about resources, as in its development mode, it wrote three lines
+    about that into `supervisor.log` at each supervisor's end, where a launch's error quotes the last
+    line. It closes the handle once the command has one, on every path.
+12. **Two older checks expected the stop's old way on Linux** (found by the first pass of the whole kit
+    file on `8467c55`; corrected in `372b84b`, the test file alone). Both are of `78b1a17` of 14
+    November. In both the run's supervisor lives on while its record is rewritten to name another
+    program, and they expected the stop to go to the run's own process. Since item 5 a stop on Linux
+    finds the live supervisor among the parents of the run's process and signals it alone: the other
+    program is left alone, as the checks want, and the run ends interrupted. They expect the
+    supervisor's way on Linux now and the process's elsewhere; the kit's code is as item 5 says. The
+    rounds of copies before `8467c55` had run my block and one older check, not the whole file. It
+    should have run in WSL before that commit, and it ran on both systems before each of the two later
+    ones.
+13. **A look that does not tell neither ends the stop's wait nor brings the kill, whatever it is that
+    gives no answer** (the third reader's finding 1 in two of its three forms, a gap of the same kind
+    that I found while I repaired it, and the fourth reader's findings 4, 7 and 8; repaired in `38bcf10`
+    and made exact in `3347e06`). `8467c55` wrote that rule for a start time that the system does not
+    give (item 2). Two more looks gave no answer and counted as one: on Linux a key that could not be
+    read compared as another process's, and for a process that only hosts the run the state `unknown`,
+    which status gives where its read of the run's files fails, counted as a run that had ended. One
+    such look ended the wait at once, with no kill and no word, while a trainer that ignores the request
+    ran on. And a look at which status could not open one file of the run gave a state all the same:
+    with the heartbeat unread a live run read as lost, which for a host ended the wait at once, and with
+    the result unread a run that had ended read as running, so that its host was killed after the wait.
+    Since `38bcf10` none of these tells: the wait goes on, a later look that tells decides, and where
+    the wait ends on a look that does not tell, the process is left and `warning` says so. What makes a
+    look of status one that does not tell is, since `3347e06`, the state `unknown` or an error that
+    status names for one of the run's files as a whole, whether that error stood before the stop or not;
+    an error for one entry of the heartbeat or of the result does not count. `38bcf10` had counted any
+    error that the stop's first look had not named, and none that it had. So a host that ended its run
+    as asked and wrote a result with an entry that status sets aside ran the wait to its end and got the
+    warning (the fourth reader's finding 4); a sixth error was not seen, since status names five (its
+    finding 7); and a host whose run's result could not be opened before the stop either was still
+    killed after the wait. The price of the rule as it is now is a choice of mine: a process that only
+    hosts a run and ignores the request is not killed while a file of the run stays unread, also where
+    that file was unread before the stop, as a manifest that holds no object is. `warning` says so. It
+    leaves a process; the other way could kill a host whose run had ended.
+14. **At each round of the wait the stop reads a hosted run's status first and looks at the process
+    last** (the third reader's finding 5; repaired in `38bcf10`). The look came first, so the kill went
+    by a look that was older by one read of the run's files, and in that time the number can go to
+    another program.
+15. **On Windows status looks at the run once more after the stop has taken the process's start time,
+    and the stop waits for and kills only a process that both looks take for the run's** (the third
+    reader's finding 4, a fault of the kit since `b593bd0` of 20 November and so of the public `main`;
+    repaired in `38bcf10`, by a way that is my choice; the fourth reader's findings 1, 5 and 9 are of
+    this repair). The start time that the wait compared was that of whatever had the number at the
+    stop's own read, after status's look and after the request file was written. Where a trainer had
+    ended on the file in that moment and Windows had given its number to another program, that program's
+    tree was killed after the wait. The starting session proposed a comparison with a record that names
+    a start time, as the rule for a Mac has it. I took status's second look: its rule knows the runs
+    whose record names a process that is gone while the heartbeat names the one that lives, a run that
+    was resumed in place or one whose environment's `python.exe` has gone, and a comparison with the
+    record would have refused those. Where the second look does not take the same live process, nothing
+    is proven: the stop waits for no end, kills nothing and says which of three cases it was. The look
+    did not tell, in the sense of item 13. Or it takes another live process for the run's; the stop does
+    not go over to that process in the same call, a choice too, and a further stop goes by it. Or it
+    takes no live process while a process has the number (the fourth reader's finding 5, repaired in
+    `3347e06`: `38bcf10` said nothing there, and answered `ok` also where it had written no request
+    file); in this third case nothing is said where no process has the number any more, since the run's
+    process has ended. And where the stop could neither write its request file nor tell the process, its
+    error carries the sentence of the look that did not tell; it had one sentence, about a start time,
+    for every reason.
+16. **A look that gets no start time or no key from a process which has ended by then takes that for the
+    process's end** (the fourth reader's finding 6; repaired in `3347e06`). The look asks whether the
+    process is there and then for its start time (Windows, macOS) or its key (Linux). A process that
+    ended between the two questions gave neither, which read as a look that does not tell: where that
+    was the wait's last look, the answer warned that the process could not be told and was not killed,
+    though it had ended. That was so since `8467c55` for a start time and since `38bcf10` for a key. Now
+    a look that gets none asks the first question again. On Linux and macOS that second asking is the
+    plain one, without the look at `ps` for an exit that nobody took: a choice, and nothing of it has
+    run on a Mac.
+17. **The loop asks for the start time of a run's supervisor once more where its first asking got
+    nothing** (the third reader's finding 3; repaired in `38bcf10`). `8467c55` asked once, right after
+    the launch's answer (item 8): one read that failed there left an exit record, which a run can write
+    itself, to end the wait while the supervisor lived. Now the loop asks again when the exit record is
+    there, and takes a start time that is no later than its first asking: a process that began before
+    then and has the number now had it then too, and a later one with the number began after. Both are
+    readings of the system's clock. The reference names what a clock that is set between the two askings
+    can do, and how wide the bound is: whole seconds where `ps` gives the start time, as on a Mac
+    without psutil, and a tick of the clock on Windows (the fourth reader's finding 3; read from the
+    code, not run).
+18. **A sentence of the reference was false in `8467c55`** (the third reader's finding 2; corrected in
+    `38bcf10`): that on Linux the run's manifest says what was started for the run where the stop cannot
+    read a process's environment. The code takes such a process, as one of another account, for neither
+    started for the run nor its host: nothing proves it the run's, it gets no signal, and the stop's
+    answer is the error that says so, with the request in the file. The code stays.
+19. **Said, and not changed, of the third and the fourth reading.** Of the third reader's: a look at
+    which the system says once of a live process that it is not there ends the wait, with no kill and no
+    word (finding 1 in its first form), since the kit takes that answer for an end in every place; a
+    stop that signals a supervisor while it tries its exit record again answers `ok`, though only the
+    request file reaches a trainer by then (6); a supervisor that is process 1, as in a container, is
+    not found among the parents of the run's process (7); on Windows `killed` is true whatever
+    `taskkill` answers (9); and three gaps of the checks (8). Of the fourth reader's: its finding 2 does
+    not hold, and its finding 3 is the width in item 17. "The readings" below has each.
+20. **Where a run's manifest gives no word on who made the run, a supervisor's record that names the
+    process says it** (the fifth reader's finding 1, a step back that `3347e06` had brought on Windows
+    and macOS; repaired in `00633e8`, by a rule that is my choice). Where no process's environment can
+    be read, the run's manifest says who made the run (item 3), and a manifest that could not be opened
+    or held no object counted as RunLog's. Since `3347e06` such a manifest also makes every look of the
+    wait one that does not tell (item 13). Together: the process of a launched run that ignores the
+    request, with a manifest that holds a list, is cut short or cannot be opened, was left after the
+    wait, with the warning for a process that hosts a run. `8467c55` and `38bcf10` had killed it after
+    the wait, and so does the published kit on Windows, whose stop does not ask the manifest. It left a
+    process and killed none. Now, where the manifest gives no word, because it is not there, cannot be
+    read or holds no object, the supervisor's record decides: `pid.json`, which a launch's supervisor
+    and the controller of a remote run write and RunLog does not. The process that it names was started
+    for the run; one that it does not name, and the process of a run without such a record, hosts the
+    run. A manifest that can be read decides alone, as before, and on Linux the process's environment
+    does, with neither file asked. The rule goes beyond the finding's own case in two places, both
+    towards a kill and both to the answer that a manifest which can be read gives: a launched run with
+    no manifest at all is killed after the wait also once its run has written its result, where
+    `3347e06` left it with no word; and with a manifest that gives no word the process that the record
+    names is killed after the wait also where its run reads as ended by then. Two things stay, and the
+    reference names both. A launched run with neither word, as one whose record names a wrapper that has
+    ended while the heartbeat names the trainer, counts as hosted. And an edge that the sixth reader
+    named, three things at once: a manifest that gives no word, a record that an earlier launch left in
+    the folder without a start time, and that record's number given out again to a script that is run
+    directly there; such a script is killed after the wait though it ended its run on the request. The
+    way that I did not take, to count a record only where it names a start time, would leave a launched
+    run whose record has none.
+21. **Status knows a supervisor that is still there by the supervisor's own start time, as the stop
+    does** (seen by the starting session in rows of its own on 29 November; a fault of the kit since its
+    first publication, where the system has no key for a process, as on Windows and macOS; repaired in
+    `bc78842` on 1 December). A launch's supervisor writes the run's exit record a moment after the
+    run's process has gone. For that moment status does not take the run for ended where the process
+    with the supervisor's number is the supervisor: by its key on Linux, and else by its start time to
+    within five seconds. The time that status compared was the launch's, which the supervisor takes
+    after its start-up. So where five seconds or more lay between the two, as on a loaded machine, a run
+    whose process had gone and that had written no result read as `lost`, "process gone without
+    result/exit record", until the exit record was there: a moment as a rule, and up to half a minute
+    where that record cannot be written at once (the tries of item 6). `lost` is an end state: the
+    overview lists such a run among its failures, and `expctl watch` counts it as ended. The
+    supervisor's record has named the supervisor's own start time since `78b1a17` of 14 November, and
+    the stop has compared that one since `0aafe9a` of 15 November. Status compares it too now, and the
+    launch's time where a record names none, as before. Two things change with it: such a supervisor is
+    known however long its start-up took; and another process that has the supervisor's number counts as
+    the supervisor only where it was created within five seconds of the supervisor's own start, no
+    longer of the launch's time. A record without that time reads as before: a supervisor's of before
+    `78b1a17`, and that of a remote run's controller as this branch has it. No stop kills on this, since
+    the run's process has gone, and I did not see it in a real run.
+22. **Rows without a change of code, and what is said and not changed, of the fifth and the sixth
+    reading.** Three rows hold what no check held: a host whose result cannot be opened and whose
+    heartbeat has an entry that is no object is left with the warning, since one file that cannot be
+    read is enough (the fifth reader's finding 2); the second asking of item 16 for a process that has a
+    key (its finding 3); and on Windows a second look that takes no live process, where no process has
+    the number any more and no request file could be written, which answers `ok` with the word of that
+    file alone (its remark). Said and not changed: two sentences of the stop's answer say "a file of the
+    run that could not be read" also of a file that was read and holds no object (its finding 4); on a
+    Mac without psutil the second asking of item 16 is the plain one (its finding 5; read, not run); the
+    warning's words are those for a process that hosts a run also where the process is a launched
+    trainer behind a wrapper (from the sixth reader's finding 4, whose other part made a sentence of the
+    reference exact before the commit); the clause that asks the record only where status took a process
+    has no row, and none could have one (its finding 5); and the record of a remote run's controller
+    names no start time of the controller as a supervisor (its finding 6), which is older, in no file of
+    mine, and repaired by the starting session on its own branch. "The readings" below has each.
+23. **Thirty new checks, and each fails without its change.** They are in the block of the kit's test
+    file, which has 51 now, of which 49 run on Windows, 49 on Linux and 48 on macOS: 21 came with
+    `8467c55`, five with `38bcf10`, two with `3347e06`, one with `00633e8` and one with `bc78842`. One
+    older check outside the block is stricter, and two more are those of item 12. Each of these 33 was
+    put to copies of the kit with one change taken out or altered, and to the kit as it is, on the files
+    that `bc78842` holds: 109 copies on Windows under Python 3.11.7 and in WSL under 3.12.3, some of
+    them under three environments of other versions too, and nine of the changes on a copy of the kit
+    that answers as a Mac does. The kit as it is passes its 52 checks under all five interpreters, and
+    each of the 33 checks fails on at least one copy. Two copies fail nothing on either system: the
+    change of one is in a question that is asked on a Mac alone, and on the copy that answers as a Mac
+    does it fails a check; the other asks the supervisor's record also where status took no process, a
+    clause that no row can hold (item 22).
+24. **The full passes after the last commit: nothing failed.** On a clone at `bc78842` on 1 December
+    (16:54 to 18:32): on Windows the eight test files under Python 3.11.7 (2,175 checks passed, 4
+    skipped) and under the environments of 3.8.20 (2,162 and 6) and 3.15.0rc3 (2,163 and 6); in WSL the
+    eight under 3.12.3 (2,177) and the kit's and the loop's file under the environments of 3.8.20 and
+    3.15.0b3 (1,358 and 279 under each). The passes after the earlier commits are in "The change, and
+    its tests": two older checks failed in WSL on `8467c55` and are put right in `372b84b` (item 12);
+    nothing failed on `38bcf10`; on `3347e06` I ended the passes when the two Windows environments had
+    run one test file of their sixteen, with nothing failed in what had run to its end; and on `00633e8`
+    nothing ran after the commit. All of it on this machine: GitHub's machines have run nothing of this
+    section, and no Mac has. The stop's way on a Mac, with no `/proc` to read and `ps` asked in its
+    place, ran in WSL on a copy of the kit that answers as a Mac does.
+25. **Said, and not changed: such a stop can take two minutes** (finding 6). With no supervisor left the
+    stop came back at once on Linux and macOS. Now it comes back when the run's process has ended, at
+    the latest after the seconds of its `--kill-after`, else of the configured `kill_after_s`, and 120
+    where neither names any, as it did on Windows. A caller with a limit of its own for one command, as
+    an agent's shell has, names a `--kill-after` below that limit; the reference says so. `SKILL.md` is
+    not my file, and what it advises for a stop is among the follow-ups.
+26. **Left as it is, with the reason for each:** "Not done, and why" has the list. The two largest: a
+    stop that finds all of a run's processes without its supervisor needs a place that holds them, a job
+    object on Windows and a control group on Linux, which is a change of how a run is launched and no
+    repair; and `nnloop start --detach` and the controller of a remote run are still started with no
+    look whether they came up, outside the files that were mine here.
+27. **A check of the kit that failed once beside this work races with its own run's deadline** (seen by
+    the guard's session; the kit's part in it is right, and I changed nothing). It is the check that a
+    run past its deadline is killed after `kill_after_s`, in the kit since `25f5a24` and in no block of
+    mine. "Beside the work" has what the failure was and how I know.
+
+### The points, and what was run of each
+
+- **The stop with no supervisor left.** Before the stop signals a process that only the run's own
+  records name, it asks the system whether that process is the run's: on Linux, whether its environment
+  names the run's folder or it holds the run's metrics file open; where there is no `/proc` to ask, as
+  on a Mac, it is at least the process that status took for the run's. That is as it was. New on Linux
+  and macOS is what follows the signal: the wait, in looks half a second apart, and the kill. Three
+  kinds of run stand behind it. With stand-ins in the place of the signals and of what the system says
+  about the process, on both systems: a process without a key is killed after its seconds, by its start
+  time; on Linux one that keeps its key is killed though its start time moved once the wait had begun,
+  as when the clock is set; one whose key changed, as a later process with the number has it, is not
+  killed; and `--kill-after 0s` does not wait. In WSL on a command and its child, real processes of the
+  check's own: a command that does not end on the signal is killed after the seconds of `--kill-after`,
+  and its child with it, as they are one group; one that ends on the signal is not killed, nor its
+  child, and the stop is back long before the configured wait is over, also where the command's parent
+  has not taken its exit yet. And in WSL under the 3.8.20 environment, which has no psutil, on a copy of
+  the kit that answers as a Mac does, with nothing read from `/proc` and no key: the 26 checks that ran
+  there, the block's end with the older one, pass but for the one that is for Linux alone (`unproven`),
+  which fails there as item 5 says it must; the stop on a real command and its child passes with the
+  stop's question to `ps`, and fails on the copy without it (`stopreal`); and eight more of the changes
+  fail there the check that is theirs, some with others beside it, as the second table has them:
+  `nostart` where the wait and the kill need no record with a start time that fits, `host` and `noword`
+  where a host is told by the supervisor's record, `host` among seven where a host's run never counts as
+  ended, `blind` and `unread` where the state `unknown` counts as a run that has ended, `unread` where a
+  look tells unless the state is `unknown`, `order` where the look at the process comes before the read
+  of the run, `blind` where a key that cannot be read counts as another process's, and `markgone` where
+  a start time that an ended process does not give makes a look that does not tell. The question that
+  the stop puts to `ps` there, whether a process has ended with its exit not taken, is written from the
+  manual of macOS's `ps`; no Mac has run it. The older check that a stop ends the run's own process and
+  no other, which is of `b593bd0` and stands outside the block, expects the kill after the wait on Linux
+  and macOS too now: a process that took the number while the stop waited is signalled and not killed.
+  Its stand-ins are its own since this change, a key and a start time that the check sets and a clock
+  that only the controller sees; before, any sleep of any module counted as the stop's wait, and
+  Python's own wait for `ps` sleeps too.
+- **The look that tells.** The starting session's words, of 24 November: "Where `key` is None and `born`
+  is None too (no /proc and `ps` gives no start time, or /proc cannot be read), `proc_start_time(pid) ==
+  born` is `None == None`, which holds for any process. So after the wait the SIGKILL, with the group,
+  goes to whatever holds the number then, with no proof that it is the process that got the SIGTERM." I
+  ran it on 28 November at 22:12, on the code as it had stood since 24 November, with stand-ins for the
+  signals and for the start time and a wait of 1 s, on Windows under Python 3.11.7 and in WSL under
+  3.12.3. With no key and no start time at any look, the stop killed after the wait on both systems;
+  with the start time missing at one look alone, it killed after 0.2 s on Windows and after 0.1 s in
+  WSL; and with `--kill-after 0s` and nothing to compare it killed at once. Then the whole command, in
+  WSL: `expctl stop <run> --kill-after 2s` as a program, on the copy that answers as a Mac does, on a
+  command of the trial's own that does not end on the signal, with a `ps` of the trial's own first on
+  the PATH. That `ps` hands every call on to the system's, but gives no answer to a call for a start
+  time where the case says so. On `8467c55`'s files (29 November, 00:34:33 to 00:34:43; on 28 November
+  at 22:26 the like, on the state of that hour): with a `ps` that answers, the command is killed after
+  2.3 s. With no start time at any call, the stop is back after 0.1 s, the command is still there, and
+  `warning` says "the system gives nothing that tells the run's process from a later one with its number
+  (no start time), so this call sent the signal, waited for no end and killed nothing". With the start
+  time missing at one look, the command is killed after 2.2 s. With it missing from the second look on,
+  the stop is back after 2.2 s, the command is still there, and `warning` says "by the end of the wait
+  the system gave no start time for the process with the run's number, so it could not be told from a
+  later one and was not killed". The trial ended what the stop had left, its own child. On Windows a
+  process that counts as alive is without a start time only where a call of the system fails between the
+  two questions, by my reading of the two functions; I know no way to bring that about but a stand-in,
+  so the Windows form has run with stand-ins alone, in the check of the look. Neither caller of the stop
+  reads its answer, the loop in `train` and the remote module for its own kill: a `warning` reaches no
+  record of a campaign. I left both as they are; the remote module is not my file.
+- **A process that only hosts the run (finding 1).** The reader: "A stop with no supervisor can kill a
+  live process after its run has already ended cleanly (Linux, macOS). New. Likely.", and of Windows
+  that the same already happened there through the kill of the tree. The starting session ran it in WSL
+  at 22:32 on 28 November: `stop --kill-after 3s` was back after 3.0 s with `killed: true`, and the
+  host's exit code was -9. My runs of it are whole commands, `expctl stop <run> --kill-after 3s` as a
+  program, each on a process of the trial's own that has a RunLog on the run's folder and a child of its
+  own, its other work. Before the repair (28 November, 23:09:28 to 23:10:21): a script that was run
+  directly and ends its run on the request, the same with `EXP_RUN_DIR` set, the same with a
+  supervisor's record of it, and one that never ends its run were all four killed after the wait with
+  their child, on Windows after 3.5 to 3.6 s and in WSL after 3.3 s, though three of them had written
+  their run's result and gone on. On `8467c55`'s files (29 November, 00:31:08 to 00:32:32), with a
+  fifth, a launched run that only its heartbeat names, on Windows under Python 3.11.7, in WSL under
+  3.12.3 and in WSL on the copy that answers as a Mac does: the script that was run directly is left
+  with its child on all three, and the stop is back after 1.3, 0.8 and 0.6 s; the one that never ends
+  its run is killed after 3.7, 3.2 and 3.3 s; and the launched run that only its heartbeat names, which
+  has a launch's manifest and the run's folder in its environment, is killed after 3.5, 3.2 and 3.3 s
+  though it had ended its run, as a launched command that goes on is killed by its supervisor. The two
+  in between show the rule. The script with `EXP_RUN_DIR` set by hand and no launch's manifest counts as
+  started for the run on Linux, where the stop reads the environment, and was killed after 3.4 s; on
+  Windows and on the copy that answers as a Mac does it hosts the run and was left. The script with a
+  launch's manifest and a supervisor's record and no `EXP_RUN_DIR` is the other way round: left on
+  Linux, killed after 3.6 and 3.3 s on the other two. So what follows from the rule, and the reference
+  says each: on macOS and Windows the word is a file that the run can write; there a script that was run
+  directly in the folder of a launched run counts as started for it; a command that was started by hand
+  with `EXP_RUN_DIR` naming a folder that no launch made counts as started on Linux and as a host
+  elsewhere. And `--kill-after 0s` kills a host at once, as asked: 0.6, 0.3 and 0.1 s on the three
+  (00:46:45 to 00:47:01). The answer of a stop that left a host does not say so: `killed` is absent, as
+  after any stop whose process ended by itself.
+- **A record without a start time, on a Mac (finding 2).** The reader: "On macOS the new SIGKILL of a
+  group rests on `r["alive"]`, which is a lenient test. Escalation of an old weakness. Possible." Run as
+  the whole command in WSL on the copy that answers as a Mac does, `expctl stop <run> --kill-after 1s`,
+  on a process of the trial's own that was not started for the run and ignores the signal: it stands for
+  a program that got a number which an old record names. Before the repair (28 November, 23:22:03 to
+  23:22:08) it was killed after 1.1 s with its child, both where the supervisor's record names it
+  without a start time and where a heartbeat without one is all that names it. On `8467c55`'s files (29
+  November, 00:32:33 to 00:32:36) the stop is back after 0.2 s in both cases, the process and its child
+  are there, and `warning` says "no record of this run names a start time that fits the process with the
+  run's number, and the system has no other word on whose that process is, so this call sent the signal,
+  waited for no end and killed nothing"; with a record that names the system's start time, the control,
+  the process is killed after 1.3 s. The one signal still goes to such a process on a Mac, as it did
+  before this change.
+- **A signal during the tries of the exit record (finding 3).** The reader: "The supervisor's SIGTERM
+  handler stays armed during the new 28 s of retries for `exit.json`, and can signal a recycled number.
+  New. Possible, with a low chance per event." Run with stand-ins, a supervisor in the trial's own
+  process on a command that ends at once, no try of the exit record let through, the waits counted and
+  not slept, and a SIGTERM raised at the first of them: before the repair (28 November, 23:15:11) the
+  handler passed the signal on to the command's number, which the command no longer had; on `8467c55`'s
+  files (29 November, 00:32:36) it passes nothing, and the supervisor ends with exit code 1 after its
+  fifteen tries. Before this change a supervisor ended within one write of its command's end, and a
+  signal in that moment was passed on in the same way; that moment is closed with it.
+- **A start time that is missing on Windows (finding 4).** The reader: "On Windows a missing start time
+  ends the stop without a kill, without a warning, and with `ok: true`. Behaviour new with the repair.
+  Sure about the code; impact low to medium." It was so, in the first form of item 2's Windows hunk. Now
+  the Windows form tells three answers of a look apart, as the other does, and says in `warning` where
+  it killed nothing for want of one; and where it could also not write its request file, its answer is
+  an error with exit code 1, since nothing was asked and nothing was ended. With stand-ins alone, for
+  the reason under "The look that tells". The reader added a case that I left: a Linux on which the
+  boot's id cannot be read has no key, and its start times move when the clock is set, so a clock that
+  is set during the wait makes the run's process read as another, and the stop comes back without a kill
+  and without a word. It errs to the side that kills nothing; no machine that I have reads `/proc`
+  without that id, and I built no stand-in for it.
+- **Two signals for one stop (finding 5).** The reader: "Two SIGTERMs reach the trainer when `pid.json`
+  could not be written but the supervisor is alive. New. Possible, narrow (full disk)." Run as whole
+  commands, a launch in whose supervisor a stand-in fails every write of that one record, on a trainer
+  of the trial's own that needs four seconds for its last save, and then `expctl stop <run> --kill-after
+  20s --wait 30s`. Before the repair, in WSL (28 November, 23:20:24 to 23:20:40): the stop went to the
+  process, was back after 1.2 s, the trainer had begun its last save, no result was written, and the
+  supervisor's exit record names signal 15; the same launch with its record written, the control, was
+  stopped through its supervisor in 5.8 s with the result `interrupted`. On `8467c55`'s files (29
+  November): in WSL (00:32:37 to 00:32:58) the stop goes through the supervisor, takes 5.0 s, and the
+  result is `interrupted` with exit code 0 in the exit record; on Windows (00:36:10 to 00:36:30), where
+  a stop has no signal and the request file does the asking, the result is `interrupted` after 5.4 s;
+  and in WSL on the copy that answers as a Mac does (00:40:02 to 00:40:18) both signals still reach the
+  trainer, which ends after 1.2 s with no result. That last one is the half that stays: a stop cannot
+  read a command line on a Mac.
+- **How long such a stop takes (finding 6).** The reader: "A stop on Linux and macOS can now take up to
+  `kill_after_s`, 120 s by default. New on POSIX (Windows already did this). Possible.", with the case
+  of a caller whose own limit for one command is 120 s, as an agent's shell tool has it: the stop is
+  then ended before its own kill. It is the price of item 1, and I did not change it: a stop that came
+  back before the kill would have to leave the kill to a helper that outlives it, which is among the
+  follow-ups. The reference says the seconds and what a caller with a limit names.
+- **The loop's look at a supervisor (finding 7).** The reader: "Older problem next to `still_ours()`:
+  the loop's `supervised()` still compares None with None. There before. Possible, low." It is the
+  comparison of item 2 at a third place, in the loop's wait after a launch that says its command may be
+  running. The check runs that wait with stand-ins for a supervisor's number of which the system gives
+  neither a key nor a start time: the loop ends its wait on the run's exit record, where before it
+  waited the run's time out and counted a run that did not end. Since `38bcf10` it asks once more before
+  it does (item 17).
+- **The gaps in the checks (finding 8).** The reader named four. Two have a check now. A launch through
+  tmux that can make no session left no folder on Linux and macOS before the repair either, so that
+  check told nothing there: it holds a handle of its own now and sees whether the launch closed its own
+  before it took the folder away, which tells the old code from the new on every system. And a
+  supervisor's line about a record that it could not write quotes the system's error, which the kit's
+  older patterns turn into "disk full" at the end of a launch's error where it names a full disk; no
+  check had shown that, and one does now. The label is the kit's older one and I kept it. Two gaps stay.
+  On Linux the row of a command whose exit is not taken shows nothing beyond the row of one that ends,
+  since `/proc` tells that state there, and the function that asks `ps` for it runs on a Mac alone,
+  where nothing of this has run. And the two checks with stand-ins leave the true proof on Linux, by the
+  environment and the key, to the one check on real processes, which is how they are meant.
+- **A supervisor's records.** The checks run a supervisor with a stand-in that fails the write of one
+  record for a while or for good, and count its tries and their distance: the record of the command's
+  process at each round until it is written, the record of the run's end fifteen times two seconds
+  apart, one line a record in `supervisor.log`, no traceback. Beside them whole launches on 24 November
+  (23:09:07 to 23:10:15, on Windows under Python 3.11.7 and in WSL under 3.12.3) in which a stand-in
+  fails that one write of the supervisor: the launch answers `ok` after 5.2 s without a `pid`; after a
+  minute status says of the run "launched 1m05s ago, and its supervisor left no record of the command's
+  process: it had opened the run's log, so the command may have run (stdout.log, supervisor.log)"; one
+  such run was ended by its supervisor at its deadline and grace; in a second the record came 0.4 s
+  after the stand-in let it through, and a stop of that run was `ok` through its supervisor; and a
+  third, asked to stop while its record was missing, got "run is not active" with exit code 1. That last
+  one is the limit that stays for a run without a heartbeat: until the record is written, nothing but
+  the deadline ends it. On a disk that is really full the stop's own request file could not be written
+  either. No disk was filled.
+- **The launch through tmux.** The check of the one write launches through a stand-in `tmux` and lets no
+  write of the manifest through after the first: the launch answers like any other and the run
+  completes. The check of the session that cannot be made runs both refusals, no `tmux` on the PATH and
+  a `tmux` whose `new-session` fails. As the whole command on Windows before the repair (24 November,
+  23:18:02): exit code 8, the error "--via tmux requested but tmux is not installed", and the run's
+  folder still there with `supervisor.log` in it, which `expctl status` counted as one `unknown` run; in
+  WSL no folder was left in either case. After the repair (28 November, 22:47:32) the same command on
+  Windows leaves the runs folder empty.
+- **The loop's message.** The check puts to the loop the launch's own longest error, in the words that
+  the launch composes, with a long last line of a log behind it, and a launch that gives no answer but a
+  traceback. A first form of the change kept 140 characters of each end, and of that error it cut "the
+  command may have started" out of the middle; the launch's longest account of what happened says it
+  within its first 167 characters where it names two exit codes with their signals, and the 180 are from
+  that. The message is the one that the worker's prompt shows, which is 300 characters: the last 300 of
+  the error with the loop's 15 in front lost their last 15 there.
+- **The stop's request file, and 0 s.** With a stand-in that fails the write of `stop.json`: with no
+  supervisor left the stop ends the process after its seconds all the same, and `warning` says that a
+  trainer which only polls `RunLog.should_stop()` is not asked; with a supervisor that a signal reaches,
+  on Linux and macOS, it signals it, and `warning` adds that the supervisor does not know this call's
+  `--kill-after`; and where the file was the only way, to a supervisor on Windows and to a process that
+  is not provably the run's, the answer is an error. `kill_after_s: 0` in the configuration or in a
+  manifest still reads as the 120 s of one that names none, at six places, two of them in the remote
+  module; I left that, since it is a setting's meaning and no fault of a stop.
+- **The record's time on Windows.** The check holds a run's number with a second process of its own that
+  began after the record was taken and within five seconds of the first: status reads the run as lost
+  and a stop of it ends nothing, and a stop takes no later program for the run's supervisor and ends the
+  run's process itself; a record without the time reads as before, as an older supervisor and the
+  controller of a remote run write it.
+- **The supervisor's handle.** The check runs a supervisor with Python's warnings about resources shown,
+  for a command that ends and for one that cannot be started: no line about the log.
+- **The two older checks (item 12).** In WSL under Python 3.12.3 the first pass of the whole kit file on
+  `8467c55` (29 November, 03:11 to 03:16) failed these two checks and no other, with 1,347 passed, and
+  so did the passes under the environments of 3.8.20 and 3.15.0b3; on Windows under 3.11.7 the file
+  passed, 1,348 with one skipped. The two checks by themselves (03:22:59 to 03:24:04): in WSL they pass
+  on the corrected file, fail on the file as `8467c55` has it, and fail with `"via": "process"` on a
+  copy of the kit without the look among the parents; on Windows they pass with `"via": "process"`; and
+  on the copy that answers as a Mac does the stop goes `"via": "process"`, which is what they expect on
+  macOS. The whole kit file in WSL on the corrected file (03:44:52 to 03:48:59): 1,349 passed, none
+  failed.
+- **A look that does not tell (item 13).** The rows came before each repair, and they are stand-ins: no
+  process was started for them. The first four new checks of `38bcf10` against the kit as `8467c55` has
+  it (29 November, 04:07): on Windows under Python 3.11.7 the four failed and the 15 older checks of the
+  block's end passed; in WSL under 3.12.3 three failed and 17 passed, the fourth being of Windows'
+  second look. The test file of `38bcf10`, the block's end against the same kit (09:15 on Windows, 09:13
+  in WSL): its five new checks failed on Windows and 15 passed; in WSL four failed and 17 passed. Then
+  one whole command, `expctl stop <run> --kill-after 3s` as a program, on a process of the trial's own
+  that hosts a run, ends it on the request and goes on, with a child of its own, where the run's result
+  is a file that nobody else can open (09:25:11 to 09:25:59, on Windows under 3.11.7 and in WSL under
+  3.12.3). On `8467c55`'s kit the stop answered `killed: true` after 4.1 and 3.3 s, and the host was
+  gone with its child though it had ended its run. On `38bcf10`'s the stop answers at the wait's end,
+  after 3.8 and 3.3 s, without `killed` and with the `warning` "by the end of the wait status did not
+  tell whether the run that this process hosts goes on (the state `unknown`, or a file of the run that
+  could not be read), so the process was not killed", and the host and its child are there. With a
+  result that can be read, the control, the stop is back after 1.4 and 0.6 s on both kits, with no
+  warning, and the host is there. The trial ended what was left, its own children. For `3347e06`: a row
+  of a host whose run's result could not be opened before the stop either, in four runs (10:00:43 to
+  10:03:11), is killed on `38bcf10`'s kit and left with the warning on the repaired one. And the test
+  file of `3347e06`, the block's end against the kit as `38bcf10` has it (10:44): on Windows four checks
+  failed, the two new ones, the one of Windows' second look and the one of a file that cannot be opened,
+  and 18 passed; in WSL two failed, the new one of a start time or key that is missing and the one of a
+  file that cannot be opened, and 21 passed. What stays with the rule: such a host is alive after the
+  stop, with the warning, and its run goes on reading as `running` for as long as the file cannot be
+  read.
+- **The read before the look, Windows' second look, an end within a look (items 14 to 16).** With
+  stand-ins alone, in the stop's harness of the block, which had 40 rows with `3347e06` (19 at
+  `8467c55`, 32 at `38bcf10`): the order of a round, counted as the read of the run, then the look, then
+  the kill; on Windows a second look that does not tell, one that takes another live process and one
+  that takes none while a process has the number, each with no wait, no kill and a word of its own, and
+  the first and the third as an error too where no request file was written; a second look that names a
+  file's error and still takes the same live process, which is a proof, so that the wait and the kill
+  follow; and a look that gets no start time or key from a process which has ended, at the wait's last
+  look and in its middle. The starting session ran rows of its own on each of the two commits, stand-ins
+  too, and by its notes of 09:37 and 11:33 they answer as the commits' messages say. No real process has
+  been through Windows' second look or through an end within a look: I know no way to bring either about
+  but a stand-in.
+- **The loop's second asking (item 17).** With stand-ins, in the check of the loop's look at a
+  supervisor, whose harness has six answers now, four at `8467c55`: the loop waits on where the second
+  asking gives a start time that is no later than its first asking, and takes the exit record where the
+  second asking gives a later one or none. The fourth reader's finding 2, that the loop asks at every
+  round without an end, does not hold: where the second asking gives nothing either, the supervisor does
+  not count as proven, and that ends the loop's wait. The starting session's row shows it, two reads and
+  no sleep, and so does mine.
+- **Who made the run, where the manifest gives no word (item 20).** The fifth reader: "A run that
+  `expctl launch` started, whose manifest cannot be read, is now never killed", for Windows and macOS.
+  The starting session's rows, with stand-ins: a launched run with no supervisor left whose process
+  ignores the request and whose manifest holds a list or is no JSON was killed after the wait on
+  `38bcf10`, and on `3347e06` it was left after the whole wait, with the warning for a process that
+  hosts a run. My runs are whole commands, `expctl stop <run> --kill-after 3s` started as a program with
+  none of a launch's variables, each on a process of the trial's own with a child. Eight cases on 29
+  November (12:44:17 to 12:49:20), on Windows under Python 3.11.7 and in WSL under 3.12.3 on the copy
+  that answers as a Mac does. The kit of `00633e8` kills after the wait, after 3.4 to 3.8 s and with the
+  child, a launched run with its supervisor's record whose manifest is as the launch wrote it, holds a
+  list, is cut short or is under another name; with a list and with none it does so also where the run
+  ends itself on the request and the process goes on. It leaves, with the warning, a script that was run
+  directly whose manifest holds a list, and a launched run whose record names a process that has ended.
+  The kit of `3347e06` leaves the three with a list or a cut manifest with the warning, which is the
+  finding; the one with no manifest it kills where the run never ends and leaves with no word where it
+  ends; the rest are as on the later kit. In WSL itself, where the stop reads the environment, both kits
+  answer alike: every launched one is killed after the wait, and the script is left. Six cases more
+  after the sixth reader's report (13:19:42 to 13:21:30), on the same three and on both kits. With no
+  manifest, on Windows and on the copy that answers as a Mac does, both kits kill after the wait, after
+  3.5 to 3.9 s, a launched run whose record names a process that has ended and that never ends its run,
+  and leave it with no word once it has ended its run on the request, after 0.9 to 1.4 s, as they leave
+  one that has no record at all: that is the limit which item 20 names. The reader's edge, a script that
+  was run directly, in whose folder the trial wrote a record with its number and no start time, and
+  which ends its run on the request and goes on: the kit of `00633e8` kills it after the wait, after 3.4
+  to 3.8 s, with no manifest and with one that holds a list; that of `3347e06` leaves it, with no word
+  after 0.9 to 1.4 s and with the warning after 3.4 to 3.6 s. With a start time of an hour before in
+  that record both kits answer that the run is not active, after 0.2 to 0.3 s, and leave the process:
+  status takes neither the record's process, by its start time, nor the heartbeat's, whose number is the
+  record's. That is older than this change, and I left it. In WSL itself both kits answer alike in all
+  six: the three launched ones are killed after the wait, also where the run has ended, and the script
+  is left. Each trial ended what a stop had left, its own children. The rows are stand-ins, five in the
+  stop's harness, which has 48 rows now: three launched runs whose record names the process, which does
+  not end, with a manifest that holds no object, with one that cannot be opened, and with one that is
+  not there while the run's result is written during the wait, each killed after the wait with no
+  warning; and two that are left with the warning, a script that was run directly and a launch's files
+  whose record names another number. The repair was written before the rows this time, so the rows were
+  put to the earlier kits (12:34:08 to 12:45:36; the test file's last part, 23 checks on Windows and 24
+  in WSL): on `3347e06` the new check alone fails, on both systems; on `38bcf10` five checks fail on
+  Windows and three in WSL, and on `8467c55` eight and six, the new one among them, since there the two
+  that are left now were killed after the wait and the launched run with no manifest was left with no
+  word.
+- **Status and a supervisor that is still there (item 21).** The starting session's rows of 29 November
+  at 13:21, with stand-ins, on `9ee7f12` and on my work tree alike, on Windows and in WSL with a key
+  that gives nothing, in its note's words: "with `started_at` 1 s after the supervisor's start the run
+  reads `running`; with 6 s it reads `lost`, "process gone without result/exit record", whether the
+  record names `supervisor_start` and `recorded_ts` or not", and "It is old; the published kit has it. I
+  rate it small". The check has six rows, stand-ins with no process asked: each is the record of a run
+  whose process is gone and whose supervisor's number a process has, with the launch's time 100, and the
+  start time that the system gives for that process. A record that names 94 as the supervisor's start
+  time, and a process that has it: `starting`, where the kit read `lost`; `starting` is the state of a
+  live run that has written no heartbeat, and with one it is `running`, as in the starting session's
+  rows. The same record and a process that was created 5.5 s after the supervisor, within five seconds
+  of the launch's time: `lost`, where the kit read `starting`. That process and a record without the
+  supervisor's start time, with None for it or with a text for it: `starting`, by the launch's time, as
+  before. And a record with neither time: `lost`, as before. Then the whole command, `expctl status
+  --run <run>` started as a program (1 December, 16:05:14 to 16:06:19): a process of the trial's own
+  stands for the supervisor, the run's process is a number that no process has, the records are the
+  trial's, and no result is written; five rows each on Windows under Python 3.11.7, in WSL under 3.12.3
+  and in WSL on the copy that answers as a Mac does, on the kit of `bc78842` and on that of `00633e8`. A
+  record that names the stand-in's own start time and the time of its writing, with the launch's time
+  6.7 to 7.2 s after the stand-in's start: the repaired kit says `starting` on all three; `00633e8`'s
+  says `lost` on Windows and on the copy that answers as a Mac does, and `starting` in WSL, by the key.
+  The same with one second: `starting` everywhere, on both kits. A record without the supervisor's start
+  time, with 6.7 to 7.2 s: `lost` on Windows and on that copy, on both kits, since the old reading stays
+  for such a record, and `starting` in WSL; with one second `starting` everywhere. And a record that
+  names a start time 5.5 s before the stand-in's start and a launch's time 1 s before it, with another
+  key where there are keys: the repaired kit says `lost` on all three, `00633e8`'s `starting`. No stop
+  was run: the kit signalled nothing, and the trial ended its own stand-in. Not tried: a real launch
+  whose supervisor's start-up takes five seconds or more; a clock that is set between the two times; and
+  `expctl watch` and the overview on such a run, whose part I read in the code and did not run.
+- **The three rows without a change of code (item 22).** They are in the stop's harness too, by the
+  names `hostfileboth`, `keygone` and `fullgoneatonce`. The test file as `3347e06` has it, without them
+  and without the check of item 20, passes whole in its last part on the kit of `00633e8` and on four
+  altered copies of it (22 checks on Windows, 12:47:00 to 12:49:36 on 29 November; 23 in WSL, 12:49:36
+  to 12:52:50). With them each of the four fails one check on a system that runs its lines. The rule of
+  a look that does not tell with `all` for `any` only where the look names an error: the check of a file
+  that cannot be opened, by `hostfileboth`. With the manifest's error set aside: the check of item 20.
+  The second asking only where there is no key: in WSL the check of a start time or key that is missing,
+  by `keygone`, and nothing on Windows, where those lines do not run. Windows' error wherever the two
+  looks do not take the same live process: on Windows the check of its second look, by `fullgoneatonce`,
+  and nothing in WSL. The fifth reader's own form of its finding 2, `all` for `any` word for word, fails
+  five checks on Windows and three in WSL.
+
+### The readings of this change by the session that started it
+
+- **Its first reader.** By that session's message of 24 November a fresh reader of its own (Opus 5.5,
+  read access only) went through the joined tree at `5068634` and reported two things in my files, which
+  the session passed on: that the loop keeps the tail of a launch's error, and that a supervisor does
+  not close its handle of the run's log on one path. Both were in my uncommitted change by then (items 8
+  and 11); the handle was open on every path, not on one.
+- **Its own two readings of the uncommitted change,** which it called "my reading, not a word of the
+  user's; the file is yours and so is the decision". The first is item 2. The second was a blank that
+  had gone missing behind a `=` in one changed line of `load_run`; it was back in place before the
+  message came.
+- **A second reader of its own, on the change as it stood on 28 November at 22:19.** By that session's
+  note and the reader's report, which I read in full: one agent of that session (Opus, read access only,
+  ran nothing) read the change as a diff of 1,195 lines against `5068634` and the four changed files,
+  and reported eight findings at 22:31; the note passed them on at 22:34 with the words "Yours to judge,
+  each one." They are the findings 1 to 8 above, each with the reader's own first line. Six are repaired
+  in `8467c55`: 1, 3, 4 and 7 in full, 2 for a Mac and not for Windows, 5 for Linux and not for a Mac.
+  Finding 6 is said in the reference and not changed. Of finding 8's four gaps two have a check and two
+  stay. None was not borne out. The reader also listed what it had read and found sound: the comparison
+  of a record's time on Windows and that the time stays the same across the tries of the record; that a
+  supervisor's guard catches the system's errors alone and closes the log at its end; on Linux the look
+  by the key, the kill by a look that tells, and the path that says what it could not tell; the seconds
+  of a stop with 0 s among them; the session's name in the manifest's first write and the handle closed
+  before the folder is taken away; the 180, 5, 100 and 15 characters of the loop's message; the expected
+  rows of four checks, worked through by hand; and that nothing in the change needs more than Python
+  3.8. And what it had not read: the reading of a log's end for a launch's error, the loop's file beyond
+  the diff, and my notes.
+- **A third reader of its own, on `8467c55`.** By that session's notes and the reader's report, which I
+  read in full: one agent of that session (Opus, read access only, a brief on correctness, ran nothing)
+  read the commit and reported nine findings; the report is of 03:21 on 29 November. The session ran
+  them with stand-ins on both systems (03:27:02 to 03:27:14; no process was started, signalled or ended)
+  and passed them on at 03:47: "1, 2, 3, 4 (on Windows) and 9 hold with stand-ins, 7 is as read in a
+  real call, 5, 6 and 8 are as read", with what it would repair and with "Whether and what to repair is
+  yours." The nine, each with the reader's own first line. 1, "A look that fails in any way other than a
+  missing start time ends the wait with no kill and no warning.": repaired in two of its three forms
+  (item 13); the third is said and left (item 19). 2, "The reference says something the code does not
+  do.": the sentence is corrected (item 18). 3, "One failed start-time read in the loop removes its
+  guard against an exit record the run wrote itself.": repaired (item 17). 4, "On Windows the start time
+  is taken after the proof, and never compared with the record.": repaired, by another way than the one
+  that the session proposed (item 15). 5, "For a host, the proof is older at the moment of the kill.":
+  repaired (item 14). 6, "During the exit-record tries, a stop can answer `ok` while nothing acts.":
+  said, not changed; and, older, a supervisor sets its handlers after its first record, so a signal in
+  that moment ends it and leaves its command. 7, "The search for a supervisor among the parents never
+  looks at pid 1.": said, not changed; both signals reach the trainer there, as on a Mac, and I ran
+  none, since no container was at hand. 8, "Gaps in the tests.": the two that are findings 1 and 3 have
+  rows; three are named and left, under "Not done, and why". 9, "`killed` can be true when nothing was
+  killed (Windows).": older; said, not changed. Each finding that I repaired first got a row that fails
+  on the code as `8467c55` has it.
+- **Its own reading of `38bcf10`.** By its note of 09:37 on 29 November it ran its rows on a copy of the
+  commit's scripts (09:25:25 to 09:26:17, stand-ins only, on both systems) and wrote "What I read: no
+  fault.", with three notes, "none asking for a change": that the commit's message says more of Windows'
+  second look than the code does, which is the fourth reader's finding 1; that the loop's bound has the
+  width of one tick of Windows' clock; and that on Linux and macOS the wait compares start times exactly
+  where no key was read at the first asking, which "can only err to "no kill"". The last two are read
+  and not run, by that session and by me.
+- **A fourth reader of its own, on the difference from `8467c55` to `38bcf10`.** `38bcf10` went beyond
+  the repairs that the third reading named in one rule, my own find under item 13. So, by its note, the
+  starting session had one fresh reader (a brief on correctness, read access only, ran nothing) read the
+  difference from 09:28 to 09:33, ran each of its nine findings with stand-ins from 09:38 to 09:58, and
+  passed them on at 10:07: "eight hold, one does not; none is a kill that goes wrong; one I would change
+  (Windows: a second look that takes no live process), the rest are small, rows or texts", and "A
+  report, not an instruction: what is repaired, and how, is yours to decide." I had read the reader's
+  report and written rows of my own before that session's runs came, and the two agree on all nine. The
+  nine, each with the reader's own first words. 1, "The message says more than the code (Windows second
+  look)": holds. A commit's message is not changed; a row pins what the code does, and the message of
+  `3347e06` says it. 2, "The loop asks every time, not "once more"": does not hold (under "The points").
+  3, "On a Mac, start times in whole seconds break the bound": read, not run; the reference names the
+  width, and what would close it is the supervisor's start time in the launch's answer, a follow-up. 4,
+  "A persistent new error after a hosted run ends makes the wait run to the end": holds, a fault that
+  `38bcf10` brought; repaired (item 13). 5, "Windows: the first look sees the process alive, the second
+  does not, and nothing is said": holds, brought by `38bcf10`; repaired (item 15). 6, "Linux: a false
+  warning at the end of the wait": holds, since `8467c55` for a start time and since `38bcf10` for a
+  key; repaired on all three systems (item 16). 7, "New errors past the fifth are not seen": holds; gone
+  with the rule of item 13. 8, "The `- known` part of `blind()` has no row.": holds; that clause is
+  gone, and each part of the rule that replaces it has a copy of the kit that fails a check. 9, "Change
+  4 (the error text carries the reason) has no row.": holds; two rows now, and a copy with the one old
+  sentence fails a check. So three of the nine are faults that my own repair had brought, findings 4, 5
+  and 6: each leaves a process or says a false word, and none kills one.
+- **What that session made of `3347e06`.** By its note of 11:33 on 29 November: its own reading of the
+  difference found "nothing against the message"; its rows on the commit's scripts (11:31:20 to
+  11:32:00, stand-ins only) answer as the message says, "and nothing else changed in them"; and, since
+  the commit goes beyond the findings' own words in two places that my note names, one more fresh reader
+  of its own (Opus, read access only, runs nothing) read the difference from `38bcf10` to `3347e06` from
+  11:31 on: the fifth, in the next bullet.
+- **A fifth reader of its own, on the difference from `38bcf10` to `3347e06`.** By that session's notes
+  of 11:52 and 12:00 on 29 November, its findings file and the reader's report, which I read in full:
+  one agent of that session (Opus, read access only, ran nothing) read from 11:31 to 11:36 and reported
+  five findings and a remark. It began: "I found no fault that kills a process not proven to be the
+  run's, and none that says a run has stopped while its process is still there. The three repairs do
+  what the message says." The session ran each with stand-ins, 15 rows on the scripts of `38bcf10` and
+  of `3347e06` on both systems (11:46:12 to 11:46:57; no process was started, signalled or ended), put
+  the kit's whole test file to three altered copies (11:48 to 11:58), and wrote in its findings file:
+  "No kill that goes to a wrong process and no false word that a run has stopped." The five, each with
+  the reader's own first words. 1, "A run that `expctl launch` started, whose manifest cannot be read,
+  is now never killed": holds, a step back that `3347e06` had brought. The session left the way to me,
+  as code or as a limit to name: "My view, for what it is worth: either is sound." I weighed the limit
+  and repaired it (item 20): a launched run that ignores the request is what a stop with no supervisor
+  left is for, the two commits before had killed it, and so does the published kit on Windows. 2, "No
+  row would notice `any` changed to `all`": as the reader means it, for a look that names a file's error
+  and an entry's together, it holds, and a row holds that now; word for word, four checks of the kit's
+  file notice it in WSL, by that session's copies. 3, "No row covers the second asking on whose() key
+  path": holds; a row now. 4, "Two sentences say less than the rule": holds; the reference spells both
+  out, and the answer's words are left. 5, "macOS without psutil: the second asking is `pid_alive`
+  alone": read, not run; it is the choice that item 16 names. Its remark, that on Windows a second look
+  which takes no live process, with no process left that has the number and no request file written, had
+  no row: a row now. And it named two things that go beyond the cases of the commit's message. A host,
+  or the launched run of its finding 1, with a file's error that the first look named too and a run that
+  stays active, is left where `38bcf10` killed it: the price that item 13 names, and for the launched
+  run the finding. And a host whose later looks name only entries' errors while its run stays active is
+  killed after the wait where `38bcf10` left it: the rule of item 13, as that commit's message gives it.
+- **A sixth reader of its own, on the fifth change before it was a commit.** My note said at 12:51 on 29
+  November that the repair stood in my work tree, and I held the commit for a reading. By that session's
+  note of 13:12 and the reader's report, which I read in full: one fresh agent (read access only, a
+  brief on correctness, ran nothing) read the change as it stood in my work tree at 12:50:46, from 12:57
+  to 13:02, and reported six findings under the verdict "I found no fault in the changed code that would
+  kill a process not proven to be the run's." The session ran each with stand-ins, 25 rows on `3347e06`
+  and on a copy of my work tree on both systems (13:06:27 to 13:07:39), and wrote: "Of the 100 answers
+  15 differ between the two kits, each from "left" to "killed after the wait"; none goes the other way."
+  It put that figure right in its note of 16:07 on 1 December: the 25 rows on two systems are 50 pairs
+  of answers, of which 15 differ, nine on Windows and six in WSL. The message of `00633e8` quotes the
+  first figure, and the message of `bc78842` says so. The six, each with the reader's own heading where
+  it is plain text. 1, "Line 2629 only matters on Windows and macOS; Linux answers do not change": so it
+  is, and it showed a false sentence in my draft of the commit's message, that on Linux the manifest and
+  the record count where the environment cannot be read; the code takes such a process for neither, as
+  item 18 says. 2, "The author's (a) and (b) are the whole of it, and nothing goes from "killed" to
+  "left"": they are the two places of item 20; the edge of three things at once, which the reader called
+  possible and very unlikely, is named in the reference and in item 20. 3, on every state of the
+  manifest with every state of the record: no exception on any, and a record's number as a float or as a
+  text counts as the number. 4, "The REFERENCE sentence says more than the code": it held. The sentence
+  said of every launched run with neither word that no look of the wait tells; that is so where the
+  manifest is there and gives no word, and with no manifest status names no error, so that such a
+  process goes by its run's state. Corrected before the commit, with the comment's account of what was.
+  5, "Tests": each expected answer of the new rows follows from the code, and the clause that asks the
+  record only where status took a process is held by no row, as my copy without it had shown. 6,
+  "Possible, and not new: the remote controller on Windows": the record of a remote run's controller
+  names no start time of the controller as a supervisor, so where five seconds or more lie between its
+  start and the time that its record names, a stop on Windows or macOS takes it for the run's process
+  and kills its tree after the wait, on both kits; with a manifest that holds a list `3347e06` left it
+  and `00633e8` kills it, by its record. It is in `nnremote.py`, which is not my file; I read it and did
+  not run it. The starting session ran it and repaired the record on its own branch (`cc325a9`, local),
+  and wrote: "Your commit need not wait for me. Nothing in 1 to 3 asks for a change, 4 is wording, 5
+  agrees with your copies, 6 is mine." After the reading only the comment above the new line and
+  sentences of the reference changed: the kit file's syntax tree and its compiled code, line numbers set
+  aside, were the same before and after, under Python 3.11.7 and 3.8.20.
+- **Its rows on how status knows a supervisor, and what it made of `bc78842`.** The case of item 21 is
+  that session's own find and no reader's: an aside in its note of 13:22 on 29 November, "yours to
+  weigh, and nothing that your commit need wait for", from the premise of the sixth reader's finding 6
+  put to the other place that reads that time. The kit's two lines stood in my work tree at 13:41; the
+  stop of two days came before their check was written. By its note of 16:46 on 1 December that session
+  read the difference from `00633e8` to `bc78842` and put five rows of its own to the commit's kit
+  (16:37:46 to 16:37:47, stand-ins alone, on Windows under 3.11.7 and in WSL under 3.12.3, the same on
+  both): four read `running` and one `lost`, the one whose record is without the supervisor's start
+  time, as before; on `00633e8`'s kit and on `9ee7f12` the two with six seconds and the supervisor's
+  start time read `lost` too. In its words: "So it is as you said: a start-up of six seconds reads
+  `running` where the record names the supervisor's own start time, with and without `recorded_ts`, and
+  a record without the field reads as before." And: "No reader from me for this commit, as I said at
+  16:07 UTC: it is one read, with your six rows and five copies and my five rows." Of my check's row of
+  a later process with the supervisor's number: "I read as the stricter side for a status; no row of
+  mine holds it, yours does."
+- **No reader of mine.** Your "Not now" of 21 November, to the question whether one fresh reader should
+  go through `965aa34`, is the last word that I have on a reader, and the forwarded word names none for
+  me. So I started none. The six commits are read by their author, and by the starting session and its
+  readers as the bullets above say; `bc78842` by that session and by no reader. Each reading after
+  `8467c55` but the sixth came when the code was a commit, so each repair of a finding became a further
+  commit with a further round of tests; what the sixth brought, sentences of the reference and of the
+  message, went into the fifth commit.
+
+### The change, and its tests
+
+The code is six commits after `5068634`: `8467c55` (29 November, 03:09), `372b84b` (03:50; the kit's
+test file alone), `38bcf10` (09:17), `3347e06` (11:23), `00633e8` (13:40) and `bc78842` (1 December,
+16:30). They change `expctl.py`, `nnloop.py`, `tests/test_kit.py` and `docs/REFERENCE.md`: 1,544 lines
+added and 156 removed between `5068634` and `bc78842`: 322 and 39 in `expctl.py`, 45 and 9 in
+`nnloop.py`, 933 and 28 in `tests/test_kit.py`, and 244 and 80 in `docs/REFERENCE.md`. `runlog.py`,
+`nnremote.py`, the guard and the other test files are unchanged. In `nnloop.py`, which `8467c55` and
+`38bcf10` alone touch, the change is the function that keeps both ends, the line of `train` that uses
+it, the loop's look at a supervisor with its second asking, and the comment on what the loop's stop
+reaches.
+
+The reference's bullet "How a launched run's processes are followed" says all of the above, with the day
+of each change and with what was run and where. I read every new sentence of it against the code and ran
+as whole commands what it says a user sees: on 24 November the launch through tmux that can make no
+session, a launch whose supervisor cannot write its record, and a stop of such a run, where two
+sentences were wrong and three inexact, and one showed the fault of item 7; on 29 November, before
+`8467c55`, the twelve runs of the points above, after which four sentences of the draft were made exact
+before they went in; and with the later commits the whole commands that "The points" names with their
+items, the last of them the fourteen stops of item 20 and the status of item 21. Even so readers found
+sentences of it that said other than the code, or more: the third reader's finding 2 in `8467c55` (item
+18), and the sixth reader's finding 4 in the draft of the fifth change, which was corrected before the
+commit; and what the fourth and the fifth reader found unsaid in it is spelled out since (items 17 and
+22). The day that the comments, the checks' messages and the reference name for the changes of the first
+five commits is 29 November; for the sixth the reference names 1 December, and its comment and its check
+name no day.
+
+The block of process checks in `tests/test_kit.py` has 51 checks now, 21 before: 49 run on Windows, 49
+on Linux and 48 on macOS, since two are for Windows alone, one, the stop on a real command and its
+child, is for the other two, and one, the stop of a launched run whose records do not name its
+supervisor, is for Linux alone. The 30 new ones, each with the short name that the tables below use. Of
+`8467c55`, 21: the manifest's one write through tmux (`tmux-once`); the session that cannot be made
+(`tmux-none`); the error that still ends with the log's last line (`quoted`), and the one that names a
+full disk (`nospace`); a supervisor that goes on without the record of the command's process (`awhile`);
+the fifteen tries of the record of the run's end (`never`); a supervisor with no command, or one that it
+cannot start, and no room for the record of that (`nocmd`); a signal during those tries (`handler`); the
+time in the record (`stamp`); the handle of the run's log (`handle`); the stop with no supervisor left,
+with stand-ins (`stop`); the request file (`request`); the look that tells (`tell`); the records that
+are all that names a process, as on a Mac (`nostart`); the process that only hosts the run (`host`); the
+supervisor that the records do not name, with stand-ins (`parents`) and, on Linux, as a launch and a
+stop of real processes (`unproven`); the stop on a real command and its child (`stopreal`); the loop's
+message (`loop`), and its look at a supervisor (`loopnone`); and on Windows the process that was created
+after the record (`numagain`). Of `38bcf10`, five: a look of the stop's wait that does not tell
+(`blind`); the stop's look at the process, which comes last before the kill (`order`); on Windows
+status's second look at the run (`relook`); a look at which status cannot open a file of the run
+(`unread`); and the loop's second asking for the start time of a run's supervisor (`loopagain`). Of
+`3347e06`, two: a look that gets no key or start time from a process which has ended by then
+(`markgone`), and on Windows a second look of status that takes no live process (`lostlook`). Of
+`00633e8`, one: the manifest that gives no word on who made the run (`noword`). Of `bc78842`, one: the
+supervisor that is still there after the run's process has gone (`supstart`). The nine later ones run on
+all three systems, those that are named for Windows with stand-ins for what the system answers. The
+first four of the 21 are among the block's checks of the launch; the other seventeen and the nine later
+ones are the block's end, 26 checks, of which 24 run on Windows and 25 in WSL. Three older checks stand
+outside the block: the check that a stop ends the run's own process and no other (`whose`), which is
+stricter, and the two of item 12 (`reuse`, `reuse-nostart`). So in the round below the kit as it is ran
+the whole block and those three, 52 checks on each system; a copy ran the block's end and `whose`, 25
+checks on Windows and 26 in WSL; the five copies whose change is in the launch ran the whole block and
+`whose`, 50 on each system, as did the copies of the earlier readings; and the copy without the look
+among a process's parents ran the two of item 12 beside its 25 and 26. The stop's harness in the block,
+one child process that runs the stop case by case on stand-ins for what the system answers and gives
+each case's answer back as a row, has 48 rows now: 19 with `8467c55`, 32 with `38bcf10`, 40 with
+`3347e06`, and 48 since `00633e8`.
+
+Each check was put to copies of the kit with one change taken out or altered, and to the kit as it is.
+The table has the round on the files that `bc78842` holds (1 December, 16:54 to 19:18 on Windows and to
+19:17 in WSL): each row is one copy, and each cell the checks that failed, by their short names. The
+round had the kit as it is and 109 altered copies on Windows under Python 3.11.7 and in WSL under
+3.12.3; the kit as it is and 34 of the copies under the Windows environment of 3.8.20; the kit as it is
+and 45 of them in WSL under each of the environments of 3.8.20 and 3.15.0b3; and, in WSL under the
+3.8.20 environment, a copy of the kit that answers as a Mac does, by itself and with each of nine of the
+changes, which is the second table. The kit as it is passes its 52 checks under all five interpreters.
+Each of the 30 new checks, and each of the three older ones, fails on at least one copy. Under an
+environment each copy fails what it fails under its system's own interpreter (35 runs of 35 on Windows,
+46 of 46 under each of the two in WSL), so the first table has the two systems' own interpreters alone.
+A copy that fails nothing on one system has its change on the other's path or in the other's rule, and
+its cell says which. Two copies fail nothing on either system. One is the stop without its question to
+`ps`: that question is asked on a Mac alone, and the second table has it on the copy that answers as a
+Mac does, where the check on a real command and its child fails. The other asks the supervisor's record
+also where status takes no process for the run: no path of the stop waits or kills there, so no row can
+show it (item 22). Against the same copy's run in the three earlier rounds that ran on a commit's files,
+those on `8467c55`, on `38bcf10` and on `3347e06`, and of the checks that ran then under the same
+interpreter, nine runs of this round differ, of six copies. Two are the mark of my own stops: the copy
+whose supervisor tries the record of the run's end fourteen times and the copy without the kit's older
+label for a full disk, both on Windows, were the runs under way when I ended the rounds on `38bcf10`
+(11:10 on 29 November) and on `3347e06` (12:05:55), and in those runs the block's last four checks fail
+besides. I did not run either copy on those files again: that reading rests on the outputs' times and on
+the answers that are missing. Three copies fail one check more now because a later commit gave that
+check a row: `unread` on the copy whose wait goes on after a host's run has ended, on Windows under
+Python 3.11.7 and in WSL under its three interpreters (a row of `3347e06`); `lostlook` on the copy that
+has no `warning` where the request file could not be written, on Windows (a row of `00633e8`); and
+`markgone` on the copy whose look goes by the start time though the process has a key, in WSL (a row of
+`00633e8`). And one fails a check more by a rule that a later commit brought: in WSL the copy whose look
+goes by the key also where there is none fails `whose` besides. Its look says "ours" of a process that
+has no key. Until `00633e8` the runs of that check, which have no manifest, went as hosted runs, so that
+the read of the run stood beside the look and held the kill back; since that commit the supervisor's
+record says that their process was started for the run, and the look alone stands between the kill and a
+process that has taken the number. That is my reading of the two commits' lines; I did not run the copy
+on the older files again.
+
+| Copy: what is changed | Windows 3.11.7 | WSL 3.12.3 |
+|---|---|---|
+| nothing: the kit as the commit holds it | none | none |
+| the launch through tmux: the manifest is written a second time, after the session is made | tmux-once | tmux-once |
+| the launch through tmux: its handle of `supervisor.log` stays open where tmux is not installed | tmux-none | tmux-none |
+| the launch through tmux: the same where `tmux new-session` fails | tmux-none | tmux-none |
+| the launch's error: a supervisor's line about a record that it could not write is not quoted | quoted | quoted |
+| the launch's error: without the kit's older label for a full disk, which is no change of this commit | nospace | nospace |
+| a supervisor: the first write of the record of the command's process is unguarded | awhile, stamp | awhile, stamp |
+| a supervisor: that record is not tried again | awhile, stamp | awhile, stamp |
+| a supervisor: the record of the run's end is tried once | awhile, never, handler | awhile, never, handler |
+| a supervisor: that record is tried fourteen times | never, handler | never, handler |
+| a supervisor: three seconds between two tries of that record | awhile, never, handler | awhile, never, handler |
+| a supervisor with no command: its exit record is written unguarded | nocmd | nocmd |
+| a supervisor that cannot start its command: its exit record is written unguarded | nocmd | nocmd |
+| a supervisor: no line in `supervisor.log` for a record that could not be written | awhile, never, nocmd | awhile, never, nocmd |
+| a supervisor: such a line at every try | awhile, never | awhile, never |
+| a supervisor: a signal is passed on after the command has ended (finding 3) | handler | handler |
+| a supervisor: its handle of the run's log stays open | handle | handle |
+| a supervisor: its record names no time | stamp | stamp |
+| the record's time: not compared for the run's process | numagain | none: the rule is Windows' |
+| the record's time: not compared for the supervisor, in status | numagain | none: the rule is Windows' |
+| status's look at a supervisor that is still there: by the launch's time alone, as it was before `bc78842` | supstart | supstart |
+| status's look at such a supervisor: by the supervisor's own start time wherever the record names one, also one that is no number | supstart | supstart |
+| status's look at such a supervisor: by the supervisor's own start time alone, also for a record that names none | supstart | supstart |
+| status's look at such a supervisor: the time is compared without the question whether it is a number | supstart | supstart |
+| status's look at such a supervisor: a start time within six seconds fits, not five | supstart | supstart |
+| the record's time: not compared for the supervisor, in the stop | numagain | none: the rule is Windows' |
+| the stop: `--kill-after 0s` is read as a call that names no time | stop | stop |
+| the stop: the wait is a quarter of its seconds | stop, tell, host, blind, markgone, order, lostlook, unread, noword | stop, tell, host, blind, markgone, order, lostlook, unread, noword |
+| the stop: the answer has no `warning` for a process that it could not tell | tell, blind, relook, lostlook, unread, noword | request, tell, nostart, blind, relook, unread, noword |
+| the stop, Linux and macOS: no kill after the wait | none: the path is Linux's and macOS's | whose, stop, request, tell, host, blind, relook, lostlook, unread, noword, stopreal |
+| the stop, Linux and macOS: the kill goes to whatever has the number after the wait | none: the path is Linux's and macOS's | whose, stop, tell, host, blind, markgone, order, lostlook, unread, noword, stopreal |
+| the stop, Linux and macOS: the look goes by the start time though the process has a key | none: the path is Linux's and macOS's | stop, blind, markgone |
+| the stop, Linux and macOS: the look goes by the key also where there is none | none: the path is Linux's and macOS's | whose, tell, blind, markgone, order |
+| the stop, Linux and macOS: a key that cannot be read at a look counts as another process's (the third reader's finding 1, as `8467c55` had it) | none: the path is Linux's and macOS's | blind |
+| the stop, Linux and macOS: a key or start time that a process which has ended does not give makes a look that does not tell (the fourth reader's finding 6, as `38bcf10` had it) | none: the path is Linux's and macOS's | markgone |
+| the stop, Linux and macOS: a key or start time that is missing is always taken for the process's end | none: the path is Linux's and macOS's | tell, blind |
+| the stop, Linux and macOS: where a key or start time is missing, the question whether the process lives is asked once more only for a process without a key (the fifth reader's finding 3) | none: the path is Linux's and macOS's | markgone |
+| the stop, Linux and macOS: the look does not ask `ps` whether an exit is not taken | none: asked on a Mac alone | none: asked on a Mac alone |
+| the stop, Linux and macOS: no start time equals no start time, and no stop is refused before its wait (the form of 24 November) | none: the path is Linux's and macOS's | request, tell, nostart, blind, relook |
+| the stop, Linux and macOS: a look without a start time ends the wait, and the kill looks once more (the form of 24 November) | none: the path is Linux's and macOS's | tell, blind |
+| the stop, Linux and macOS: a stop with neither a key nor a start time waits its seconds | none: the path is Linux's and macOS's | request, tell |
+| the stop, Linux and macOS: a look without a start time ends the wait | none: the path is Linux's and macOS's | tell, blind |
+| the stop, Linux and macOS: no word where the wait ends on such a look | none: the path is Linux's and macOS's | tell, blind |
+| the stop, Linux and macOS: the wait and the kill need no record with a start time that fits (finding 2) | none: the path is Linux's and macOS's | nostart, relook |
+| the stop, Linux and macOS: any record that names the process fits, with a start time or without | none: the path is Linux's and macOS's | nostart, relook |
+| the stop, Linux and macOS: a record's start time fits whatever the system's is | none: the path is Linux's and macOS's | nostart, relook |
+| the stop, Linux and macOS: no look for a supervisor among the parents of the run's process (finding 5) | none: the path is Linux's and macOS's | parents, unproven, reuse, reuse-nostart |
+| the stop, Windows: no start time equals no start time, as it did | request, tell | none: the path is Windows' |
+| the stop, Windows: a stop with no start time to compare waits its seconds | request, tell | none: the path is Windows' |
+| the stop, Windows: a look without a start time ends the wait | tell | none: the path is Windows' |
+| the stop, Windows: that, and the kill looks once more, as it did | tell | none: the path is Windows' |
+| the stop, Windows: the kill follows a wait that ended on a look without a start time | tell | none: the path is Windows' |
+| the stop, Windows: no word where the wait ends on such a look (finding 4) | tell | none: the path is Windows' |
+| the stop, Windows: the error for a request file that could not be written comes only where status takes no live process | request, lostlook | none: the path is Windows' |
+| the stop, Windows: no error where the request file could not be written and nothing was ended | request, lostlook | none: the path is Windows' |
+| the stop, Windows: a stop for a supervisor answers `ok` though the request file could not be written | request | none: the path is Windows' |
+| the stop, Windows: status's first look alone proves the process (the third reader's finding 4, as it was) | relook, lostlook, unread | none: the path is Windows' |
+| the stop, Windows: the second look proves the process whatever number it names | relook | none: the path is Windows' |
+| the stop, Windows: the second look proves the process whatever the first one took | relook | none: the path is Windows' |
+| the stop, Windows: no word where the second look does not tell | relook, lostlook, unread | none: the path is Windows' |
+| the stop, Windows: the word for a second look that does not tell comes also where that look tells | relook, lostlook | none: the path is Windows' |
+| the stop, Windows: no word where the second look takes another live process for the run's | relook | none: the path is Windows' |
+| the stop, Windows: no word where the second look takes no live process while one has the number (the fourth reader's finding 5, as `38bcf10` had it) | relook, lostlook | none: the path is Windows' |
+| the stop, Windows: that word also where no process has the number any more | lostlook | none: the path is Windows' |
+| the stop, Windows: that word whatever the first look took | relook | none: the path is Windows' |
+| the stop, Windows: that word also where the second look proves the process | whose, stop, request, tell, nostart, host, parents, blind, markgone, order, lostlook, unread, noword, numagain | none: the path is Windows' |
+| the stop, Windows: that word comes before the one for another live process | relook | none: the path is Windows' |
+| the stop, Windows: that word comes before the one for a second look that does not tell | relook, lostlook, unread | none: the path is Windows' |
+| the stop, Windows: a second look that does not tell proves nothing also where it takes the same live process | lostlook, unread, noword | none: the path is Windows' |
+| the stop, Windows: a start time that a process which has ended does not give makes a look that does not tell (the fourth reader's finding 6, as the three commits before had it) | markgone | none: the path is Windows' |
+| the stop, Windows: a start time that is missing is always taken for the process's end | request, tell | none: the path is Windows' |
+| the stop, Windows: the error for a request file that could not be written has the one sentence of `8467c55`, whatever the look said (the fourth reader's finding 9) | lostlook | none: the path is Windows' |
+| the stop, Windows: with no request file written, the error comes wherever status's two looks do not take the same live process (the fifth reader's remark) | lostlook | none: the path is Windows' |
+| a host: its run never counts as ended (finding 1) | host, blind, order, unread, noword | host, blind, order, unread, noword, stopreal |
+| a host: no process counts as one | host, blind, order, unread, noword | host, blind, order, unread, noword, stopreal |
+| a host: every process counts as one | host, markgone, noword | stop, host, markgone, noword |
+| a host: told by the supervisor's record, not by the manifest | host, noword | host, noword |
+| who made the run: the manifest alone says it (the fifth reader's finding 1, as `3347e06` had it) | noword | noword |
+| who made the run: a manifest that gives no word is one of a launch, whatever the supervisor's record says | noword | noword |
+| who made the run: with no word of the manifest, a supervisor's record that is there says it, whichever number it names | noword | noword |
+| who made the run: a manifest that cannot be read counts as one that says: not a launch | noword | noword |
+| who made the run: a manifest that is not there counts as one that says: not a launch | noword | noword |
+| who made the run: the record is asked also where status takes no process for the run | none: no path waits or kills where status takes no process | none: no path waits or kills where status takes no process |
+| a host: the kill does not ask whether its run has ended | host, blind, unread, noword | host, blind, unread, noword, stopreal |
+| a host: the wait after the signal goes on after its run has ended | host, unread | host, unread |
+| a host: `--wait` goes on after its run has ended | host | host |
+| a look of status: each one tells, so the state `unknown` counts as a run that has ended (the third reader's finding 1, as `8467c55` had it) | blind, unread, noword | blind, unread, noword |
+| a look of status: it tells unless the state is `unknown`, whatever error it names in the run's files | unread, noword | unread, noword |
+| a look of status: it tells unless it names an error for a file of the run, also where the state is `unknown` | blind | blind |
+| a look of status: of a file's errors only one that the stop's first look had not named counts (as `38bcf10` had it) | unread, noword | unread, noword |
+| a look of status: any error counts, also one for an entry of a file (the fourth reader's finding 4, as `38bcf10` had it for a new one) | unread | unread |
+| a look of status: a file's error is told from an entry's by a dot anywhere in its text, not in the name before its first colon | unread | unread |
+| a look of status: it tells only where it names an error for an entry of a file, so a look that names no error does not tell (`all` for `any`, the fifth reader's finding 2 word for word) | host, blind, relook, lostlook, unread | host, blind, unread |
+| a look of status: it does not tell where it names errors and each one is a file's, so an entry's error beside a file's makes it tell | unread | unread |
+| a look of status: the manifest's error is set aside, so a look that names it alone tells | noword | noword |
+| a look of status that does not tell ends the wait | blind, unread, noword | blind, unread, noword |
+| the kill follows a wait that ended on a look of status that did not tell | blind, unread, noword | blind, unread, noword |
+| no word where the wait ends on such a look of status | blind, unread, noword | blind, unread, noword |
+| a host: the look at the process comes before the read of the run (the third reader's finding 5, as `8467c55` had it) | order | order |
+| the request file: its write is unguarded | request, lostlook | request, lostlook |
+| the request file: no `warning` where it could not be written | request, lostlook | request, lostlook |
+| the request file: the error of a stop that signals no process says that the request is in it | none: the path is Linux's and macOS's | request |
+| the loop: the last 300 characters of a launch's error, as it was | loop | loop |
+| the loop: the head of the error alone | loop | loop |
+| the loop: 140 characters of each end (the change's first form) | loop | loop |
+| the loop: 300 characters, with no room for its own 15 | loop | loop |
+| the loop: the last 300 and not 285 of what a launch without an answer printed | loop | loop |
+| the loop: a process without a key and a start time is taken for the supervisor (finding 7) | loopnone | loopnone |
+| the loop: it asks for the supervisor's start time once (the third reader's finding 3, as `8467c55` had it) | loopagain | loopagain |
+| the loop: a start time of its second asking counts though it is later than the first asking | loopagain | loopagain |
+
+| Copy that answers as a Mac does: what else is changed | WSL 3.8.20 |
+|---|---|
+| nothing but that | unproven |
+| the look does not ask `ps` whether an exit is not taken | stopreal, unproven |
+| the wait and the kill need no record with a start time that fits | nostart, relook, unproven |
+| a host is told by the supervisor's record, not by the manifest | host, noword, unproven |
+| a host's run never counts as ended | host, blind, order, unread, noword, stopreal, unproven |
+| each look of status tells, so the state `unknown` counts as a run that has ended | blind, unread, noword, unproven |
+| a look of status tells unless the state is `unknown`, whatever error it names in the run's files | unread, noword, unproven |
+| the look at the process comes before the read of the run | order, unproven |
+| a key that cannot be read at a look counts as another process's | blind, unproven |
+| a start time that a process which has ended does not give makes a look that does not tell | markgone, unproven |
+
+"None" in a cell: every check that ran passed. A reason stands with it where the copy's change is on a
+path that the system does not go, in a rule that is the other system's, in a question that is asked on a
+Mac alone, or in a clause whose answer no path of the stop uses. On the copy that answers as a Mac does
+every row has `unproven`, the check that is for Linux alone. How many checks each copy ran is said above
+the tables.
+
+Two rows of two checks came out of the first round of 29 November. That round, from 00:55 to 02:12, ran
+on the kit's files as `8467c55` holds them, and two of its copies failed nothing where their change is
+reached, so two checks held less than they say. One copy takes the nearness of a record's start time to
+the system's out of the stop's rule for a Mac (item 4), which is on the path for Linux and macOS, so it
+shows in WSL alone: the check of the records had a run with no start time in any record, and none with
+one that does not fit. The other lets the stop's wait go on after a host has ended its run (item 3), on
+both systems: the check of a host saw that the host was left, and not when the stop came back. Each
+check has one row more now, and there is no new check. The first: a run that its supervisor's record
+names without a start time and its heartbeat with one that is a minute from the system's, as where a
+later process has the number; it gets the signal, no wait and no kill. On the copy it was killed with
+its group after the wait, in WSL after 1.0 s. The second: the count of the stop's sleeps of half a
+second, which is 1 for a host that ends its run and 2 where `--wait` asked for the final state; on the
+copy it was 13 and 14 on Windows and 19 and 21 in WSL. I tried the rows on a scratch copy of the test
+file against the kit as it is and against those two copies, on both systems (01:52 to 01:55), before
+they went into the work tree at 02:17; every later round ran with them.
+
+The 28 copies of the earlier readings were put to the block again, because its harness grew: in the
+table's round, each to the whole block with the older check, 50 checks: in WSL under 3.12.3 (17:26 to
+18:04) and on Windows under Python 3.11.7, five of them from 18:15 to 18:21, those whose failing checks
+ask which process the number in a heartbeat or in a record stands for, and the other 23 from 18:45 to
+19:18, after the round's other copies on that system. By the outputs' lines each fails what it failed in
+the first round of 29 November, on the kit's files as `8467c55` holds them (Windows 01:26 to 01:55, WSL
+01:43 to 02:12), and nothing besides: on Windows 27 of the 28 fail a check, and in WSL 24, where three
+of the other four alter a rule or a flag that is Windows' alone. The 28th fails nothing on either
+system: it names no supervisor for a launch through tmux, and the check that fails on it is in the kit
+file's part for tmux, which the runs of the block leave out.
+
+The test files, commit by commit; the times are of 29 November where no day stands. A full pass is, on
+Windows, the eight test files under Python 3.11.7 and under the environments of 3.8.20 and 3.15.0rc3,
+and in WSL the eight under 3.12.3 and the kit's and the loop's file under the environments of 3.8.20 and
+3.15.0b3. `8467c55`: the full passes after the commit. On Windows (03:10:24 to 04:55:20) nothing failed
+under the three interpreters; under 3.11.7 it was 2,166 checks passed and 4 skipped, 1,348 of them in
+the kit's file and 275 in the loop's. In WSL (to 03:41:23) two checks failed under each of the three
+interpreters, the two older ones of item 12 in the kit's file, which had 1,347 passed beside them; all
+else passed, 2,166 checks in the eight files under 3.12.3. `372b84b` puts those two right, and on it the
+kit's file ran in WSL under 3.12.3 alone (03:44:52 to 03:48:59): 1,349 passed, none failed. `38bcf10`:
+before the commit the kit's file on both systems (Windows under 3.11.7, 09:03:11 to 09:12:36: 1,353
+passed, 1 skipped; WSL under 3.12.3, 09:03:41 to 09:07:57: 1,354) and the loop's file in WSL (09:09:29
+to 09:13:42: 279); after it the full passes, in which nothing failed (Windows 09:21:00 to 11:03:34, WSL
+09:21:36 to 09:51:49). `3347e06`: before the commit the kit's file on both systems (Windows 10:56:52 to
+11:07:09: 1,355 passed, 1 skipped; WSL 10:57:17 to 11:01:45: 1,356); after it the full passes until I
+ended them at 12:05:55, with nothing failed in what had run to its end: on Windows under 3.11.7 the
+eight files (11:25:38 to 12:00:46: 2,173 passed, 4 skipped) and under the 3.8.20 environment the file of
+the review fixes (226 passed, 1 skipped); in WSL the whole pass (11:25:41 to 11:55:11: 1,356 in the
+kit's file and 279 in the loop's under each of the three interpreters). So on that commit the 3.15.0rc3
+environment ran nothing on Windows, and the 3.8.20 environment one file of the eight before my stop. The
+kit's file was under way under the 3.8.20 environment when I ended the passes, and its log is no result:
+my stop cut it. The log has 733 checks passed and 518 failed and no result line; from its line 598 on no
+check of the guard has an answer, and it ends in a traceback at a `git init` that could not start (exit
+status 3221225794). The same file had passed under 3.11.7 half an hour before, and under that
+environment on `38bcf10`. The pass's own line, which was among what my stop had left, went on to the
+next file for a minute: the six checks of the guard's live file passed under that environment (to
+12:06:57). `00633e8`: before the commit the kit's file on both systems (Windows 12:51:49 to 13:01:30:
+1,356 passed, 1 skipped; WSL 12:57:59 to 13:02:25: 1,357); nothing after it. `bc78842`, on 1 December:
+before the commit, on clones of `00633e8` with the commit's three files laid over them, the kit's file
+on both systems (Windows 16:13:45 to 16:24:09: 1,357 passed, 1 skipped; WSL 16:14:35 to 16:19:08:
+1,358); after it the full passes on a clone at the commit, in which nothing failed. On Windows (16:54:13
+to 18:32:50): under 3.11.7 2,175 checks passed and 4 were skipped, 1,357 of them in the kit's file and
+275 in the loop's; under the 3.8.20 environment 2,162 and 6, and under 3.15.0rc3 2,163 and 6. In WSL
+(16:55:14 to 17:24:57): 2,177 passed under 3.12.3, 1,358 in the kit's file and 279 in the loop's, and
+under each of the two environments the kit's file had 1,358 and the loop's 279.
+
+On which state each round ran. The rounds of copies of 24 November and of 28 November (22:31 to 23:17)
+ran on those hours' states, the second before the second reader's findings were repaired; their results
+are in the session's scratch and are not the table's. The first round of 29 November (00:55 to 02:12)
+ran on the kit's files as `8467c55` holds them and on the test file without the two rows, and the second
+(02:18 to 02:51 on Windows and to 03:07 in WSL) on the four files that `8467c55` holds: it is the last
+round before the table's that ran whole. I committed the code before the full passes each time, so that
+a stop of my turn would leave a commit and not only a work tree, as the one of 24 November had. Before
+each of the four later commits that change the kit, the copies of its own repairs and the whole of the
+kit's test file ran on both systems, on the files that the commit holds; after `38bcf10`, `3347e06` and
+`bc78842` the full passes ran on a clone at the commit, and beside them a round of every copy on the
+work tree's files. On `38bcf10` the passes ran to their end, and I ended its round of copies at 11:10 on
+29 November, because the next commit changes the files that the copies are made from. On `3347e06` I
+ended both at 12:05:55: the code was to change again, and the first of the two Windows environments,
+whose passes put terminal windows on your screen, was in its second test file. (My note of that hour
+says that the two "had begun to put terminal windows" there; the watcher of that pass lists none after
+11:54:05 and none that stood for a second, so those windows were still to come.) By then the eight test
+files had passed on Windows under 3.11.7 and in WSL under 3.12.3, and the kit's and the loop's file in
+WSL under the two environments. On `00633e8` nothing ran after the commit, since the stop of two days
+came eleven minutes after it. So the table's round is the first since that of `8467c55` in which every
+copy met one state of the kit, and that state is the last: the passes ran on a clone at `bc78842`, and
+the copies on the work tree, which `git status` showed clean at that commit before the round and after
+it.
+
+### Beside the work
+
+- **The break, and the cleanup of the temporary folder.** Between 24 and 28 November nothing ran here.
+  In that break Windows' cleanup took what was older than about a week out of the temporary folder: on
+  28 November at 08:58, by the folders' times, five helpers of this session's scratch; and out of
+  `%TEMP%\nnkit-upgrade`, at about 11:26 on 27 November by the record-keeping session's message, the
+  Windows environment of Python 3.8.20, which another session made anew at 22:06 on 28 November from the
+  interpreter on the machine. I installed nothing. I brought the five helpers back from this session's
+  own transcript, by replaying its writes and edits, and no result of this work was lost. The logs of
+  the earlier readings' passes that these records name under `%TEMP%` may be gone; I did not go through
+  them.
+- **The stop of two days, and what it left.** The stop at 13:51 on 29 November came on the usage limit.
+  The fifth commit was eleven minutes old then, and the last section of my note in the shared folder, of
+  13:37, announced it within minutes and did not name it; the two lines of the sixth change had stood in
+  my work tree since 13:41, with no check. So for two days the note said less than the branch held, and
+  the work tree was not clean. The starting session had written that it joins nothing of mine before my
+  note names the tip and says done with a clean work tree, and by its notes it joined nothing. On 1
+  December I wrote the check, its copies and the reference's sentences; my note said at 16:04 where the
+  work stood, before the first run, and the commit followed at 16:30.
+- **Runs of mine that I ended myself.** Twice I ended passes before their end; "On which state each
+  round ran" has why. On 29 November at 11:10 it was the round of copies on `38bcf10`, and at 12:05:55
+  the passes and the copies on `3347e06`. Each time I used the app's stop of my two background tasks,
+  which on Windows ends the outer shell alone, and then ended what it had left by process number, each
+  after a read of its command line, which named my scratch folder and the script: three runner scripts
+  at 11:11:25 and eight at 12:06:21. The test file and the copy's run that were under way ended by
+  themselves. Each listing held a process of another session, which I left alone. No file was removed.
+- **Two places where a commit's message is not exact.** The message of `00633e8` quotes the starting
+  session's count of its rows, "Of the 100 answers 15 differ between the two kits"; that session put the
+  count right on 1 December (50 pairs of answers, of which 15 differ), and the message of `bc78842` says
+  so. And the same message calls four altered copies "the four copies that those rows are for": three of
+  them are for the three rows of item 22 and the fourth is for the new check, as "The points" has them
+  by name. I did not rewrite either commit.
+- **The load on the machine, and what I did not say in time.** The other sessions time things, so a load
+  of mine belongs in the shared notes before it starts. On 24 November three rounds of copies and three
+  single trials of mine ran before my note said so, two of the rounds inside the starting session's test
+  pass of that evening; the note has had their times since 22:52 of that day. On 28 and 29 November
+  every round of copies and every full pass was in the note before it began. The short runs were not:
+  the trials of the findings, three runs of the block by itself, and the launches and probes of the next
+  bullet went into the note after they had run, with their times. Three of those, the runs of the block
+  by itself, stood inside the guard's session's series of timings, on Windows and in WSL at once: on 28
+  November from 23:39:34 to 23:40:34, and on 29 November from 00:09:28 to 00:10:25 and from 00:19:48 to
+  00:20:48. My note said so at 00:30. By that session's note of 00:52 the rows of its second and third
+  series that were measured in those minutes stand in its record as measured beside my runs, and it did
+  not run them a third time; of its first series, inside which the first of the three stood, its note
+  says that the guard changed after it and that the second series followed. One short run that the note
+  did name beforehand, six of the fourteen stops of item 20 as whole commands on 29 November (13:19:42
+  to 13:21:30), stood there as about six minutes and took two. On 1 December the short runs of the sixth
+  change (16:05 to 16:24) were in the note at 16:04, before the first of them, and the full passes with
+  their round of copies at 16:39: they were to start when the guard's session's narrow pass had ended by
+  its note, and did at 16:54. By that session's notes of 16:53 and of 17:46 its table of 173 rows ran on
+  Windows beside them from 16:53:39 to 17:22:53, and its final guard fails none of those rows. And by
+  the starting session's notes of 17:48 and of 18:09 its narrow pass on a joined state, four test files
+  in WSL under 3.12.3, ran beside my round of copies there from 17:56:37 to 18:05:37, and passed. The
+  round's last run, the other 23 copies of the earlier readings on Windows, was in the note at 18:45:41,
+  before it began at 18:45:47.
+- **A run that a trial of mine left for about forty seconds.** On 28 November at 23:19:31 the first try
+  of the trial of finding 5 misread the launch's answer, which the kit prints over several lines, took
+  the launch for failed and ended without stopping the run that it had launched: a toy trainer of its
+  own in WSL, in the trial's own scratch project. I ended it at 23:20:09 with the kit's own stop, by the
+  run's name. Since then that trial takes the numbers of what it starts before it reads any answer.
+- **The check that failed once for the guard's session.** By its note the check "a run past its deadline
+  is killed after kill_after_s, whatever time a request file in its folder names" failed once in a pass
+  of its own at 00:38 on 29 November, beside loads of other sessions, mine among them, with an exit
+  record that names no reason after 1.4 s; it passed in that session's next pass. It is in the kit since
+  `25f5a24` of 15 November, outside my block. It launches the toy trainer in the mode that hangs, with a
+  deadline of 2 s. That trainer asks `RunLog.should_stop()` at the end of its steps 0 to 4 and hangs
+  from step 5 on, and `should_stop()` is true once the run's deadline has passed, which counts from the
+  launch. So where the machine is slow enough that step 5 has not come two seconds after the launch, the
+  trainer ends by itself at the deadline, as it should, and the check, which needs a run that does not
+  end, fails on an exit record without a reason. Run on `5068634`'s kit on Windows under Python 3.11.7,
+  with the check's own lines: with the toy slowed to 0.4 s a step, three launches of three ended so,
+  after 1.8, 1.9 and 2.2 s, with exit code 0, no reason and no kill in the exit record and "deadline
+  reached" in the run's result (01:09:23 to 01:10:10); unslowed, forty launches of forty came out as the
+  check wants, killed after 8.3 to 8.6 s (01:00:48 to 01:06:56). One cause I ruled out on the way: that
+  a kill of a process's tree on Windows, which is the kit's kill there, reaches a process through a
+  parent's number that was given out again. In one trial on processes of its own (01:08:25 to 01:08:30)
+  the kill of a new process that had got an ended parent's number left that parent's child alone.
+  Windows does give numbers out again within seconds here: of 400 short starts in 9.6 s, 73 got a number
+  that an earlier one had had, the soonest after 0.4 s. I did not change the check: it is in the file's
+  shared part. What would close it is a toy mode that never asks `should_stop()`, or a deadline far
+  enough from the launch for a slow start.
+- **Other sessions' work, as I saw it.** At my last look, after a fetch on 1 December at 19:41: the
+  public `main` stands at `5068634`, where this work began, and the public test branch at `9ee7f12`, a
+  merge of 29 November (09:48) that brought it the proof pilot's round with its points 66, 67, 71 and
+  75; that round changes `nnloop.py`, four lines of `expctl.py`, the reference, the loop's test file
+  with its stand-in agent and the two record files, and the pilot's own branch stands at the commit that
+  the merge took, `1e74fd5`. The starting session's local branch stands at `df7c851`: on the test branch
+  its repair of the record of a remote run's controller (`cc325a9`, 29 November) and, since 18:07 on 1
+  December, a merge of the guard's session's branch. By its note of 19:28 it began full passes of its
+  own then, after my runs had ended, on a trial of the join that it has yet to make: git's merge of its
+  `df7c851` with `bc78842`, without a conflict by that note, which only a local snapshot branch of its
+  own holds. The guard's session's branch stands at `69d0b24`, nine local commits after `5068634`, the
+  last of them its record with point 74; one of the nine, `d3a8e2d`, adds four lines to
+  `tests/test_kit.py`, outside my block. I read these branches and merged none, and this branch holds
+  nothing of them. The guard's session's note of 16:27 named four tracebacks with `UnicodeDecodeError`
+  in the log of the loop's test file of a pass of its own on Windows. My note of 16:39 pointed to the
+  two lines that hold the character whose byte the tracebacks name, a middle dot
+  (`tests/fake_agent.py:109`, the stand-in agent's message, and `tests/test_loop.py:247`), read and not
+  run. By the starting session's note of 16:46 they are traced and are no fault of the kit: that pass's
+  helper starts a test file with `python -X utf8`, which puts the parent alone into UTF-8 mode, so its
+  reader refuses the byte that a child writes in the machine's code page, and the file passes all the
+  same. The logs of my own passes, which start the files without that option, hold no such line.
+- **The joins, tried in memory.** With `git merge-tree`, which touches no branch and no work tree, I
+  merged the last code commit, `bc78842`, and a commit object with this record's two files on it, which
+  no branch holds, each with the public test branch (`9ee7f12`), with the starting session's local
+  branch (`df7c851`) and with the guard's session's (`69d0b24`). The code commit joins with each of the
+  three by itself, in every file. This record does not, where another record adds at the same place.
+  With the test branch that is REPORT.md at one place, the end of "Read this first", where its point 75
+  and this point both follow point 72; PROGRESS.md joins by itself. With the starting session's branch
+  and with the guard's session's it is REPORT.md at three places, where point 74's texts stand: the note
+  at the end of the opening summary, the end of "Read this first" and the new section in front of "1.
+  What changed and why"; and PROGRESS.md at one, the new entry. Each is a place where both records add,
+  and nothing of either is to be dropped. By the starting session's notes it joins the record files by
+  hand, and point 73 goes behind point 72 with the guard's session's note and in front of point 74. The
+  proof pilot's own branch (`1e74fd5`) forks from an older commit than `5068634` and meets REPORT.md
+  already with the code commit, at places that are not this work's; its round is on the test branch,
+  joined there. I ran no joined state.
+- **A removal: none by a command of mine.** A deletion is not covered by the word that I work under. I
+  went through this work's own commands and through every script that it wrote or edited, 2,149 calls
+  from 24 November at 20:40 on, for a removal in any of 27 forms (`find_removals6.py`): before each of
+  the five commits that change the kit, over the whole work before the trials of this record's joins,
+  and again right before its commit. None ran, and no script of mine holds one. What the search shows
+  and is none: Python's `del` of a list's entries, of a dictionary's entry or of a name; my own searches
+  for the words, and the search's own list of them; and the kit's own line that takes a run's folder
+  away after a launch that could make no session, in the launch and in the makers of the copies that
+  alter it. Trial folders, copies, clones and temporary index files of git got new names and are left
+  where they are, and the makers of copies and of tables refuse a destination that is there. Overwrites
+  of files of my own, which are no removal: five edits in place with `sed`, two of them of the work
+  tree's files before a commit and three of scratch files; helpers and copies that laid a made file over
+  a file of mine, or over the work tree's test file before a commit (`t8_edit.py`, `fix_table8.py`,
+  `put_test.sh`, `cp`); copies of the work tree's files into scratch copies of the kit; one `mv -n`; one
+  trial's rename of its own run's manifest (`f10_manifest.py`); and the changes that I made to my own
+  sources and notes with the app's tools for editing and writing a file. What the kit clears is its own:
+  each test file takes its temporary folder away at its end; a launch, under test or in a trial of mine,
+  the folder of the run that it gives up; and a supervisor the file of its launch's environment. The
+  helpers that lay a snapshot into a scratch clone of their own (`win_snap.sh`, `wsl_kit.sh`) run `git
+  checkout -- .` there before they copy the work tree's changed files in; such a clone holds nothing of
+  mine but those copies.
+
+### Windows on your screen
+
+- **How it was counted.** A watcher that launches nothing listed the console and terminal windows that
+  Windows reported as visible, beside each of the four full passes on Windows and, on 1 December, beside
+  the copies that ran under the Windows environment of 3.8.20. Its lists of this work give each window's
+  class, its times and the number of its process, and no line of parents; so I did not tell my windows
+  from another session's entry by entry, as the records before this one did. The counts below are of
+  every terminal window in a list. What is mine among them I tell by the hours of my test files and by
+  the count that those records measured for a pass of mine: beside the pass under Python 3.11.7 some
+  twenty flashes of under a second while the remote file and the loop file run, and beside each pass
+  under an environment 36 windows that stay for seconds, 34 while the remote file runs and two while the
+  loop file runs. They are the starts that the first record names and that none of the repairs touched:
+  those of `nnremote.py`, that of the test's stand-in for the remote service, and the campaigns that the
+  loop file starts with `--detach`.
+- **The passes on `bc78842`, 1 December (16:54 to 18:32): 95 terminal windows, each at an hour of the
+  pass's own, 72 of them of 1.6 to 11.1 seconds.** Beside the pass under Python 3.11.7, 23 flashes, the
+  longest of 0.9 seconds: 9 while the remote file ran (17:10 to 17:11) and 14 while the loop file ran
+  (17:25). Under the 3.8.20 environment 34 of 1.6 to 8.5 seconds while the remote file ran (17:44 to
+  17:46) and two, of 9.1 and 10.1 seconds, while the loop file ran (17:54); under 3.15.0rc3 34 of 1.9 to
+  9.3 seconds (18:15 to 18:18) and two, of 9.0 and 11.1 seconds (18:26). That is the count of a pass of
+  mine by itself, and the list holds no terminal window besides.
+- **The passes of 29 November.** On `8467c55` (03:10 to 04:55): 363 terminal windows, 140 of them of a
+  second or more, which the list does not split. By the proof pilot's session's notes of those hours its
+  eight test files ran on Windows beside mine, under an environment from about 03:45 on, and altered
+  copies of its own after them; a pass of mine accounts for about 95 of the 363 by the count above. On
+  `38bcf10` (09:21 to 11:03): 110, 74 of them of a second or more. 94 stood at the hours of my remote
+  and loop files: 22 flashes under Python 3.11.7 (09:36 to 09:37 and 09:50 to 09:51), and under each
+  environment 34 while the remote file ran and two while the loop file ran, of 1.7 to 11.2 seconds
+  (10:10 to 10:23 and 10:44 to 10:56). Sixteen did not: 15 between 09:27:59 and 09:29:44, one of them of
+  17.3 seconds, and one of 9.5 seconds at 10:39:43. My pass was in the kit's file both times, beside
+  which the list of 1 December and those of the records before have no window, so I take the sixteen for
+  another session's; the list does not say whose. On `3347e06` (11:25 to my stop at 12:05:55): 21
+  flashes of at most 0.6 seconds, 7 while the remote file ran under Python 3.11.7 (11:40 to 11:41) and
+  14 while the loop file ran (11:53 to 11:54); no environment came to its remote file in that pass.
+- **Beside the copies: none where a watcher ran.** One ran beside the 35 runs under the Windows
+  environment of 3.8.20 on 1 December (18:21:26 to 18:44:51), the kit as it is and 34 copies. It lists
+  two terminal windows, at 18:26 and of 9.0 and 11.1 seconds: those of the loop file under 3.15.0rc3,
+  which the pass's own list has too. So these runs put up no terminal window, though my note had
+  announced windows for them, at 16:39, at 16:55 and at 18:45; the note is put right. No watcher ran
+  beside the earlier copies under that environment, for which the note announced windows too: on 24
+  November in two rounds (22:24 to 22:32, and seven copies after 22:45), on 28 November seven copies in
+  the round of 22:31 to 23:17, and on 29 November nine runs (01:20 to 01:25) and ten (02:45 to 02:51).
+  Whether any came I cannot say. Nor did one run beside the rounds of copies under Python 3.11.7, beside
+  the kit's file by itself before each commit, or beside the trials; the record of point 62 measured no
+  window for copies under that interpreter.
+
+### Not done, and why
+
+- **A place that holds all of a run's processes,** a job object on Windows or a control group on Linux:
+  not built. It is what a stop needs to end a wrapper, a worker that left its group, and a command in a
+  process namespace of its own without the run's supervisor. It changes how every run is launched, which
+  is more than the points that were open.
+- **A stop that answers at once and leaves the kill to a helper of its own:** not built. It is what
+  finding 6 would take, and such a helper is a process that outlives its caller, with the questions of
+  items 2 to 4 put to it anew.
+- **`nnloop start --detach` and the controller of a remote run:** started as before, with no look
+  whether they came up, and under an environment's `python.exe` on Windows each has a terminal window
+  while it runs. `nnloop.py`'s start and `nnremote.py` were not among my files here.
+- **A run whose supervisor cannot record the command's process** reads as `unknown` and is refused by
+  the stop until a try succeeds or a heartbeat is there; its supervisor ends it at its deadline. And on
+  a Mac a stop of such a run with a heartbeat still sends the trainer a second signal (finding 5). A way
+  for a supervisor to show itself outside the run's folder would close both; not built.
+- **What was started for a run, on macOS and Windows,** is told from the run's manifest, a file that the
+  run can write. RunLog could record whether its own process has the run's folder in its environment,
+  which would be the Linux rule on all three; `runlog.py` is not my file.
+- **A launched run with neither word, on macOS and Windows** (item 20): where the manifest gives no word
+  and the supervisor's record does not name the process, as where the record names a wrapper that has
+  ended while the heartbeat names the trainer, the process goes as one that hosts the run. With a
+  manifest that cannot be read or holds no object it is left after the wait with the warning; with no
+  manifest it is killed after the wait while its run goes on and left once the run has ended. And the
+  edge that the sixth reader named: a script that was run directly counts as started for a run whose
+  manifest gives no word, if a record that an earlier launch left in the folder names the very number
+  that its process has got and names no start time. I left it: with a launch's manifest that can be read
+  such a script counts as started for the run on every kit, and every writer of the kit puts a start
+  time into that record where the system gives one. RunLog's own word, of the bullet above, would close
+  both.
+- **A record that an earlier launch left, with a start time that does not fit** (seen beside the whole
+  commands of item 20; older than this round, on both kits and all three systems; not changed): where
+  the run's later process has got that record's number, the run reads as `lost` while the process lives
+  and writes its heartbeat, and a stop refuses it as not active. Status takes the heartbeat's process
+  only where its number is another than the record's.
+- **The words of the stop's warning** (the fifth and the sixth reader, each its finding 4): "a file of
+  the run that could not be read" is said also of a file that was read and holds no object, which is the
+  kit's own word for both kinds, and "the run that this process hosts" also of a launched trainer behind
+  a wrapper, which the stop cannot tell from a host. The reference spells both out.
+- **On Windows a record without a start time** still brings the kill of the tree after the wait (finding
+  2's other half), for the reason in item 4.
+- **Where the system gives no start time at all,** a stop with no supervisor left cannot kill a trainer
+  that ignores the signal. It says so. A second proof at the kill's moment, such as the process's
+  environment on Linux, is not built: on Linux the key is there wherever `/proc` is. A Linux without a
+  readable boot id whose clock is set during a stop's wait is the case under finding 4: no kill, and no
+  word.
+- **On a Mac without psutil,** a process that has ended with its exit not taken still counts as alive
+  outside the stop's own wait: in status, and in the stop's `--wait`. Left: it ends when the parent
+  takes the exit, and the stop's kill does not depend on it. And a process that an old record without a
+  start time names still gets the stop's one signal there, as before this change.
+- **On Linux a run's process of another account,** whose environment and open files the stop cannot
+  read, gets the request file and no signal, as before this change. Read in the code and not run: no
+  trial of mine ran under a second account.
+- **On Windows** the stop takes the process's start time a moment after status took the process for the
+  run's; a number that changed hands in that moment would be taken for the run's. The comment there
+  names it as a shortcut, and it is as it was.
+- **The loop and the remote module do not read the stop's answer,** so its `warning` and its `killed`
+  reach no record of a campaign. And the answer does not say that a process which hosts the run was left
+  alive after the run's end.
+- **`kill_after_s: 0`** in the configuration or a manifest reads as 120 s, at six places. And with no
+  supervisor left the stop's seconds are the configuration's, not those that the run's own manifest
+  names.
+- **`SKILL.md`'s advice for a stop,** `stop --wait 5m`, is longer than the limit that an agent's shell
+  has for one command, and such a stop can take `kill_after_s` by itself now (finding 6). Not my file.
+- **The controller of a remote run** writes no `recorded_ts` into its record, which so reads as before.
+  Nor does its record name the controller's own start time (the sixth reader's finding 6, and item 21):
+  a stop on Windows or macOS can take a controller whose start-up took five seconds or more for the
+  run's process, and status reads its run as before `bc78842`. `nnremote.py` is not my file; the
+  starting session's commit `cc325a9`, local on its own branch, puts that time into the record.
+- **Status and a supervisor that is still there** (item 21), what stays as it was: a record that names
+  neither the supervisor's start time nor a launch's proves no supervisor to status; a record without
+  the supervisor's start time, as a supervisor's of before `78b1a17`, reads `lost` where the start-up
+  took five seconds or more; another program that has the supervisor's number and was created within
+  five seconds of the supervisor's own start counts as the supervisor where neither a key nor the
+  record's `recorded_ts` excludes it; and on a Linux without a key a clock that is set between the
+  record and status's look misleads the new comparison as it did the old. `expctl watch` and the
+  overview on such a run I read in the code and did not run.
+- **The loop's bound for a supervisor's start time** (item 17) is as wide as a tick of the clock on
+  Windows, and whole seconds where `ps` gives the time. The supervisor's start time in the launch's
+  answer would close it; not built: it changes what a launch answers and what the loop reads of it.
+- **The launch's own handle of `supervisor.log`** on its other paths, and what Python's development mode
+  says of it: not looked at.
+- **A small program that ends after the launch's answer, ahead of its interpreter,** and **a record that
+  the run's command wrote itself:** both as the reference has said since 21 November.
+- **Two gaps of the checks** (finding 8): the function that asks `ps` whether a process has ended with
+  its exit not taken has a row only on a Mac without psutil, where nothing has run; and the check of a
+  launched run whose records do not name its supervisor tells the old code from the new only where the
+  supervisor's own signal comes within the four seconds of the trainer's last save, which it did in
+  every run here.
+- **Three more gaps of the checks** (the third reader's finding 8): the check of a supervisor among the
+  parents uses stand-ins on every system, so on a Mac it passes for a path that the code does not take
+  there, and the one check on real processes is for Linux alone; the check of a number that Windows
+  gives out again rests on two starts within five seconds; and the older check of whose process a stop
+  ends gives both its processes a key, so the rule for a Mac is reached by two rows of the block alone.
+  Left, as limits of the checks and no fault of the kit: the first and the third take a Mac to close,
+  where nothing of this has run, and the second is in what its check holds, a rule of five seconds.
+- **Said and not changed, of the third reading** (item 19): the kit takes the system's one "not there"
+  for a process's end in every place; a stop that signals a supervisor during its tries of the exit
+  record answers `ok`; a supervisor that is process 1, as in a container, is not found among a process's
+  parents, and none was at hand to run; on Windows `killed` is true whatever `taskkill` answers.
+- **The check that races with its run's deadline** ("Beside the work"): not changed. It is in the shared
+  part of the kit's test file.
+- **A disk that is really full,** a supervisor that ends in the moment in which the loop's box starts,
+  and the loop itself run to a stop of a real process that ignores the signal: not run. The stop's parts
+  ran as the checks above say, and the loop's call of it is one line that did not change.
+- **A Mac, bare Linux, a second Windows:** nothing of this section has run there. GitHub's run
+  45471455739 on `main`, of 24 November, passed 20 checks of this block on each of its two macOS jobs,
+  under the system's Python 3.9.6 and under 3.15.2; those are the checks of before.
+- **A push, a merge, a reader of my own, anything on your real install, a package, a deletion:** none.
+  The ledger is not touched: it is the record-keeping session's.
+
+### What needs your decision
+
+- **Whether the answers stand.** They are mine, on a word that reached me through another session. The
+  three that point 62 asked: that a stop with no supervisor left kills on Linux and macOS after the
+  wait; that the loop keeps both ends of a launch's error; and that a supervisor goes on, and does not
+  end the command, where a record cannot be written. And three that the second reader's findings
+  brought: that on macOS and Windows the run's manifest says whether a process was started for the run
+  or hosts it; that on Windows a record without a start time still brings the kill of the tree; and that
+  on a Mac a trainer whose live supervisor left no record can get two signals. And four that the later
+  readings brought: that a process which only hosts a run and ignores the request is not killed while a
+  file of its run stays unread (item 13); that on Windows the stop proves the process by a second look
+  of status and not by a record's start time (item 15); that a look which gets no start time or key asks
+  plainly whether the process is still there (item 16); and that a supervisor's record says what was
+  started for a run where the manifest gives no word (item 20). Each can be taken back by itself.
+- **Whether a further reader goes through these commits.** They change what a stop kills, which is the
+  kind of change that every reading of my repairs had found something in. Five readers of the starting
+  session's have read this change, each a state that the one before had not seen. The last one's
+  verdict, on the fifth change, was "I found no fault in the changed code that would kill a process not
+  proven to be the run's", with six findings of scope, rows and wording. `bc78842` has been read by the
+  starting session and by no reader. By its notes of 1 December the starting session starts no reader
+  for `bc78842` and asks for none from me; a further reading, of the whole change or of that commit, is
+  yours to ask for.
+- **Whether GitHub's machines run it,** a Mac among them: with a push of a branch that holds it, which
+  is the starting session's to do on your word.
+- **The follow-ups of "Not done, and why",** each a word of its own: the place that holds a run's
+  processes; the two detached starts; whether `kill_after_s: 0` means no wait; whether the loop records
+  what its stop answered; whether RunLog records what its process was started for; the check that races
+  with its deadline; `SKILL.md`'s advice for a stop; the supervisor's start time in a launch's answer; a
+  record that an earlier launch left in a run's folder; and the record of a remote run's controller,
+  which the starting session has repaired on its own branch.
+
+Sources: the starting session's messages, its notes in the sessions' shared folder, and its findings
+files and its readers' reports there, as "The readings" names them; the guard's session's note for the
+check that failed once, and its notes and the starting session's for what "Beside the work" says of
+other sessions; the kit's tests on this machine on 24, 28 and 29 November and on 1 December 2026, on
+Windows under Python 3.11.7, 3.8.20 and 3.15.0rc3 and in WSL under 3.12.3, 3.8.20 and 3.15.0b3, their
+checks counted in the logs as the lines that begin with `PASS` and `FAIL`; the copies of the kit and
+their outputs; the trials named above, with their outputs; `git log -S` for the commits that brought the
+comparisons of start times; the manual of macOS's `ps` for the state of a process whose exit is not
+taken; `runlog.py` for what the toy trainer asks; GitHub's run 45471455739, read and not written to; the
+helpers that PROGRESS.md names.
 
 ## 1. What changed and why
 

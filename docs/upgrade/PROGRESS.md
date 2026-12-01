@@ -145,6 +145,17 @@ that the guard is there to ask about or to refuse, are repaired with them; the l
 forms that a read-only agent is refused is no shorter. It is eight local commits on that session's
 branch `claude/sharp-faraday-6bd610`, from `5a50b8b` to `7424b96`, and their record. Nothing of it
 is in another branch or pushed, so the public `main` has the five faults still.
+Under the goal that the user set on 24 November ("keep doing all the recommended actions ... and
+keep going until everything is perfect"), which stays in force, the three sessions that this one
+started have each said done, and their branches are joined in
+`claude/kit-commit-verification-e52f2b` in four merges, `b6a30ce`, `9ee7f12`, `df7c851` and
+`37d292c` ("The goal's work up to the joined state" below). Nine fresh readers went through what
+only its author had read; one older fault of the remote controller's record is repaired (`cc325a9`).
+The first two merges are on `test/round-9`, where all six of GitHub's jobs pass on each; the last
+two are local, and the eight test files pass on their joined code on this machine. The pushes to the
+test branch and to `main`, the ninth installer run and the local `main` follow under the goal. Where
+a line above says that a session's commits are in no other branch or not merged, that held until
+these merges; the public `main` has the guard's five faults until the push.
 
 # Upgrade progress
 
@@ -6094,6 +6105,11 @@ Next, each a separate word of the user's: the ninth installer run, which can com
 whether the pilot's session's later commits are merged here, and go to the test branch and to
 `main`; whether a reader goes through `f2338d6`, `965aa34` and `26f9c9a`; whether the local `main`
 is moved to the public one; and the other questions of the last three entries, less `main`.
+(Added with the entry "The goal's work up to the joined state", by the same session: of these, the
+reader for `f2338d6`, `965aa34` and `26f9c9a` and the merge of the pilot's session's later commits
+are done under the user's goal of 24 November, the commits on the test branch as far as `9ee7f12`
+and not on `main`. The ninth installer run and the local `main` come under the goal too, after the
+pushes.)
 
 ## The open points of the two faults' repairs (24 November to 1 December): local only
 
@@ -6479,6 +6495,68 @@ other sessions' and go to the test branch and to `main`, which the starting sess
 user's goal, by its notes; whether a reader goes through `0d4d6de` and what came after it; whether
 the cost for a read-only agent is accepted, with its longer list; and the ninth installer run,
 which this entry does not touch.
+
+## The goal's work up to the joined state (24 November to 1 December): the sessions done and joined here, the tests pass on this machine, the last two merges local
+
+The user's word, 24 November, about 20:38, set as a goal that stays in force: "keep doing all the
+recommended actions to make sure that it get fixed from all issues and run perfectly in all platform
+including nested sessions, make sure they finish everything and keep going until everything is
+perfect". Before it, about 20:31, "Re-run it", to my question whether GitHub should run again the
+one Mac job of `main`'s run that had got no machine. How I read the goal is in REPORT.md's section
+of this entry's name: as the user's word for the steps that my records had put as open, in this
+session and in the sessions that it started, and for no deletion, no forced push, no paid run, no
+package installed and no search for ways past the guard. That reading is mine. Times in this entry
+are UTC. "I" is the session of the entry "`main` has the joined round".
+
+Done under it:
+- The two runs on `5068634`: 45476551655 on the test branch passes in all six jobs at the first
+  attempt; 45476551830 on `main` passes in all six at its second, after the re-run of the Mac job
+  (24 November, 20:34 to 20:52).
+- Nine fresh readers, started by me, each with read access only and a brief on correctness: one for
+  `f2338d6`, `965aa34` and `26f9c9a` (no fault in their main changes, seven smaller things), five
+  for the process session's change state by state, three for the guard session's first three code
+  commits. I ran every finding before I took its rating; what held went to the session that writes
+  that code. No reader of mine for the guard's `0d4d6de` and what followed it, for the process
+  session's `bc78842`, for the pilot's round or for my own `cc325a9`.
+- The sessions: each has said done, with its record: the pilot's (point 75, `1e74fd5`, 29 November),
+  the session for names in quotes (point 74, `69d0b24`, 1 December) and the session of the two
+  faults' repairs (point 73, `7327fd5`, 1 December). Their entries are above.
+- Four merges into this branch, each tried first on a commit that no branch held, each with the
+  session's commit written into the sessions' shared notes before the join: `b6a30ce` (24 November,
+  the pilot's branch at `7046b64`), `9ee7f12` (29 November, the pilot's at `1e74fd5`), `df7c851` (1
+  December, the guard's at `69d0b24`) and `37d292c` (1 December, the process branch at `7327fd5`).
+  Code is joined by git alone. REPORT.md is joined by hand at eleven places and this file at one,
+  both texts kept; those joins are read by nobody but me.
+- On the test branch: `b6a30ce` since 24 November (run 45502007563) and `9ee7f12` since 29 November
+  (run 46249269323); all six jobs pass on each at the first attempt. `main` stays at `5068634`.
+- My own repair `cc325a9` (29 November): the controller of a remote run writes its own start time
+  into its record, so a stop goes by the controller where its start-up took five seconds or more;
+  `nnremote.py`, and one check in `tests/test_remote.py`.
+- The eight test files on the joined code, on this machine, on a trial commit (`aaf4d1e`) whose tree
+  differs from `37d292c`'s in the two record files alone: in WSL under Python 3.12.3, 2,380 checks;
+  on Windows under Python 3.11.7, 2,381 and 4 skipped, and from virtual environments under 3.8.20
+  and 3.15.0rc3, 2,368 and 2,369 with 6 skipped each. All pass. The Windows passes put terminal
+  windows on the user's screen.
+- Four tracebacks in a session's log of the loop file on Windows are traced: a pass that is started
+  with `-X utf8` puts the parent alone into UTF-8 mode. No fault of the kit, and nothing changed.
+- The breaks: the usage limit ended the turns on 24 November (to 28 November) and on 29 November (to
+  1 December), and network errors ended them twice on 29 November. Each time the user said "Try
+  again". No commit was lost; scratch in the machine's temporary folder went with its disk cleanup
+  and was made again.
+- REPORT.md has the section "The goal's work up to the joined state", point 76 of "Read this first",
+  a note and a statement in the opening, and notes at points 72 to 75. This file has a statement in
+  the opening, this entry, a note at the entry "`main` has the joined round" and a note at the
+  questions. The ledger's head has a note, and the ledger is built again (1,740 rows, as before, and
+  no built entry without a row).
+- Not done: nothing of the last two merges or of this record is pushed when it is written; nothing
+  on the real install; the local `main` of the main checkout stays at `992f436`; no package
+  installed, no paid run, and nothing removed: by a search of my own commands and helpers since the
+  last record, no command of mine removed a file or a folder. This record is read by nobody but me.
+
+Next, under the goal and in this order: this branch to `test/round-9`, with GitHub's six jobs read;
+`main` as a fast-forward once they pass; the ninth installer run on the real install from the public
+`main`; the local `main`; and the record of those. The user's to say: what the three sessions'
+entries leave open, a real session on a Mac, and what becomes of the scratch.
 
 ## Not done, and why
 - Live checks: Codex (hooks need trust in `/hooks`), Cursor terminal agent (not installed), Hugging Face Jobs
@@ -7041,6 +7119,13 @@ which this entry does not touch.
   costs less time; and when those commits go to the test branch and to `main`, whose guard has
   until then five faults that let a command pass that it is there to ask about or to refuse.
   Whether the cost for a read-only agent is accepted stands, with a longer list.)
+  (Added on 1 December, by the session that keeps the records: under the user's goal of 24 November
+  the three sessions' commits are joined in its branch, and the eight test files pass on the joined
+  code on this machine; "The goal's work up to the joined state" above. Answered with that: whether
+  the pilot's session's later commits are merged here, whether a reader goes through `f2338d6`,
+  `965aa34` and `26f9c9a`, and when the guard's and the process code's commits are joined. Under the
+  goal and still to come when this is written: the test branch, `main`, the ninth installer run, the
+  local `main`. The user's to say: whether the sessions' answers and their costs stand.)
 - Open, from round 8: whether the clock of this machine's WSL is mended, which is configuration
   outside this folder (the remedies are in REPORT.md, "What needs your decision" of the section "The
   second reading's fixes on the test branch"); whether further readers of my own fixes are wanted

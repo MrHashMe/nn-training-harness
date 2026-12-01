@@ -563,6 +563,11 @@ round are UTC.
   (Added later on 24 November: on the user's "Push main" the public `main` has the joined round (`e587b4f` to
   `94f763a`, the commit that `test/round-9` holds), and all six of GitHub's jobs pass on it; REPORT.md, "`main` has
   the joined round". A push and a run decide nothing that has a row here.)
+  (Added on 1 December: under the user's goal of 24 November the branches of the three sessions that worked beside
+  this one are joined in `claude/kit-commit-verification-e52f2b`, in four merge commits, and the joined code passes
+  its tests on this machine; REPORT.md, "The goal's work up to the joined state". The sessions' records did not touch
+  this ledger, and a reading, a join and a pass of the tests decide nothing that has a row here. The last two merges
+  are not pushed when this is written.)
 
 ## Coverage map
 

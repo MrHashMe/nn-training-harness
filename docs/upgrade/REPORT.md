@@ -318,6 +318,26 @@ no shorter. It is eight local commits on that session's branch `claude/sharp-far
 `main` has the five faults still. Its section, "The guard's open points", is the last before "1. What
 changed and why" now. In it and in this statement "I" and "this branch" are that session's, as in the
 statements from "On your "Reader first" of 21 November" to "On your "After the merge"".
+(Added with point 76: "The guard's open points" is not the last section before "1. What changed and why"
+any more, and "The open points of the two faults' repairs" stands in front of it, not behind "`main` has
+the joined round" alone: the section that the next statement names follows both. Where the two statements
+before this note say that their commits are in no other branch, that held until the merges `df7c851` and
+`37d292c` of 1 December, which brought both sessions' commits into the branch of the next statement. They
+are not pushed when this note is written.)
+Under the goal that you set on 24 November, which stays in force ("keep doing all the recommended actions
+... and keep going until everything is perfect"), the three sessions that this one started have each
+carried their open points to an end and said done, and their branches are joined in this one in four
+merges, `b6a30ce`, `9ee7f12`, `df7c851` and `37d292c`: points 1 to 75 stand in one file. Nine fresh
+readers that I started read what nobody but its author had read, and what held of their findings went to
+the session that writes that code; one older fault, in the record of a remote run's controller, is
+repaired by me (`cc325a9`). Both runs on `5068634` pass in all six jobs, the one on `main` at its second
+attempt after your "Re-run it". The first two merges are on the public test branch, and all six of
+GitHub's jobs pass on each; the last two are local, and the kit's eight test files pass on their joined
+code on this machine. The goal is not met with this: the pushes to the test branch and to `main`, the
+ninth installer run on your real install and the local `main` follow, and until then the public `main`
+and your real install have the guard's five faults. Its section, "The goal's work up to the joined
+state", is the last before "1. What changed and why" now. In it and in this statement "I" and "this
+branch" are those of the statement "On your "Push main" of 24 November".
 Decision record: `docs/upgrade/LEDGER.md`.
 
 ## Read this first
@@ -2667,6 +2687,11 @@ Decision record: `docs/upgrade/LEDGER.md`.
     end; with PowerShell's escape character right before a line's end; and with a carriage
     return. All five are repaired in local commits (`5a50b8b`, `42f9262` and `0d4d6de`), which
     are in no other branch and not pushed. Point 74.)
+    (Added with point 76: of what this point leaves open, two things are done under your goal of 24
+    November. One fresh reader went through `f2338d6`, `965aa34` and `26f9c9a` and found no fault in
+    their main changes and seven smaller things. And the pilot's session's later commits are merged
+    here, with those that followed them: on the test branch as far as `9ee7f12`, not on `main`. The
+    ninth installer run and the local `main` are still to come, under the goal. Point 76.)
 73. **The three questions that point 62 left with you are answered in six local commits, by me, on a
     word of yours that reached me through another session. With no supervisor left a stop ends the
     run's process on Linux and macOS too and leaves a process that only hosts the run; a supervisor
@@ -2761,6 +2786,11 @@ Decision record: `docs/upgrade/LEDGER.md`.
     which are not looked at; a disk that is really full. Open: whether these answers stand; whether
     a further reader goes through these commits, which change what a stop kills; whether GitHub's
     machines run them, a Mac among them; the follow-ups that the section lists.
+    (Added with point 76, by the session that started this one: the seven commits of this point are
+    in that session's branch too since the merge `37d292c` of 1 December, beside the commits of
+    points 74 and 75, and the kit's eight test files pass on the joined code on this machine. "This
+    branch" and "local" in this point are `claude/fervent-gould-8d0820` as it stood. Not pushed when
+    this note is written. Point 76.)
 74. **Of the guard's three open points two were faults and are repaired, and the work found five
     faults of the public guard on the way, each of which let a command pass that the guard is
     there to ask about or to refuse: all five are repaired. The list of harmless forms that a
@@ -2860,6 +2890,11 @@ Decision record: `docs/upgrade/LEDGER.md`.
     point of the pilot's session, which the test branch holds since `9ee7f12`; and the starting
     session numbers its own from 76, by its note. So this point is 74, looked up on the
     branches and in the notes on 1 December.
+    (Added with point 76, by the session that started this one: the nine commits of this point are
+    in that session's branch since the merge `df7c851` of 1 December, and the commits of point 73
+    since `37d292c`; the kit's eight test files pass on the joined code on this machine. So "nothing
+    is merged" held until then. The public `main` has the five faults until that branch is pushed
+    there, which is that session's next step under your goal. Point 76.)
 75. **The three changes that point 71 named are made, and five fresh readers went through them one after
     another, each on what the reading before it had changed. None found a fault that makes something
     wrong that worked before. They gave thirty findings, and I ran every one: six led to a change of the
@@ -2919,6 +2954,47 @@ Decision record: `docs/upgrade/LEDGER.md`.
     sentences on backslashes (I would leave it); whether the refusals' checks are made to hold under a
     temporary folder whose path holds a variable's name (I would leave it); and from point 71 what this
     point does not restate.
+    (Added with point 76, by the session that started this one: `test/round-9` holds this point's
+    three commits since 29 November (`9ee7f12`), and all six of GitHub's jobs pass there, run
+    46249269323: the first run of them off this machine, a Mac among the runners. Point 76.)
+76. **Under your goal the three sessions that this one started have each said done, their branches
+    are joined here, and the joined code passes the kit's eight test files on this machine; none of
+    the last two merges is pushed when this is written** (24 November to 1 December; "The goal's
+    work up to the joined state"). Your word of 24 November, about 20:38 UTC, is a goal that stays
+    in force: "keep doing all the recommended actions to make sure that it get fixed from all issues
+    and run perfectly in all platform including nested sessions, make sure they finish everything
+    and keep going until everything is perfect". I read it as your word for the steps that my
+    records had put to you as open, and for the same in the sessions that this one started; I read
+    into it no deletion, no forced push, no paid run, no package installed and no search for ways
+    past the guard. That reading is mine. Done under it: both runs on `5068634` pass in all six
+    jobs, the one on `main` at its second attempt, after your "Re-run it" for the Mac job that had
+    got no machine. Nine fresh readers that I started, each with read access only and a brief on
+    correctness, read what nobody but its author had read: first the three commits that `main` took
+    unread, with no fault in their main changes and seven smaller things, and then the two sessions'
+    repairs state by state. I ran every finding before I took its rating, and what held went to the
+    session that writes that code. The three sessions' records are point 73 (the process code),
+    point 74 (the guard) and point 75 (the pilot's round). Four merges brought them here: `b6a30ce`
+    and `9ee7f12`, the pilot's, which are on the public test branch, where all six of GitHub's jobs
+    pass on each (runs 45502007563 and 46249269323); and `df7c851`, the guard's, and `37d292c`, the
+    process code's, which are local. Code is joined by git alone. The two record files are joined by
+    hand at twelve places, both texts kept at each, and those joins are read by nobody but me. One
+    repair is mine: `cc325a9`, for an older fault in the record of a remote run's controller that
+    the ninth reader found, by which a stop on Windows could end a controller in the middle of its
+    last work where its start-up had taken five seconds or more. The joined code passes the eight
+    test files on this machine, in WSL under Python 3.12.3 with 2,380 checks and on Windows under
+    Python 3.11.7, 3.8.20 and 3.15.0rc3 with 2,381, 2,368 and 2,369, none failed; they ran on a
+    trial commit whose tree differs from the last merge's in the two record files alone. My turn
+    stopped four times, twice on the usage limit, for four days and for two, and twice on network
+    errors; each time you said "Try again", and no commit was lost. The goal is not met with this.
+    Until this state is on `main`, the public guard has the five faults that point 74 names, and so
+    has your real install, which holds round 8. Next, in this order and under the goal: this branch
+    to `test/round-9` with this record, with GitHub's six jobs read; `main` the same way; the ninth
+    installer run on your real install from the public `main`; the local `main` of the main
+    checkout; and the record of those. Open, and yours: what the guard's repairs cost (point 74);
+    whether the process session's answers stand, and its follow-ups (point 73); what the pilot's
+    record leaves (point 75); whether a reader goes through the commits that had none, `0d4d6de` and
+    `bc78842` among them; a real session on a Mac; and the scratch of this work, of which nothing is
+    deleted.
 
 ## The reading of the lines with many words that set a variable (21 November 2026): the change had made long loops slow; repaired, at a price on other long lines; its record corrected
 
@@ -29257,6 +29333,642 @@ in the sessions' shared folder, from which alone I have your word of 24 November
 findings as they were reported, and what ran beside my runs; and the tips of the sessions' local
 branches and of `origin`'s as this machine holds them, with those notes' write times, read on 1
 December at 17:40.
+
+## The goal's work up to the joined state (24 November to 1 December 2026): nine readers, the three sessions done and their branches joined here, the eight test files pass on this machine; the last two merges not pushed when written
+
+Your word, about 20:38 on 24 November, set as a goal that stays in force until it is met: "keep doing all
+the recommended actions to make sure that it get fixed from all issues and run perfectly in all platform
+including nested sessions, make sure they finish everything and keep going until everything is perfect".
+Before it, about 20:31, you had said "Re-run it" to my question whether GitHub should run again the one
+Mac job that had got no machine. Times in this section are UTC. "I" is the session that keeps this
+record, as in "`main` has the joined round" and the three sections before it; the two sections between
+that one and this, "The open points of the two faults' repairs" and "The guard's open points", are the
+two other sessions' own.
+
+How I read the goal, and this reading is mine: as your word for the steps that my records had put to you
+as open and that I would take. Those are a fresh reader for `f2338d6`, `965aa34` and `26f9c9a` and the
+repair of what it finds; the merge of the other sessions' finished commits into this branch; the pushes
+to `test/round-9` and to `main`, each as a fast-forward with no force and with GitHub's six jobs read; a
+re-run of a job that got no machine; the ninth installer run on your real install, with its look, its
+rehearsal on a copy, its dry run, its checks and a local commit there of the changed kit files, not
+pushed; the local `main` of the main checkout; and these records. And the same for the sessions that were
+started from this one, the "nested sessions": that each carries its open points to an end. I read into it
+no deletion, no forced push, no paid or metered run, no package installed on this machine, and no search
+for ways past the guard. Where a step needed a choice that the records had not put to you, the choice is
+named as mine where it stands.
+
+In short:
+
+1. **The goal is not met when this is written, and this record is its middle, not its end.** What is
+   done: the readers, the sessions' open points, the merges and the tests on this machine. What follows,
+   in this order: the test branch, `main`, the ninth installer run on your real install, the local
+   `main`, and a last record.
+2. **Both runs on `5068634` pass in all six jobs**, the one on `main` at its second attempt, after your
+   "Re-run it" for the Mac job that had got no machine.
+3. **Nine fresh readers, started by me, read what nobody but its author had read**: the three commits
+   that `main` took unread, and then each state of the two sessions' repairs but the last. Each had read
+   access only and a brief on correctness, and each ran nothing. I ran every finding before I took its
+   rating and passed what I found to the session that is the one writer of that code.
+4. **The three sessions that this one started have each said done**: the pilot's (point 75), the session
+   for names in quotes (point 74) and the session of the two faults' repairs (point 73). Each record
+   names what it leaves, and for whom.
+5. **Four merges brought their branches into this one**: the pilot's twice (`b6a30ce`, `9ee7f12`), the
+   session for names in quotes (`df7c851`) and the session of the two faults' repairs (`37d292c`). No
+   line of code is joined by hand; the record files are, at twelve places in all, with both texts kept at
+   each.
+6. **The first two of the four are on the public test branch, and all six of GitHub's jobs pass on each**
+   (runs 45502007563 and 46249269323). The last two are local when this is written.
+7. **Five faults of the guard that the public `main` holds are repaired in this branch** (point 74), each
+   of which lets a command pass that the guard is there to ask about or to refuse. Until this branch is
+   on `main` they are public, and your real install has them too.
+8. **One repair is mine**: `cc325a9`, an older fault in the record of a remote run's controller, which
+   the ninth reader found in a file that belongs to neither session.
+9. **The joined state passes the kit's eight test files on this machine**: in WSL under Python 3.12.3
+   with 2,380 checks, and on Windows under Python 3.11.7, 3.8.20 and 3.15.0rc3 with 2,381, 2,368 and
+   2,369. None failed. They ran on a trial commit whose tree differs from the eighth merge's in the two
+   record files alone.
+10. **My turn stopped four times, twice on the usage limit, for four days and for two, and twice on
+    network errors, for hours**, and so did the sessions'. Each time you said "Try again". No commit was
+    lost.
+11. **Four tracebacks in a session's log of the loop file are traced**: they come from how that pass was
+    started, and are no fault of the kit.
+12. **Not done, and named below**: a Mac beyond GitHub's runner; the follow-ups that the three sessions'
+    records leave for you; what the guard's repairs cost; a reader for the commits that had none.
+
+### The two runs on the last record's commit, and the Mac job that was run again
+
+- **The pushes of the last section's record started two runs**, one for each branch, both at 20:02 on
+  `5068634`. That record could not hold them.
+- **Run 45476551655 on the test branch** (20:02 to 20:27): all six jobs pass at the first attempt, with
+  no line that begins with `FAIL`, and with the counts of the last section's table in every job and every
+  test file.
+- **Run 45476551830 on `main`** (20:02 to 20:24): five jobs pass, with those same counts. The sixth,
+  "macos-latest, Python 3.x", was never started. It waited in GitHub's queue from 20:02 to 20:17 and was
+  cancelled there, with no machine, no step and no log, and with GitHub's note "The job was not acquired
+  by Runner of type hosted even after multiple attempts". GitHub listed the whole run as failed for it,
+  so `main`'s newest commit showed a failed run. No test had failed. It is the case of 17 and 18 November
+  over again ("The job that did not start").
+- **I did not ask for a re-run by myself**: "Push main" did not cover one. I put it to you, and you said
+  "Re-run it" (about 20:31). I read that as: ask GitHub to run that one job of that run again, and read
+  its result.
+- **Asked at 20:34**, for the one job. GitHub took it as attempt 2 of the run: the five jobs that had
+  passed are carried over, each with a new id and with a log of the same bytes as in attempt 1, and the
+  Mac job ran. It had a machine four seconds after it was created, ran from 20:35 to 20:52 on the image
+  `macos-26-arm64` (version 20261117.0516.1) under Python 3.15.2, and passes: each of its eight test
+  files ends in `RESULT: ALL PASS`, with 19, 1,330, 228, 136, 268, 100, 42 and 6 checks, 2,129 in all,
+  the counts of that job in the runs before.
+- **So both runs on `5068634` pass in all six jobs**, the one on `main` at its second attempt. With the
+  runs' checks compared by name, the six jobs of `main`'s run have the checks of the test branch's run on
+  the same commit: no name is in one run only.
+
+### The reader of `f2338d6`, `965aa34` and `26f9c9a`
+
+- **One fresh reader**, with read access only and a brief on correctness, went through the three commits
+  from 20:41 to about 20:54: `f2338d6`, which nobody but me had read, and `965aa34` and `26f9c9a`, which
+  nobody but their authors had read. It ran nothing. The brief asked for faults of the changes; it did
+  not ask for ways past the guard.
+- **It found no fault in the main changes of the three commits, and seven smaller things, all from
+  reading.** I ran or read each before I took its rating:
+  1. In the guard, ` /C ` and ` /K ` start a command behind any program and not behind `cmd` alone, at
+     two places, while the comments there say "cmd's". Run: a read-only agent's `dir /C install` and
+     `find /C install log.txt` were allowed before `f2338d6` and are refused since it. The main session
+     is not touched.
+  2. One of the two places has no row in the tests: 24 made-up lines get the same answers from a copy of
+     the guard with that hunk taken out.
+  3. In `965aa34` the loop kept the last 300 characters of a launch's error, so a long last line of
+     `supervisor.log` behind the message cut the advice off at the front. Read, not run by me.
+  4. `cmd /c "type docs\patch" < nul` is a question in the main session and a refusal for a read-only
+     agent, as since `bcfab15`; with nothing or with `2>nul` behind the quote the line is allowed. The
+     reference's list of the forms that are read wrongly does not name `<`.
+  5. The reference's sentence on where the older, slower reading comes back does not name a backslash, a
+     line's beginning, a bracket or `cmd`'s `/c`. Timed on a loaded machine: 8,000 of `a=1; ` in front of
+     `.\venv\Scripts\python.exe x` take 2.0 seconds before and after, the control 0.9 seconds; in front
+     of `echo x "r${i}"` they take 5.1 seconds, which is the entry's own figure. I saw no time that grows
+     with the square of the length.
+  6. Two of the rows that `26f9c9a` extended pass on the commit before it too, so they do not show its
+     change. Not run by me.
+  7. In the controller a handle of `stdout.log` is not closed on one path that ends the process. Read,
+     not run by me.
+- **None of the seven is a fault that breaks a start or lets a write through.** One is a small cost for a
+  read-only agent on rare lines (1), three are sentences or rows that say or show less than the code does
+  (2, 5, 6), one is a known cost that the reference does not name in full (4), and two are small faults
+  of the controller and the loop (3, 7).
+- **Where they went**: 1, 2, 4, 5 and 6 to the session for names in quotes, which is the one writer of
+  the guard, and 3 and 7 to the session for the process faults, which is the one writer of the
+  controller's and the loop's process code; each with my runs and with your goal quoted. I changed none
+  of those files.
+
+### The fifth merge: the pilot's session's branch at `7046b64`
+
+- **What it takes**: six commits of `claude/brave-robinson-27cbd9` since `f5aa600`, where the fourth
+  merge left that branch: `4a7775f` and `8050d18` (the reading of the arguments' refusal, point 66),
+  `246797f` and `97e6cfd` (the reading of the arguments' repairs, point 67), `4efc8f3` and `7046b64` (the
+  third reading of the arguments' refusal, point 71). By that session's records `4a7775f` and `246797f`
+  have each had one fresh reader; `4efc8f3`, three files with 82 lines added and 46 removed, is read by
+  its author only.
+- **The id first.** I looked at 21:52, with that session's work tree clean, wrote `7046b64` into the
+  sessions' shared notes as the commit that I merge, and kept to it. That session went on with further
+  changes after it; they are not in this merge.
+- **Tried first on a commit that no branch held**, with an index file of its own, and tested on that
+  commit's tree in clones, before this branch moved. The merge commit `b6a30ce` (22:29) has that tree,
+  byte for byte.
+- **Joined by git**: `expctl.py`, `nnloop.py`, `docs/REFERENCE.md` and `tests/test_loop.py`, each with
+  that session's change whole (the same patch id as that session's own change against `f5aa600`), and
+  `PROGRESS.md`, where git put that session's three new entries behind its entry "The refusal of a batch
+  file's arguments".
+- **Joined by hand, both texts kept: this file, at three places.** In the opening that session's three
+  new statements follow its eleven, in front of the two notes on those statements. In "Read this first"
+  that session's note of point 66 and then the notes of points 68 and 70 end point 64, and points 65 to
+  72 stand in the order of their numbers. That session's three new sections follow "The refusal of a
+  batch file's arguments", in front of "The merge of the three branches and its reading".
+- **Checked**, by helpers of mine that are not part of the kit: in each of the six files every line
+  stands as often as in this branch's file plus that session's less `f5aa600`'s; against this branch the
+  merge changes 6 files, with 2,712 lines added and 46 removed, the same counts file by file as that
+  session's own change; the three Python files parse under Python 3.11.7, 3.8.20 and 3.15.0rc3; "Read
+  this first" has its points 1 to 72, each once and in order.
+- **What the merge brings in code**, as that session's sections say and as I read it: in the controller,
+  the rule for a batch file's arguments takes a variable's text between `:` and `=` that holds a `%`; in
+  the loop's check, a run's folder is asked by the path that a launch reports, a runs folder whose path
+  is not to be had no longer ends the check with an error, and the agent's arguments are asked with the
+  names that a session has.
+- **The tests on that tree, on this machine** (21:58 to 22:28): `tests/test_loop.py` and
+  `tests/test_kit.py` under Python 3.11.7 on Windows (278 and 1,329 checks) and under 3.12.3 in WSL (281
+  and 1,329). All pass. By name, against the pass on the fourth merge's tree, the loop file has three
+  checks more on Windows and two more in WSL, that session's, and the kit file has the same checks on
+  both; none is missing. The other six test files did not run on that tree here.
+- **The hand joins are read by nobody but me.** They are in this file alone; no line of code is joined by
+  hand.
+
+### The fifth merge on the test branch, and GitHub's run on it
+
+- **Before the push** I searched what it makes public for private details: the trees of the seven commits
+  and their messages, for names, addresses, this machine's paths, the ids of sessions, the shapes of
+  tokens, a time zone and this machine's offset from UTC. No line matches that the pushed branch did not
+  hold already, and no line of a message matches. All seven commits carry the account's no-reply address,
+  as author and as committer, and dates in UTC.
+- **The push**, at 22:33, as a fast-forward with no force: `test/round-9` went from `5068634` to
+  `b6a30ce`, seven commits, that session's six and the merge. `main` was not touched.
+- **The run**: GitHub Actions, workflow run 45502007563 on `test/round-9` at `b6a30ce` (22:33 to 22:58).
+  The four jobs on Linux and Windows got a machine within three seconds, the two on macOS after five
+  minutes. All six pass at the first attempt. No line begins with `FAIL` in any of the six logs, and each
+  log has its eight lines `RESULT: ALL PASS`.
+- **It is the first run of that session's six commits off this machine**: on macOS, on bare Linux and
+  under Python 3.15.
+
+| Job | Interpreter | Units | Kit | Review fixes | Ports | Loop | Remote | Benchmarks | Real shells | All |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ubuntu-latest, Python 3.x | 3.15.2 | 19 | 1,329 | 228 | 136 | 281 | 100 | 42 | 3 | 2,138 |
+| ubuntu-24.04, Python 3.8 | 3.8.18 | 19 | 1,329 | 228 | 135 | 270 | 100 | 42 | 3 | 2,126 |
+| windows-latest, Python 3.x | 3.15.2 | 19 | 1,329 | 226 | 138 | 279 | 100 | 42 | 6 | 2,139 |
+| windows-latest, Python 3.8 | 3.8.10 | 19 | 1,329 | 226 | 137 | 279 | 100 | 42 | 6 | 2,138 |
+| macos-latest, Python 3.x | 3.15.2 | 19 | 1,330 | 228 | 136 | 270 | 100 | 42 | 6 | 2,131 |
+| macos-latest, Python system | 3.9.6 | 19 | 1,325 | 226 | 135 | 270 | 100 | 42 | 6 | 2,123 |
+
+Against the run on `5068634` on the same branch, 45476551655, with the runs' checks compared by name: the
+loop file has two checks more in every job, the two on a runs folder whose path is not to be had; on
+Windows it has one more, on a run's folder asked by the path that a launch reports, and one check there
+has a longer name, for what that session added to it. In the seven other test files every job has the
+checks that it had, none fewer and none more, and no check of the loop file is missing.
+
+### The break of four days, the two stops of 29 November, and the break of two days
+
+- **The break.** On 24 November at about 23:33 the turns of the three working sessions ended with a
+  usage-limit error, each with its changes uncommitted in its work tree, and mine ended with them. On 28
+  November at about 21:57 you said "Try again", here and in the pilot's session. I read it as: take the
+  work up where the limit stopped it; the goal stays in force. At 22:03 all three sessions ran again. No
+  branch and no ref had moved since 24 November.
+- **Two stops on network errors**, on 29 November: the three sessions' turns ended between about 05:13
+  and 06:06, and again between about 06:38 and 08:59, and mine with them. Each time you said "Try again",
+  and each session went on from what its note said was not done. No commit was lost. What a turn's end
+  cut of a session's own passes is in that session's record.
+- **A second break, of two days.** On 29 November the usage limit ended the turns once more: mine at
+  13:50:56, a second after I had started the kit's test file on five altered copies in WSL (they ran to
+  their end at 13:55:31 by themselves; their result is in the row of the ninth reader), the process
+  session's while it wrote the check of its sixth change (its last look at the clock: 13:47), and the
+  guard session's shortly after 13:50, while its kit file ran on Windows (that pass ran to its end at
+  13:52:10 by itself). On 1 December at about 15:49 you said "Try again", here and in the two sessions.
+  No branch and no ref had moved in the two days, and neither GitHub's `main` nor the test branch. Each
+  session went on from what its note said was not done.
+- **Scratch that went.** During the first break the machine's disk cleanup went through the temporary
+  folder that holds the test clones and the environments. On 28 November at 22:04 the 3.8.20 environment
+  and my pass helpers in that folder were not there; two minutes later the environment was there again,
+  made by another session from the interpreter on the machine, and I rebuilt my helpers in my own scratch
+  folder. That folder loses files a week after their last write, too: on 29 November the logs of my
+  passes of 24 November on the fifth merge's tree were gone, so the sixth merge's passes are compared
+  with them by their counts and not by the checks' names, and the merge's message says so. **What I
+  removed: nothing.** By a search of my own commands and of the helpers that I wrote since the last
+  record, 1,428 calls up to 21:05 on 1 December: no command of mine removed a file or a folder. Two
+  commands moved a folder inside a scratch copy that they had just made, and one helper names a file of
+  its own through a replace, as the kit's test does that it copies. The other words of removal are
+  made-up lines that were put to a guard for its decision and not carried out, copies of the kit's own
+  files, and my own searches. The kit's tests clear the temporary folders that they make, as they always
+  do.
+
+### The sixth merge: the pilot's session's branch at `1e74fd5`, and GitHub's run on it
+
+- **What it takes**: three commits of `claude/brave-robinson-27cbd9` since `7046b64`, where the fifth
+  merge left that branch: `a39d72f` (sentences of the loop's own for an agent's `--help` that fails, a
+  runs folder that it cannot use and a settings file that it cannot read), `0869ed0` (what a fifth
+  reading found, in the tests and the reference alone) and the record `1e74fd5` with point 75. By that
+  session's records five fresh readers went through its round one after another, with thirty findings,
+  each run, and none found a fault that makes something wrong that worked before; no reader went through
+  `0869ed0`, which changes no code of the kit. No reader of mine read that round: its readers are its
+  own.
+- **The id first.** I looked at 09:10 on 29 November, with that session's work tree clean and its note
+  saying done, wrote `1e74fd5` into the sessions' shared notes as the commit that I merge, and kept to
+  it.
+- **Tried first on a commit that no branch held**, with an index file of its own, and tested on that
+  commit's tree in clones, before this branch moved. The merge commit `9ee7f12` (09:48) has that tree,
+  byte for byte.
+- **Joined by git**: `expctl.py`, `nnloop.py`, `docs/REFERENCE.md`, `tests/fake_agent.py` and
+  `tests/test_loop.py`, each with that session's change whole (the same patch id as that session's own
+  change against `7046b64`), and `PROGRESS.md`.
+- **Joined by hand, both texts kept: this file, at three places.** In the opening that session's new
+  statement, "Under a goal that you set on 24 November", follows its earlier ones, in front of the notes
+  on those statements. In "Read this first" that session's dated note ends point 71, in front of point
+  72, and its point 75 follows point 72. That session's new section, "The loop's own sentences", follows
+  its "The third reading of the arguments' refusal", in front of "The merge of the three branches and its
+  reading". The joined file had 27,032 lines: this branch's 26,397 and the 635 of that session's record.
+- **Checked**, by helpers of mine that are not part of the kit: in each of the seven files every line
+  stands as often as in this branch's file plus that session's less `7046b64`'s; against this branch the
+  merge changes 7 files, with 1,224 lines added and 88 removed, the same counts file by file as that
+  session's own change; the four Python files parse under Python 3.11.7, 3.8.20 and 3.15.0rc3; "Read this
+  first" had its points 1 to 72 and 75, each once and in order.
+- **The tests on that tree, on this machine** (09:18 to 09:47): `tests/test_loop.py` and
+  `tests/test_kit.py` under Python 3.11.7 on Windows (293 and 1,329 checks) and under 3.12.3 in WSL (294
+  and 1,329). All pass. The other six test files did not run on that tree here.
+- **Before the push** I searched what it makes public for private details, as before the fifth merge's
+  push: the trees of the four commits and their messages. No line matches that the pushed branch did not
+  hold already, and no line of a message matches. All four commits carry the account's no-reply address,
+  as author and as committer, and dates in UTC.
+- **The push**, at 09:49, as a fast-forward with no force: `test/round-9` went from `b6a30ce` to
+  `9ee7f12`, four commits, that session's three and the merge. `main` was not touched.
+- **The run**: GitHub Actions, workflow run 46249269323 on `test/round-9` at `9ee7f12` (09:49 to 10:14).
+  All six jobs pass at the first attempt. No line begins with `FAIL` in any of the six logs, and each log
+  has its eight lines `RESULT: ALL PASS`.
+
+| Job | Interpreter | Units | Kit | Review fixes | Ports | Loop | Remote | Benchmarks | Real shells | All |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ubuntu-latest, Python 3.x | 3.15.2 | 19 | 1,329 | 228 | 136 | 294 | 100 | 42 | 3 | 2,151 |
+| ubuntu-24.04, Python 3.8 | 3.8.18 | 19 | 1,329 | 228 | 135 | 283 | 100 | 42 | 3 | 2,139 |
+| windows-latest, Python 3.x | 3.15.2 | 19 | 1,329 | 226 | 138 | 294 | 100 | 42 | 6 | 2,154 |
+| windows-latest, Python 3.8 | 3.8.10 | 19 | 1,329 | 226 | 137 | 294 | 100 | 42 | 6 | 2,153 |
+| macos-latest, Python 3.x | 3.15.2 | 19 | 1,330 | 228 | 136 | 283 | 100 | 42 | 6 | 2,144 |
+| macos-latest, Python system | 3.9.6 | 19 | 1,325 | 226 | 135 | 283 | 100 | 42 | 6 | 2,136 |
+
+Against the run on `b6a30ce`, 45502007563, with the runs' checks compared by name: only the loop file
+differs. In every job 15 checks are new and 2 are gone, the two on a runs folder whose path is not to be
+had, which `a39d72f` turned from a pass and a question into a refusal; on the two Windows jobs 2 more are
+new and passed, and one more is skipped there ("a runs folder that may not be read: this user lists the
+one tried"). So the loop file has 13 checks more a job on Linux and macOS and 15 more on Windows. In the
+seven other test files every job has the checks that it had.
+
+- **The hand joins are read by nobody but me.** They are in this file alone; no line of code is joined by
+  hand.
+
+### The readers that I started under the goal
+
+- **Nine fresh readers, and the count is mine.** Your goal names "all the recommended actions"; a reading
+  of code that nobody but its author had read is what my records had recommended each time, and I took
+  the goal as your word for it. Each reader was an agent of this session with read access only and a
+  brief on correctness. Each ran nothing. None was asked for ways past the guard: a brief said so in a
+  sentence of its own. I gave each the code and the author's account, not my own conclusions.
+- **I ran every finding before I took its rating**, also one that its reader called harmless: for the
+  guard as made-up lines put to the hook for its decision, no line carried out; for the process code with
+  stand-ins that only count, no process started, signalled or ended beyond the helpers themselves; for
+  "no row would fail" as the kit's own test file on a copy with the change taken out. What I found went
+  to the session that is the one writer of that code, with my runs beside it. I changed none of those
+  files.
+
+| | What was read | When | Findings | What my runs made of them |
+|---|---|---|---|---|
+| 1 | `f2338d6`, `965aa34`, `26f9c9a` | 24 November, 20:41 to 20:54 | 7 | the sub-section above |
+| 2 | the process session's change before its commit, as it stood at 22:19 (1,195 lines of difference against `5068634`) | 28 November, 22:20 to 22:31 | 8 | the first holds when run: a stop with no supervisor left killed, after the wait, a process that only hosts a run and had ended that run cleanly on the stop's signal; the other seven I passed on as read |
+| 3 | the guard session's code commit `5a50b8b` | 29 November, 01:28 to 01:41 | 6 | four hold when run, each a new refusal of an ordinary line for a read-only agent |
+| 4 | the guard session's repairs of those, before their commit, as they stood at 03:01 | 29 November, 03:02 to 03:08 | 4 | two hold when run, both on the strict side; the repairs of the earlier four hold in my runs |
+| 5 | the process session's code commit `8467c55` | 29 November, 03:10 to 03:19 | 9 | five hold with stand-ins, one in a real call as read, three as read |
+| 6 | the process session's second code commit `38bcf10`, its difference to `8467c55` | 29 November, 09:28 to 09:33 | 9 | eight hold, one does not ("the loop asks at every poll": my row shows two reads and no sleep); none is a kill that goes to a wrong process |
+| 7 | the guard session's third code commit `42f9262`, its difference to `fa5d1bb` | 29 November, 10:57 to 11:05 | 5 | one holds as a place that the repair does not reach (for a read-only agent a text handed on in single quotes got no reading with its lines joined: passed as on the guards before, while its three sibling forms were refused); one holds on time (a text with both kinds of carriage return is read four times; one very long ordinary text was asked about by the timer); two are sentences; one breaks nothing; and three parts of the change were held by no check, on altered copies on both systems |
+| 8 | the process session's fourth code commit `3347e06`, its difference to `38bcf10` | 29 November, 11:31 to 11:36 | 5 | one holds as a change that the commit's message named only in part (a run that a launch started, with no supervisor left and a manifest that holds no object, was left after the wait where the commits before killed it; Windows and macOS); two hold as parts that no check held, on altered copies on both systems (the reader's wording of one, taken word for word, is noticed by four checks); one is two sentences; one is read only, since it needs a Mac |
+| 9 | the process session's repair of the eighth reader's first finding, before its commit, as it stood in its work tree (its difference to `3347e06`; committed after the reading as `00633e8` with the same code, which I compared) | 29 November, 12:57 to 13:02 | 6 | no fault in the changed lines, and no stop that killed and now leaves: of 50 pairs of answers in my rows 15 go from "left" to "killed after the wait" and none the other way. Three findings are the reader's own account of the change, which my rows bear out (where the new line is read; that the author's two cases are the whole of it, with one edge that takes three things at once; every state of the manifest and the record). One is wording, which the author wrote anew in the commit. One says which pieces of the two changed lines a check holds: on altered copies four of five fail one check of the kit's file, and the fifth, a guard that no row could notice, fails none. One is an older fault outside that session's files, the record of a remote run's controller, which I repaired on this branch (the sub-section on `cc325a9`) |
+
+- **What the sessions did with them** is in their own records: point 73 for the process code, point 74
+  for the guard. For the guard, in short ("The readers of this round's commits" in "The guard's open
+  points"): of the third reader's six findings four were faults of `5a50b8b` and are repaired in
+  `fa5d1bb`, one is answered and one is left as a named cost; of the fourth's four, two are named costs
+  or limits, one is older than the round and its comment is reworded, and one changed nothing; of the
+  seventh's five, one is repaired in `0d4d6de`, one is a named limit with its timings, two are sentences
+  and one needs nothing. For the process code, in short ("The readings of this change by the session that
+  started it" in "The open points of the two faults' repairs", which counts the second, fifth, sixth,
+  eighth and ninth of this table as that session's second to sixth): of the second reader's eight
+  findings six are repaired in `8467c55`, two of them for one system and not for the other, one is said
+  in the reference and not changed, and of the eighth's four gaps two have a check; of the fifth's nine,
+  four are repaired in `38bcf10`, one of them in two of its three forms, one sentence is corrected, three
+  are said and not changed, and of the gaps in the tests two have rows and three are named; of the
+  sixth's nine, three were faults that `38bcf10` itself had brought and are repaired in `3347e06`, four
+  have rows now or are gone with the rule that they were about, one is read and named in the reference,
+  and one does not hold, as my row had shown; of the eighth's five, one was a step back that `3347e06`
+  had brought and is repaired in `00633e8`, two have rows, one is spelled out in the reference and one is
+  a choice that the record names; of the ninth's six, two put a sentence right before the commit, one in
+  the draft of its message and one in the reference, one names an edge that the reference names now and
+  the code leaves, one names a clause that no row holds, one asks for nothing, and the sixth is in
+  `nnremote.py`, which is this session's file: `cc325a9` repairs it (the sub-section after this one).
+- **Two sentences of mine that said less than was so.** On 29 November I wrote to the guard session of
+  the third reader's findings on `5a50b8b` that "none lets more pass" than the public guard (01:53), and
+  of the fourth reader's findings on its guard before the second commit that nothing there does (03:21).
+  Both held of the findings. Neither was a word on those guards, though it read as one: each of the two
+  guards passed a kind of text that the public guard asks about, an `eval` with a backslash before a
+  Windows line end, and an `eval` with PowerShell's escape character as its line's last character, each
+  with a quoted text on the next line. Neither reader's rows had those kinds, and mine did not. The guard
+  session found both itself, by running the shells and by a comparison of guards; `42f9262` repairs both,
+  neither was pushed, and that session's record names them among its mistakes.
+- **Where I started no reader**, and that is my decision too: the pilot's round (its five readers are its
+  own); the guard session's second commit `fa5d1bb`, whose changes the fourth reader had read before
+  their commit; the guard session's fourth code commit `0d4d6de`, which makes the repair that the seventh
+  reader's first finding names, and its four commits after it, which change no line of the guard (the
+  next bullet); my own repair `cc325a9`, one field in a record, with rows on three kits, a check, a copy
+  that fails the check and four passes; and the process session's sixth code commit `bc78842`, one read
+  in status, to which I put my five rows. For the process session's `3347e06` I had first decided against
+  a reader and then started the eighth: the commit's own account named a change of behaviour beyond the
+  findings' words, and my note of 29 November had said "one reader where the commit changes behaviour
+  beyond the named repairs". For its repair of the eighth reader's first finding I started the ninth on
+  the work tree before the commit: by the author's own account the two lines change kills beyond the
+  finding's case.
+- **What I did with the guard session's commits that had no reader.** `0d4d6de`: I read its difference
+  and put 71 made-up lines to its hook for their decisions (29 November, 12:27). One answer changes
+  against `42f9262`, the line of the seventh reader's first finding, which a read-only agent is refused
+  now; nothing passes that `42f9262` stopped; and 20 long texts take the time that they took. `5c43689`,
+  the reference alone: its figures agree with a table of my own timings of 12:23 to 12:27 within 0.2 s on
+  every row that both have. `d3a8e2d`, three test files: one of them is `tests/test_loop.py`, which was
+  not among the files that I had given that session; I had no objection to that hunk, and my narrow
+  passes took the loop file too. `1f618ce`, six lines of the reference, and `7424b96`, one row in
+  `tests/test_review_fixes.py`: read, with no rows of mine.
+
+### An older fault of the remote controller's record, repaired on this branch: `cc325a9`
+
+- **What was wrong.** The controller of a remote run names itself in `pid.json` as the run's process and
+  as its supervisor. The `started_at` that it wrote is the time of its first lines, after its start-up:
+  the imports, the search for the project, the settings, the run's manifest. `expctl stop` proves a
+  supervisor by a key where the system gives one for a process, which is Linux, and elsewhere by its
+  start time to within five seconds; it takes that time from `supervisor_start` where the record names
+  it, as a launch's supervisor does, and from `started_at` otherwise. The controller's record had
+  `started_at` alone. So on Windows and on macOS a controller whose start-up took five seconds or more,
+  as on a machine under load, was not taken for the run's supervisor but for its process.
+- **Who found it.** The ninth reader, as its sixth finding ("possible, and not new"), in a file that
+  belongs to neither of the two sessions. So the repair is mine, on this branch, and that is my decision.
+- **What a stop did then**, in my rows with stand-ins that count the calls (no process was started,
+  signalled or ended), with a controller's record that names a start-up of six seconds, on three kits,
+  each on Windows under Python 3.11.7 and in WSL under 3.12.3 with the key taken away, as a Mac answers.
+  On this branch's kit at `9ee7f12`, whose stop is the published one: on Windows the stop goes by
+  "process", waits `kill_after_s` while the controller is there and then kills its tree. The controller
+  forces the remote run's end only after the same `kill_after_s`, and fetches the last files, tears the
+  machine down and runs the target's `on_finish` after that; one that has not finished by then is ended
+  in the middle of it. As a Mac the signal goes to the controller as the run's process, with no wait and
+  no kill, and the controller takes a signal as a request to stop: there only the answer's `via` was
+  wrong. On the process session's `3347e06` and `00633e8` the stop waits and then kills the controller on
+  both systems. With the field in the record all three kits go by the supervisor on both systems, with no
+  wait and no kill.
+- **The change.** `nnremote.py`: the controller writes `supervisor_start`, its own start time as the
+  system gives it, which is the value that its `proc_start` held already. No other field is added and
+  none changes; the stop's code is not touched. Two files, 20 lines added and 2 taken out.
+- **The test.** `tests/test_remote.py`, in the section of the ssh target, before the stop: the test
+  writes the live controller's record again with a `started_at` six seconds later and asks that the
+  stop's answer says `supervisor` and that the record holds the field with the controller's own start
+  time. On a copy of the commit's tree with the field taken out the new check fails and no other, 100
+  passed and 1 failed on each system: on Windows by the stop's way and by the record, in WSL by the
+  record alone, since Linux goes by the key either way.
+- **Passes of `tests/test_remote.py` on the commit's tree**, 29 November, 13:31 to 13:39: Windows under
+  3.11.7 and under the 3.8.20 environment, WSL under 3.12.3 and under the 3.8.20 environment; 101 passed
+  and none failed in each of the four. The other seven files ran on the joined state (below). No job of
+  GitHub's has run the file with this change yet: the commit goes to the test branch with this record.
+- **The premise put to the other place that reads that time.** Status reads `started_at` alone for a
+  launch's supervisor too, where it asks whether the supervisor is still there after the run's process
+  has gone. Five rows, the same on this branch's kit and on the process session's work tree, on both
+  systems: with a start-up of six seconds a run without a result reads `lost` for the time between the
+  end of its process and the exit record, on Windows and on macOS. No stop kills on it. That file is the
+  process session's; I passed it on at 13:22 on 29 November, and it is repaired in `bc78842` (point 73).
+- **No reader for this commit**, and that is my decision: it is one field, with rows on three kits, a
+  check, and a copy that fails the check.
+- **Not tried:** a real remote target, and a Mac. The tests' target is a stand-in for ssh on this
+  machine, and on macOS only GitHub's runner runs the test file.
+
+### Four tracebacks in the loop file's log on Windows: traced, and no fault of the kit
+
+- **What was seen.** The guard session saw beside its work that its log of `tests/test_loop.py` on
+  Windows held four tracebacks of threads that read a child's output ("'utf-8' codec can't decode byte
+  0xb7"), in each of its three passes of that file in this round, while the file passed with 275. It left
+  the matter as a follow-up; the files are neither session's, so the tracing is mine.
+- **What it is.** The tests' helper `sh()` in `tests/test_kit.py` reads a child's output as text in its
+  own process's encoding. That session's passes start a test file with `python -X utf8`, an option that
+  puts the parent alone into UTF-8 mode: its children write in the machine's code page. The loop file has
+  four steps in which the stand-in agent reports a usage cap, and `nnloop.py` prints the agent's text in
+  its stop line. That text holds a middle dot, which is the one byte 0xb7 in the code page, and a reader
+  that decodes as UTF-8 refuses it. On Windows the reader is a thread: its traceback goes to stderr, the
+  stream comes back empty, and the checks at those four places read the campaign's state and the exit
+  code.
+- **How I know.** Four tracebacks and four such steps, and no other middle dot that a child prints. The
+  tracebacks' places in that log fit the four steps. And the mechanism alone, through the helper itself
+  with one child that prints that stop line, on Windows: with the parent alone in UTF-8 mode, under
+  3.11.7 and under the 3.8.20 environment, the stream is empty and the thread says that sentence; with
+  `PYTHONUTF8=1` in the environment, which the children take over, with neither, and under the 3.15
+  environment, where the mode is the default for parent and children alike, the text is read with its
+  dot. I did not run the whole loop file with the reader wrapped.
+- **What follows.** Nothing wrong was counted in those passes, and no line of the kit or of a test is
+  changed. GitHub's jobs and this session's passes start the test files with neither option. The kit's
+  own reads of a child's text either replace what they cannot read (`nnloop.py`, git's answers) or get
+  ASCII (the JSON of the hooks and the probes, `ps` in the C locale); that is by reading, not by a run in
+  that mode. In a pass started that way, a check that failed at one of those four places would end the
+  file with an error of the helper that shows a child's output, in place of its FAIL line. `PYTHONUTF8=1`
+  is the way to start a test file in UTF-8 mode on Windows before 3.15.
+
+### The seventh merge: the branch of the session for names in quotes at `69d0b24`
+
+- **What it takes**: nine commits of `claude/sharp-faraday-6bd610` since `5068634`, which the public
+  `main` holds: four that change the guard (`5a50b8b`, `fa5d1bb`, `42f9262`, `0d4d6de`), two that change
+  the reference alone (`5c43689`, `1f618ce`), two of tests alone (`d3a8e2d`, `7424b96`) and the record
+  `69d0b24` with point 74. Point 74 and "The guard's open points" are that session's own account of them:
+  two of the guard's three open points were faults and are repaired, five faults of the guard that the
+  public `main` held are repaired with them, and the costs are named there.
+- **The id first.** I looked at 17:47 on 1 December, with that session's work tree clean and its note
+  saying done, wrote `69d0b24` into the sessions' shared notes as the commit that I merge, and kept to
+  it.
+- **Tried first on a commit that no branch held**, with an index file of its own, and tested on that
+  commit's tree in a clone, before this branch moved. The merge commit `df7c851` (18:07) has that tree,
+  byte for byte.
+- **Joined by git**: `.claude/hooks/nn_guard.py`, `docs/REFERENCE.md`, `tests/test_kit.py`,
+  `tests/test_loop.py` and `tests/test_review_fixes.py`, each with that session's change whole (the same
+  patch id as that session's own change against `5068634`), and `PROGRESS.md`, with that patch id too.
+- **Joined by hand, both texts kept: this file, at two places in "Read this first".** That session's
+  dated note ends point 65, in front of points 66 and 67. Its dated note ends point 72 and its point 74
+  follows, in front of point 75. The joined file had 28,661 lines: this branch's 27,032 and the 1,629 of
+  that session's record.
+- **Checked**, by helpers of mine that are not part of the kit: in each of the seven files every line
+  stands as often as in this branch's file plus that session's less `5068634`'s; against this branch the
+  merge changes 7 files, with 2,992 lines added and 74 removed, the same counts file by file as that
+  session's own change; the four Python files parse under Python 3.11.7, 3.8.20 and 3.15.0rc3; "Read this
+  first" had its points 1 to 72, 74 and 75, each once and in order; and in the three files that both
+  sides changed and git joined, `docs/REFERENCE.md`, `tests/test_loop.py` and `PROGRESS.md`, no block of
+  the one side stands within twelve lines of a block of the other.
+- **The tests on that tree, on this machine** (17:56 to 18:05), in WSL under Python 3.12.3 alone:
+  `tests/test_review_fixes.py` (346 checks), `tests/test_guard_live.py` (3), `tests/test_kit.py` (1,398)
+  and `tests/test_loop.py` (294). All pass. That session's own pass in WSL on `7424b96` had 346, 1,398
+  and 279 in the first, the third and the fourth: the loop file has this branch's count here, since that
+  session's change corrects one of its checks and adds none. Nothing ran on Windows on that tree, and the
+  four other test files did not run on it: the session for the process faults was running its full passes
+  on this machine, and two passes at once change each other's timings.
+- **The hand joins are read by nobody but me.** They are in this file alone; no line of code is joined by
+  hand.
+
+### The eighth merge: the branch of the session for the process faults at `7327fd5`
+
+- **What it takes**: seven commits of `claude/fervent-gould-8d0820` since `5068634`: five that change the
+  run controller (`8467c55`, `38bcf10`, `3347e06`, `00633e8`, `bc78842`), with the loop, the reference
+  and the kit's test file, one of the kit's test file alone (`372b84b`), and the record `7327fd5` with
+  point 73. Point 73 and "The open points of the two faults' repairs" are that session's own account of
+  them: with no supervisor left a stop ends the run's process on Linux and macOS too, after the wait, and
+  leaves a process that only hosts the run; a supervisor goes on where it cannot write a record; and the
+  loop keeps both ends of a launch's error. It is that branch's second merge into this one; the first was
+  `28efba3`.
+- **The id first.** That session's note said done at 19:46 on 1 December, with its work tree clean. I
+  wrote `7327fd5` into the sessions' shared notes at 19:47 as the commit that I merge, before git's join
+  of the two was tried, and kept to it.
+- **Joined by git**: `expctl.py`, `nnloop.py`, `docs/REFERENCE.md` and `tests/test_kit.py`, each with
+  that session's change whole (the same patch id as that session's own change against `5068634`).
+  Elsewhere in the two record files git placed that session's notes by itself: in this file a note in the
+  opening, its notes under points 57 and 62 and notes at 19 places of its three earlier sections, and in
+  `PROGRESS.md` eight notes.
+- **Joined by hand, both texts kept: this file at three places and `PROGRESS.md` at one**, the four that
+  that session's note names. In the opening, that session's note and statement stand in front of the
+  guard session's. In "Read this first", point 73 stands behind point 72 with the guard session's note
+  and in front of point 74. That session's section stands in front of "The guard's open points", and in
+  `PROGRESS.md` its entry in front of the guard's: the order of the points. The joined files had 30,371
+  and 7,464 lines: this branch's 28,661 and 7,205, and the 1,710 and 259 of that session's record.
+- **Tried first on a commit that no branch held** (`03ba73a`), with an index file of its own. The merge
+  commit `37d292c` (1 December, 21:03) has that tree, byte for byte.
+- **Checked**, by helpers of mine that are not part of the kit: in each of the six files every line
+  stands as often as in this branch's file plus that session's less `5068634`'s; against this branch the
+  merge changes 6 files, with 3,513 lines added and 156 removed, the same counts file by file as that
+  session's own change; the three Python files parse under Python 3.11.7, 3.8.20 and 3.15.0rc3; and "Read
+  this first" had its points 1 to 75, each once and in order, for the first time since point 73 was
+  claimed.
+- **Where the two sessions' changes meet in one file.** Both sides had changed `expctl.py`, `nnloop.py`,
+  `docs/REFERENCE.md` and `tests/test_kit.py` since `5068634`, this branch through the pilot's merges, my
+  own repair and the seventh merge. In the two scripts and in the test file no block of the one side
+  stands within twelve lines of a block of the other. In the reference one pair does, ten lines apart:
+  the guard session's lines end the bullet on long lines, a bullet that neither changed follows, and the
+  process session's bullet on how a launched run's processes are followed comes after it. In the record
+  files the only such places are the four hand joins.
+- **The hand joins are read by nobody but me.** They are in the two record files alone; no line of code
+  is joined by hand.
+
+### The eight test files on the joined code, on this machine
+
+- **What ran, and on what.** The kit's eight test files, each started as GitHub's workflow starts it, in
+  clones of `aaf4d1e`: a trial commit that no branch holds, of this branch at `df7c851` joined with the
+  process session's last code commit `bc78842`. I made it at 19:08 on 1 December and started the passes
+  at 19:28, when that session's own passes on this machine had ended and its record was still to come; I
+  wrote that into the shared notes first. Its record `7327fd5` changes the two record files alone. So the
+  eighth merge's tree differs from the tested tree in `docs/upgrade/REPORT.md` and
+  `docs/upgrade/PROGRESS.md` alone, and no test file and no workflow reads a file under `docs/upgrade`.
+  Nothing ran on the merge's own tree, and that is my decision: the passes take more than an hour and a
+  half.
+- **Where.** In WSL under Python 3.12.3 (19:28 to 19:42). On Windows under Python 3.11.7 and, from
+  virtual environments with no third-party package, under 3.8.20 and 3.15.0rc3, one after the other
+  (19:28 to 21:02), beside the pass in WSL for its first quarter of an hour.
+- **All pass.** No line begins with `FAIL` in any of the 32 logs, each ends in `RESULT: ALL PASS`, and
+  none holds a traceback of a thread that reads a child's output.
+
+| Where | Interpreter | Units | Kit | Review fixes | Ports | Loop | Remote | Benchmarks | Real shells | All |
+|---|---|---|---|---|---|---|---|---|---|---|
+| WSL | 3.12.3 | 19 | 1,427 | 346 | 136 | 294 | 101 | 54 | 3 | 2,380 |
+| Windows | 3.11.7 | 19 | 1,426 | 344 | 138 | 293 | 101 | 54 | 6 | 2,381 |
+| Windows | 3.8.20 | 19 | 1,426 | 344 | 137 | 293 | 101 | 42 | 6 | 2,368 |
+| Windows | 3.15.0rc3 | 19 | 1,426 | 344 | 138 | 293 | 101 | 42 | 6 | 2,369 |
+
+- **Skipped**, as lines that begin with `SKIP`: none in WSL. On Windows under 3.11.7 four: the tmux
+  checks of the review-fixes file and of the kit's file, since tmux is not installed; and in the loop
+  file the source link that leads out of the snapshot, since this account cannot make a link to a folder,
+  and the sandbox checks, since bubblewrap is Linux-only. Under each of the two environments six: those
+  four, and in the benchmarks file the constant control under the evaluator and a run of `train.py`
+  started with `expctl launch`, for which PyTorch is not installed there. The ports file has one check
+  less under 3.8.20 and no line for it: the one that reads the Codex agent file as TOML, for which Python
+  has a reader from 3.11 on.
+- **Against the passes before**, by their counts. In WSL the kit's file has 1,427 checks: the 1,329 of
+  GitHub's run on `9ee7f12`, the guard session's 69 more and the process session's 29 more, as their
+  records count them (1,398 and 1,358). The review-fixes file has the guard session's 346, the loop's
+  file this branch's 294, and the remote file one check more than GitHub's 100, the check of `cc325a9`.
+  The benchmarks file has 54 checks where PyTorch is installed, which is this machine's own Python and
+  WSL, and 42 in the two environments, as on GitHub's runners.
+- **Terminal windows on your screen.** The Windows passes under the two environments put terminal windows
+  on your screen again, for the detached starts of the remote file and of the loop file. I ran no watcher
+  beside these passes and counted none.
+- **What these passes do not show**: a Mac, bare Linux, and Python 3.15's release on the other systems,
+  which GitHub's six jobs run with the push of this record; a real remote target; and an agent session,
+  which no test starts.
+
+### Not done, and why
+
+- **Nothing of this record is pushed when it is written.** The steps after it, in the order that I
+  decided under the goal: this branch to the test branch as a fast-forward, with GitHub's six jobs read;
+  then `main` the same way, once those jobs pass; then the ninth installer run on your real install from
+  the public `main`; then the local `main` of the main checkout. The record after this one holds them.
+  Until the push to `main` the public guard has the five faults that point 74 names, and so has the guard
+  of your real install.
+- **No Mac and no runner of GitHub's has run the last two merges' code or my repair `cc325a9`**: they run
+  there with the push of this record. The sixth merge's tree ran on GitHub (the sub-section on it). No
+  agent session, no training and no sleep has run on a Mac at all; GitHub's macOS runner runs the tests.
+- **No reader of mine** for the commits that "The readers that I started under the goal" lists as not
+  read, and none for the joins: the code is joined by git, and the hand joins of this file are read by
+  nobody but me.
+- **Nothing is deleted.** The scratch of this work stands and has grown: the test clones and the snapshot
+  branches `claude/r9-snap-*` of this checkout, which are local and not pushed, the logs of the passes,
+  and the helpers.
+- **No paid or metered run, no package installed, no forced push, and no search for ways past the
+  guard**: the goal names none of them, and I read none of them into it.
+- **The ledger's rows are not touched**: a merge, a pass and a push decide nothing that has a row. Its
+  head has one note more.
+- **The eight test files ran on neither of the last two merges' own trees.** On the seventh's, four of
+  the eight ran, in WSL alone (its sub-section); on the eighth's, none. All eight ran on the trial
+  `aaf4d1e`, which holds the code of both merges ("The eight test files on the joined code, on this
+  machine"). And the whole loop file was not run with the reader of a child's output wrapped, for the
+  tracebacks that are traced above.
+- **This record is read by nobody but me.**
+
+### What needs your decision
+
+- **What the guard's repairs cost** (point 74 and "What it costs"): whether a text with carriage returns
+  or with PowerShell's sign gets a form that costs less time, whether the four harmless lines more that a
+  read-only agent is refused are accepted, and whether the forced clean with a backslash, a Windows line
+  end and `-x` stays no routine refusal. That session chose and named each; none is mine to change.
+- **"Where the final guard passes what the joined guard asks about"**: differences by intent, named
+  there, and yours to weigh.
+- **What the process session's record leaves for you** (point 73 and "What needs your decision" in its
+  section): whether its answers stand, each of which can be taken back by itself; whether a further
+  reader goes through its six commits, which change what a stop kills, and the last of which no reader
+  has read; and its follow-ups, each a word of its own, among them a place that holds all of a run's
+  processes, the two detached starts, `SKILL.md`'s advice for a stop, which names a wait that is longer
+  than the limit that an agent's shell has for one command, and a launched run on macOS and Windows whose
+  records give no word on who made it. I changed none of them: none is a fault of this round's changes by
+  that session's account, and each changes what the kit does or says beyond a repair.
+- **What the pilot's record leaves for you** (point 75 and its section): unchanged.
+- **A real session on a Mac**, and the items of section 9 that need your accounts, a purchase or an
+  install: unchanged.
+- **Whether the notes at the seven places are put in the order of their numbers**: open since 24
+  November; I would not.
+- **The scratch of this work**: whether it goes is yours to say.
+- Unchanged from the last sections: what they list, less what this section reports as done.
+
+Sources: this session's own commands and their outputs, from 24 November to 1 December 2026; `git fetch`,
+the branches' tips and, before each merge, git's own join of the two commits on a trial commit that no
+branch holds; GitHub's runs 45476551655, 45476551830, 45502007563 and 46249269323, their lists of jobs
+and the jobs' logs, read with `gh`; the nine readers' briefs and reports, word for word as this session's
+record holds them, and my own runs of their findings; the 32 logs of the passes on the trial `aaf4d1e`
+and the logs of the passes before them (`pass2` in this session's scratch folder, which a restart or a
+cleanup of the machine may clear), with the helpers of the merges (`mrg`), of this record (`recA`) and of
+the rehearsal for the installer run (`install9`) beside them; the other sessions' branches and their
+notes in the sessions' shared folder, which I only read, and from which I have what they ran, what they
+left and when they said done; and a search of my own commands and helpers for removals, run right before
+this record.
 
 ## 1. What changed and why
 

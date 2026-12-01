@@ -137,10 +137,18 @@ On the user's "Push main" of 24 November the public `main` has the joined round 
 first attempt ("`main` has the joined round" below). The real install is as it was, and the pilot's
 session's four later commits are not in `main`. Where a line above says "`main` is as it was", that
 held until this push.
+On the user's word of 24 November, typed in the session that keeps the records as a goal that stays
+in force and forwarded by it, the session for names in quotes went through what its records left
+open in the guard ("The guard's open points" below). Two of the three open points were faults and
+are repaired; five faults of the public guard that the work found, each of which let a command pass
+that the guard is there to ask about or to refuse, are repaired with them; the list of harmless
+forms that a read-only agent is refused is no shorter. It is eight local commits on that session's
+branch `claude/sharp-faraday-6bd610`, from `5a50b8b` to `7424b96`, and their record. Nothing of it
+is in another branch or pushed, so the public `main` has the five faults still.
 
 # Upgrade progress
 
-Last updated: 24 November 2026.
+Last updated: 1 December 2026.
 
 ## Standing decisions
 - 11 Nov, user: the usage limit of this session's model is the binding constraint. Do the most important things,
@@ -3643,6 +3651,8 @@ for signals should see `kill` behind a quote; the other questions of the entries
 (Added on 21 November: the second is answered, "Reader first", and "The reading of the repair of
 names in quotes" below is its record. The cost has more kinds than the two named above, and the main
 session was asked about a harmless line as well; that entry says which.)
+(Added on 1 December: the fifth is settled. A read-only agent's rule for signals sees `kill` right
+behind a quote now, in a local commit; "The guard's open points" below.)
 
 ## The proof pilot (20 November): run with a real agent on both tasks, one local commit, nothing pushed
 
@@ -5371,6 +5381,9 @@ backslashes" that are still open.
 (Added on 21 November with the join: the first is answered, "Yes, merge here", and the third,
 "After the merge": one reader, on the joined guard. "The join of the two repairs of names in
 quotes" below is the record.)
+(Added on 1 December: the fourth and the fifth are settled, in a local commit. The guard gives a
+refusal that it has found when its time is up. The older fault stays as it is, by the session's
+own choice, with the reason in "The guard's open points" below.)
 
 ## The join of the two repairs of names in quotes (21 November): the starting session's branch merged into this one, local only
 
@@ -5800,6 +5813,10 @@ questions of the entry before this one but its first.
 (Added on 24 November, by the session that joined the four branches: the four commits of this
 entry's branch are in `claude/kit-commit-verification-e52f2b` since, with the other three sessions'
 branches, on the user's "Yes, join here"; the next entry.)
+(Added on 1 December, by the session for names in quotes, on a message of the session that keeps
+the records: the second to the fourth of these are taken, as that session's choice. Nothing is
+changed: the cut stays, the naming of command words gets no bounded form of its own, and the runs
+of `{` stay named limits; "The guard's open points" below.)
 
 ## The join of the four sessions' branches (22 and 24 November): local only, the joined state passes its tests
 
@@ -6054,6 +6071,162 @@ Next, each a separate word of the user's: the ninth installer run, which can com
 whether the pilot's session's later commits are merged here, and go to the test branch and to
 `main`; whether a reader goes through `f2338d6`, `965aa34` and `26f9c9a`; whether the local `main`
 is moved to the public one; and the other questions of the last three entries, less `main`.
+
+## The guard's open points (24 November to 1 December): two of three repaired, five faults of the public guard repaired with them, local only
+
+The user's word, 24 November, as the session that keeps the records forwarded it in a message of
+about 20:45: "keep doing all the recommended actions to make sure that it get fixed from all issues
+and run perfectly in all platform including nested sessions, make sure they finish everything and
+keep going until everything is perfect", typed in that session at about 20:38 as a goal that stays
+in force. The user has not typed it in this session. I took it as forwarded, for what the message
+asked of me and for nothing more: to finish what my records leave open in the guard (the open
+points of points 49 and 55, the list of harmless forms that a read-only agent is refused, what
+point 65 leaves open in the same file, and any other fault of the guard that my records leave
+open), with one fresh reader with read access only and with local commits. A second message, at
+about 21:16, brought five findings of that session's own reader. Two later ones, on 28 November at
+about 22:07 and on 29 November at 06:18, asked me to go on after my turn had stopped, and on 1
+December the user typed "Try again" in this session, whose turn of 29 November had ended on an
+error. None of these is a word for a second reader, for a push, for a merge, for `main`, for the
+real install, for a package or for a deletion, and `expctl.py` and `nnloop.py` are other
+sessions'. "I" in this entry is the session of the entry "The reading of the join of names in
+quotes"; "the starting session" is the one that keeps the records; "the joined guard" is the guard
+of `5068634`, which the public `main` holds, and "the final guard" the one of `0d4d6de`, the last
+of this entry's commits that change the guard. Dates and times are UTC. The work stood still
+twice: from about 23:30 on 24 November to 22:00 on 28 November, and from about 13:50 on 29
+November to 15:49 on 1 December.
+
+Done on that word:
+- Five faults that the work found in the joined guard, all repaired; none was among the open
+  points, and each let a command pass that the guard is there to ask about or to refuse. `eval`'s
+  words were read up to the first sign, quoted or not: `eval 2>&1 'rm eval/metrics.py'` passed
+  unasked in the main session, and 50 lines of an ordinary loop that names `eval` as an argument,
+  each with `grep "loss\|acc"` behind it, reached the timer's question. A regression of my own
+  `f2338d6`: `cmd /c "my tools\touch.exe" 2>nul eval\metrics.py` passed unasked. A word that
+  cannot be read to its end: `bash -c 'touch eval/metrics.py'` with `echo "it's` on the next line
+  passed unasked. PowerShell's escape character right before a line's end: `iex`, the sign, and
+  `'kill 1'` on the next line passed. A carriage return: `bash -c`, a backslash, a Windows line
+  end and `'kill 1'` on the next line passed, since Git Bash joins the two lines. The first two
+  are repaired in `5a50b8b` and the other three in `42f9262`; `0d4d6de` closes a place that the
+  fourth's repair had left open.
+- The three open points. `kill` right behind a quote is refused to a read-only agent now
+  (`bash -c 'kill 123'` and four siblings), and with the same repair a write two shells deep,
+  which neither set of rules had read. The timer and an error inside the guard give what the
+  rules had found by then, so a refusal stays a refusal. `echo rm` and `n=$(echo rm); echo $n`
+  stay refused for a read-only agent: my choice, with its reason in the section and in the
+  reference.
+- The list of harmless forms that a read-only agent is refused: not shortened, since I see no sound
+  way. It is longer by three forms that the starting session's reader found and by this round's
+  own costs, each named in the reference.
+- Point 65: nothing changed. Two kinds of ordinary long line that met the timer's question, neither
+  of them of point 65, are cured: lines that name `eval` as an argument (25 to 100 of them take
+  0.26 to 0.37 s, where the joined guard took 4.1 s and then the timer's question), and lines that
+  each hand a shell a text (3,000 take the main session 3.4 s, where the joined guard took 11.8 s).
+- The five findings of the starting session's reader that were for me: each answered, with
+  comments, rows and the reference's entries. Running the third showed the second fault.
+- The readers. Mine: one fresh general-purpose agent on Opus 5.5, started with the Agent tool on 24
+  November at 23:02, with read access only by its brief and a brief on correctness that ruled out
+  a search for ways past the guard: 197,466 tokens, 14 tool calls, ten minutes. Nine findings, each
+  run by me before I took it, and each holds. Two were new refusals of ordinary lines by the change
+  as it stood then, repaired before any commit. The starting session set three readers of its own
+  on my commits: the first found four faults of `5a50b8b`, repaired in `fa5d1bb`; the second's
+  findings on that commit's guard are named costs and limits; the third found the place that my
+  repair of the fourth fault had left open, closed in `0d4d6de`. No reader has read `0d4d6de` or a
+  commit after it; the starting session read the fourth, the fifth and the seventh itself.
+- The commits, all local, on `5068634`. `5a50b8b` (29 November, 01:26:23): the guard 210 lines
+  added and 31 removed, `docs/REFERENCE.md` 146 and 24, `tests/test_kit.py` 134 added,
+  `tests/test_review_fixes.py` 94 and 1. `fa5d1bb` (06:25:09): 109 and 46, 40 and 11, 40 and 16, 41
+  and 8. `42f9262` (10:48:50): 99 and 14, 57 and 8, 61 added, 82 and 1. `0d4d6de` (12:20:37): 44
+  and 17, 13 and 3, 5 added, 22 added. `5c43689` (12:59:56): the reference alone, 41 and 21.
+  `d3a8e2d` (13:41:29), tests alone: `tests/test_kit.py` 4 added, `tests/test_review_fixes.py` 5
+  added, `tests/test_loop.py` 8 and 7. `1f618ce` (1 December, 15:51:30): the reference alone, 6 and
+  2. `7424b96` (16:53:26): `tests/test_review_fixes.py` alone, 5 added. Against `5068634` in all:
+  the guard 395 and 41, the reference 258 and 24, `tests/test_kit.py` 228 added,
+  `tests/test_review_fixes.py` 240 and 1, `tests/test_loop.py` 8 and 7.
+- The checks against altered guards: the 173 rows (62 in `tests/test_kit.py`, 111 in
+  `tests/test_review_fixes.py`) on the final guard, on its four earlier forms and on 86 copies of
+  the final guard with one part taken out or altered, through the hook as a program, two at a
+  time, no line run (1 December, 16:53:39 to 17:22:53). The final guard fails none. The joined
+  guard fails 119 and all seven checks of the kit file, `5a50b8b` 73, `fa5d1bb` 64 and `42f9262`
+  seven. Each row fails on an earlier form or on a copy, but for eight rows of ordinary lines
+  that every guard passes. Sixteen copies fail no row: five of them fail a check or a pair, and
+  eleven fail nothing, each with its reason in the section.
+- The comparisons in the place of readers of my own, guards put to texts in one process with no
+  line run. For the first commit: `own_signs()` against a reading written out by hand, on
+  2,383,342 made-up texts under Python 3.11.7 and on 261,114 under each of 3.8.20, 3.12.9, 3.14.0
+  and 3.15.0rc3, and the guard against its form before the two cures of time on 101,284 texts,
+  with none differing. For the second: three guards on 3,913 texts. For the third: `front()`
+  against a splitting of its own on about 200,000 texts under each of six interpreters, and the
+  guard against its earlier forms on 11,763 and on 4,608 texts. For the fourth: the guard against
+  `42f9262` on 12,752 texts. The section has what each showed.
+- Time through the hook: the section's table is of the final guard, 29 November, 12:22 to 12:49,
+  one process at a time, the final and the joined guard in turn, under other sessions' loads.
+- Tests. On the last commit's files: `tests/test_kit.py` and `tests/test_review_fixes.py` on
+  Windows under Python 3.11.7 (1,398 and 344 checks) and in WSL under 3.12.3 (1,398 and 346), and
+  `tests/test_loop.py` in WSL (279), on 1 December from 16:27:43 to 16:47:52. On the seventh
+  commit's files, which differ from them in that one test file: the six other test files on
+  Windows (benchmarks 54, guard_live 6, loop 275, ports 138, remote 100, runlog_units 19), from
+  15:54:16 to 16:22:34. None failed; that is 2,334 checks on Windows. Before that the eight files
+  ran in one pass on `5a50b8b` (2,235 checks, none failed) and seven of them on `5c43689`, where
+  `tests/test_loop.py` failed the one check that `d3a8e2d` corrects. Not run: the eight files in
+  one pass on the last commit's files, the five other test files in WSL, the 3.8.20 environment
+  and Python 3.15 for the test files, macOS, bare Linux, GitHub's machines.
+- REPORT.md has the section "The guard's open points", point 74 of "Read this first" with a note
+  at points 49, 55, 65 and 72, a statement in the opening with a note before it, and a note at
+  four further places: one in "The second reading of the fixes" of 17 November, one in "A
+  program's name in quotes or behind backslashes", one in "The reading of the repair of names in
+  quotes", and one in the fourth session's section "The reading of the lines with many words that
+  set a variable", marked as mine. This file has a statement in the opening, this entry, a note at
+  three entries' lists of what is next, a note at the questions and a working note. No test reads
+  the two record files. The ledger is not touched.
+- Windows on the user's screen: I ran no watcher. The eight files ran once under Python 3.11.7 on
+  `5a50b8b`, and seven of them twice more, on `5c43689` and on `1f618ce`; the remote and loop files
+  put terminal windows on the screen in each (29 November, 01:30 to 02:03 and 13:02 to 13:28, and
+  1 December, 15:54 to 16:23). By their notes the other sessions ran passes and copies of their
+  own in the same hours, some under the 3.8.20 environment, so not every window was mine.
+- Readers: mine in this round is one, with the figures above. I do not carry the count on from
+  the nineteen and one second reading of 21 November: the starting session's three readers of my
+  commits and the other sessions' readers are theirs to count.
+- Mistakes of mine, each in the section's subsection of that name. Among them: two steps back that
+  a commit of mine made and a later one took away again, neither pushed; four faults of `5a50b8b`
+  that a reader found and I had not; the place that my repair of the fourth fault left open; a
+  check of the guard in `tests/test_loop.py` that my third commit made false and that failed for
+  three commits, because I ran the guard's two test files after each and not all eight; the
+  answer that this changed for the unattended loop, which the reference did not name for two
+  days; parts of the third and the fourth commit that had no row until a later commit; costs of
+  my own repair that I found only by running it; rows without teeth that came out again; four
+  tracebacks in a test's log that came from my own helper's `-X utf8`, which I had named a
+  follow-up for others; sentences of my note on what ran beside my timings that did not hold; and
+  times in my note that were a minute or more off.
+- Not changed: the reading of `/C` and `/K` behind any program; `cmd /c "type docs\patch" < nul`,
+  which is asked about; the cut of `26f9c9a`, the naming of command words and the two runs of `{`;
+  the refusal of `echo rm` for a read-only agent; and no code for the time that the third
+  commit's readings cost. Four kinds of long line reach the timer's question as before, and two
+  long texts of an ordinary kind reach it that passed before; the section names them.
+- Beside this session, by their notes: the starting session (its readers on my commits, altered
+  copies and rows of its own, narrow passes on my tips, and the join of the pilot's branch, which
+  the test branch holds as `9ee7f12`), the session for the process faults (six code commits on
+  its own branch, with test passes on Windows and in WSL, some under the 3.8.20 and 3.15
+  environments) and, until 29 November, the pilot's session. Their work is theirs to record, and
+  none of it is in this branch.
+- Nothing pushed, nothing merged, no other branch touched. Nothing on the real install. No package
+  installed, nothing deleted (a search of this session's own commands and written scripts since
+  24 November, 20:40, run on 1 December at 17:26: two of 921 commands and 38 of 356 written
+  scripts hold a word that removes or moves, each in a search's pattern, in a text or on a value
+  of Python's).
+- Left on this machine: the scratch folder's `t74` with its helpers, guard copies, altered copies,
+  probe projects and outputs, the kit copies `kit-t74a` to `kit-t74m` (twelve, no `f`) and their
+  logs ("Working notes"), in WSL the eleven clones `kit-pq-m1`, `kit-pq-n2`, `kit-pq-w3`,
+  `kit-pq-w5` and seven `kit-pq-t74*` under `~/nnkit-upgrade`, and in the work tree an ignored
+  `.claude\hooks\__pycache__` with one compiled file. Windows' cleanup takes files from the
+  scratch folder some days after their last write, as it did with two older kit copies there.
+
+Next, each a separate word of the user's: whether a text with carriage returns, or one with
+PowerShell's sign before its lines' ends, gets a form that costs less time; whether a text that
+mixes the rules of two shells gets a reading of its own; when these commits are joined with the
+other sessions' and go to the test branch and to `main`, which the starting session does under the
+user's goal, by its notes; whether a reader goes through `0d4d6de` and what came after it; whether
+the cost for a read-only agent is accepted, with its longer list; and the ninth installer run,
+which this entry does not touch.
 
 ## Not done, and why
 - Live checks: Codex (hooks need trust in `/hooks`), Cursor terminal agent (not installed), Hugging Face Jobs
@@ -6600,6 +6773,15 @@ is moved to the public one; and the other questions of the last three entries, l
   above. The ninth installer run can come from `main` now. Open in the place of `main`: whether the
   local `main` of the main checkout, which stays at `992f436`, is moved to the public one. The
   pilot's session's later commits are not in `main`. The others stand.)
+  (Added on 1 December, by the session for names in quotes, on a message of the session that keeps
+  the records: three questions of that session's entries are settled in local commits; "The
+  guard's open points" above. A read-only agent's rule for signals sees `kill` behind a quote; the
+  guard gives a refusal that it has found when its time is up; and the older fault by which such
+  an agent is refused `n=$(echo rm); echo $n` stays, by that session's choice. New: whether a text
+  with carriage returns, or one with PowerShell's sign before its lines' ends, gets a form that
+  costs less time; and when those commits go to the test branch and to `main`, whose guard has
+  until then five faults that let a command pass that it is there to ask about or to refuse.
+  Whether the cost for a read-only agent is accepted stands, with a longer list.)
 - Open, from round 8: whether the clock of this machine's WSL is mended, which is configuration
   outside this folder (the remedies are in REPORT.md, "What needs your decision" of the section "The
   second reading's fixes on the test branch"); whether further readers of my own fixes are wanted
@@ -6932,6 +7114,57 @@ is moved to the public one; and the other questions of the last three entries, l
   `logs\kit-n2-muts.out` and `logs\wsl-n2-*.log`; `n2.patch` is the working tree against
   `7f68b3d`, for the pass in WSL. `rec3\` has the texts of the entry "The reading of the join of
   names in quotes", with `apply_rec3.py` and `notes63.py`.
+- The guard's open points (24 November to 1 December): in the same folder, under `t74\`.
+  `probe2.py PROJECT LINES.txt NAME=GUARD.py ...` puts a file of lines to several guard files
+  through the hook, as the main session, under the read-only rules alone and as an agent's call.
+  `rows_new6.py`, started by `run-rows2.sh OUT_NAME`, takes the round's rows from the two test
+  files and puts each, as the tests put it, to the final guard, to its four earlier forms and to
+  the 86 altered copies, two processes at a time: `out-rows-t2.txt` is this entry's table, and
+  `out-rows-t1.txt` the one before the last row. `rec_rows2.py`, started by `mk-lists.sh`, sorts
+  a table by row and by guard into the section's lists, with `copies-86.txt` (the copies in the
+  record's four groups) and `notes-86.txt` (what the kit file's checks and the pairs show for a
+  copy), and `fill_sections.py`, started by `mk-rec54.sh`, puts the lists into the section's
+  text. `kitchecks_all2.py` puts the kit file's checks on the timer, on an error and on its
+  counts, and the seven pairs of `front()`, to the same 91 guards (`out-kitchecks-s1.txt`).
+  `mk-copies-d.sh` and `mk-copies-e.sh` made the 86 copies from the final guard with the helpers
+  `mk_alts*.py`, into `alts-s1\` to `alts-s3\` and `alts-d4\` to `alts-d7\`; the other folders
+  `alts-*\` hold the copies of the guard's earlier forms, `alts-d1\` to `alts-d3\` are of 24
+  November, and `alts-never-made\` is empty. In the place of readers: `fuzz_signs.py` compares
+  `own_signs()` with a reading written out by hand, `same_sure.py A.py B.py` two guards'
+  `inner_code()` and read-only answers text by text, `same_three.py`, `same_c.py`, `same_d.py`
+  and `same_e.py` three or more guards text by text for the second, the third and the fourth
+  commit, `front_check.py` a guard's `front()` with a splitting of its own, and `same_code.py
+  A.py B.py` two files' compiled code. `sh_facts.py` to `sh_facts3.py` ran the shells on lines
+  that only write small files (`sh-facts-*\`), and `ps-tok.sh` asks both PowerShells' parsers
+  for a text's tokens, with nothing run. `times2.py` and the `time_*.py` beside it, with
+  `run-times-e.sh` and `run-times-f.sh`, timed long lines through the hook, one process at a
+  time (`out-times-e-1.txt`, `out-times-f-1.txt`). `g-*.py` are the guards of the commits and
+  of the round's stages (`g-5068634.py` the joined one, `g-wt-f8.py` that of `5a50b8b`,
+  `g-wt-f14.py` that of `fa5d1bb`, `g-wt-c4.py` that of `42f9262`; the final one is the work
+  tree's), `p-*\` the probe projects, `lines-*.txt` the files of lines and `out-*.txt` what the
+  helpers printed. `agents-back\` has the reader's brief and its report, word for word
+  (`call-3-*`; the two other calls there are the readers of 21 November), and `rd2\` the two
+  differences that it read. `pass-win.sh KIT OUT TEST...` runs test files on a kit copy
+  (`kit-t74a` to `kit-t74m`, twelve with no `f`, beside `t74\`, with the logs `logs\kit-t74*`
+  there), and `narrow-c.sh` to `narrow-i.sh` (six, with no `f`) the guard's test files on both
+  systems, with the clones `~/nnkit-upgrade/kit-pq-t74*` in WSL; on Windows both start a test
+  file through `helpers-back\run-test.sh`, whose `python -X utf8` is the option that the entry
+  names among the mistakes. `look.sh` prints the clock, the notes' write times and the
+  branches' tips, `points.sh` which points from 72 on each branch's record holds, `joins.sh`
+  tries a commit's joins with `git merge-tree`, with no branch and no work tree touched, and
+  `stats.sh` prints the commits' counts of lines.
+  `find_removals.py`, started by `removals.sh`, searches the session's own commands and scripts
+  for words that remove (`removal_context.py` shows a command's text around such a word),
+  `added_long.py` the added lines of a file for their length, `insert_before.py` put the
+  section into REPORT.md and `replace_block.py`, started by `rep.sh`, the point and this file's
+  entry into their places.
+  `rec5-1.md` to `rec5-5.md` hold that section's texts (`rec5-4.md` made from
+  `rec5-4-template.md` and the table's lists; `join_parts.py` joined the five into
+  `rec5-all2.md`, the section as it went in), `new-p74.md` the point and `new-pentry.md` this
+  file's entry. `capture.sh`, `trial-commit.sh` and `commit-i.sh` are the record commit's
+  helpers: a look at the other branches and the notes, the record's joins tried on a commit
+  object that no branch holds, and the commit itself, which is refused where that look has
+  changed.
 - The second merge of the pilot's branch, 21 November: the joined state is on `claude/r9-snap-q`
   (`c631d57`), with the clone `kit-r9-q` in `%TEMP%\nnkit-upgrade\` and one of the same name in
   WSL; the logs of its passes are `q-*.log` in `r9\` there.

@@ -284,6 +284,19 @@ six of GitHub's jobs pass on it at the first attempt. Its section, "`main` has t
 last before "1. What changed and why" now. In it and in this statement "I" and "this branch" are those of
 the three statements before this one. Your real install is as it was. The pilot's session's four later
 commits are not in `main`.
+(Added with point 74, in the branch of the session for names in quotes: "`main` has the joined round"
+is not the last section before "1. What changed and why" here any more: the section that the next
+statement names follows it.)
+On your word of 24 November, typed in the session that keeps the records as a goal that stays in
+force and forwarded by it, the session for names in quotes went through what its records left open in
+the guard. Two of the three open points were faults and are repaired. The work found five faults of
+the public guard on the way, each of which let a command pass that the guard is there to ask about or
+to refuse, and all five are repaired. The list of harmless forms that a read-only agent is refused is
+no shorter. It is eight local commits on that session's branch `claude/sharp-faraday-6bd610`, from
+`5a50b8b` to `7424b96`, and their record; they are in no other branch and not pushed, so the public
+`main` has the five faults still. Its section, "The guard's open points", is the last before "1. What
+changed and why" now. In it and in this statement "I" and "this branch" are that session's, as in the
+statements from "On your "Reader first" of 21 November" to "On your "After the merge"".
 Decision record: `docs/upgrade/LEDGER.md`.
 
 ## Read this first
@@ -1234,6 +1247,9 @@ Decision record: `docs/upgrade/LEDGER.md`.
     more harmless forms that a read-only agent is refused than the two kinds here. Point 53.)
     (Added with point 60: this point's commits are on `test/round-9` since, with the merged round,
     on your "Yes, push", and all six of GitHub's jobs pass on that state; point 60.)
+    (Added with point 74: the last of these open items is settled. A read-only agent's rule for
+    signals sees `kill` right behind a quote now: `bash -c 'kill 123'` and four siblings are
+    refused to such an agent, in the local commit `5a50b8b`, which is not pushed. Point 74.)
 50. **A relative path to a program is read from the same folder on Windows and on Linux now, on your
     word, at three places: the two that the question named, and a third that I found and repaired with
     them without asking, the program of the loop's agent** (21 November; "The folder's repair"). Your
@@ -1551,6 +1567,11 @@ Decision record: `docs/upgrade/LEDGER.md`.
     (Added with point 70, by the session that joined the four branches: this point's commits are on
     the public branch `test/round-9` since, with the joined round, on your "Push test branch" of 24
     November, and all six of GitHub's jobs pass on that state; point 70. `main` is as it was.)
+    (Added with point 74: the last two of these open items are settled, in the local commit
+    `5a50b8b`, which is not pushed. The guard gives a refusal that it has found when its time is
+    up, and the same when an error stops it. And the older fault stays as it is, by my choice: a
+    read-only agent is refused `n=$(echo rm); echo $n` still, for the reason that "The guard's
+    open points" gives. Point 74.)
 56. **On your word the kit refuses on Windows, before it starts anything, a batch file whose path
     `cmd.exe` would not take as written: `final-eval` before it records the use, and the loop for its
     evaluator and for the agent's program. What `cmd.exe` does with a path is measured** (21 November;
@@ -2189,6 +2210,11 @@ Decision record: `docs/upgrade/LEDGER.md`.
     (Added with point 70, by the session that joined the four branches: this point's commits are on
     the public branch `test/round-9` since, with the joined round, on your "Push test branch" of 24
     November, and all six of GitHub's jobs pass on that state; point 70. `main` is as it was.)
+    (Added with point 74, by the session of point 49, which the session that keeps the records
+    asked to settle what this point leaves open in the guard: nothing is changed there. The cut
+    stays, the naming of command words gets no bounded form of its own, and the two runs of `{`
+    stay named limits. "The guard's open points" has the reasons, and the times as measured again
+    on 29 November. Point 74.)
 66. **A fresh reader went through the refusal of a batch file's arguments and what the reading of the
     refusal changed, on your word. It found no fault that breaks a start that worked before. The rule
     missed a variable's form whose text in front of the `=` holds a `%`, the check asked a run's folder
@@ -2604,6 +2630,112 @@ Decision record: `docs/upgrade/LEDGER.md`.
     and go to the test branch and to `main`; whether a reader goes through `f2338d6`, `965aa34` and
     `26f9c9a`; whether the local `main` is moved to the public one; and what point 70 left open,
     less `main`.
+    (Added with point 74, by the session of point 49: the guard that `main` took with this push
+    has five faults that no point named then, and each lets a command pass that the guard is there
+    to ask about or to refuse: in how `eval`'s words are read, since 15 November; behind
+    `cmd /c "..."` with a redirection, since `f2338d6`; with a word that cannot be read to its
+    end; with PowerShell's escape character right before a line's end; and with a carriage
+    return. All five are repaired in local commits (`5a50b8b`, `42f9262` and `0d4d6de`), which
+    are in no other branch and not pushed. Point 74.)
+74. **Of the guard's three open points two were faults and are repaired, and the work found five
+    faults of the public guard on the way, each of which let a command pass that the guard is
+    there to ask about or to refuse: all five are repaired. The list of harmless forms that a
+    read-only agent is refused is no shorter. Readers read the first three code commits; what
+    came after them is read by nobody but me and the session that keeps the records. The tests
+    pass on this machine; nothing is pushed** (24 November to 1 December; "The guard's open
+    points"; by the session of points 49, 55, 61 and 63, and "I" in this point is that session).
+    Your word of 24 November, a goal that stays in force ("keep going until everything is
+    perfect" are its last words), you typed in the session that keeps the records, which started
+    this one ("the starting session" below). I have it from that session's message alone, and I
+    took it for what the message asked of me: to finish what my records leave open in the guard,
+    with one fresh reader and local commits. On 1 December you typed "Try again" in this
+    session, whose turn had ended on an error; I took it as a word to go on where the work had
+    stopped, and it widened nothing.
+    The five faults are in the guard that the public `main` holds since 24 November. How
+    `eval`'s words are read, since 15 November: they ended at the first sign, quoted or not, so
+    `eval 2>&1 'rm eval/metrics.py'` passed unasked in the main session; and the same reading
+    made an ordinary loop slow, 50 lines that name `eval` as an argument with
+    `grep "loss\|acc"` behind it reaching the timer's question. An argument behind a redirection
+    behind `cmd /c "..."`, a regression of my own `f2338d6`:
+    `cmd /c "my tools\touch.exe" 2>nul eval\metrics.py` passed unasked. A word that cannot be
+    read to its end: `bash -c 'touch eval/metrics.py'` with `echo "it's` on the next line passed
+    unasked, though a shell runs the first line. PowerShell's escape character right before a
+    line's end: `iex`, that sign, and `'kill 1'` on the next line were two commands to the guard
+    and are one to PowerShell. And a carriage return: `bash -c`, a backslash, a Windows line end
+    and `'kill 1'` on the next line passed, because Git Bash drops the carriage return and joins
+    the lines. The last two passed in the main session and for a read-only agent.
+    Of the open points of points 49 and 55: a read-only agent is refused `kill` right behind a
+    quote now (`bash -c 'kill 123'` and four siblings), and with the same repair a write two
+    shells deep, which neither set of rules had read; when the guard's time is up or an error
+    stops it, it gives what its rules had found by then, so a refusal stays a refusal where a
+    question, which can be approved, stood alone; and `echo rm` and `n=$(echo rm); echo $n` stay
+    refused for a read-only agent, by my choice, since the reading that refuses them is what
+    refuses a write verb behind a program that the guard does not know. The list of harmless
+    forms is no shorter: I see no sound way to shorten it, and it is longer by three forms that
+    the starting session's reader found and by this round's own costs, each named in the
+    reference. Point 65 is unchanged: the cut of `26f9c9a` stays, the naming of command words
+    gets no bounded form, and the two runs of `{` stay named limits. Two kinds of ordinary long
+    line did meet the timer's question, neither of them of point 65, and both are cured: 25 to
+    100 lines that name `eval` as an argument take 0.26 to 0.37 s where the joined guard took
+    4.1 s and then the timer's question, and 3,000 lines that each hand a shell a text take
+    3.4 s where it took 11.8 s. The five findings of the starting session's reader that were for
+    me each have an answer.
+    The readers. My one reader, a fresh agent on Opus 5.5 with read access only and a brief on
+    correctness that ruled out a search for ways past the guard (197,466 tokens, 14 tool calls),
+    found nine things in the change as it stood on 24 November, and each held when I ran it; two
+    were new refusals of ordinary lines, repaired before any commit. The starting session set
+    three readers of its own on my commits. The first found four faults of
+    `5a50b8b`, three refusals of ordinary lines for a read-only agent and a time that grew with
+    the square of the lines, which `fa5d1bb` repairs; the second's findings on that commit's
+    guard are named costs and limits; the third found the one place that my repair of the fourth
+    fault had left open, which `0d4d6de` closes. That fourth code commit has had no reader, and
+    no commit after it has: the starting session read the fourth, the fifth and the seventh
+    itself, and the two rows of the sixth and the one row of the eighth are read by me alone, by
+    the notes that I have. For the second, the third and the fourth I compared guards text by
+    text in the place of a reader of my own, which my limits did not give me.
+    The costs. A read-only agent is refused four more harmless lines, of two kinds. Some made-up
+    lines of which no shell runs the part in question are asked about, and refused to a
+    read-only agent, because the added readings read more than a shell runs in some places.
+    `cmd /c "type docs\patch" 2>nul < nul` is asked about. On the long texts measured, a text
+    with Windows line ends takes the main session 1.5 to 2.5 times as long as with line feeds,
+    one with a lone carriage return besides 2.8 to 4.3 times, and one with PowerShell's sign
+    before its lines' ends 1.1 to 2 times; a text with none of these takes what it took. Two
+    long texts of an ordinary kind passed and reach the timer's question now: a here-document of
+    2,000 lines with both kinds of carriage return, and 2,000 commands of two lines that
+    PowerShell's sign joins, with Windows line ends. I changed no code for that; whether such a
+    text gets a form that costs less is yours to say. And one refusal that the unattended loop
+    counted as routine is none now: a forced `git clean -f`, a backslash, a Windows line end and
+    `-x` on the next line.
+    The tests: 62 rows and seven checks more in `tests/test_kit.py`, 111 rows and seven pairs
+    more in `tests/test_review_fixes.py`, and one check corrected in `tests/test_loop.py`, which
+    my third commit had made false and which failed for three commits before I saw it. The final
+    guard fails none of the 173 rows, and the joined guard 119 of them and all seven
+    checks. Each row fails on an earlier form of the guard or on at least one of 86 altered
+    copies of the final guard, but for eight rows of ordinary lines that every guard passes.
+    Sixteen copies fail no row: five of them fail a check or a pair, and eleven fail nothing,
+    each with its reason in the section. On the last commit's files the guard's two test files
+    passed on Windows under Python 3.11.7 and in WSL under 3.12.3, and the loop's in WSL; the six
+    other test files passed on Windows on the seventh commit's files, which differ in one test
+    file that none of the six reads. That is 2,334 checks on Windows, and 346, 1,398 and 279 in
+    WSL.
+    The code is eight commits on the local branch `claude/sharp-faraday-6bd610`, which stands on
+    `5068634`: four that change the guard (`5a50b8b`, `fa5d1bb`, `42f9262`, `0d4d6de`), two that
+    change the reference alone (`5c43689`, `1f618ce`) and two of tests alone (`d3a8e2d`,
+    `7424b96`). Nothing is pushed, nothing is merged and no other branch is touched, so the
+    public `main` has the five faults until these commits are joined and pushed, which is not
+    mine to do; your real install is untouched. The test passes put terminal windows on your
+    screen again. My mistakes in this round have a subsection of their own; among them are two
+    steps back that a commit of mine made and a later one took away again, neither of them
+    pushed. Open: whether a text with carriage returns or with PowerShell's sign gets a form
+    that costs less time; texts that mix the rules of two shells, which the reference names as
+    limits; the join and the push, which are the starting session's; a Mac and GitHub's runners,
+    on which none of these commits has run; and whether the cost for a read-only agent is
+    accepted, with its longer list.
+    The number: 72 is the last point on the public `main`; 73 is the number that the session for
+    the process faults names in its notes, for a record that no commit holds yet; 75 is the
+    point of the pilot's session, which the test branch holds since `9ee7f12`; and the starting
+    session numbers its own from 76, by its note. So this point is 74, looked up on the
+    branches and in the notes on 1 December.
 75. **The three changes that point 71 named are made, and five fresh readers went through them one after
     another, each on what the reading before it had changed. None found a fault that makes something
     wrong that worked before. They gave thirty findings, and I ran every one: six led to a change of the
@@ -3362,6 +3494,11 @@ it takes", which now also names the price of the repair with its figures.
   second.
 - **The run of `{` outside quotes**, which takes all three guards to the limit at 20,000: older than
   both changes, made up, and left as I found it.
+  (Added with point 74, by the session of point 49: the four decisions above this note, from the cut
+  to the two runs of `{`, are taken, as that session's choice on a message of the session that keeps
+  the records. Nothing is changed: the cut stays, the naming of command words gets no bounded form,
+  `{` stays in what the look ahead reads, and both runs stay named limits. "The guard's open points"
+  has the reasons.)
 - **Where these commits go.** This branch is `b5331fb` with four commits: the first change and its
   record (`f471473`, `5b0b01f`), the repair (`26f9c9a`) and this record. They are on the local branch
   `claude/beautiful-bartik-32f1e5` and in no other branch, local or pushed. I tried a join of this
@@ -9676,6 +9813,11 @@ before round 8, round 8's, `332fd85`, `4e2bec4` and, for PowerShell's and cmd's,
 - **The routine mark** of the loop's own lines: unchanged. Its check has four more lines: a `git clean`
   continued by `^`, or by a backtick or `^` in front of a Windows line end, loses the mark as before; a
   backslash in front of a Windows line end continues a line in no shell and leaves the mark.
+  (Added with point 74, by the session for names in quotes: that sentence was wrong for Git Bash,
+  which drops the carriage return and joins the two lines, as run on 29 November. Since `42f9262` the
+  guard reads such a text without its carriage returns as well, so a forced `git clean -f`, a
+  backslash, a Windows line end and `-x` on the next line loses the mark, and the check wants that
+  since `d3a8e2d`. "The guard's open points".)
 - **Not weaker**: no line that was asked about or refused passes now. By construction: each new reading
   is checked in addition to the line as it came. By running: `63bfdf6` against `4e2bec4` on 130 lines
   (four answers differ), `25aa674` against `63bfdf6` on 158 (eight differ) and `5dcd2ec` against
@@ -16153,6 +16295,8 @@ over it as a patch.
   it concerns `main` and your install as well.
 - **Whether a read-only agent's rule for signals should see `kill` right behind a quote** (the same
   place). The main session's rules, which that agent gets as well, ask about such a line.
+  (Added with point 74: it does now. A text that a line hands to a shell is a line for that agent's
+  rules as it stands, so `bash -c 'kill 123'` is refused; "The guard's open points".)
 - Unchanged, and the other sessions' to record: `main`, the ninth installer run, the proof pilot's
   branch, the snapshot branches and the scratch clones.
 
@@ -24322,6 +24466,9 @@ commits and its record. I ran its guard on my rows and on rows of its own, and n
    (Added with point 61: you answered "After the merge": one reader, on the joined guard.)
 4. **Whether the guard should give a refusal that it has found when its time is up**, in the place
    of its question. That would repair the second kind of line of finding 4.
+   (Added with point 74: it does now, since the local commit `5a50b8b`. With the timer's question
+   it gives what its rules had found by then, and a refusal that is given so stays a refusal; the
+   same holds for an error inside the guard. "The guard's open points".)
 5. **Whether the older fault of finding 2's twins is repaired**: a read-only agent is refused
    `n=$(echo rm); echo $n`, and the main session is asked about `out=$(cat runs/x/patch)`.
 6. **The scratch folder and the clones in WSL**, which I leave.
@@ -25918,6 +26065,1488 @@ and `SKIP` and split at the `RESULT:` lines; run 45455885298, read the same way 
 the comparison; `git rev-list` and `git diff --stat` between `e587b4f` and `94f763a`; the tips of the
 sessions' local branches and the sessions' shared notes, read on this machine at 19:29, at 19:32, at
 19:46 and at 19:57.
+
+## The guard's open points (24 November to 1 December 2026): two of the three repaired, five faults of the public guard found on the way and repaired, the list of refused harmless forms no shorter
+
+Your word, as the session that keeps the records forwarded it to me on 24 November at about 20:45:
+"keep doing all the recommended actions to make sure that it get fixed from all issues and run perfectly
+in all platform including nested sessions, make sure they finish everything and keep going until
+everything is perfect", typed in that session at about 20:38 as a goal that stays in force. You have
+not typed it in this session. I have it from that session's message alone, and I took it as forwarded,
+for what the message asked of me and for nothing more: to finish what my records leave open in the
+guard. It named four things: the open points of points 49 and 55; the list of harmless forms that a
+read-only agent is refused since my repairs; what the session that I started left open in the same
+file, point 65; and anything else that my records leave open and that is a fault of the guard. A second
+message, at about 21:16, brought five findings of that session's own reader on `f2338d6` and `26f9c9a`.
+The message gave me the guard, the guard's rows in its two test files, the guard's entries in the
+reference and the two record files, one fresh reader with read access only, and local commits. That
+reading of the word is mine. Not covered, and not done: a push, a merge, `main`, your real install, a
+package, a deletion, a second reader, and any change to `expctl.py` or `nnloop.py`, which other
+sessions were working on. Dates and times in this section are UTC. The work began on 24 November at
+about 20:45 and ended on 1 December. It stood still twice: from about 23:30 on 24 November to 28
+November, 22:00, and from 29 November, about 13:50, to 1 December, 15:49.
+"I" is the session that you started for the repair of names in quotes, as in "The reading of the join
+of names in quotes". "The starting session" is the one that keeps the records, on the branch
+`claude/kit-commit-verification-e52f2b`. "The joined guard" is the guard of `5068634`, which the public
+`main` holds; this branch stood on that commit when the work began. "The final guard" is the one of
+`0d4d6de`, the last of this section's four commits that change the guard. "The main session" in a row
+is a call that is no read-only agent's. Two later messages of the starting session, on 28 November at
+about 22:07 and on 29 November at 06:18, asked me to go on after my turn had stopped; the second
+quoted your "Try again", typed there. On 1 December you typed "Try again" in this session, whose turn
+of 29 November had ended on an error. I took each as a word to go on where the work had stopped, and
+none of them widened what the first message gave.
+
+In short:
+
+1. **The work found five faults in the joined guard, and all five are repaired on this branch.** Each
+   let a command pass that the guard is there to ask about or to refuse, and none was among the open
+   points.
+   - How `eval`'s words are read, since 15 November: `eval 2>&1 'rm eval/metrics.py'` passed unasked
+     in the main session. The same reading made an ordinary loop slow: 25 lines that name `eval` as an
+     argument and have `grep "loss\|acc"` behind it took the main session 4 to 5 s, and 50 took it to
+     the timer's question.
+   - An argument behind a redirection behind `cmd /c "…"`, a regression of my own `f2338d6`:
+     `cmd /c "my tools\touch.exe" 2>nul eval\metrics.py` passed unasked.
+   - A word that cannot be read to its end: `bash -c 'touch eval/metrics.py'` with `echo "it's` on the
+     next line passed unasked, though a shell runs the first line.
+   - PowerShell's escape character right before a line's end: `iex`, that sign, and `'kill 1'` on the
+     next line were two commands to the guard and are one to PowerShell, and passed unasked in the main
+     session and for a read-only agent.
+   - A carriage return: `bash -c`, a backslash, a Windows line end and `'kill 1'` on the next line
+     passed in the same two places, because Git Bash drops the carriage return and joins the lines.
+
+   The public `main` has all five until this branch is joined and pushed, which is not mine to do.
+2. **Of the three open points of points 49 and 55, two were faults and are repaired; the third stays,
+   and that is my choice.** A read-only agent is refused `kill` right behind a quote now
+   (`bash -c 'kill 123'` and four siblings), and with the same repair a write two shells deep, which
+   neither set of rules had read: `bash -c "bash -c 'touch notes.md'"` passed for such an agent. When
+   the guard's time is up, or an error stops it, it gives what its rules had found by then, so a
+   refusal stays a refusal where a question, which can be approved, stood alone. `echo rm` and
+   `n=$(echo rm); echo $n` stay refused for a read-only agent, though they only print: the reading that
+   refuses them is what refuses a write verb behind a program that the guard does not know.
+3. **The list of harmless forms that a read-only agent is refused is no shorter.** I see no sound way
+   to shorten it: each form stands where a command may start for one of the two shells, and an
+   exception would want the search for what passes with it, which this session was told not to make.
+   The list is longer by three forms that the starting session's reader found, each named in the
+   reference now, and by this round's own costs (7 below).
+4. **Point 65: nothing is changed there.** The cut of `26f9c9a` stays, the naming of command words
+   gets no bounded form, and the two long runs of `{` stay named limits. That follows the starting
+   session's view, to change something only where an ordinary line meets the timer's question. Two
+   kinds of ordinary line did meet it, neither of them of point 65, and both are cured: lines that name
+   `eval` as an argument (the first fault), and lines that each hand a shell a text.
+5. **The five findings of the starting session's reader on `f2338d6` and `26f9c9a` each have an
+   answer.** The reading of `/C` and `/K` behind any program stays, and the comments, two rows and the
+   reference say what it costs; the hunk of `_AT` has two rows; `cmd /c "type docs\patch" < nul` is a
+   named limit; the reference's sentence on where the old reading comes back is exact; and the two
+   rows that pass on `f471473` too stay, since each fails on a copy with one of that commit's bounds
+   taken out. Running the third of these is what showed the second fault.
+6. **Four readers, one of them mine.** My one reader read the change as it stood on 24 November and
+   found nine things. Each held when I ran it; two were new refusals of ordinary lines, and both were
+   repaired before any commit. The starting session set three readers of its own on my commits, each
+   with read access only. The first found four faults of `5a50b8b`: three refusals of ordinary lines
+   for a read-only agent, and a time that grew with the square of the lines. `fa5d1bb` repairs them.
+   The second's four findings on the second commit's guard are named costs and limits. The third found
+   the one place that my repair of the fourth fault had left open, and `0d4d6de` closes it. That fourth
+   commit has had no reader: the starting session read its difference itself and put 71 rows of its
+   own to it. By its note one answer changes against `42f9262`, the finding's own line, and nothing
+   passes that `42f9262` stopped. For the second, the third and the fourth commit I compared guards
+   text by text in the place of a reader of my own, which my limits did not give me.
+7. **What it costs.** A read-only agent is refused four more harmless lines, of two kinds: a search
+   for a shell's own name with a pattern behind a later flag that starts with `kill`, and an `eval`
+   with that word among its words. The added readings read more than a shell runs in some places:
+   PowerShell's forms read joins that PowerShell does not make, the reading up to a word that cannot
+   be read ends at the word and not at its line, and a text is read without its carriage returns in
+   PowerShell's forms too. So some made-up lines of which no shell runs the part in question are asked
+   about, and refused to a read-only agent. `cmd /c "type docs\patch" 2>nul < nul` is asked about. And
+   time: on the long texts measured a text with Windows line ends takes the main session 1.5 to 2.5
+   times as long as with line feeds, one with a lone carriage return besides 2.8 to 4.3 times, and one
+   with PowerShell's sign before its lines' ends 1.1 to 2 times. A text with none of these takes what
+   it took. Two long texts of an ordinary kind passed and reach the timer's question now: a
+   here-document of 2,000 lines with both kinds of carriage return (3.6 s before), and 2,000 commands
+   of two lines that PowerShell's sign joins, with Windows line ends, as the PowerShell tool's text
+   (5.5 to 5.7 s before). I changed no code for that. Whether such a text gets a form that costs less
+   is yours to say. And one refusal that the unattended loop counted as routine is none now: a forced
+   `git clean -f`, a backslash, a Windows line end and `-x` on the next line, which Git Bash reads as
+   one line. An iteration with such a line counts as invalid there.
+8. **Time.** The cures of the first two commits hold on the final guard: 25, 50 and 100 lines that
+   name `eval` as an argument take 0.26 to 0.37 s where the joined guard took 4.1 s and then the
+   timer's question; 3,000 lines that each hand a shell a text take 3.4 s where it took 11.8 s, and
+   3,000 of `eval "ls sub/fN"` 3.9 s where it reached the question. With plain line feeds and no sign
+   a text takes what it took. Four kinds of long line reach the timer's question as before. The
+   figures are of 29 November, 12:22 to 12:49, through the hook as a program, under other sessions'
+   loads: good to about a quarter of a second.
+9. **The tests.** `tests/test_kit.py` has 62 rows and seven checks more than on the joined state and
+   `tests/test_review_fixes.py` 111 rows and seven pairs more, 173 rows in all. One check of the guard
+   in a third file, `tests/test_loop.py`, is corrected: my third commit had made it false (11 below).
+   The final guard fails none of the rows, and the joined guard 119 of them and all seven
+   checks. Each row fails on an earlier form of the guard or on at least one of 86 altered copies of
+   the final guard, each with a part of these commits taken out or altered, but for eight rows of
+   ordinary lines that every guard passes. Sixteen of the copies fail no row: five of them fail a
+   check or a pair, and eleven fail nothing, each with its reason under "The rows and the altered
+   copies".
+   On the last commit's files the guard's two test files passed on Windows under Python 3.11.7 and
+   in WSL under 3.12.3, and the loop's in WSL; the six other test files passed on Windows on the
+   seventh commit's files, which differ in one test file that none of the six reads. That is 2,334
+   checks on Windows, and 346, 1,398 and 279 in WSL.
+10. **Left, each with its reason below.** Whether a text with carriage returns or with PowerShell's
+    sign gets a form that costs less time; texts that mix the rules of two shells; four kinds of long
+    line that reach the timer's question as before; `cmd /c "type docs\patch" < nul`; the list of
+    harmless forms, `echo rm` and point 65, as chosen; the join and the push, which are the starting
+    session's; and a Mac and GitHub's runners, on which none of these commits has run.
+11. **Mistakes of mine in this round are in a subsection of their own.** Among them: two steps back
+    that a commit of mine made and a later one took away again, neither of them pushed; four faults of
+    `5a50b8b` that a reader found and I had not; the place that my repair of the fourth fault left
+    open; a check of the guard in the loop's test file that my third commit made false and that
+    failed for three commits, because I ran the guard's two test files after each and not all eight;
+    the answer that this changed for the unattended loop, which the reference did not name until two
+    days after the commit; a part of the fourth commit that had no row until the eighth; a cost of my
+    own repair that I found only by timing it; rows without teeth that came out again; four tracebacks
+    in a test's log that came from an option of my own helper and that I had named a follow-up for
+    others; and a helper whose refusal I did not see before I had announced its run.
+12. **Read by nobody but me, by the notes that I have: the two rows of the sixth commit, the one row
+    of the eighth, and this record.** No reader has read the fourth commit or any after it; the
+    starting session read the fourth, the fifth and the seventh itself, and it had no objection to
+    the sixth's hunk in the loop's test file. **Nothing is pushed**, nothing is merged, and no other
+    branch is touched. The change is four local commits that change the guard (`5a50b8b`, `fa5d1bb`,
+    `42f9262`, `0d4d6de`), two that change the reference alone (`5c43689`, which gives it the figures
+    on time, and `1f618ce`, which names one more cost), two of tests alone (`d3a8e2d` and `7424b96`),
+    and this record a ninth. Point 74.
+
+### The five faults that the work found in the joined guard
+
+Each let a command pass that the guard is there to ask about or to refuse, each is in the public
+`main`, and none was among the open points. I found the first while I timed my own change (24 November,
+about 22:10), the second while I ran finding 4 of the other session's reader (24 November, about
+23:00), the third while I timed my own reader's fourth finding (28 November), the fourth with a
+comparison of three guards for the second commit (29 November, about 04:45), and the fifth while I ran
+the shells for the third and the fourth (29 November, about 09:45). The first two are repaired in
+`5a50b8b`, the other three in `42f9262`. The repair of the fourth left one place open, which a reader
+of the starting session found the same day; `0d4d6de` closes it.
+
+**1. How `eval`'s words are read** (the reading came with `439ab60`, 15 November). `eval` runs all its
+words as one line, so the guard hands them on as a text of commands for its rules. The joined guard
+took the words up to the first sign that its splitting of words gave, whether the line quotes that sign
+or not, and on over a line's end; and with a sign behind a backslash anywhere on the line it took all
+that followed the `eval`. Three things followed.
+
+- A text behind a quoted sign, a redirection or a bracket among `eval`'s words was not read as a
+  command. `eval : ';' 'rm eval/metrics.py'`, `eval 2>&1 'rm eval/metrics.py'` and
+  `eval $(echo : | cat) '; rm eval/metrics.py'` passed unasked in the main session, though each
+  removes a kept file, and a read-only agent was let run `eval 2>&1 'touch notes.md'`.
+- A quoted word of a later line was read as a command of `eval`'s:
+  `python train.py --mode eval --ckpt runs/x/best.pt` with `echo "kill switch"` on the next line was
+  asked about.
+- With `grep "loss\|acc"` on a line, every `eval` of the text handed on all that followed it, and in
+  each such text every further `eval` did so again. 25 lines of
+  `python train.py --mode eval --ckpt runs/rN/best.pt | grep "loss\|acc"` took the main session 4 to
+  5 s (5.0 and 4.1 in two series) and 50 took it to the timer's question. That is an ordinary loop
+  over runs, with the word `eval` as an argument and nothing more.
+
+**2. An argument behind a redirection behind `cmd /c "…"`** (from `f2338d6`, 21 November, a repair of
+mine). Behind cmd's `/c` a quoted text with a blank stays a line of commands unless an argument or a
+`<` follows it. The look at what follows ended at a redirection of what the command writes, so with
+`2>nul` between the text and its argument no rule saw the program:
+`cmd /c "my tools\touch.exe" 2>nul eval\metrics.py` passed unasked in the main session, and a read-only
+agent was let run the same with `notes.md`. The guard of the first repair (`bcfab15`) and the merge
+before `f2338d6` (`f38c4d8`) asked about the first line and refused a read-only agent both; `f2338d6`,
+which let `cmd /c "type docs\patch"` pass, let them pass too, and the joined guard did as `f2338d6`.
+I put the two lines and four siblings to those four guards and to the one of `5a50b8b` on 29 November,
+each as the main session, under the read-only rules alone and as a read-only agent's call. The repaired
+guard answers the two lines as `bcfab15` did. Three of the siblings (a target in double quotes, and
+`>nul 2>&1` in front of either file) every one of the five guards answers alike. The fourth,
+`cmd /c "type docs\patch" 2>nul < nul`, passed on the joined guard and is asked about now: a price,
+under "What it costs".
+
+**3. A word that cannot be read to its end.** Where a text has a quote that never closes, or a
+backslash as its last character, the guard's splitting of words gives up and splits the whole text at
+its blanks alone, the words in front of that word too, with their quotes left on them. So no rule that
+goes by those words saw a text that such a line hands to a shell. A POSIX shell runs the lines in front
+of the line with that word, and all of a line that ends in a lone backslash.
+`bash -c 'touch eval/metrics.py'` with `echo "it's` on the next line passed unasked, where the first
+line alone is asked about, and a read-only agent was let run `bash -c 'kill 123'` and
+`bash -c 'touch notes.md'` in front of such a line.
+
+**4. PowerShell's escape character right before a line's end.** It joins that line with the next, and
+no reading took it off there: `iex`, the sign, and `'kill 1'` on the next line were two commands to the
+guard and one to PowerShell, and passed unasked in the main session and for a read-only agent. So did
+`Invoke-Expression`, `pwsh -Command` and `bash -c` in `iex`'s place. The place that `42f9262` left
+open is the sign right behind a word's character inside a text in single quotes:
+`pwsh -c 'iex echo`, the sign, and `"kill 1"'` on the next line hands `iex` the two lines `echo` and
+`kill 1`. `42f9262` asks about that line in the main session, where the joined guard lets it pass, and
+passed it for a read-only agent as the joined guard does. Since `0d4d6de` such an agent is refused it.
+
+**5. A carriage return.** It is a blank to the guard's splitting of words and to its rules, and that to
+no shell. Git Bash, which is the Bash tool's shell on Windows, and cmd drop every one of a text that
+they read, inside quotes too; PowerShell takes one that stands alone as a line's end; bash and dash in
+WSL keep it as a character of its word. So a backslash before a Windows line end joins two lines in
+Git Bash and joined none in the guard: `bash -c`, a backslash, and `'kill 1'` on the next line passed
+unasked in the main session and for a read-only agent, and so did `kill` written with a carriage
+return inside it; `rm eval/metrics.py` with one inside the file's name passed in the main session. The
+guard's own comment said that such a backslash continues a line in no shell.
+
+Whether the guard on your real install, which is round 8's, reads such lines the same way I did not
+look: nothing was done on the install.
+
+### What each shell does with such texts: run, not reasoned
+
+On 29 November (09:42 to 09:50 and at 10:34), with texts that only write small or empty files into new
+scratch folders: bash 5.2.21 and dash in WSL, Git Bash's bash 5.2.37, PowerShell 7.7.0 and 5.1, and
+cmd. PowerShell's reading of its escape character was asked of its own parser, in both versions. zsh
+is not installed here and was not run, and no Mac ran anything, so for macOS's own shell these are
+bash's and dash's answers taken as a guess.
+
+- **A quote or a backtick that never closes.** bash, dash and Git Bash's bash run the lines in front of
+  the line with it, and nothing of that line or behind it. With a backslash as the text's last
+  character the commands run, the last line's too. PowerShell, in both versions, runs nothing at all
+  of a text with a quote that never closes.
+- **A carriage return.** Git Bash's bash and cmd drop it wherever it stands, inside quotes too. bash
+  and dash in WSL keep it as a character of its word, so a backslash before a Windows line end joins
+  nothing there. PowerShell takes one that stands alone as a line's end.
+- **PowerShell's sign before a line's end.** Where a word could start (behind a blank, at the text's
+  start, behind a closing quote or bracket, behind a comma, a pipe sign or a semicolon) the two lines
+  are joined as by a blank, before a line feed and before a carriage return and a line feed. Right
+  behind a character of a bare word, before a plain line feed, the line's end becomes a part of that
+  word and the next line's first word goes on in it, quotes and all. Behind a parameter, and behind a
+  word's character before a carriage return, the line ends.
+
+### What changed in the guard
+
+`.claude/hooks/nn_guard.py` has 395 lines added and 41 removed against the joined guard, in four
+commits (210 and 31, 109 and 46, 99 and 14, 44 and 17, each against the one before). What the final
+guard has that the joined one has not, with the commit that brought it:
+
+- **`eval_words()`** (`5a50b8b`) gives the words that an `eval` runs: all up to the end of its command,
+  which is a sign of the line's own (`;`, `&`, `|` and their like, or the bracket that closes around
+  the `eval`) or the line's end. A sign in quotes or behind a backslash is a word like any other. A
+  redirection among the words is no word and neither is its target; a number right before it may be
+  its file number or a word of `eval`'s, so both readings are handed on. What stands in brackets is a
+  command of its own, of which only the `$` before the bracket is a word here, and the words behind it
+  are `eval`'s still, as are those behind backticks. Since `fa5d1bb` a backtick holds a sign only up
+  to the last word of the text that has one, so one that nothing closes holds nothing open.
+- **`own_signs()`** (`5a50b8b`, widened in `fa5d1bb`) tells a sign of the line's own from one that the
+  line quotes or escapes, which the splitting of words gives alike, and finds where a line of the text
+  ends, which it does not give. It reads the line a second time, with each quoted or escaped sign
+  changed into a letter that no line has and with each line's end as a sign, and compares the words
+  with the first reading's. It uses ten such letters (U+E000 to U+E009); the tenth marks an `eval`,
+  `trap` or `iex` that stands where a command starts. It gives six things: the signs of the line's
+  own, the line ends, each word's backticks, a number for each word's line, the marked words, and the
+  place of the last word that has a backtick. Where the two readings' words differ (a text with a
+  quote that never closes, or with one of the ten letters), all that follows the `eval` counts and,
+  since `fa5d1bb`, the words up to the first sign as well, as the joined guard takes them.
+- **A text that the line hands to a shell is a line for a read-only agent's rules as it stands**
+  (`5a50b8b`), and so is what that text hands on in turn, three levels deep, which is as deep as the
+  main rules read. Until now such a text was a line there only where `named()` changed it. This holds
+  where the line names the shell for certain: by the shell's whole word with a path at most before it,
+  or by an `eval`, `trap` or `iex` where a command starts. Since `fa5d1bb` each text carries the place
+  of the word that it was taken from, and counts for certain where that word stands on the line of the
+  shell's word, or behind a marked `eval`, `trap` or `iex`. `inner_code()` itself takes any word that
+  ends like a shell's name for a shell, and `eval` wherever the word stands. That is right where a
+  text is searched for a write; for the rule on signals it would refuse a search for a word (my
+  reader's finding 2). A text that is handed on a fourth time is a line only where `named()` changes
+  it, as before, and the main rules ask about a fourth level.
+- **`named()` looks past redirections** (`5a50b8b`) of what a command writes, each with its target,
+  for the argument that makes the quoted text behind cmd's `/c` a program: `2>nul`, `>nul 2>&1`,
+  `>> log.txt`, and a target in double quotes with its blanks. With nothing but redirections behind it
+  the text stays a line of commands, so `cmd /c "type docs\patch" 2>nul` passes as before.
+- **The timer and an error inside the guard give what was found** (`5a50b8b`). With its question the
+  timer gives what the sets of rules that have ended by then have found, and an error inside the guard
+  keeps what was found before it. A refusal that is given so stays a refusal.
+- **Three cures of time in `inner_code()`**, with no answer changed. Whether a text has an `eval`
+  where a command starts is searched once for the text and not once for every `eval` in it; that was
+  a cost of this change's own first form (`5a50b8b`). The words behind a flag are read only where an
+  option follows the flag, and as far as the third word that is none; read for every flag and up to
+  the sign that ends its command, they ran to the text's end on lines that no sign ends, which is
+  older than this round (`5a50b8b`). And whether a text's word stands on its shell's line is one look
+  at two numbers, where the first form went over every line's end of the whole text for each text
+  (`fa5d1bb`; finding 4 of the starting session's first reader).
+- **`front()`** (`42f9262`) gives the text in front of the word that cannot be read to its end.
+  `readings()` gives it as one more reading of the text and of each of its other readings, and
+  `check_readonly()` reads it for each text that a line hands on.
+- **Three more forms of each of PowerShell's readings** (`42f9262`): every sign before a line's end as
+  a blank (`PS_JOIN`); only the signs that stand apart as blanks (`PS_APART`); and the signs right
+  behind a character that is no blank, before a plain line feed, as that glue, the others as blanks
+  (`PS_GLUE`). The glue is written as a pair of single quotes around the line's end.
+- **A read-only agent's rules read each text that a line hands on in those three forms too**
+  (`0d4d6de`), three levels deep, and each form up to its unreadable word. One function, `ps_joined()`,
+  makes the forms, for `readings()` and for `check_readonly()`. Until then the forms were made of the
+  line alone, and the pair of quotes of the third ends a text in single quotes, so the text that such
+  a line hands on was read in no form with the glue. The main rules had no such gap: they give each
+  text that is handed on all the readings of a line.
+- **Two more readings of a text with a carriage return** (`42f9262`), at the end of `readings()`: once
+  without them and once with each lone one as a line feed, each with all the readings above. They are
+  added readings: a text without one has the readings that it had, and a text with one answers at
+  least as its form with plain line feeds does.
+- **Comments and docstrings.** At `_START` and `_AT` they say that `/C` and `/K` start a command behind
+  any program and not behind cmd alone, and what that costs. The docstrings of `own_signs()`,
+  `eval_words()`, `inner_code()`, `readings()` and `check_readonly()` and the comment in front of
+  `GIT_CLEAN_IGNORED` say what the code does now.
+
+The bound of three levels is there for time. With every level a line, 800 brackets inside one another,
+`echo $(echo $(echo …))`, took a read-only agent's rules 4.5 s where they had taken 0.2 s, and 3,000
+took them to the timer's question. With the bound they take 0.25 s and 0.37 s, where the joined guard
+takes 0.22 and 0.24.
+
+Each added reading can only add findings, and time: no reading that the joined guard makes is taken
+out by the third or the fourth commit. The first and the second commit do take findings away, on
+purpose, and "Where the final guard passes what the joined guard asks about" names them.
+
+### The open points, the list and point 65: what I chose, and why
+
+Each choice here is mine. Where it is a price, the reference names it.
+
+1. **`kill` right behind a quote** (points 49 and 55): a fault, repaired. The rule for signals wants
+   `kill` at a line's start or behind a blank or a sign that starts a command, and a handed text was no
+   line for it. `bash -c 'kill 123'`, `eval 'kill 123'`, `trap 'kill 123' EXIT`, `cmd /c "kill 123"`
+   and `powershell -Command "kill 123"` are refused to a read-only agent now. The main rules, which
+   read such an agent's call too, asked about each and still do; so until now such an agent got a
+   question, which can be approved, where its own rules mean a refusal. The same repair closed a gap
+   that no point named: a write one shell further in was read by neither set of rules, and
+   `bash -c "bash -c 'touch notes.md'"` passed for a read-only agent. It is refused.
+2. **`n=$(echo rm); echo $n` and `echo rm` stay refused for a read-only agent**, though they only
+   print. The reading that refuses them, a write verb as a word wherever it stands, is what refuses the
+   verb behind a program that the guard does not know to lead to a command (`watch rm x`). To let
+   `echo rm` pass, the rule would have to know every program that runs its words, and it cannot. With
+   the word in quotes the lines pass. The reference says so.
+3. **Whether the guard gives a refusal that it has found when its time is up**: it did not, and I take
+   that for a fault. Each of the two questions, the timer's and the one for an error inside the guard,
+   stood alone: a read-only agent's write, which that agent's rules had refused in about a second, was
+   asked about where the main rules took the line past the limit. Now the refusal is given with the
+   timer's question, and it stays a refusal. On the line of 21 November behind which the question had
+   stood alone (7,500 of `bash -c "'cat' sub/fN.txt";` with `touch notes.md` behind them, as a
+   read-only agent's call) the answer is the refusal, after 12.1 s and with the timer's question
+   beside it. That agent's own rules refuse the line after 1.2 s; the joined guard gave the timer's
+   question alone.
+4. **The list of harmless forms that a read-only agent is refused is no shorter.** I see no sound way
+   to shorten it. Each form stands where a command may start for one of the two shells, and the guard
+   reads a text without knowing which shell will read it. An exception for a form would be a new place
+   where a name in quotes is not seen, and to know what passes with it would take the search that this
+   session was told not to make. The price falls on a read-only agent alone. The list is longer by
+   three forms that the other session's reader found, each named in the reference now
+   (`find /C install log.txt`, `dir /C install` and `cmd /c "type docs\patch" < nul`), and by the costs
+   of this round's own repairs, under "What it costs".
+5. **Point 65.** The cut of `26f9c9a` stays: it is what keeps a loop of 3,000 lines
+   `echo "runs/r${i}_N" "logs/$i-N.txt"` at 2.35 s in the main session, as on the joined guard, and
+   its price is on rows of variables that were made up to find it (8,000 of `a=1;` in front of
+   `echo x "r${i}"`: 5.0 s as the main session and 9.4 s as a read-only agent's call on both guards,
+   where `f471473` took 0.8 and 0.9 s in the series of 00:08 to 00:26). For the same reason the naming
+   of command words gets no bounded form of its own. The two long runs of `{` stay named limits: 20,000
+   of them outside quotes take 9.4 s as the main session and 6.5 s under the read-only rules alone,
+   20,000 in a quoted text take 1.5 and 1.4 s, and no ordinary line holds such a run. The starting
+   session's view was to change something only where an ordinary line meets the timer's question. Two
+   kinds of ordinary line did, and neither is of point 65: lines that name `eval` as an argument (the
+   first fault above), and lines that each hand a shell a text (the second cure of time).
+
+### The findings of the other session's reader on `f2338d6` and `26f9c9a`
+
+The record-keeping session's reader went through those two commits of 21 November. Five of its
+findings were for me; the numbers are its own.
+
+- **1, `/C` and `/K` behind any program.** `_START` and `_AT` take ` /C ` and ` /K ` as a command's
+  start behind every program, so a read-only agent is refused `dir /C install` and
+  `find /C install log.txt`, which passed before `f2338d6`. The reading stays, since a line may name
+  cmd in ways that no rule knows (`%COMSPEC% /c`). The comments say now that the rule holds behind any
+  program, the two refusals have rows as named costs, and the reference names them.
+- **2, the `_AT` hunk of `f2338d6` had no row.** It has two now, in the rule on whole folders, which
+  keeps the case as well: `%COMSPEC% /C ren .claude claude_old` and `%COMSPEC% /K rd .claude` are asked
+  about, and a copy of the guard without the hunk asks about neither.
+- **4, `cmd /c "type docs\patch" < nul`** is a question in the main session and a refusal for a
+  read-only agent. That a `<` behind the text makes it the program is what the join of 21 November
+  chose; I leave it, and the reference names the form. Running this finding showed the second fault
+  above.
+- **5, where the old reading comes back** (`26f9c9a`). The reference's sentence is exact now: where a
+  word runs up to a quote or a backslash at a line's beginning, behind `;`, `&`, `|`, `{` or a
+  backtick, behind an opening bracket, or behind cmd's `/c`.
+- **6, two rows of `tests/test_kit.py` pass on `f471473` as well.** True. They stay: each fails on a
+  copy of the guard with one of `f471473`'s bounds taken out, so they hold that commit's part of the
+  reading.
+
+### The readers of this round's commits
+
+**My one reader**, as the starting session's message allowed: a fresh general-purpose agent on Opus
+5.5, started on 24 November at 23:02, with read access only by its brief. It ran nothing and wrote
+nothing (197,466 tokens, 14 tool calls, ten minutes). It read the change as it stood then: the diff of
+the guard (275 lines) and of the two test files (195 lines), the changed places with what calls them,
+and the joined guard beside them. The brief asked, in this order: for places where the code does not
+do what its own comment or docstring says; for inputs on which the new code can raise, run without end
+or take time that grows faster than the line; for ordinary command lines of a training project whose
+answer the change alters without a comment or a row saying so; for rows that do not follow from the
+code, and parts that no row would notice gone; for anything that Python 3.8 does not have; and for
+sentences in the new comments that are not true of the code. It said that the reading is no search for
+lines that get past the rules. The report begins: "Nine findings below. None is a crash, an unbounded
+loop or a Python 3.8 problem; the two that matter most are new refusals of ordinary read-only
+commands." I ran each finding before I rated it, and each holds.
+
+| | The finding | What I did |
+|---|---|---|
+| 1 | A comment behind `eval`'s line hid that line's end, so a quoted word of the next line counted as a command of `eval`'s (`eval echo a # it's a note`, with `echo 'kill switch'` on the next line) | repaired: the second reading keeps comments as the first does; a row in each file |
+| 2 | Ordinary searches were refused to a read-only agent: `grep -rn --include="*.sh" -e "kill" scripts/`, `find scripts -name "*.sh" -exec grep -c "kill" {} +`, `grep -w -e eval -e "kill" runs/x/log.txt` | repaired by "named for certain"; rows; one form stays refused and is named as a price |
+| 3 | `own_signs()` gave up in more cases than its docstring listed | the second reading pairs backslashes as the first does now; the docstring names what is left |
+| 4 | The fallback on a quote that never closes can still be slow | timed and left then as a named limit; the third fault above came up in that timing |
+| 5 | A sentence of `eval_words()`'s docstring was not quite true, and a quoted backtick was counted as one that opens a command | the sentence is corrected; a backtick behind a backslash or in single quotes opens no command now; rows |
+| 6 | The timer's comment claimed more than the code does | reworded |
+| 7 | Parts of the change that no row would catch | rows added, and rows without teeth taken out |
+| 8 | Ambiguous wording in the comment at `_START` | reworded |
+| 9 | `check_readonly`'s docstring names no bound for the texts that `named()` changes | the comment says why that loop ends; no bound added |
+
+That was the one reader that the message gave me, and it read the change before `5a50b8b`. Nothing that
+came after its report has had a reader of mine: the repairs that its findings led to, and the second,
+the third and the fourth commit whole.
+
+**The starting session's readers of my commits.** That session had three fresh readers of its own go
+through my commits, each with read access only; their briefs and their count are that session's to
+record. It ran each finding on Windows and in WSL and wrote its runs into its note, and I ran each
+again before I took it.
+
+- **On `5a50b8b`** (its note of 29 November, 01:53): six findings. Four were faults of that commit and
+  are repaired in `fa5d1bb`. 1: the words behind a shell's flag ran on over the line's end, so
+  `bash -e -c 'python train.py'` with `grep "kill" runs/x/log.txt` on the next line was refused by a
+  read-only agent's rules, which pass it in the joined guard. 2: whether an `eval`, `trap` or `iex`
+  stands where a command starts was searched once for the whole text, and a quoted one counted, so
+  with `trap 'echo interrupted' INT`, `eval "$(conda shell.bash hook)"` or `echo "x; eval y"` on an
+  earlier line, `grep -n -e eval -e "kill" train.log` on a later one was refused. 3: a backtick
+  behind a backslash in double quotes was counted as one that opens a command, against the
+  docstring. 4: the
+  test for a text's line went over every line's end of the whole text for each text, so the time grew
+  with the square of the lines. 5 is answered: the timer's two checks in the kit file run with three
+  seconds in the place of half a second, so that a slow machine finds what they want found; and the
+  reader was right that four rows fail on no copy with a part of `5a50b8b` taken out, since they hold
+  a hunk of `f2338d6` (the sentence of `5a50b8b`'s message on its 33 rows was inexact for these
+  four). 6 is left and named: `grep -w bash -E "kill|oom" log.txt` and `grep -n -e cmd -e "kill" x.py`
+  are refused by a read-only agent's rules, which pass them in the joined guard, because the guard
+  does not know grep's options; a row each holds the answer and the reference names the forms.
+- **On the second commit's guard, before the commit** (its note of 03:21): four findings. 1 holds and
+  is a named cost: ``eval "echo `date`"; echo 'kill switch'; echo "`hostname`"`` is asked about and
+  refused to a read-only agent, and the joined guard lets it run; in PowerShell's reading of the line
+  one backtick of each pair is left over, and the two pair by the count. 2 holds and is named: a line
+  with one of the ten letters cannot be read a second time, so all that follows an `eval` counts on
+  it. 3 is older than this round: `bash` with thousands of
+  option words takes time with the square of their number (8,000 reach the timer's question, with the
+  joined guard too); the comment there read as if the walk had a bound and is reworded, and it gets
+  no bound, since one would leave a text behind more options than the bound unread. 4, as read:
+  where the second reading fails, some tests are still made for the whole text; each is named in its
+  docstring, and nothing changed.
+- **On `42f9262`** (its note of 11:27; the reader read from 10:57 to 11:05 and ran nothing): five
+  findings, under the sentence "I found no fault that makes a start that worked fail". 1 holds and is
+  repaired in `0d4d6de`: the third of PowerShell's forms writes its glue as a pair of single quotes, and
+  inside a text in single quotes that pair ends the text, so the line was read as two and the text that
+  it hands on in no form with the glue (the fourth fault above, the place left open). 2 holds and is a
+  named limit, with my own timings under "Time through the hook": the sentence of `42f9262`'s message
+  on time, that a text is read twice with Windows line ends and up to four times with lone carriage
+  returns too, says less than it costs where a text hands a text on, since each of those is read that
+  often again, and it names no text whose answer changes. The reference had the same sentence, and
+  has the figures and the two texts since `5c43689`. 3 and 4 are sentences now. Two signs before
+  a line's end: the first escapes the second and PowerShell ends the line (asked of 7.7.0 and 5.1 at
+  11:48, with scripts that only write words), and the guard reads a join all the same, on the strict
+  side. And the comment at the three patterns said "behind a word's character" where the third takes
+  every character that is no blank, and "behind a blank or at the text's start" where the second
+  takes the sign at a line's start too; it says what they take. 5 needs nothing: a blank reading
+  breaks nothing.
+- **Three altered copies of `42f9262`, by that session** (its notes of 11:33 and 11:52): one part of
+  that commit taken out of each, and the guard's two test files run on each, on Windows and in WSL. No
+  check failed on any of the three, so no row held those parts. Two have a row since `0d4d6de`: that
+  the reading without the carriage returns hands its "too long" mark on, and that a read-only agent's
+  rules read the form with the command words named up to the unreadable word too. The third has none,
+  and the reason is under "The rows and the altered copies".
+- **The fourth commit** has had no reader. That session read its difference itself and put 71 rows of
+  its own to it (its note of 12:27): one answer changes against `42f9262`, the finding's own line,
+  which a read-only agent is refused now; nothing passes that `42f9262` stopped; and its 20 long texts
+  take the same time. What it found is its to record.
+- **The fifth commit** changes the reference alone and has had no reader either. That session read
+  it (its note of 13:12): the figures agree with a table of its own of 12:23 to 12:27 within 0.2 s on
+  every row that both have.
+- **The sixth commit** changes three test files and no line of the guard, and has had no reader. One
+  of the three is `tests/test_loop.py`, which is not among the files that the message gave me; I named
+  that in my note before the commit. That session answered (its note of 13:46): no objection to that
+  hunk, it keeps it, and its narrow passes on my tip take the loop file too, on both systems.
+- **The seventh commit** (`1f618ce`, 1 December) changes the reference alone, six lines, and **the
+  eighth** (`7424b96`, 1 December) adds one row to `tests/test_review_fixes.py`. Neither has had a
+  reader. That session read the seventh (its note of 16:07 on 1 December): a sentence of the
+  reference, no line of the guard or of a test, and no reader and no rows from it. Its note of
+  16:46 on that day, the newest of its notes that I have read, is older than the eighth.
+
+**In the place of readers of my own for the second, the third and the fourth commit**, comparisons of
+guards text by text in one process, with no line run; "The rows and the altered copies" has them with
+their counts.
+
+### What it costs
+
+Each is named in the reference, and each has a row unless the line says otherwise.
+
+- **A read-only agent is refused more kinds of harmless line.** A search for a shell's own name with a
+  pattern behind a later flag that starts with `kill` (`grep -w -e bash -e "kill" runs/x/log.txt`,
+  `grep -w bash -E "kill|oom" log.txt`, `grep -n -e cmd -e "kill" x.py`): the guard does not know
+  grep's options, so a shell's name as a bare word with a text behind a later flag is a shell with its
+  flag. And an `eval` with the word among its words (`eval echo a 'kill 1'`, which only prints: the
+  rule takes `kill` behind any blank, as it does on the plain line `echo a kill 1`). In the joined
+  guard that agent's rules pass each of these four lines, and the main rules ask about each, then as
+  now; so such an agent had a question there, which can be approved, and has a refusal now.
+- **Two commands in backticks under another shell's reading.**
+  ``eval "echo `date`"; echo 'kill switch'; echo "`hostname`"`` is asked about and refused to a
+  read-only agent. With `$(date)` in the place of either pair the line passes.
+- **A line with one of the ten letters** (U+E000 to U+E009) and an `eval`: all that follows the `eval`
+  counts, so `eval echo X; echo 'kill switch'` with such a letter for X is asked about and refused to
+  a read-only agent.
+- **`cmd /c "type docs\patch" 2>nul < nul` is asked about**, and refused to a read-only agent, as the
+  same line without `2>nul` was before.
+- **The reading up to the unreadable word ends at the word and not at its line.** Of that word's own
+  line a POSIX shell runs nothing, and PowerShell runs nothing at all of such a text;
+  `bash -c 'touch eval/metrics.py'; echo "it's` on one line is asked about all the same, and refused
+  to a read-only agent.
+- **PowerShell's forms read more joins than PowerShell makes.** A sign inside a text in double quotes
+  is read as a join, where PowerShell keeps the line's end; behind a closing quote and behind a
+  parameter a form reads a join or a glue that PowerShell does not make; of two signs before a line's
+  end the first escapes the second and PowerShell ends the line, and the guard reads a join all the
+  same (no row: the reference and the comment name it); and a POSIX line that ends in a closing
+  backtick is joined with its next line in these forms.
+- **The text without its carriage returns is read in PowerShell's forms too**, since Git Bash drops
+  the carriage return of a quoted text as well: `bash -c echo`, PowerShell's sign, a Windows line end
+  and `'kill 1'` on the next line is asked about and refused to a read-only agent, though PowerShell,
+  reading that line itself, ends it there and glues nothing.
+- **Since `0d4d6de` both hold one shell further in for a read-only agent**: `pwsh -c 'iex echo`, the
+  sign, a Windows line end and `"kill 1"'` is refused to it, though PowerShell ends the line of that
+  text there. The main rules asked about that line before, and still do.
+- **One refusal that the unattended loop counted as routine has lost that mark** (since `42f9262`): a
+  forced `git clean` with a backslash before a Windows line end and `-x` on the next line. Read
+  without its carriage returns the text is one line, the `-x` counts for the clean, and the refusal
+  names what git ignores, which is never routine. That is what Git Bash runs on Windows; a POSIX shell
+  elsewhere keeps the two lines apart, and there the answer is more careful than the line. For the
+  loop it means that an iteration with such a refused line counts as `invalid` and its change is not
+  trained. The check for it is in `tests/test_loop.py` and wants this answer since `d3a8e2d`; the
+  loop's own reference (`references/loop.md`, "Routine refusals") says that the `-x` is read on the
+  clean's own line and the lines that continue it, which holds as written. The guard's own reference
+  did not name this changed answer until `1f618ce`, two days after the commit that brought it; it
+  does now. No row in the guard's two files.
+- **Time.** "Time through the hook" has the rows. On the long texts measured a text with Windows line
+  ends takes the main rules 1.5 to 2.5 times as long as with line feeds, and one with a lone carriage
+  return besides 2.8 to 4.3 times; a text with PowerShell's sign before its lines' ends takes 1.1 to 2
+  times as long as on the joined guard. Two long texts of an ordinary kind passed and reach the
+  timer's question: a here-document of 2,000 lines with both kinds of carriage return (3.6 s on the
+  joined guard), and 2,000 commands of two lines with the sign and Windows line ends as the
+  PowerShell tool's text (5.5 to 5.7 s). A here-document with a quote that never closes among its
+  2,000 lines takes 3.1 s where it took 2.2 s. An `eval` with a redirection behind a number among its
+  words is read both ways, so 4,000 of `eval echo rN 2>&1 'x';` on one line take the main session
+  5.9 s where they took 4.4 s. And a read-only agent's rules, for which each handed text is a line of
+  its own now, take 0.1 to 0.2 s longer on a text that hands a shell 2,000 to 4,000 of them. One cost
+  is on a made-up line and is not in the reference: `bash` with thousands of `-e` behind it takes
+  2.08 s against 1.68 at 2,000 and 7.55 against 5.87 at 4,000, and under the read-only rules alone
+  9.90 against 7.55 at 8,000, where both guards take the main rules to the timer's question.
+
+### Where the final guard passes what the joined guard asks about
+
+By intent, each named in the commit that brought it.
+
+- **A quoted word of a later line is no word of an `eval`** (since `5a50b8b`), with a plain line feed
+  and with a Windows line end, where neither a backslash nor PowerShell's sign stands right before the
+  line's end. The joined guard asks about `eval` with `'kill 1'` on the next line, and refuses a
+  read-only agent `eval` with `'rm eval/metrics.py'` there. No shell here reads the next line as a
+  word of that `eval`.
+- **The same where a backtick that nothing closes stands among the `eval`'s words** elsewhere than
+  right before the line's end (since `fa5d1bb`): `eval`, a backtick in double quotes, and
+  `'rm eval/metrics.py'` on the next line. The joined guard asks about that text and refuses it to a
+  read-only agent. Run on 29 November with a text of that shape: PowerShell 7.7.0 and 5.1 run nothing
+  at all of it, and bash and dash in WSL and Git Bash's bash run nothing of that line or behind it.
+  So I see no fault in it and leave it as a named difference; it is yours to weigh.
+- **What stands behind the sign that ends an `eval`'s command is no word of it** (since `5a50b8b`).
+  With a sign behind a backslash anywhere on the line the joined guard took all that followed the
+  `eval`, so `python train.py --mode eval --ckpt runs/x/best.pt | grep "loss\|acc"; echo "kill switch"`
+  was asked about. It passes now.
+
+In the comparison for the third commit 46 of 4,608 texts answer less strictly on the guard of `42f9262`
+than on the joined one. I read all 46: in 45 a quoted word stands on a later line than the `eval`, and
+in one behind a semicolon on a line of `python train.py --mode eval`.
+
+The fourth commit adds nothing to this list. In its comparison with `42f9262` (12,752 texts) no text
+that `42f9262` refuses to a read-only agent is passed, and the main rules answer the same on each of
+the 3,503 texts that were put to them.
+
+Two steps back of my own commits are not in this list, because the third commit took them away again:
+`fa5d1bb` passed `eval` with a backtick as its line's last character and a quoted text on the next
+line, which PowerShell joins (its message names it), and `5a50b8b` and `fa5d1bb` passed `eval` with a
+backslash before a Windows line end and a quoted text on the next line, which Git Bash joins. Neither
+commit was in a public version.
+
+### Time through the hook
+
+Through the hook as a program, on Windows under Python 3.11.7, on 29 November, one process of mine at
+a time, each text to the guards in turn: a first series from 12:22:26 to 12:44:27, and a second from
+12:46:22 to 12:48:58 with the rows that the reference cites. No line was run: the guard reads it. One
+short command took 0.19 s with each guard at the first series' start and end, and 0.19 to 0.21 s at
+the second's. The numbers are seconds until the answer, as the main session / under the read-only
+rules alone / as a read-only agent's call, which runs both sets of rules; "the question" is the
+timer's, after 12.1 s. A cell with "a to b" has the values of both series, or of two runs within the
+first. Neither series ran alone: "What stood beside the timings", below, says what ran beside them.
+"Before" is the joined guard; where a row names `fa5d1bb` or `42f9262`, that guard was measured beside
+it.
+
+**The long lines of the first two commits, on the final guard.** The lines, each with N counted up:
+
+- **eval lines**: `python train.py --mode eval --ckpt runs/rN/best.pt | grep "loss\|acc"`, a line each;
+  **log lines**: `python train.py --mode eval --ckpt runs/rN/best.pt > logs/eval_N.txt`, a line each;
+- **loop lines**: `echo "runs/r${i}_N" "logs/$i-N.txt"`, a line each (the loop of `26f9c9a`);
+- **shell lines**: `bash -c "cat sub/fN.txt"`, a line each; **eval texts**: `eval "ls sub/fN"`, a line
+  each; **cmd lines**: `cmd /c "type docs\fN.txt" 2>nul`, a line each;
+- **on one line**, each with `;` behind it: `bash -c "cat sub/fN.txt"`, the same with a quoted word
+  (`bash -c "'cat' sub/fN.txt"`), two shells deep (`bash -c "bash -c 'cat sub/fN.txt'"`),
+  `eval echo rN 2>&1 'x'`, and `cmd /c "type docs\fN.txt" 2>nul`;
+- **bracket lines**: `v=$(cat "runs/rN/best.txt"); echo "$v" | grep "loss\|acc"`, a line each; and
+  **eval of a bracket**: `eval "$(python tools/env.py --run rN)"; grep "loss\|acc" runs/rN/train.log`.
+
+| Lines | The final guard | The joined guard |
+|---|---|---|
+| eval lines, 25 / 50 / 100, main session | 0.26 / 0.30 / 0.37 | 4.08 / the question / the question |
+| eval lines, 400 | 0.92 to 0.93 / 0.26 to 0.27 / 0.98 to 0.99 | the question / 2.22 to 2.24 / the question |
+| eval lines, 3,000 | 5.66 to 5.87 / 0.73 to 0.75 / 6.24 to 6.26 | not measured on this day; the question under the read-only rules alone too in the series of 00:08 to 00:26 |
+| eval lines, 3,000, with `touch notes.md` on a last line, as a read-only agent's call | refused after 6.48 | the timer's question alone, after 12.34 |
+| log lines, 3,000 | 6.62 to 6.64 / refused after 0.58 to 0.59 / refused after 6.95 to 6.99 | not measured |
+| loop lines, 3,000 | 2.35 / 0.37 / 2.58 | 2.35 / 0.37 / 2.50 |
+| shell lines, 3,000 | 3.37 / 0.49 / 3.77 | 11.77 / 3.11 / the question |
+| shell lines, 6,000 / 12,000, read-only rules alone | 0.82 / 1.56 (`fa5d1bb`: 0.79 / 1.52) | 11.59 / the question |
+| eval texts, 3,000 | 3.87 / 0.43 / 4.13 | the question in all three; as the main session after 25.3 s |
+| cmd lines, 3,000, main session / read-only rules alone | the question / 0.57 | the question / 0.45 |
+| on one line, 3,000 of `bash -c "cat sub/fN.txt"` | 3.44 / 0.51 / 3.73 | 3.49 / 0.40 / 3.69 |
+| on one line, 3,000 with a quoted word | 4.78 / 0.63 / 5.22 | 4.84 / 0.51 / 5.20 |
+| on one line, 2,000 two shells deep | 3.95 / 0.55 / 4.35 | 3.97 / 0.33 / 4.14 |
+| on one line, 2,000 of `eval echo rN 2>&1 'x'` | 3.06 / 0.47 / 3.41 | 2.17 / 0.35 / 2.35 |
+| on one line, 4,000 of them, main session / read-only rules alone | 5.94 / 0.83 | 4.39 / 0.61 |
+| on one line, 2,000 of `cmd /c "type docs\fN.txt" 2>nul` | 7.20 / 0.45 / 7.46 | 7.22 / 0.38 / 7.39 |
+| on one line, 4,000 of them, main session | the question | the question |
+| 800 / 3,000 brackets inside one another, read-only rules alone | 0.25 / 0.37 | 0.22 / 0.24 |
+| bracket lines, 750 / 1,500 / 3,000, main session | 3.38 / 10.03 / the question | 3.38 / 9.98 / the question |
+| the same, read-only rules alone | 0.30 / 0.42 / 0.65 | 0.27 / 0.35 / 0.55 |
+| eval of a bracket, 100 / 400 / 1,000 / 3,000, main session | 0.59 / 1.76 / 4.13 / the question | not measured on this day; the question at 100 in the series of 00:08 to 00:26 |
+| 100 eval lines and a last line with a quote that never closes | the question / 0.36 / the question | the question / 0.32 / the question |
+| the same with the quote closed | 0.37 / 0.21 / 0.39 | the question / 0.32 / the question |
+| one line: `bash`, 2,000 / 4,000 / 8,000 times `-e`, and `-c 'cat sub/f1.txt'`, main session | 2.08 / 7.55 / the question | 1.68 / 5.87 / the question |
+| the same, read-only rules alone | 0.83 / 2.63 / 9.90 | 0.67 / 2.08 / 7.55 |
+| 8,000 of `a=1;` in front of `echo x "r${i}"`, main session / agent's call | 5.04 / 9.44 | 5.04 / 9.39 |
+| 8,000 of `a=1;` in front of `.\venv\Scripts\python.exe x`, main session / agent's call | 2.06 / 2.28 | 2.01 / 2.25 |
+| 20,000 of `{` outside quotes, main session / read-only rules alone | 9.37 / 6.51 | 9.39 / 6.53 |
+| 20,000 of `{` in a quoted text, main session / read-only rules alone | 1.47 / 1.35 | 1.49 / 1.36 |
+| 7,500 of `bash -c "'cat' sub/fN.txt";` with `touch notes.md` behind them, as a read-only agent's call | the refusal with the timer's question, after 12.13; the read-only rules alone refuse after 1.22 to 1.23 | the timer's question alone, after 12.13 |
+
+Where the main session's 25.3 s come from: the timer cannot answer while one search of a pattern runs,
+and on that text one was still running when the time was up. That is my reading of the number; which
+search it was I did not look for.
+
+What this table shows:
+
+- **The cures of the first two commits hold on the final guard.** 25, 50 and 100 eval lines take 0.26
+  to 0.37 s where the joined guard took 4.1 s (5.0 s in the series of 00:08 to 00:26) and then the
+  timer's question; 3,000 shell lines take 3.4 s where it took 11.8 s, and 3,000 eval texts 3.9 s
+  where it reached the question.
+- **Three kinds of line cost more than on the joined guard**, each named under "What it costs": an
+  `eval` with a redirection behind a number (3.06 s against 2.17 at 2,000, 5.94 against 4.39 at
+  4,000), `bash` with thousands of `-e` (2.08 s against 1.68 at 2,000, 7.55 against 5.87 at 4,000),
+  and a read-only agent's rules on texts that hand a shell a text (0.1 to 0.2 s more on 2,000 to
+  4,000 of them).
+- **Four kinds of line reach the timer's question as they did**: 3,000 cmd lines, 4,000 of
+  `cmd /c "…" 2>nul` on one line, 3,000 bracket lines, and 100 eval lines with a quote that never
+  closes. So does `bash` with 8,000 of `-e`, a made-up line. 3,000 of an eval of a bracket reach it
+  too, where the joined guard reached it at 100.
+
+**Texts with carriage returns and with PowerShell's sign before a line's end: the cost of the third
+commit's readings.** The texts, each with N counted up:
+
+- **train lines**: `python train.py --epochs 3 --out runs/rN`, a line each;
+- **sweep lines**: `python train.py --lr 0.001 --seed N --out runs/sN 2>&1 | tail -n 1`, a line each;
+- **a here-document**: `python - <<'EOF'`, `rows = []`, a line
+  `rows.append(open('runs/sN/result.json').read())  # it's run N` for each N, `print(len(rows))` and
+  `EOF`;
+- **a here-document that writes**: `cat > notes.md <<'EOF'`, a line `run N: the loss went down` for
+  each N, a line `that's all`, and `EOF`; its control has `that is all`;
+- **a shell's text**: `bash -c "…"` around lines
+  `python train.py --seed N --out runs/sN 2>&1 | tail -n 1` and a last line `touch notes.md`;
+  **two shells deep**: the same as `bash -c "bash -c '…'"`;
+- **a PowerShell text in a line**: `pwsh -Command "…"` around commands of two lines,
+  `Get-Content runs/sN/result.json -Raw`, the sign, and `  | Select-String -Pattern 'val_loss'` on the
+  next line, with a last line `New-Item notes.md`;
+- **the PowerShell tool's text**: commands of two lines, `Get-Content runs/rN/log.txt`, the sign, and
+  `  | Select-String loss` on the next line; **plain**: the same two parts on one line, with no sign;
+  **glued**: `Write-Output runN`, the sign right behind it, and `next` on the next line, as the tool's
+  text and as the text of `pwsh -c '…'`.
+
+The four shapes from "sweep lines" to "a PowerShell text in a line", the here-document that writes
+left out, are those of the starting session's finding 2 on `42f9262`, at its lengths. "With both" is
+the text with Windows line ends and, in front of it, a line `echo start` that ends in a lone carriage
+return. The last column is `fa5d1bb` and the joined guard, which answer within 0.1 s of each other on
+these rows unless the row says otherwise, and take the same whatever the line ends.
+
+| Text | With line feeds | With Windows line ends | With both | Before |
+|---|---|---|---|---|
+| train lines, 500 | 0.54 / 0.22 / 0.55 | 0.73 / 0.26 / 0.82 | 1.26 / 0.34 / 1.39 (the ends in turn a Windows line end and a lone carriage return; every end a lone one: 1.08 / 0.31 / 1.17) | 0.5 / 0.23 / 0.56 |
+| train lines, 2,000 | 1.53 / 0.36 | 2.45 / 0.51 | 4.44 / 0.78 (the ends in turn; every end a lone one: 3.70 / 0.65) | 1.5 / 0.36 |
+| eval lines, 400 | 0.93 / 0.27 / 0.99 | 1.51 / 0.33 / 1.66 | not measured | `fa5d1bb`: 0.95 / 0.27 / 1.0; the joined guard: the question / 2.25 / the question |
+| eval lines, 3,000 | 5.66 to 5.87 / 0.73 to 0.75 | 9.91 to 10.16 / 1.27 | not measured | `fa5d1bb`: 5.88 / 0.73 to 0.75; the joined guard: the question from 50 lines on |
+| `cat runs/rN/log.txt`, 3,000 lines, read-only rules alone | 0.31 | 0.41 | not measured | 0.31 |
+| sweep lines, 2,000 | 2.64 to 2.73 / 0.51 | 4.24 to 4.41 / 0.76 | 7.63 to 7.73 / 1.31 | 2.6 / 0.48 |
+| a here-document, 1,000 lines, main session | 1.94 | 3.41 | 6.20 to 6.25 | 1.9 |
+| a here-document, 2,000 lines | 3.62 / 0.67 / 4.12 | 6.62 / 1.13 / 7.51 | the question / 1.97 to 1.99 / the question | 3.6 / 0.65 / 4.06 |
+| a here-document, 4,000 lines, read-only rules alone | not measured | not measured | 3.74 | not measured |
+| a here-document that writes, 500 / 2,000 lines, main session | 0.90 / 3.10 | not measured | not measured | 0.71 / 2.19; with the apostrophe taken out 0.50 / 1.37, as on the final guard |
+| a shell's text, 1,000 lines | 1.85 / 0.43 / 2.08 | 3.97 to 4.10 / 0.67 to 0.69 / 4.41 | 7.43 to 7.88 / 0.94 / 8.11 | 1.8 / 0.41 (the joined guard 0.29) / 2.0 |
+| a shell's text, 2,000 lines, as a read-only agent's call | not measured | not measured | refused after 12.13 to 12.14, with the timer's question | the joined guard: refused after 3.98 |
+| a shell's text, 4,000 lines, read-only rules alone | not measured | not measured | refused after 5.06 | not measured |
+| two shells deep, 300 lines | 0.80 / 0.27 | 1.94 / 0.35 | 3.40 / 0.43 | 0.8 / 0.27 (the joined guard 0.21, and it passes the write) |
+| a PowerShell text in a line, 300 commands | 1.70 / 0.33 | 4.18 to 4.25 / 0.48 | 6.76 to 6.91 / 0.64 | 1.1 / 0.28 (the joined guard 0.23) |
+| the PowerShell tool's text, plain, 500 / 2,000 lines, main rules / read-only rules alone | 0.53 and 1.52 / 0.24 and 0.38 | not measured | not measured | 0.53 and 1.51 to 1.56 / 0.24 and 0.36 |
+| the PowerShell tool's text, 500 / 2,000 commands, main rules | 1.17 / 6.24 to 6.36 | 2.22 / the question | not measured | 0.97 / 5.45 to 5.53 with line feeds, 0.97 / 5.52 to 5.68 with Windows line ends |
+| the same, read-only rules alone | 0.29 / 0.58 | 0.39 / 0.96 | not measured | 0.24 to 0.26 / 0.40 to 0.46, and 0.24 to 0.27 / 0.45 to 0.47 |
+| glued, the PowerShell tool's text, 500 / 2,000 commands, main rules / read-only rules alone | 0.94 and 4.19 / 0.25 and 0.43 | not measured | not measured | 0.64 and 2.98 / 0.22 and 0.30 to 0.34 |
+| glued, in `pwsh -c '…'`, 300 commands | 0.84 / 0.26 / 0.92 | 1.59 / 0.30 / 1.71 | not measured | `42f9262`: 0.83 / 0.25 / 0.90 and 1.60 / 0.29 / 1.73; the joined guard: 0.47 / 0.19 / 0.45 and 0.46 / 0.20 / 0.47 |
+| glued, in `pwsh -c '…'`, 1,000 commands | 2.59 / 0.42 | 5.72 / 0.58 | not measured | `42f9262`: 2.62 / 0.39 and 5.67 / 0.55; the joined guard: 1.3 / 0.21 and 1.4 / 0.21 |
+
+In the rows with a write the read-only rules refuse in every column, and a read-only agent's call gets
+that refusal.
+
+What the table shows:
+
+- **With plain line feeds and no sign, a text takes what it took.** The readings of the third commit
+  are added only where a text has a carriage return, PowerShell's sign before a line's end, or a word
+  that cannot be read to its end.
+- **Windows line ends make a long text 1.5 to 2.5 times as slow for the main rules, and a lone
+  carriage return besides 2.8 to 4.3 times**, the more where the text hands a text to a shell. A short
+  text gains less, since the hook's start counts in it: 500 train lines take 1.35 times as long. The
+  read-only rules take 1.3 to 1.7 times and 1.6 to 3 times as long; they stay under 1.4 s on every
+  text here that the main rules read within their limit, and took 2.0 s on the one that takes those
+  past it.
+- **Two ordinary texts change their answer.** The here-document of 2,000 lines with both kinds of
+  carriage return passed in 3.6 s and reaches the timer's question; with Windows line ends alone it
+  passes in 6.6 s. And 2,000 two-line commands with the sign and Windows line ends as the PowerShell
+  tool's text passed in 5.5 to 5.7 s and reach it. The starting session's reader found the first.
+- **PowerShell's sign costs by itself**: a text with it on every command takes the main rules 1.1 to 2
+  times as long as before, with line feeds.
+- **A word that cannot be read to its end costs a reading more**: the here-document that writes, with
+  an apostrophe in its last body line, takes 3.1 s at 2,000 lines where it took 2.2 s.
+- **The fourth commit costs a read-only agent's rules 0.01 to 0.03 s** on 300 and on 1,000 glued
+  commands inside `pwsh -c '…'`, and the main rules nothing that these rows show.
+- **A read-only agent's refusal held where the main rules pass their limit**: on the shell's text of
+  2,000 lines with both kinds the refusal came with the timer's question. It would come alone where
+  that agent's own rules pass the limit too; they took about 5 s on 4,000 such lines, in one
+  measurement, and I measured no longer text.
+
+I changed no code for the time of these readings, and that is my choice: each added reading is a whole
+reading of the text, which is what repairs the fifth fault, and a reading of only the lines that hold
+a carriage return would want a proof that the others answer alike, which I do not have. The reference
+names the figures under "How long it takes" since `5c43689`. Whether a text with carriage returns or
+with PowerShell's sign gets a form that costs less is yours to say.
+
+What stood beside the timings, since a number is worth what ran beside it:
+
+- **Neither series ran alone.** I had announced the first in my note, and before the second I had read
+  the other sessions' notes and found no load announced for its time. A session can name its loads
+  only afterwards, and two did.
+- **Beside the first series** (12:22:26 to 12:44:27), by the starting session's notes of 12:27 and
+  12:33 and by the note of 12:51 of the session for the process faults: the starting session's rows
+  on my fourth commit and its own timing of 20 long texts (12:22:35 to 12:26:46) and its rows on the
+  other session's repair (12:30:09 to 12:32:24); and that other session's rows (12:24:27 to
+  12:31:00), its two chains of tests on copies (12:34:08 to 12:45:36) and its trials of whole commands
+  (from 12:44:17). By those notes about two of the series' 22 minutes had no other session's load
+  beside them (12:22:26 to 12:22:35 and 12:32:24 to 12:34:08).
+- **Beside the second series** (12:46:22 to 12:48:58), for all of its time: that other session's
+  trials of whole commands (to 12:49:20) and its rows on four copies (12:47:00 to about 12:53).
+- **Nothing of mine ran beside either.** The table of rows on the altered copies started at 12:49,
+  after the second series' end, and I worked with the editor's file tools alone while a series ran.
+- **What speaks for the figures all the same.** The one short command took 0.19 to 0.21 s at each
+  series' start and end. The two series agree within 0.25 s on every row that both have but one, the
+  shell's text of 1,000 lines with both kinds (7.43 and 7.88 s). Within the first series the 3,000
+  eval lines took 5.87 s at its start and 5.74 and 5.75 s ten minutes later, and 5.66 s in the second.
+  The starting session's own table of the sweep lines, the here-documents, the shell's texts and the
+  PowerShell text, in its note of 11:27, agrees with my first series within 0.25 s on every row that
+  both have. The machine has 32 logical processors, and a series is one process. Read the figures as
+  measured under other sessions' loads: good to about a quarter of a second, and to half a second on
+  the one row.
+- **What the fifth commit says of this.** The reference's figures are from these rows. The message of
+  `5c43689` names the second series and the starting session's loads beside the first ten minutes of
+  the first, which was what I knew when I wrote it; the other session's note of 12:51 showed the rest
+  nine minutes before the commit, and I read it right after. The commit is not rewritten. My note of
+  13:03 and this record say it in full.
+- **Earlier series** (28 November, 23:33 to 23:43, and 29 November, 00:08 to 00:26) were on earlier
+  forms of the guard. No figure above is from them but the three that name the series of 00:08 to
+  00:26.
+
+### The rows and the altered copies
+
+The 173 rows are texts that are put to the guard; no line of any is run. `tests/test_kit.py` has 62, in
+the table of the main rules: two in the rule on whole folders, four behind cmd's `/c` with a
+redirection, 24 on how `eval`'s words are read, 14 on PowerShell's sign before a line's end, ten on a
+word that cannot be read to its end and eight on a carriage return. `tests/test_review_fixes.py` has
+111, for a read-only agent's rules: two for what `/C` behind any program costs, five behind cmd's `/c`
+with a redirection, 63 on a handed text as a line and on `eval`'s words under these rules, 21 on
+PowerShell's sign, eleven on a word that cannot be read and nine on a carriage return. As the commits
+added them, the kit file's first: `5a50b8b` 25 and 56, `fa5d1bb` five and 14, `42f9262` 30 and 31,
+`0d4d6de` one and eight, `d3a8e2d` one and one, and `7424b96` one in the second file.
+
+The kit file has seven checks more that are no rows:
+
+- three on what the guard gives when it cannot finish: a refusal that is found before an error inside
+  the guard stays a refusal; a refusal that is found before the time is up is given, and not the timer's
+  question; and a question that is found before the time is up is asked together with the timer's;
+- two on 100 of the eval lines: they pass within the guard's own time, and three such lines each hand
+  on their own two words and nothing of the lines behind them;
+- two that count and wait for no clock: 200 lines that name `eval` as an argument are searched once for
+  an `eval` where a command starts, as two such lines are; and 200 lines of `bash -c "cat sub/fN.txt"`
+  are read with as many looks at a word for each line as two such lines.
+
+The review-fixes file has seven pairs more, each a text and what `front()` gives for it, the text in
+front of the word that `lex()` cannot read to its end: a quote that never closes, single and double; a
+backslash as the text's last character; such a word right behind a sign; such a word at the text's
+start, which leaves nothing; the first such word where a quoted word in front of it is read; and such a
+word on a second line.
+
+The final guard fails none of the rows, none of the checks and none of the pairs. The joined guard
+fails 119 rows and all seven checks: the three on what it gives (each time the question alone),
+the two on the 100 lines (the timer's question after 12.1 s, and each of the three lines hands on the
+lines behind it), the count of the searches, which has no answer there because the joined guard has no
+such search, and the count of the looks (60,500 for the 200 lines, where the final guard makes 600).
+Of this round's earlier guards `5a50b8b` fails 73 rows and the count of the searches, `fa5d1bb`
+64 rows and no check, and `42f9262` seven rows and no check or pair: the six that `0d4d6de`
+brought for the forms of a handed text, and the eighth commit's row. The joined guard and the first two
+of these have no `front()`. The checks and the pairs went to the five guards and to the 86 copies on
+29 November, 13:20:30 to 13:26:04; the guard, the checks and the pairs are the same since.
+
+Forty-two of the rows hold answers that all four earlier guards give too: lines that pass and must go
+on passing, and lines that were asked about or refused already. Such a row shows nothing by failing on
+an earlier guard, so I put all 173 to copies of the final guard with one part of the change taken out
+or altered, 86 copies: 39 for the parts of the first commit, eleven for the second's, 29 for the
+third's and seven for the fourth's. Three of the 29 are the starting session's, made anew from its
+description of them. A helper makes the copies, and each change must fit its place in the guard exactly
+once. The rows went to each guard as the tests put them, through the hook as a program, two at a time,
+on 1 December from 16:53:39 to 17:22:53, on the eighth commit's files. Thirty-four of the 42 fail
+on at least one copy. The other eight fail on nothing. They are ordinary lines with PowerShell's sign,
+with a word that cannot be read or with a carriage return; they pass, and they are there against a
+repair made more bluntly, one that asks about every such text. I made no copy of that kind.
+Seventy of the 86 copies fail a row.
+
+In the tables `old-r1` to `old-r3` are the first commit's copies of those names, and `rk-a1` to `rk-a3`
+the starting session's three. Where words stand behind a count, they say what the kit file's seven
+checks and `front()`'s seven pairs show of that copy.
+
+The parts of the first commit, `5a50b8b`:
+
+| Copy | What it takes out or alters | Rows of the 173 that fail on it |
+|---|---|---|
+| b9 | a handed text is no line as it stands, only where `named()` changes it (the repair of the first open point) | 62 |
+| b2 | a handed text is a line two levels deep, not three | 2 |
+| b0 | a handed text is a line at every depth | 1 |
+| n6 | a text counts as certain on whatever line it stands: no look at the lines | 3 |
+| n7 | an `eval`, `trap` or `iex` is certain wherever the word stands | 3; and the kit file's count of the searches |
+| n8 | every word that ends like a shell's name is certain | 2 |
+| nc | n6, n7 and n8 at once: no "named for certain" | 10; and the kit file's count of the searches |
+| t1 | the timer gives its question alone, as before | none; the kit file's two checks on the timer fail on it |
+| e1 | an error inside the guard gives its question alone, as before | none; the kit file's check on the error fails on it |
+| r0 | the look behind the quoted text of cmd's `/c` as it was (the repair of the second fault) | 5 |
+| old-r1 | a redirection's target is not passed over, so it counts as an argument | 4 |
+| old-r2 | one redirection is passed over, not each of them | 1 |
+| old-r3 | a target ends at its first blank, also in double quotes | 1 |
+| x1 | `_AT` takes `/c` and `/k` with the small letter alone | 2 |
+| x2 | `_START` takes them with the small letter alone | 2 |
+| w0 | `eval`'s words as they were read until this round (the repair of the first fault) | 33; and the kit file's two checks on the 100 lines |
+| w1 | a sign in quotes is not told from the line's own | 8 |
+| w2 | the line's end is no sign, so `eval`'s words go on over it | 9 |
+| w3 | a redirection ends `eval`'s words | 6 |
+| w4 | a number before a redirection is a word of `eval`'s only | 1 |
+| w5 | a redirection's target is a word of `eval`'s | 1 |
+| w6 | brackets are not counted, so a sign inside them ends `eval`'s words | 4 |
+| w7 | the bracket that closes around the `eval` does not end its words | 2 |
+| w8 | backticks are not counted, so a sign between them ends `eval`'s words | 7 |
+| w9 | where the second reading gives no answer, `eval`'s words end at the first sign, as before | 2 |
+| wa | no second reading: all that follows an `eval` counts on every line | 27; and the kit file's two checks on the 100 lines and its count of the searches |
+| wb | the second reading is taken without the comparison of its words with `lex()`'s | none; and no check or pair either |
+| wc | a `;` in a sign that redirects (`;>&`) does not end `eval`'s command | 1 |
+| n1 | in the second reading a comment takes its line's end with it | 2 |
+| n2 | a backtick in double quotes is a letter too, so it opens no command | 3 |
+| n3 | no backtick is a letter: each one counts, also in single quotes and behind a backslash | 1 |
+| n4 | a comment is not passed over, so a quote in it is paired with the next one | 2 |
+| n5 | a backslash is paired with a sign alone, and not with a second backslash | 2 |
+| n9 | a line's end inside brackets or backticks ends `eval`'s words | 4 |
+| na | a line's end in quotes or behind a backslash is no letter | 2 |
+| nd | w0 and n7 at once | 39; and the kit file's two checks on the 100 lines and its count of the searches |
+| ne | na and wb at once | none; and no check or pair either |
+| a1 | the rule for signals takes a quote for a sign that starts a command: the repair made another way, which I did not take | 38 |
+| a2 | the rule for signals looks at the start of every text that the line hands on: a second way not taken | 11 |
+
+The parts of the second commit, `fa5d1bb`:
+
+| Copy | What it takes out or alters | Rows of the 173 that fail on it |
+|---|---|---|
+| p0 | the second reading is taken anew for each word that may be certain, not in one pass for all | none; the kit file's count of the searches fails on it |
+| p1 | a text counts where its flag stands on the shell's word's line, wherever the text itself stands (the first reader's finding 1, as `5a50b8b` had it) | 1 |
+| p2 | one `eval`, `trap` or `iex` where a command starts counts for every such word of the text (finding 2, as `5a50b8b` had it) | 2; and the kit file's count of the searches |
+| p3 | a backtick behind a backslash in double quotes is counted as one that opens a command (finding 3, as `5a50b8b` had it) | 1 |
+| p4 | every backtick holds a sign, also one that no later backtick of the text closes (the first slip, as `5a50b8b` had it) | 4 |
+| p5 | where the line cannot be read a second time, `eval`'s text is all that follows it and nothing besides (the second slip, as `5a50b8b` had it) | none; and no check or pair either |
+| p6 | no `eval`, `trap` or `iex` is marked as standing where a command starts (the repair of finding 2 overdone) | 29; and the kit file's count of the searches |
+| p7 | no text behind a shell's word that is certain counts (the repair of finding 1 overdone) | 62; and the kit file's count of the searches |
+| p8 | where the line cannot be read a second time, the text is searched for each `eval`, not once | none; the kit file's count of the searches fails on it |
+| p9 | a command in backticks holds no sign at all | 7 |
+| pa | p3 and p4 at once | 6 |
+
+The parts of the third commit, `42f9262`:
+
+| Copy | What it takes out or alters | Rows of the 173 that fail on it |
+|---|---|---|
+| f1 | `readings()` gives no text up to the word that cannot be read (the repair of the third fault) | 16 |
+| f2 | `readings()` gives that text for the line as it came alone, not for each reading | 2 |
+| f3 | `check_readonly()` reads no such text of a text that is handed on | 4 |
+| f4 | f1 and f3 at once | 20 |
+| f5 | `front()` cuts at the place that `shlex` names, also where `shlex` has read one character ahead | 2; and the fourth of `front()`'s seven pairs |
+| f6 | `front()` steps one back at the text's start too | none; the fifth of `front()`'s seven pairs fails on it |
+| f7 | `front()`'s quick test without the single quote | 6; and the first, fourth and seventh of `front()`'s pairs |
+| f8 | `front()`'s quick test without the double quote | 3; and the second and sixth of `front()`'s pairs |
+| f9 | `front()`'s quick test without the backslash | 1; and the third of `front()`'s pairs |
+| fa | `front()` without its quick test: the same answers, slower | none; and no check or pair either |
+| fb | `readings()` names the command words first and cuts then: the two lines the other way round | none; and no check or pair either |
+| q1 | no form with every one of PowerShell's signs before a line's end as a blank | 2 |
+| q2 | no form with only the signs that stand apart as blanks | 2 |
+| q3 | no form with PowerShell's glue | 7 |
+| q4 | none of the three forms (the repair of the fourth fault) | 26 |
+| q5 | the glue's form leaves the other signs as they came | 2 |
+| q6 | the sign counts before a plain line feed alone (`PS_JOIN` without the carriage return) | none; and no check or pair either |
+| q7 | the sign that stands apart counts before a plain line feed alone (`PS_APART`) | none; and no check or pair either |
+| q8 | the glue is made before a Windows line end too (`PS_GLUE`) | none; and no check or pair either |
+| qa | the glue is made behind a blank too (`PS_GLUE` without its look behind) | 2 |
+| r1 | no reading for a text with a carriage return (the repair of the fifth fault) | 16 |
+| r2 | no text without the carriage returns, only the one with each lone one as a line feed | 14 |
+| r3 | no text with each lone one as a line feed, only the one without them | 2 |
+| r4 | the readings of each such text without the text itself | 7 |
+| r5 | every carriage return is a line feed in the second text, not only one that stands alone | 1 |
+| r6 | the first text loses only the carriage return before a line feed; a lone one stays | 5 |
+| rk-a1 | the reading without the carriage returns hands its "too long" mark no further (the record-keeping session's copy A1) | 1 |
+| rk-a2 | no test for a blank result of `front()`, in `readings()` and in `check_readonly()` (its copy A2) | none; and no check or pair either |
+| rk-a3 | `check_readonly()` reads only the texts that are handed on for certain up to the unreadable word (its copy A3) | 2 |
+
+The parts of the fourth commit, `0d4d6de`:
+
+| Copy | What it takes out or alters | Rows of the 173 that fail on it |
+|---|---|---|
+| h1 | `check_readonly()` makes no form of a text that is handed on (the repair of the reader's finding on `42f9262`) | 7 |
+| h2 | the forms at every depth, not three levels deep | none; and no check or pair either |
+| h3 | the forms of the texts that are handed on for certain alone, not of the ones with the command words named | 1 |
+| h4 | the glue's form alone, without the two forms with blanks | none; and no check or pair either |
+| h5 | the forms are not read up to the word that cannot be read | 1 |
+| h6 | the forms one level deep, not three | 1 |
+| h7 | the two forms with blanks alone, without the glue's | 7 |
+
+The 42 rows, each with the copies on which it fails.
+
+In the kit file:
+
+- `%COMSPEC% /C ren .claude claude_old`: x1;
+- `%COMSPEC% /K rd .claude`: x1;
+- `cmd /c "type docs\patch" >nul 2>&1`: old-r1, old-r2;
+- `cmd /c "type docs\patch" 2>"my logs\err.txt"`: old-r1, old-r3;
+- ``eval `echo a``, a line feed, ``echo b` 'rm eval/metrics.py'``: n9, p9, w8;
+- `(eval echo a); (echo 'kill switch')`: a1, w7, wa;
+- ``eval echo '`'; echo 'kill switch'``: a1, wa;
+- `eval echo "a`, a line feed, `b"; echo 'kill switch'`: a1, na, w1, wa;
+- `` python train.py ` ``, a line feed, ``   --epochs 3 ` ``, a line feed, `  --out runs/x` (as the
+  PowerShell tool's text): no copy;
+- `python train.py --out runs/x`, a line feed, `echo "it's`: no copy;
+- `python train.py --out runs/x`, a Windows line end, `python train.py --out runs/y`, a Windows line
+  end: no copy;
+- `` Get-Content runs/x/log.txt ` ``, a Windows line end, ``   | Select-String -Pattern "loss" ` ``, a
+  Windows line end, `  | Select-Object -Last 5` (as the PowerShell tool's text): no copy.
+
+In the review-fixes file:
+
+- `find /C install log.txt`: x2;
+- `dir /C install`: x2;
+- `cmd /c "type docs\patch" 2>nul`: old-r1;
+- `v=$(cmd /c "type runs\x\patch" 2>nul)`: old-r1;
+- a text of 24,006 characters that starts with `echo $(echo $(echo $(echo $(echo $(echo `: b0;
+- `grep "kill" runs/x/log.txt`: a1;
+- `echo "kill switch"`: a1;
+- `grep -n -E "kill|oom" runs/x/train.py`: a1, a2;
+- `bash -c 'grep "kill" runs/x/log.txt'`: a1;
+- `grep -rn --include="*.sh" -e "kill" scripts/`: a1, a2, n8, nc;
+- `find scripts -name "*.sh" -exec grep -c "kill" {} +`: a1, a2, n8, nc;
+- `grep -w -e eval -e "kill" runs/x/log.txt`: a1, a2, n7, nc, nd;
+- `python train.py --mode eval`, a line feed, `grep -c "kill" runs/x/log.txt`: a1, a2, nc, nd;
+- `python train.py --mode eval  # val split`, a line feed, `grep -c "kill" runs/x/log.txt`: a1, a2, nc,
+  nd;
+- `bash -c 'echo a'`, a line feed, `grep -c "kill" runs/x/log.txt`: a1, a2, n6, nc, w2, wa;
+- `eval echo a`, a line feed, `grep -c "kill" runs/x/log.txt`: a1, a2, n6, nc, nd, w0, w2, wa;
+- `eval echo a`, a line feed, `echo 'kill switch'`: a1, nd, w0, w2, wa;
+- `python train.py --mode eval --ckpt runs/x/best.pt`, a line feed, `echo "kill switch"`: a1, nd;
+- `python train.py --mode eval --ckpt runs/x/best.pt | grep "loss\|acc"; echo "kill switch"`: a1, nd;
+- `(eval echo a); (echo 'kill switch')`: a1, w7, wa;
+- `eval echo a;>&2 echo 'kill switch'`: a1, wa, wc;
+- `eval echo a # it's a note`, a line feed, `echo 'kill switch'`: a1, n1, n4, nd, w0, w2, wa;
+- `eval echo a\\; echo 'kill switch'`: a1, n5, nd, w0, wa;
+- ``eval echo '`'; echo 'kill switch'``: a1, wa;
+- `eval echo "a`, a line feed, `b"; echo 'kill switch'`: a1, na, w1, wa;
+- `` pwsh -c 'Write-Output "x"` ``, a line feed, `"kill switch"'`: a1;
+- `` Get-Content runs/x/log.txt ` ``, a line feed, ``   | Select-String -Pattern "loss" ` ``, a line
+  feed, `  | Select-Object -Last 5`: no copy;
+- `cat runs/x/log.txt`, a line feed, `echo "it's`: no copy;
+- `cat runs/x/log.txt`, a Windows line end, `echo done`, a Windows line end: no copy;
+- `Get-Content runs/x/log.txt`, a lone carriage return, `Select-String loss runs/x/log.txt`: no copy.
+
+What the list and the tables show that the counts do not.
+
+- **Four rows fail on a1 and on no other copy**: `grep "kill" runs/x/log.txt`, `echo "kill switch"`,
+  `bash -c 'grep "kill" runs/x/log.txt'` and, of the fourth commit,
+  `` pwsh -c 'Write-Output "x"` ``, a line feed, `"kill switch"'`. That copy is no part taken out; it is
+  the first open point repaired the plain way, with a quote counted among the signs that start a
+  command. The four rows are there to hold that way off, since it refuses every quoted text that begins
+  with the word.
+- **Two rows fail, beside a1, only on nd**, where two parts are out at once: the two with
+  `--mode eval --ckpt runs/x/best.pt`. Either part alone keeps them passing under the read-only rules:
+  the exact reading of `eval`'s words, and that an `eval` as an argument names no shell for certain.
+- **One part of the fourth commit had no row until the eighth**: that each form of a handed text is
+  read up to the word that cannot be read. The copy without it, h5, failed none of the 170 rows in the
+  table of 29 November and none of the 172 in the one of 1 December, 15:54:17 to 16:22:18, and no check
+  or pair. I saw it on 1 December, reading the tables again for this record.
+  The eighth commit's row fails on h5. It fails on nine other copies too (h1, h7, f3, f4, f8, rk-a3,
+  p6, p7 and b9) and on all four earlier guards.
+- **Sixteen copies fail no row.** Five are held by a check or a pair that fails on them: t1 by both
+  checks on the timer, e1 by the one on the error, p0 and p8 by the count of the searches, and f6 by
+  the fifth of `front()`'s pairs. Eleven are held by nothing, each for a reason of its own.
+  - **wb and ne** take out the comparison of the two readings of an `eval`'s line. It is a net: where
+    the second reading's words are not `lex()`'s, all that follows the `eval` counts. ne shows what the
+    net is for: with a line's end in quotes read wrongly (na) the comparison sends the text to the safe
+    side and the two rows of a line that must pass fail, and with the comparison out as well (ne) the
+    wrong reading is taken and no row notices. I have no row for the pair; "What is left" names the one
+    that I tried.
+  - **p5** puts the second slip of `5a50b8b` back. On the second commit's guard that copy failed its
+    row. On the final guard the reading up to the word that cannot be read asks about that row by
+    itself: with p5 and that reading out of `readings()` at once the main rules pass the row, and with
+    the reading out of `check_readonly()` as well the read-only rules pass it (29 November, 11:28, in
+    one process with no hook). So the row is held twice over, and no row holds p5's part alone.
+  - **fa and fb** give the same answers by design: fa is `front()` without its quick test, which is
+    slower, and fb has the two lines of `readings()` the other way round.
+  - **q6, q7 and q8** alter how PowerShell's three patterns take a carriage return. The reading of a
+    text without its carriage returns makes those forms too, so no row's answer changes.
+  - **rk-a2** takes out the test for a blank result of `front()`. A blank reading is read and nothing
+    is found in it, as the starting session's reader said of that test (its finding 5 on `42f9262`).
+  - **h2** lifts the bound of three levels on the forms of a handed text. The bound is there for time,
+    and no row is deeper; h6, with one level, fails a row.
+  - **h4** makes the glue's form alone of a handed text. On every row the line's own forms, which
+    `readings()` makes with blanks through quotes too, give the handed text the two forms with blanks
+    already. I looked for no text on which they differ.
+
+The comparisons that stand in the place of a reader of my own. Each puts texts to guard files in one
+process, text by text, with no hook, and no line is run. All on 29 November.
+
+- **For the first commit, the second reading against one written out by hand.** A helper reads a text
+  character by character as `shlex` does in `lex()` and compares `own_signs()`'s answers with that
+  reading's, and the hand reading's words with `lex()`'s, which checks the hand reading against `shlex`
+  itself. The texts are made up: every text up to a set length over ten characters, and random ones up
+  to 16 characters over seventeen. On that commit's guard none of 2,383,342 texts differs under Python
+  3.11.7, and none of 261,114 under each of 3.8.20, 3.12.9, 3.14.0 and 3.15.0rc3 (01:08:43 to
+  01:09:49). On seven copies with the second reading altered, 3 to 2,689 of 71,114 texts differ.
+- **For the first commit, the two cures of time against the form before them.** What `inner_code()`
+  gives and what the read-only rules answer, on 101,284 texts (1,284 from the 40 files of lines that
+  the round had then, each as it stands and twice with a line break between, and 100,000 put together
+  from harmless pieces; 01:21:50 to 01:23:51): none differs. Two copies with the first cure made
+  wrongly differ on 1,970 and on 4,639 of 20,156 texts.
+- **For the second commit, three guards on 3,913 texts** (04:40:38 to 04:43:19; the rows of 57 files
+  of lines, each also doubled, and 3,000 put together by chance): that commit's guard, `5a50b8b` and
+  the joined guard. In four texts the main rules answer below the joined guard where `5a50b8b` did
+  not. Three are questions of the joined guard on a quoted word of a later line. The fourth is `eval`
+  with a backtick as its line's last character and `'kill 1'` on the next line: the step back that the
+  second commit's message names and `42f9262` took away.
+- **For the third commit.** `front()` against a splitting of its own on about 200,000 texts under each
+  of six interpreters: no text fails. The draft against `fa5d1bb` and the joined guard on 11,763 texts
+  (09:20:26 to 09:34:48; from the rows of 61 files of lines and by chance, 4,000 with a word that
+  cannot be read and a text in front, 7,238 with the sign before a line's end), each in three ways: no
+  error; no text below `fa5d1bb`; no text without the sign and without such a word answered otherwise;
+  296, 144 and 140 more strictly; and 77 below the joined guard, each an `eval` with a quoted word on a
+  later line. Running the shells then showed that a part of the 77 was no intent: the backslash before
+  a Windows line end, the first of the two steps back under "Mistakes of mine in this round". The
+  guard with the carriage return's
+  reading against the draft without it, `fa5d1bb` and the joined guard on 4,608 texts (09:57:49 to
+  10:05:59; 3,519 with a carriage return, 2,601 with a lone one): no error; a text without a carriage
+  return is read as by the draft; no text below the draft, below `fa5d1bb`, below its own form without
+  the carriage returns or below its form with each lone one as a line feed; 344 more strictly than the
+  draft, 892 more strictly than the joined guard and 46 below it. I listed and read the 46 (10:09:40
+  to 10:13:44): each is a quoted word that the joined guard took for a word of an `eval` and that is
+  none, in 45 on a later line than the `eval` and in one behind a `;` on a line of
+  `python train.py --mode eval`. And each of the 986 texts with both kinds of carriage return against
+  its form with plain line feeds (10:14:42 to 10:16:30): none below, 19 more strictly, 967 the same.
+- **For the fourth commit, the repaired guard against `42f9262` on 12,752 texts** (11:52:23 to
+  11:58:47; 280 from rows, the others by chance, 10,748 with the sign before a line's end, the main
+  rules put to 3,503): no error; `readings()` gives the same for every text and the main rules answer
+  the same; no text that `42f9262` refuses passes; and the repair refuses 32 that `42f9262` did not. I
+  read the 32: each has `iex` or `bash -c` with a word, the sign, a line's end and a quoted command
+  inside a text in single quotes, and the main rules ask about each.
+- **The count of the looks** (the second cure of time) fails on the first commit's form before that
+  cure and on the one before both, as on the joined guard.
+
+Six rows went out again before the first commit because they failed on no copy and not on the joined
+guard: four on 28 November and two on 29 November, at 00:40 (`cmd /c "my tools\touch.exe" 2>"my
+logs\err.txt" eval\metrics.py`, asked about by every guard, and `cmd /c "my tools\touch.exe" >nul 2>&1
+notes.md`, refused by every guard).
+
+### What ran, and when
+
+All on this machine. Windows is Python 3.11.7 and WSL is Python 3.12.3 unless a line names another. A
+table "through the hook" starts the guard as a program for each row, as Claude Code does, and runs no
+line.
+
+- **24 November.** Light batches of rows through the hook from 20:56 to 22:05, the last of them from
+  22:03 to 22:05 inside a test pass that the starting session had begun at 22:00, and four more between
+  22:32 and 23:00. The guard's two test files on Windows from 23:01:17 to 23:12:49, on the change as it
+  stood then (262 and 1,351 checks, none failed). My reader from 23:02, for ten minutes.
+- **28 November.** Rows on the guard as it stood, on the joined guard and on 39 altered copies from
+  22:40 to 23:06; the comparison of the second reading from 23:06 to 23:08; the two files on Windows
+  from 23:10:37 to 23:20:21 (283 and 1,360, none failed) and the kit file in WSL from 23:26 to 23:30
+  (1,360, none failed). A first series of timings from 23:33 to 23:43, on the guard before the cures
+  of time.
+- **29 November, before the first commit.** Timings of that commit's guard (00:08:03 to 00:19:09,
+  00:19:59 to 00:23:44, 00:24:39 to 00:25:22); the table under "Time through the hook" is of the final
+  guard and replaces them. A first narrow pass of the guard's two files, 00:30:19 to 00:46:38: in WSL
+  285 and 1,362 checks, none failed; on Windows 283, none failed, and 1,361 of 1,362. The one check
+  that failed is no check of the guard: "a run past its deadline is killed after kill_after_s, whatever
+  time a request file in its folder names (stopped for None, after 1.4 s)", a launch through the
+  controller with the tests' toy trainer. This branch does not change that code. By the note of the
+  session for the process faults (29 November, 01:11) the check races with the run's own deadline
+  beside a load; it has passed in every run of the kit file of mine since: seven on Windows, in the
+  passes that began on 29 November at 00:51, 01:30, 04:02, 10:30, 12:04 and 13:43 and on 1 December at
+  16:27. A second narrow pass, 00:51:31 to 01:07:41, after two rows had gone out: in WSL 284 and 1,361
+  checks, on Windows 282 and 1,361, none failed. The rows on 40 altered copies, the kit file's checks
+  and the comparisons, 01:08:34 to 01:09:50 and 01:16:28 to 01:24:51.
+- **The first code commit, `5a50b8b`**, at 01:26:23. The eight test files on Windows on a copy of its
+  216 files, 01:30:55 to 02:02:54: 2,235 checks, none failed.
+- **For the second commit.** The six findings of the starting session's first reader as rows through
+  the hook, 02:10 to 02:40; a comparison of three guards in one process from 02:50, for about ten
+  minutes; the rows on 50 altered copies, 03:21 to 03:43. The narrow passes on the commit's four files,
+  04:02:45 to 04:20:27: in WSL (a new clone of `5a50b8b` with the change as a patch) 298 checks in 47 s
+  and 1,366 in 248 s; on Windows (a new copy of the kit) 296 in 107 s and 1,366 in 603 s; none failed.
+  The table of the 100 rows that the round had then, on that guard, on `5a50b8b`, on the joined guard
+  and on 50 altered copies, 04:27:18 to 04:37:49; the comparison of three guards on 3,913 texts,
+  04:40:38 to 04:43:19; 35 rows to four guards as either tool's line, 04:47:44 to 04:50:30.
+- **The second code commit, `fa5d1bb`**, at 06:25:09. My turn had ended at about 05:23 and I was back
+  at 06:22; it ended twice more, after about 06:35 and after 07:29, and I was back at 08:35. Nothing of
+  mine was running at any of the three ends; each time I read the logs' ends before I relied on them.
+- **For the third commit.** PowerShell's parser, asked for its tokens alone with nothing run (06:29 to
+  06:33 and 08:40 to 08:42; 44 samples, each with a line feed and with a Windows line end, in 7.7.0 and
+  in 5.1, which give the same tokens on every row). `front()` against a splitting of its own on about
+  200,000 texts under each of six interpreters (3.11.7, 3.12.9, 3.14.0, 3.8.20 and 3.15.0rc3 on
+  Windows, 3.12.3 in WSL): no text fails. Rows on the draft, 09:07 to 09:13. The comparison of the
+  draft with `fa5d1bb` and the joined guard, 09:20:26 to 09:34:48 (11,763 texts). The shells' runs,
+  09:42 to 09:50 and 10:34:47 to 10:34:50. The comparison of the guard with the carriage return's
+  reading, 09:57:49 to 10:05:59 (4,608 texts), with the listing of its 46 texts (10:09:40 to 10:13:44)
+  and the check of the 986 texts that have both kinds of carriage return (10:14:42 to 10:16:30). The
+  table of the round's 161 rows on the four guards and on 26 altered copies, 10:17:12 to 10:26:58. The
+  narrow passes on the commit's four files, 10:30:34 to 10:48:36: in WSL (a new clone of `fa5d1bb` with
+  the change as a patch) 336 checks in 45 s and 1,396 in 242 s; on Windows (a new copy of the kit) 334
+  in 116 s and 1,396 in 649 s; none failed.
+- **The third code commit, `42f9262`**, at 10:48:50. The whole table on the committed files, with all
+  76 altered copies that the round had then, 10:49:57 to 11:13:28, and the kit file's checks on those
+  copies, 11:17:22 to 11:22:15.
+- **For the fourth commit.** The findings of the starting session's reader on `42f9262`, the new rows
+  and ten altered copies, as rows in one process with no hook, 11:42 to 12:06; both PowerShells asked
+  about two signs before a line's end, at 11:48; the comparison of the changed guard with `42f9262`,
+  11:52 to 11:58 (12,752 texts). The narrow passes on the commit's four files, 12:04:35 to 12:19:59:
+  in WSL (a new clone of `42f9262` with the change as a patch) 344 checks in 44 s and 1,397 in 225 s;
+  on Windows (a new copy of the kit) 342 in 106 s and 1,397 in 521 s; none failed.
+- **The fourth code commit, `0d4d6de`**, at 12:20:37. The 86 altered copies made anew from its guard,
+  12:20:47 to 12:21:36. The timings of "Time through the hook", 12:22:26 to 12:44:27 and 12:46:22 to
+  12:48:58.
+- **The fifth commit, `5c43689`**, at 12:59:56: the reference's figures on time, and nothing that
+  runs. On its files: the table of the 170 rows that the round had then, on the final guard, its four
+  earlier forms and the 86 altered copies, 12:49:26 to 13:16:04 (begun on `0d4d6de`, whose guard and
+  two test files the fifth commit holds unchanged); the kit file's checks and the seven pairs on the
+  same 91 guards, 13:20:30 to 13:26:04; and seven of the eight test files on Windows on a copy of its
+  216 files, 13:02:35 to 13:27:34. Six of them passed, and `tests/test_loop.py` failed one check of
+  its 275: the one that the sixth commit corrects.
+- **The sixth commit, `d3a8e2d`**, at 13:41:29: three test files, and nothing of the guard. Before
+  it: the two new rows' texts on 41 guards in one process with no hook (13:28:16), and the
+  corrected check's ten lines with a forced `git clean` through the hook, unattended and with a
+  record file of its own as the check has it, on 11 guards, 13:35:57 to 13:36:20.
+- **On the sixth commit's files.** The kit file on Windows on a copy of its 216 files, 13:43:13 to
+  13:52:10: 1,398 checks in 537 s, none failed. My turn ended shortly after 13:50 while it ran; its
+  end is from its log, which I read on 1 December.
+- **1 December.** I was back at 15:49. **The seventh commit, `1f618ce`**, at 15:51:30: a sentence of
+  the reference, and nothing that runs. On its files: the seven test files beside the kit file on
+  Windows on a copy of its 216 files, 15:54:16 to 16:22:34, none failed (benchmarks 54 checks in
+  128 s, guard_live 6 in 64 s, loop 275 in 1,102 s, ports 138 in 101 s, remote 100 in 177 s,
+  review_fixes 343 in 120 s, runlog_units 19 in 3 s); and beside them the table of the 172 rows that
+  the round had then, on the 91 guards, 15:54:17 to 16:22:18. Since that day the Bash tool cuts a
+  long command line: three inline commands of mine failed to parse or ran with their end cut, and
+  wrote nothing. Each run of mine was a script file from then on.
+- **For the eighth commit.** The row's text, and the one that an earlier draft named for the copies
+  wb and ne, on eleven guards in one process with no hook, 16:08:44 to 16:08:46; both PowerShells
+  asked for the tokens of the row's text, with nothing run, 16:18:16 to 16:18:18. The narrow pass on
+  the one changed file, 16:27:43 to 16:47:52: in WSL (a new clone of `1f618ce` with the change as a
+  patch) `tests/test_review_fixes.py` 346 checks in 44 s, `tests/test_kit.py` 1,398 in 227 s and
+  `tests/test_loop.py` 279 in 227 s; on Windows (a new copy of the kit) 344 in 109 s and 1,398 in
+  553 s; none failed.
+- **The eighth commit, `7424b96`**, at 16:53:26. The table of the 173 rows on the committed files, on
+  the 91 guards, 16:53:39 to 17:22:53, beside the full passes of the session for the process faults,
+  which had begun at 16:54:13 by its note.
+- **Counts.** `tests/test_kit.py` has 1,398 checks (1,329 on the joined state): 62 rows and seven
+  checks more. `tests/test_review_fixes.py` has 344 on Windows and 346 in WSL (226 and 228): 111 rows
+  and seven pairs more. `tests/test_loop.py` has its 275 on Windows and 279 in WSL, with one of them
+  corrected. The other five files have 317 checks on Windows, so the eight have 2,334 there.
+- **Not run:** the eight files in one pass on the last commit's files. The kit file and
+  `tests/test_review_fixes.py` ran on them on both systems and `tests/test_loop.py` in WSL; the six
+  others ran on Windows on the seventh commit's files, which differ from the last commit's in that
+  one test file, and none of the six reads it. The five other test files in WSL. A pass under another
+  interpreter than these two. A Mac and GitHub's runners. And no agent's session was started to try
+  these commits' guard as its hook: the answers are from the tests, from the tables and from the hook
+  started as a program.
+- **Beside my runs.** The other sessions of this round ran test passes, altered copies, readers and
+  short trials through all these hours, by their notes, so no pass and no table of mine ran on a quiet
+  machine; where one stood beside a timing, "Time through the hook" names it. My own loads were two
+  processes at a time at most from 29 November, 02:54, on, and one at a time for a pass or a timing.
+- **Windows on your screen.** The remote and loop files put terminal windows on it, once each in each
+  pass of the eight files: on 29 November between 01:30:55 and 02:02:54 and between 13:02:35 and
+  13:27:34, and on 1 December between 15:54:16 and 16:22:34. I ran no watcher, and by their notes the
+  other sessions' passes put windows of their own on it in the same hours, some under the 3.8.20
+  environment.
+
+### What is left, and why
+
+- **The time that the third commit's readings cost** (the second finding of the starting session's
+  reader on `42f9262`). No code is changed for it, and that is my choice, as "Time through the hook"
+  says. Two long texts of an ordinary kind reach the timer's question that passed before. Whether a
+  text with carriage returns, or one with PowerShell's sign before its lines' ends, gets a form that
+  costs less is yours to say.
+- **The join and the push.** Nothing of this branch is on the public `main` or on the test branch. By
+  its messages the starting session joins the branches, tests the joined state on Windows and in WSL,
+  and pushes; so the public guard has the five faults until then. I tried this record's joins in
+  memory with `git merge-tree`, on a commit object that no branch holds, on 1 December before its
+  commit. With the test branch (`9ee7f12`) and with the starting session's branch (`cc325a9`) every
+  other file joins by itself and this file conflicts at two places, behind point 65 and behind point
+  72, where both sides add; both texts are kept there, this branch's first. With the branch of the
+  session for the process faults (`bc78842`), which holds no record of its round yet, every file
+  joins by itself. Nothing ran on a joined state, and what git joins by itself is not thereby
+  tested.
+- **A Mac and GitHub's runners.** These commits ran on this machine alone, on Windows and in WSL.
+  GitHub's six jobs read them when the starting session pushes.
+- **Texts that mix the rules of two shells.** Within one of PowerShell's forms every sign of the text
+  is read by one rule, where PowerShell reads each by its own place; and each reading for a carriage
+  return takes every one of the text by one rule. So a text that mixes the places, or one in which a
+  shell reads the carriage returns by one rule and hands a part on to a shell with another, may be read
+  in none of the forms as it runs. A carriage return that an escape writes is read as its letter, as
+  every such escape is. I tried none of these: my brief names no further forms to put to the rules. The
+  reference names them as limits. Whether one of them is closed, with a form more and its time, is
+  yours to say.
+- **The comparison of the two readings has no row of its own**, as "The rows and the altered copies"
+  says of the copies wb and ne. The row that an earlier draft of this record named for the pair
+  (`eval echo "a`, a line feed, `b" 'rm eval/metrics.py'`, wanted as a question) does not hold it: put
+  to the final guard, its four earlier forms and the copies na, wb and ne on 1 December at 16:08, in
+  one process with no hook, it gets the same answer from each. I looked for no other.
+- **Eleven altered copies fail no row and no check.** "The rows and the altered copies" names each
+  with its reason. For wb and ne, for p5 and for h4 the reason is that I have no text that tells the
+  copy from the guard, and I looked for none beyond what that subsection says.
+- **Four kinds of long line reach the timer's question as before**, each as slow with the joined
+  guard: 3,000 lines `cmd /c "type docs\fN.txt" 2>nul`; 4,000 of them on one line; 3,000 lines with a
+  command in `$(…)` and a search behind it; and 100 lines that name `eval` in front of a line with a
+  quote that never closes. `bash` with 8,000 of `-e` reaches it on both guards too. Each is a named
+  limit in the reference but the last, which is a made-up line.
+- **`cmd /c "type docs\patch" < nul`** is asked about, and refused to a read-only agent. That a `<`
+  behind the quoted text makes it the program is what the join of 21 November chose; the reference
+  names the form.
+- **The list of harmless forms**, the refusal of `echo rm`, and point 65: left as chosen above.
+- **An observation of the pilot's session** (its note of 29 November, 00:22): since its change of how
+  the controller reads a settings file, a file whose JSON is no object reaches the guard as a file that
+  cannot be read. I changed nothing in the guard for it; what the guard answers there is for the tests
+  of the joined state, which has that change since `9ee7f12`.
+- **No reader of mine after the first.** The starting session's message allowed one, and it read the
+  change before `5a50b8b`. The first three commits were read by that session's readers and compared
+  by me, as said above; the fourth was compared by me, and its difference was read by that session
+  itself, by its note of 12:27. The fifth changes the reference alone and nothing that runs; that
+  session read it and found its figures within 0.2 s of a table of its own (its note of 13:12). The
+  sixth changes tests alone; that session had no objection to its hunk in the loop's test file (its
+  note of 13:46). The seventh changes a sentence of the reference, and that session read it (its note
+  of 1 December, 16:07). The eighth adds one row and no line of the guard; that session's newest
+  note that I have read, of 16:46, is older than it.
+- **The count of readers** is not carried on here. Mine in this round is one, with the figures given
+  above; the starting session's three readers of my commits are that session's to count.
+- **The ledger** is not touched.
+
+### Mistakes of mine in this round
+
+Each was found by a run, by a reader or by reading my own text again, and each is corrected where it
+stood unless the line says otherwise.
+
+- **Two steps back that a commit of mine made and a later one took away.** `5a50b8b` and `fa5d1bb`
+  passed `eval` with a backslash before a Windows line end and a quoted text on the next line, which
+  the joined guard asks about: I had read those lines of a comparison as harmless from bash's grammar,
+  which holds for WSL's shells and not for Git Bash. Running the shells found it. And `fa5d1bb` passed
+  `eval` with a backtick as its line's last character and a quoted text on the next line, which
+  PowerShell joins; I found it by a comparison before that commit and named it in its message, with the
+  sentence that the commit is not for a public version without the repair. `42f9262` repairs both.
+  Neither commit was pushed.
+- **The place that my repair of the fourth fault left open.** `42f9262` has a row with PowerShell's
+  sign standing apart inside a text in single quotes, and I had not put the sign right behind a
+  word's character into that place. There the third form's pair of quotes ends the text, and the text
+  that the line hands on was read in no form with the glue. The starting session's reader found it
+  in its reading of 10:57 to 11:05, right after the commit; `0d4d6de` repairs it.
+- **A check of the guard in a third test file was false for three commits.** `tests/test_loop.py`
+  puts a forced `git clean` in many forms to the hook unattended and asks which refusals the guard
+  marks routine. It wanted the mark for a backslash before a Windows line end with `-x` on the next
+  line, with the sentence that such a backslash continues a line in no shell. `42f9262` made the guard
+  read a text without its carriage returns and corrected that sentence in the guard's comment and in
+  the reference. I did not look for it in the test files, and the check failed from that commit on.
+  I did not see it either: after the second, the third and the fourth commit I ran the guard's two
+  test files and the table, and the last pass of all eight files was on `5a50b8b`. The pass on
+  `5c43689` found it, one check of 275, and `d3a8e2d` corrects the check: the line stands among those
+  without the mark, and the sentence says why. The guard's answer is the careful one and stays. None
+  of the three commits was pushed. That file is not among those that the starting session's message
+  gave me; I took the one hunk as my own decision and said so in my note at once.
+- **The answer that this changed was not in the reference for two days.** With the check corrected,
+  a forced `git clean -f` with a backslash, a Windows line end and `-x` on the next line is a refusal
+  that the unattended loop does not count as routine, so an iteration with such a line counts as
+  invalid. `d3a8e2d` said so in the test alone. The reference's entry on these readings named their
+  cost in time and not this one; `1f618ce` adds the sentence, on 1 December.
+- **A part of `0d4d6de` had no row until the eighth commit.** That each form of a handed text is read
+  up to the word that cannot be read was held by no row: the copy without it, h5, failed none of the
+  170 rows in the table of 29 November, 12:49 to 13:16. From that table I took the one copy of the
+  third commit's parts that had lost its row (f2), and I did not go through the fourth commit's seven.
+  On 1 December I did, for this record: h2 and h4 have a reason, and h5 had none. The eighth commit
+  has its row, which fails on that copy.
+- **A part of `42f9262` lost its only row with `0d4d6de`.** That each reading of a text is read up to
+  the unreadable word, and not the text as it came alone, was held by one row of the read-only rules.
+  Since `0d4d6de` a handed text's three forms refuse that row by another way, and the copy without
+  that part failed no row. I ran the table on the fourth commit's copies only after the fifth
+  commit, and it showed this. `d3a8e2d` has a row for the part in each of the two files.
+- **Two parts of `42f9262` had no row**, which the starting session's altered copies showed: that the
+  reading without the carriage returns hands its "too long" mark on, and that a read-only agent's
+  rules read the form with the command words named up to the unreadable word too. Each has a row
+  since `0d4d6de`.
+- **Two texts of `42f9262` that said less than the code does.** Its message's sentence on time (a text
+  with carriage returns is read twice, or up to four times) left out that each text which such a text
+  hands on is read that often again, and named no text whose answer changes; the reference had the
+  same sentence until `5c43689`. And the comment at PowerShell's three patterns said "behind a word's
+  character" where the third takes every character that is no blank, and did not name the line's
+  start for the second; `0d4d6de` has it rightly.
+- **Two slips in `5a50b8b`**, found while I repaired the first reader's findings: a backtick that no
+  later one closes held `eval`'s words open to the text's end, so
+  ``eval "echo `date`"; echo 'kill switch'`` was asked about and refused to a read-only agent; and
+  where the line cannot be read a second time, all that follows `eval` was its only text, so
+  `eval ls sub bash -c 'kill 1' & echo "it's` passed in the main session, which the joined guard asks
+  about. Two rows of `5a50b8b` held the first slip's answer. Repaired in `fa5d1bb`.
+- **Four faults of `5a50b8b` that the starting session's reader found and I had not** (its findings 1
+  to 4): three refusals of ordinary lines for a read-only agent and a time that grew with the square of
+  the lines. That commit's docstrings and its reference said the opposite of its code for the first
+  three. Repaired in `fa5d1bb`.
+- **A sentence of `5a50b8b`'s message was inexact**: "each of the 33 rows fails on at least one copy"
+  holds, but for four of the rows the copies take out a hunk of `f2338d6` and no part of `5a50b8b`. The
+  message stays as it is, since the commit is not rewritten; this record says it rightly.
+- **Two rows with a wrong answer, before the third commit.** For `bash -c echo`, PowerShell's sign, a
+  Windows line end and `'kill 1'` on the next line I had taken "passes" from a table made before the
+  carriage return's reading was written. The final guard asks about it. I found it by reading the
+  change once more against its comments, 30 minutes before the commit; the rows want the guard's answer
+  now and the reference names the cost.
+- **A comment of the guard stated a premise that a run refuted**: "a backslash before a Windows line
+  end continues a line in no shell" stood in front of `GIT_CLEAN_IGNORED` since an earlier round. Git
+  Bash joins there. The comment says what was measured now.
+- **A cost of my own repair that I had not run.** The first form of "a handed text is a line" searched
+  the whole text once for every `eval` in it: 3,000 lines that name `eval` as an argument took a
+  read-only agent's rules to the timer's question. I found it on 28 November by timing, cured it
+  before the first commit, and the kit file counts the searches now.
+- **A second cost of the same repair**, found by running it on 28 November: the look past a
+  redirection ended a target at its first blank, so `cmd /c "type docs\patch" 2>"my logs\err.txt"` was
+  asked about. Repaired before the first commit, with a row.
+- **Two new refusals of ordinary lines** in the change's form of 24 November, which my reader found and
+  I had not: a comment behind `eval`'s line, and a search with a quoted `kill` behind a word like
+  `"*.sh"`. Repaired before the first commit.
+- **Rows without teeth.** Six rows failed on no copy and not on the joined guard. Four went out on 28
+  November and two on 29 November at 00:40, after the first narrow pass had started, so that pass was
+  of the state before and a second one had to run.
+- **Sentences of the reference that did not hold, each corrected before its commit:** which of my
+  earlier commits passed `eval`, the sign and a quoted text (only `fa5d1bb`, not both); a first wording
+  of the limit on texts that mix the rules; and one on a quote that never closes.
+- **What stood beside my timings of 29 November, 00:08 to 00:26.** My note of 00:25 said that no other
+  session's run stood beside the second series; one did, by that session's note. And a reading command
+  of my own ran beside part of that series.
+- **A helper that refused, unseen.** The two helpers that make the altered copies fit the guard before
+  the cures of time and refused the one after them. The script went on and wrote three outputs on
+  nothing, after I had announced its run in my note. I saw it when I read the outputs, wrote a helper
+  for that guard and corrected the note. The three outputs are kept and used for nothing. Later
+  helpers end where a copy does not fit, and one of them left an empty folder (`alts-never-made`).
+- **What stood beside the timings of 12:22 to 12:49.** I had announced the first series and written of
+  the second that no load stood beside it. Other sessions' loads stood beside both, which their notes
+  named afterwards; "Time through the hook" has the times. The message of `5c43689` names a part of
+  it, and my note of 12:50 gave the two series' agreement as "within 0.2 s" and "within 0.3 s", where
+  it is 0.25 s but for one row at 0.45 s. The note is corrected; the commit is not rewritten.
+- **Figures of the reference that the day's series did not bear out**, each corrected in `5c43689`:
+  six times in "How long it takes" that were off by up to a second against this day's rows, a range
+  for PowerShell's sign that began at 1.2 where 1.1 was measured, and `docsN.txt` where the measured
+  text has `docs\fN.txt`, a slip of mine in an earlier commit.
+- **Three folder names that were taken.** The script that made the altered copies anew from the
+  fourth commit's guard named three folders that are there since 24 November (`alts-d1` to
+  `alts-d3`). The helpers refuse a folder that is there and wrote nothing into them; the three sets
+  went into `alts-s1` to `alts-s3`, and the table's script names those. Nothing was overwritten.
+- **Counts and times in my note.** "The joined guard fails 50 rows" counted two checks with the rows
+  (48 rows and both checks). A count of new rows was off (03:13). Two estimates of a table's time were
+  off by half (22 minutes named, 10.5 taken). "Two more forms" of PowerShell's readings were three, and
+  a "Not in it" was too broad (08:40, corrected at 09:21). Five headings or starts were a minute or
+  more off the scripts' own time marks, two of them ahead of the clock by half a minute, and a
+  correction of 12:58 named the minute after. The first timing series took 22 minutes where I had
+  named 35. A file of
+  PowerShell's tokens held half its rows until I wrote the rest (08:59). This section has the scripts'
+  times.
+- **Smaller ones, each corrected before its commit:** an example in a docstring that the code did not
+  answer as written, a private-use letter typed raw into the test file where its escape belongs, a
+  comment in a test that named the wrong row, "within a second" where it is about a second, a number of
+  another session's point in a comment of the guard, a wrong first expectation in the check that counts
+  the looks, rows that I had planned and that turned out to hold nothing, and a narrow pass that my own
+  helper refused because its label was taken.
+- **Four tracebacks in the loop test's log on Windows came from my own helper.** In each of my three
+  passes of `tests/test_loop.py` on Windows (29 November, 01:57 and 13:21, and 1 December, 15:54 to
+  16:22) the log holds four tracebacks of `subprocess`'s reader threads, each a `UnicodeDecodeError`
+  on the byte 0xb7. I saw them on 1 December and named them in my note as a follow-up that was not
+  mine. The starting session traced them the same day (its note of 16:46): my helper for a pass on
+  Windows starts a test file as `python -X utf8`, which puts that one process into UTF-8 mode and not
+  the programs that it starts. Those write in the machine's code page, and the tests' stand-in agent
+  prints a middle dot at four places of that file. The option is in the helper's line 13, and every
+  pass of mine on Windows since 28 November went through it. By that session's account nothing wrong
+  was counted, since no check failed at those places, and a check that failed there would have ended
+  the file with an error in the place of its FAIL line; the file passed with its 275 each time. I ran
+  no pass again for it. By the same note GitHub's jobs and that session's passes start the test files
+  without the option.
+- **Three helpers for the passes** were gone from the temporary folder when I came back on 28 November
+  (Windows cleans it). I wrote them again from this session's transcript, into a folder of their own.
+
+### Left on this machine
+
+Nothing was deleted, on Windows or in WSL: I searched this session's own commands and the scripts that
+it wrote since 24 November, 20:40, for words that remove or move (on 1 December at 17:26: 921 commands,
+two of them with such a word, each a search whose pattern names `git clean`; 356 writes of a script, 38
+of them with such a word, each time in a text or on a value: rows of the tests, comments of the guard,
+made-up texts of the comparisons, the search's own patterns, and five places where a Python helper
+drops entries of a list or changes a part of a text). What stays:
+
+- the scratch folder `pq\t74` under this session's scratch folder, whose path PROGRESS.md has under
+  "Working notes": the helpers, the copies of the guard at each stage, 37 folders of altered copies
+  (`alts-c1` to `alts-s3`, the empty `alts-never-made` among them; the 86 of this record are in
+  `alts-s1` to `alts-s3` and `alts-d4` to `alts-d7`), the probe projects, a copy of the kit's files
+  (`kit-j0`), eight small folders that the shells' runs wrote their files into (`sh-facts-*`), four
+  scripts for PowerShell that only write words (`ps-two-1`), my reader's brief and report
+  (`agents-back`, beside those of 21 November) with two pairs of differences, of which it read the
+  second (`rd1`, `rd2`), the texts of this record, and the outputs, the three on nothing among them;
+- the kit copies `kit-t74a` to `kit-t74m`, twelve with no `f`, and their logs in `pq\logs`; two
+  older copies there are an empty folder since 27 November, 11:27 (`kit-main8`), and one with three
+  names left since 28 November, 08:59 (`kit-w5`), hours in which nothing of mine ran: Windows'
+  cleanup takes files from that folder some days after their last write;
+- in WSL the eleven clones `kit-pq-m1`, `kit-pq-n2`, `kit-pq-w3`, `kit-pq-w5` and `kit-pq-t74b`,
+  `c`, `d`, `g`, `h`, `i` and `m` under `~/nnkit-upgrade`;
+- in the work tree an ignored `.claude\hooks\__pycache__` with one compiled file, from a helper that
+  imported the guard there.
+
+A restart or a cleanup of the machine may clear the scratch folder, and the cleanup named above may
+take this round's oldest files first, those of 24 November.
+
+Sources: the guards of `5068634`, `5a50b8b`, `fa5d1bb`, `42f9262` and `0d4d6de` and the 86 altered
+copies of the last, made by scripts, each given the round's rows through the hook as a program, on
+this machine on 1 December 2026 from 16:53 to 17:22, and the tables before that one, which "What ran,
+and when" lists; the comparisons of guards in one process and the timings through the hook, as their
+subsections name them; the shells' own runs, on 29 November, and PowerShell's parser, asked on that day
+and on 1 December; the kit's tests on copies of the commits' files, on Windows under Python 3.11.7 and
+in WSL under 3.12.3, between 24 November and 1 December; my reader's brief and its report, word for
+word (`agents-back` under `t74` in this session's scratch folder, whose path PROGRESS.md has under
+"Working notes"; a restart or a cleanup of the machine may clear that folder), with the helpers, the
+files of rows and what each guard answered beside it, and the passes' logs in `logs` beside `t74`;
+the starting session's four messages, and its notes and those of the session for the process faults
+in the sessions' shared folder, from which alone I have your word of 24 November, the other readers'
+findings as they were reported, and what ran beside my runs; and the tips of the sessions' local
+branches and of `origin`'s as this machine holds them, with those notes' write times, read on 1
+December at 17:40.
 
 ## 1. What changed and why
 

@@ -392,6 +392,12 @@ def main():
                       ("cmd /c \"type docs\\patch\" | findstr x", None),
                       ("cmd /C \"C:\\Program Files\\Git\\usr\\bin\\touch.exe\" notes.md", "deny"),
                       ("cmd /C tar -xf bundle.tar", "deny"), ("cmd /K tar -tf bundle.tar", None),
+                      # (what that costs, a reader's finding of 24 November: the capital letter starts a command
+                      # behind any program, as the small one did before, because a line may name cmd in ways that
+                      # no rule knows. So a bare word behind another program's /C is read as a command: these two
+                      # count lines and list a folder, and are refused as writes. Were None until 21 November;
+                      # with the word in quotes, as in the row with find /c above, they pass)
+                      ("find /C install log.txt", "deny"), ("dir /C install", "deny"),
                       # from the reading of the two repairs joined (21 November; had no row: with either test
                       # taken out of the guard, every row passed): behind cmd's /c a quoted text with a blank is
                       # read as the program where an argument follows it, though no separator stands before its
@@ -405,7 +411,229 @@ def main():
                       ("cmd /c \"my tools\\touch.exe\" < notes.md", "deny"),
                       ("v=$(cmd /c \"type runs\\x\\patch\")", None),
                       ("cmd /c \"type docs\\patch\"; echo done", None),
-                      ("cmd /c C:\\tools\\touch.exe", "deny")]:
+                      ("cmd /c C:\\tools\\touch.exe", "deny"),
+                      # (were None until 29 November: an argument behind a redirection of what the program writes
+                      # is an argument still, and the look behind the text had ended at the redirection)
+                      ("cmd /c \"my tools\\touch.exe\" 2>nul notes.md", "deny"),
+                      ("cmd /k \"my tools\\touch.exe\" 2> nul notes.md", "deny"),
+                      ("cmd /c \"my tools\\touch.exe\" 2>&1 notes.md", "deny"),
+                      # (and with nothing but a redirection behind it the text stays a line of commands: the
+                      # redirection is passed over with its target, which is no argument)
+                      ("cmd /c \"type docs\\patch\" 2>nul", None),
+                      ("v=$(cmd /c \"type runs\\x\\patch\" 2>nul)", None),
+                      # were None until 29 November (two points that the readings of 21 November left open): a
+                      # text that the line hands to a shell is a line of its own as it stands, so the rule for
+                      # signals sees kill right behind the quote, and a write one shell further in is read
+                      ("bash -c 'kill 123'", "deny"), ("sh -c \"kill 123\"", "deny"), ("eval 'kill 123'", "deny"),
+                      ("trap 'kill 123' EXIT", "deny"), ("cmd /c \"kill 123\"", "deny"),
+                      ("powershell -Command \"kill 123\"", "deny"), ("bash -c 'pkill python'", "deny"),
+                      ("bash -lc 'killall python'", "deny"), ("bash -c -- 'kill 123'", "deny"),
+                      ("bash -c \"bash -c 'kill 123'\"", "deny"),
+                      ("bash -c \"bash -c 'touch notes.md'\"", "deny"),
+                      # three levels deep, which is as deep as the main session's rules read, and no deeper: with
+                      # every level a line, 3,000 brackets inside one another took these rules past the guard's
+                      # limit of time, to the timer's question (0.4 seconds with that end, 0.3 before the repair)
+                      ("bash -c \"bash -c \\\"bash -c 'kill 123'\\\"\"", "deny"),
+                      ("echo " + "$(echo " * 3000 + "x" + ")" * 3000, None),
+                      # and a word that a line searches for or prints is no line: these passed before, and pass
+                      # (a quote that started a command for that rule would refuse all four, and a look at the
+                      # start of every text behind an option that may hold code the third)
+                      ("grep \"kill\" runs/x/log.txt", None), ("echo \"kill switch\"", None),
+                      ("grep -n -E \"kill|oom\" runs/x/train.py", None),
+                      ("bash -c 'grep \"kill\" runs/x/log.txt'", None),
+                      # a handed text is a line as it stands only where the line names its shell for certain: by
+                      # the shell's whole word, with a path at most before it, or by an eval, trap or iex where a
+                      # command starts, and with the text's own word on that word's line. So these are refused,
+                      # as the rows above are ...
+                      ("find scripts -name \"*.sh\" -exec sh -c 'kill 1' \\;", "deny"),
+                      ("timeout 5 bash -c 'kill 1'", "deny"), ("x=1; eval 'kill 1'", "deny"),
+                      ("\"C:\\Program Files\\Git\\bin\\bash.exe\" -c 'kill 1'", "deny"),
+                      ("C:\\msys64\\usr\\bin\\bash.exe -c 'kill 1'", "deny"),
+                      # ... and these pass, as they did before: a word that only ends like a shell's name, eval as
+                      # an argument or as a pattern, and a search on the line behind a shell's or an eval's. With
+                      # every text behind a word that ends like a shell's name a line, on whatever line its flag
+                      # stands, all seven are refused
+                      ("grep -rn --include=\"*.sh\" -e \"kill\" scripts/", None),
+                      ("find scripts -name \"*.sh\" -exec grep -c \"kill\" {} +", None),
+                      ("grep -w -e eval -e \"kill\" runs/x/log.txt", None),
+                      ("python train.py --mode eval\ngrep -c \"kill\" runs/x/log.txt", None),
+                      ("python train.py --mode eval  # val split\ngrep -c \"kill\" runs/x/log.txt", None),
+                      ("bash -c 'echo a'\ngrep -c \"kill\" runs/x/log.txt", None),
+                      ("eval echo a\ngrep -c \"kill\" runs/x/log.txt", None),
+                      # (a text counts by the line of its own word, not of its flag, and each eval, trap or iex
+                      # by where it stands itself. These three were "deny" in the first form of this rule, of the
+                      # same day: the words behind a flag run on into the next line, where kill is the third
+                      # that is no option, and one eval or trap where a command starts counted for every such
+                      # word of the text, also for one that a search names)
+                      ("bash -e -c 'python train.py'\ngrep \"kill\" runs/x/log.txt", None),
+                      ("trap 'echo interrupted' INT\ngrep -n -e eval -e \"kill\" train.log", None),
+                      ("eval \"$(conda shell.bash hook)\"\ngrep -n -e eval -e \"kill\" train.log", None),
+                      # (and these stay refused: a text on its shell's line with a line behind it, one on the
+                      # next line behind the backslash that joins the two, and an eval or a trap where a command
+                      # starts on the line behind one that an argument or a search names)
+                      ("bash -e -c 'kill 1'\nls runs", "deny"),
+                      ("bash -c -- \\\n'kill 1'", "deny"),
+                      ("python train.py --mode eval\neval 'kill 1'", "deny"),
+                      ("grep -n -e eval -e \"x\" train.log\ntrap 'kill 1' EXIT", "deny"),
+                      # (what that still costs: a search for a shell's own name where a text of its line starts
+                      # with kill behind a flag that the guard takes for a shell's, -e, -c, -E and their like,
+                      # wherever the name stands before it. Were None)
+                      ("grep -w -e bash -e \"kill\" runs/x/log.txt", "deny"),
+                      ("grep -w bash -E \"kill|oom\" log.txt", "deny"),
+                      ("grep -n -e cmd -e \"kill\" x.py", "deny"),
+                      # were None until 29 November too: a sign that the line quotes is one of eval's words, as
+                      # one behind a backslash is; a redirection among them is no word and does not end them (a
+                      # number before it is read both ways); and the words behind a bracket, or behind backticks
+                      # with such a sign in them, are eval's still
+                      ("eval : ';' 'kill 123'", "deny"), ("eval : \"&&\" 'touch notes.md'", "deny"),
+                      ("eval 2>&1 'touch notes.md'", "deny"), ("eval 2> /dev/null 'kill 123'", "deny"),
+                      ("eval $(echo : | cat) 'kill 123'", "deny"), ("eval `echo : | cat` 'kill 123'", "deny"),
+                      ("eval <(echo :) 'kill 123'", "deny"),
+                      # (a line's end in brackets or in backticks is none of the line's own and does not end
+                      # them. Were None as well, both. And where a quote of the line does not close, the words
+                      # up to the first sign that lex() shows count besides all that follows eval, which cannot
+                      # be read past that quote: passed before that day, and in the first form of this reading)
+                      ("eval $(echo a\necho b) 'kill 123'", "deny"),
+                      ("eval `echo a\necho b` 'kill 123'", "deny"),
+                      ("eval ls sub bash -c 'kill 1' & echo \"it's", "deny"),
+                      # and eval's words end with its command: at the line's own sign, at the bracket around it
+                      # and at the line's end. The four passed until that day, when a text that is handed on was
+                      # no line here. With the repair above and eval's words read as they were, the first is
+                      # "deny": a quoted word of a later line is read as a command of eval's. So are the second
+                      # and the third (there with a sign behind a backslash on the line, so that all that
+                      # follows eval counts) where an eval that is an argument counts as a shell too: two things
+                      # hold these two. The fourth is the bracket that closes around eval
+                      ("eval echo a\necho 'kill switch'", None),
+                      ("python train.py --mode eval --ckpt runs/x/best.pt\necho \"kill switch\"", None),
+                      ("python train.py --mode eval --ckpt runs/x/best.pt | grep \"loss\\|acc\"; "
+                       "echo \"kill switch\"", None),
+                      ("(eval echo a); (echo 'kill switch')", None),
+                      # (a ; ends them also where a redirection stands right behind it, in one sign with it)
+                      ("eval echo a;>&2 echo 'kill switch'", None),
+                      # (they end where a comment stands behind them, which hid the line's end, and a quote in
+                      # the comment is no quote; at a sign behind two backslashes, of which the first is the
+                      # second one's; and a backtick in single quotes opens no command, so the ; behind it ends
+                      # them, as it does behind a line's end in quotes, which is a letter of its word)
+                      ("eval echo a # it's a note\necho 'kill switch'", None),
+                      ("eval echo a\\\\; echo 'kill switch'", None),
+                      ("eval echo '`'; echo 'kill switch'", None),
+                      ("eval echo \"a\nb\"; echo 'kill switch'", None),
+                      # (and a backtick holds a sign only where a later one of the text closes its command, and
+                      # one behind a backslash opens none, in double quotes too. All four were "deny" in the
+                      # first form of this reading, of the same day: the first and the third with every backtick
+                      # counted (another shell's reading of a line takes the first one of `date` off and leaves
+                      # one over), the fourth with one behind a backslash counted, the second with both)
+                      ("eval echo \"`\"; echo 'kill switch'", None),
+                      ("eval echo \"\\`\"; echo 'kill switch'", None),
+                      ("eval \"echo `date`\"; echo 'kill switch'", None),
+                      ("eval echo \"\\`\"; echo 'kill switch'; echo \"\\`\"", None),
+                      # (a cost that stays: another shell's reading leaves one backtick of each command in
+                      # backticks, and two of them pair, so with a second such command behind it the third line
+                      # above is refused still. A reader's finding of 29 November 2026, left and named in the
+                      # reference; passed in the public version)
+                      ("eval \"echo `date`\"; echo 'kill switch'; echo \"`hostname`\"", "deny"),
+                      # PowerShell's escape character right before a line's end joins that line with the next:
+                      # the two lines were two commands here and one to PowerShell (its own parser asked, 7.7
+                      # and 5.1), so each of these passed until 29 November 2026, in the public version too.
+                      # Behind a blank, before a carriage return and a line feed, behind a closing quote, behind
+                      # a pipe sign, and behind eval
+                      ("iex `\n'kill 1'", "deny"),
+                      ("pwsh -Command `\r\n\"kill 1\"", "deny"),
+                      ("bash '-c'`\n'kill 1'", "deny"),
+                      ("bash \"-c\"`\r\n'kill 1'", "deny"),
+                      ("echo 'rm eval/metrics.py' |`\nbash", "deny"),
+                      ("eval `\n'kill 1'", "deny"),
+                      # (behind a parameter the line ends for PowerShell, and the join on the next line holds:
+                      # these two are read by the form that joins only the signs that stand apart)
+                      ("Write-Output -NoEnumerate`\niex `\n'kill 1'", "deny"),
+                      ("Write-Output -NoEnumerate`\r\niex `\r\n'kill 1'", "deny"),
+                      # (right behind a character of a bare word the line feed becomes a part of that word and
+                      # the next line's first word is glued on, quotes and all; with a carriage return before
+                      # the line feed PowerShell glues nothing and ends the line, and the second is refused all
+                      # the same, through the reading without the carriage returns, see below: a cost where
+                      # PowerShell reads the line itself, named in the reference; it passed in every earlier form)
+                      ("bash -c echo`\n'kill 1'", "deny"),
+                      ("bash -c echo`\r\n'kill 1'", "deny"),
+                      ("bash `\n-c echo`\n'kill 1'", "deny"),
+                      # (a sign inside a quoted text of the line, which '...' keeps for the shell that gets it)
+                      ("pwsh -c 'iex `\n\"kill 1\"'", "deny"),
+                      # (and right behind a word's character inside such a text. The glue's form of the line
+                      # puts its pair of quotes there, which ends the outer text, so the line was read as two
+                      # and each of these passed, as in every earlier form and in the public version: the
+                      # finding of the record-keeping session's reader of 29 November 2026. A text that is
+                      # handed on gets the three forms of its own now. A signal, PowerShell's other name, a
+                      # write, a Windows line end (the reading without the carriage returns takes it off first,
+                      # as Git Bash does; PowerShell itself ends the line there, the cost named above), the text
+                      # one shell further in behind eval, and the program's name in quotes)
+                      ("pwsh -c 'iex echo`\n\"kill 1\"'", "deny"),
+                      ("powershell -Command 'iex echo`\n\"kill 1\"'", "deny"),
+                      ("pwsh -c 'iex echo`\n\"touch notes.md\"'", "deny"),
+                      ("pwsh -c 'iex echo`\r\n\"kill 1\"'", "deny"),
+                      ("eval 'pwsh -c '\\''iex echo`\n\"kill 1\"'\\'''", "deny"),
+                      ("pwsh -c '& \"iex\" echo`\n\"kill 1\"'", "deny"),
+                      # (and such a text with a word behind it that lex() cannot read to its end, here a quote
+                      # that PowerShell's escape character makes a letter: each form of a handed text is read
+                      # up to that word too. Passed where the forms are not, a copy of the guard that no row
+                      # had noticed until 1 December 2026)
+                      ("pwsh -c 'iex echo`\n\"kill 1\"; echo \"a `\" b\"'", "deny"),
+                      # (a harmless text with the sign right behind a closing quote inside the text, where
+                      # PowerShell joins the two lines as a blank does: passed before as well)
+                      ("pwsh -c 'Write-Output \"x\"`\n\"kill switch\"'", None),
+                      # (an ordinary line that goes on over the sign: passed before as well, and passes in
+                      # every altered copy)
+                      ("Get-Content runs/x/log.txt `\n  | Select-String -Pattern \"loss\" `\n"
+                       "  | Select-Object -Last 5", None),
+                      # A text with a word that cannot be read to its end (a quote that never closes, a
+                      # backslash as the text's last character) was split at its blanks alone, so no rule saw a
+                      # text that such a line hands to a shell. A POSIX shell runs the lines in front of that
+                      # word's line, and all of a line that ends in a lone backslash (bash and dash in WSL and
+                      # Git Bash, each run). Each of these passed until 29 November 2026, in the public version
+                      # too. An apostrophe, a double quote, the backslash, eval's words, the word right behind a
+                      # sign, one shell in, and with PowerShell's join in front
+                      ("bash -c 'kill 1'\necho it's", "deny"),
+                      ("bash -c 'kill 1'\necho \"done", "deny"),
+                      ("bash -c 'touch notes.md'; echo \\", "deny"),
+                      ("eval : ';' 'rm eval/metrics.py'\necho \"it's", "deny"),
+                      ("bash -c 'touch notes.md'\necho a;\"it's", "deny"),
+                      ("bash -c \"bash -c 'touch notes.md'\necho it's\"", "deny"),
+                      # (the same behind a shell that the line does not name for certain, whose text is a line
+                      # only in the form with its command words named: that form is read up to the word too.
+                      # Passed where only the texts that are handed on for certain are read up to it, a copy of
+                      # the guard that no row had noticed: the record-keeping session's of 29 November 2026)
+                      ("bash --init-file setup.sh -c \"'bash' -c \\\"touch notes.md\\\"\necho it's\"", "deny"),
+                      ("pwsh -c 'iex `\n\"kill 1\"'\necho \"it's", "deny"),
+                      # (and the handed text in $'...', which only a reading writes as a plain quoted text: each
+                      # reading is read up to that word, not the text as it came alone. Passed where only that
+                      # text is, a copy of the guard that the row above had held until a handed text got its
+                      # three forms, the same day, and no row since: my own table of 29 November 2026)
+                      ("bash -c $'kill 1'\necho \"it's", "deny"),
+                      # (a cost: with that word on the command's own line no shell runs anything of the line,
+                      # and it is refused all the same: the text is read up to that word, not up to its line.
+                      # Named in the reference)
+                      ("bash -c \"bash -c 'touch notes.md'; echo it's\"", "deny"),
+                      # (an ordinary line in front of such a word: passed before as well, and passes in every
+                      # altered copy)
+                      ("cat runs/x/log.txt\necho \"it's", None),
+                      # A carriage return was a blank here, and that to no shell (each run on 29 November 2026):
+                      # the Bash tool's shell on Windows (Git Bash) and cmd drop every one of a text that they
+                      # read, inside quotes too, and PowerShell takes one that stands alone as a line's end. So a
+                      # backslash before a Windows line end joins two lines in Git Bash and joined none here,
+                      # and a word with one in it was two words here and is one there. Each of these passed in
+                      # every version, the public one too
+                      ("bash -c \\\r\n'kill 1'", "deny"),
+                      ("eval \\\r\n'kill 1'", "deny"),
+                      ("bash -c \\\r\n'touch notes.md'", "deny"),
+                      ("ki\rll 1", "deny"),
+                      ("eval 'ki\rll 1'", "deny"),
+                      # (a lone one between two commands is a line's end to PowerShell, and the second command
+                      # was a word of the first here. The second line has PowerShell's join before a Windows
+                      # line end besides, which stays one line's end)
+                      ("Write-Output a\riex 'kill 1'", "deny"),
+                      ("echo a\riex `\r\n'kill 1'", "deny"),
+                      # (ordinary texts with Windows line ends, and a lone one between two commands that only
+                      # read: passed before as well, and pass in every altered copy)
+                      ("cat runs/x/log.txt\r\necho done\r\n", None),
+                      ("Get-Content runs/x/log.txt\rSelect-String loss runs/x/log.txt", None)]:
         got = readonly(proj, cmd)
         check(got == want, f"read-only hook: {cmd[:50]} -> {got} (want {want})")
     # named() itself, where the hook's answer does not show it, because the text of a $( ) is read as a line of
@@ -423,6 +651,17 @@ def main():
                         env={"CLAUDE_PROJECT_DIR": str(proj)}))
     for (text, want), have in zip(pairs, got):
         check(have == want, f"read-only hook: named({text!r}) -> {have!r} (want {want!r})")
+    # front() itself: the text in front of the word that lex() cannot read to its end, and nothing where every
+    # word is read. Behind the last blank or sign in front of that word, nothing where the word starts the text,
+    # the first such word of the text, and across a line's end
+    pairs = [("a 'b", "a "), ("a \"b", "a "), ("a b\\", "a "), ("a;'b", "a;"), ("'b", ""),
+             ("a 'b' \"c", "a 'b' "), ("a\n'b", "a\n")]
+    code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import nn_guard\n"
+            "print(json.dumps([nn_guard.front(t) for t in json.loads(sys.argv[2])]))")
+    got = tk.jout(tk.sh([PY, "-c", code, str(proj / ".claude/hooks"), json.dumps([t for t, _ in pairs])], cwd=proj,
+                        env={"CLAUDE_PROJECT_DIR": str(proj)}))
+    for (text, want), have in zip(pairs, got):
+        check(have == want, f"read-only hook: front({text!r}) -> {have!r} (want {want!r})")
 
     # 11. selftest
     frag = json.loads((tk.KIT / "settings.fragment.json").read_text())

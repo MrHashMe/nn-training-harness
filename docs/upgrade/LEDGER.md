@@ -591,6 +591,12 @@ round are UTC.
   `test/round-9` and on `main`, and the installer ran a thirteenth time on the user's real install; REPORT.md, "The
   request that is a stop". A repair of what a stop does already, a reader, a push and an installer run decide nothing
   that has a row here.)
+  (Added on 2 December, last: `68a607e` makes the controller of a remote run send a stop to the target until one call
+  has got through, end a run as stopped where the stop comes while the job goes away, so that no automatic resume
+  follows a stop, start nothing where a stop comes before the start, and count a job as gone only after two rounds in
+  a row, with four smaller repairs beside them, after two more readers; it is on `test/round-9` and on `main`, and the
+  installer ran a fourteenth time on the user's real install; REPORT.md, "A stop that gets through". Repairs of what a
+  stop does already, readers, a push and an installer run decide nothing that has a row here.)
 
 ## Coverage map
 

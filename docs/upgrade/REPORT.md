@@ -407,6 +407,25 @@ on a Mac, a real remote run, your accounts, purchases and installs, and whether 
 times stand are yours. Its section, "The request that is a stop", is the last before "1. What changed and
 why" now. In it and in this statement "I" and "this branch" are those of the statement "On your "Push
 main" of 24 November".
+The goal's check refused that close too, and named, beside what is yours, the limits of the remote
+controller that the last section had left. Those were mine to move, and I took them up on 2 December: I
+ran each before I believed it and repaired what showed, nine faults in all, five of the six that were
+named and four that two readers found on the way. A stop goes to the target until one call has got
+through; no automatic resume follows a stop; a stop before the start starts nothing; a live job is not
+taken for gone after one failed liveness check; and four smaller repairs beside them. Two readers, the
+nineteenth and the twentieth, read before the commit; neither found a fault that the change had brought
+in and was sure of it. The commit is `68a607e`, seven files; all eight test files pass on it on this
+machine and all six of GitHub's jobs on `main` (run 46933289703). On the test branch (run 46926299471)
+one job of six failed, the Windows job under Python 3.15 in one check of the guard's own time, which the
+commit does not touch, and GitHub gave its re-run no machine before this was written. On the record
+before it all six pass on each branch (runs 46887619859 and 46887654984). The installer's fourteenth run
+on your real install is done, with its five files as one local commit there. No real job or ssh target
+ran and no clock was set back. Six points of the controller are named and left, one of them brought in by
+this change, by a reader's reading that only a real job could settle. Nothing is left that I can move
+alone, and the goal's condition cannot be met from here by me: a session on a Mac, a real remote run,
+your accounts, purchases and installs, and whether the guard's added check times stand are yours. Its
+section, "A stop that gets through", is the last before "1. What changed and why" now. In it and in this
+statement "I" and "this branch" are those of the statement "On your "Push main" of 24 November".
 Decision record: `docs/upgrade/LEDGER.md`.
 
 ## Read this first
@@ -3245,6 +3264,57 @@ Decision record: `docs/upgrade/LEDGER.md`.
     install (section 9); whether the guard's added check times stand (point 74); what points 73 and
     75 leave for you; and the scratch. None of it is a failing check. This record is read by nobody
     but me.
+    (Added with point 82: this record, `61da4af`, went to the test branch and to `main` on 2
+    December and all six of GitHub's jobs pass on it on each. The goal's check refused its close too
+    and named the limits of the remote controller that its section leaves; five of the six are taken
+    up in `68a607e`. Point 82.)
+82. **A stop is sent to a remote run's target until one call gets through, starts no job before the
+    start, and no resume follows it; two readers; GitHub's jobs pass on `main` and one failed once
+    on the test branch; the installer's fourteenth run on your real install is done** (2 December;
+    "A stop that gets through"). The check that your goal runs at the end of a turn refused my close
+    of point 81 too. Beside what is yours it named, in my own words, the limits of the remote
+    controller that point 81's section had left, and those were mine to move. I ran each against the
+    code before I believed it. Nine faults showed, all older than this round: five of the six limits
+    that were named, and four that this round's two readers found. A stop was sent to the target
+    once, and where that call failed the run was never asked and was killed after the wait without
+    its last save; it is sent at every round now until one call has got through or the kill is due.
+    A stop that came by the request file alone, as every stop does on Windows, while the job went
+    away was not read, and with retries left the run was started anew after a stop, on a machine
+    that may be paid for; it ends as stopped now. A job whose liveness check had failed once was
+    taken for gone at the next such round, hours later too; gone means twice in a row now. A stop
+    before the start started the job all the same; it starts nothing now, and a run that ends before
+    anything was sent makes no call to the target. The controller listens for a stop's signal before
+    it goes on record; the `hfjobs` type's stop and kill calls get two minutes and not an hour; an
+    attach's answer names a stop request that it does not carry over; and on the training side a
+    launched run takes a stop in the launch's own folder whatever its time says. Two readers, the
+    nineteenth and the twentieth, agents with read access only, read before the commit; neither
+    found a fault that the change had brought in and was sure of it, and the last repair, one
+    condition, had no reader. Twenty copies of the kit, each with one part taken out, each fail one
+    check: eighteen on Windows, and the two whose part shows only with a signal in WSL. The commit
+    is `68a607e`: seven files, 264 lines added and 31 taken out; the guard is unchanged. All eight
+    test files pass on its tree on this machine, in WSL under Python 3.12.3 and on Windows under
+    3.11.7, and all six of GitHub's jobs pass on it on `main`, run 46933289703, each at its first
+    attempt. On the test branch, run 46926299471, five pass and the Windows job under Python 3.15
+    failed in one check of 2,384: a row of the guard's that wants no question got the guard's own
+    question after 12 seconds. The guard and that test file are those of `61da4af`, where the same
+    job passed the row, and the same job passes on `main`; I take it for a machine that held one
+    process, which is a reading and no proof. GitHub gave the job's re-run, which I asked for, no
+    machine in the 55 minutes up to my last look at 17:57, and I pushed to `main` before that run
+    was whole, which leaves my own order and is my decision. On the record before it, `61da4af`, all
+    six pass on each branch (runs 46887619859 and 46887654984). The installer's fourteenth run on
+    your real install, from a clean clone of the public `main`, changed four files of the kit and
+    the manifest, each with a backup, after a dry run that named no removal; the checks there hold,
+    and the five files are one local commit in that repository, not pushed. The local `main` of the
+    main checkout is at `68a607e`. I removed nothing and ended no process, and everything ran
+    against the kit's stand-ins: no real job, no real ssh target, no clock that was set back. Six
+    points of the controller are named and left, in the section; one of them my change brings in, a
+    dead `hfjobs` job whose answers go back and forth and that would be taken for gone only at the
+    end of its reserved time, by a reader's reading that only a real job could settle. Nothing is
+    left that I can move alone, and the goal's condition cannot be met from this machine by me.
+    Yours: a real session on a Mac; a real remote run; what needs your accounts, a purchase or an
+    install (section 9); whether the guard's added check times stand (point 74); what points 73 and
+    75 leave for you; and the scratch. Apart from that one check on the test branch, none of it is a
+    failing check. This record is read by nobody but me.
 
 ## The reading of the lines with many words that set a variable (21 November 2026): the change had made long loops slow; repaired, at a price on other long lines; its record corrected
 
@@ -31719,6 +31789,9 @@ What the third look named beside that, each older than this change, none repaire
   refused there, and the controller swallows that; the run is killed after the stop's wait, with one
   second to save. With the default round of 30 seconds the supervisor is on record long before.
 - *A job that never shows as alive twice in a row* ends the controller's loop before a request is read.
+  (Added with point 82: of these four, the second and the third are repaired in `68a607e` and the fourth
+  with them, as a stop that comes while the job goes away; the first stays, and the attach's answer says
+  it now. "A stop that gets through".)
 
 It did not read the two stand-ins, the stop's wait-and-kill path past its first lines, and the reference
 outside the paragraph.
@@ -31817,6 +31890,8 @@ Nothing in this list is a failing check, and I can move none of it alone.
   the two record files in the four merges, and the records themselves, this one among them.
 - **The scratch of this work**: whether it goes is yours to say.
 - **This record is read by nobody but me.**
+- (Added with point 82: of this list, the limit on a disk that takes no write stays; the four older
+  points are taken up as the note at them says. The other items stand. "A stop that gets through".)
 
 On the goal itself: its condition, "everything is perfect" on every platform, cannot be met from this
 machine by me. Its check will refuse a close for as long as the first four items of this list stand, and
@@ -31828,6 +31903,347 @@ the lines of `nnremote.py` and `expctl.py` that they name, which I read; GitHub'
 helpers of the installer run and their outputs, which name nothing of the install but masked places; and
 a search of my own commands and helpers for removals, run right before this record. The logs and the
 helpers are in this session's scratch folder, which a restart or a cleanup of the machine may clear.
+
+## A stop that gets through (2 December 2026): a stop is sent to a remote run's target until one call gets through, starts no job before the start and is followed by no resume, two readers, GitHub's jobs pass on `main` and one failed once on the test branch, the installer's fourteenth run on your real install is done; what is left needs you
+
+The check that your goal runs at the end of a turn refused the close of the section before this one too,
+at about 13:35. It named what is yours, a real session on a Mac, a real remote run, and your accounts,
+purchases and installs, and one thing more, in the words of my own closing message: "Five older limits of
+the remote controller are named in the record and left as they are." That one was mine to move. I took
+the limits up on 2 December, ran each claim before I believed it, and repaired what showed; two readers
+found four faults more in the older code on the way. This section says what came of it. All times are
+UTC, of 2 December 2026.
+
+In short:
+
+1. **A stop is sent to the target until one call has got through.** Before, it was sent once. Where that
+   call failed, on a line that dropped for a moment or on an ssh-type target that did not have the run on
+   record yet, the run was never asked: it went on for the whole wait and was then killed without its
+   last save, while the stop's answer said that the request was sent.
+2. **No automatic resume follows a stop.** A stop that came by the request file alone, as every stop does
+   on Windows, while the job went away was not read. The run ended as one that was cut off from outside,
+   and with retries left it was started anew, on a machine that may be paid for.
+3. **A stop before the start starts nothing**, and a run that ends before anything was sent makes no call
+   to the target.
+4. **A live job is not taken for gone** because its liveness check had failed once, hours before.
+5. **Four smaller repairs.** The controller listens for a stop's signal before it goes on record. The
+   `hfjobs` type's stop and kill calls get two minutes and not an hour. An attach says in its answer
+   where the run's folder holds a stop request that it does not carry over. And on the training side a
+   launched run takes a stop in the launch's folder whatever the request's time says.
+6. **Two readers, the nineteenth and the twentieth, each before the commit.** Neither found a fault that
+   the change had brought in and was sure of it. Four of the repairs above come from what they found in
+   the older code.
+7. **One commit, `68a607e`**: seven files, 264 lines added and 31 taken out. Two programs change,
+   `nnremote.py` and `runlog.py`, and one comment in `expctl.py`; the guard is byte for byte that of
+   `5d325c1`.
+8. **All eight test files pass on its tree on this machine**, in WSL and on Windows, and **in all six of
+   GitHub's jobs on `main`** (run 46933289703). **On the test branch one job of six failed** (run
+   46926299471): the Windows job under Python 3.15, in one check of the guard's own time, which the
+   commit does not touch. GitHub gave the job's re-run no machine before this record was written.
+   GitHub's runs on the record before, `61da4af`, pass in all six jobs on each branch.
+9. **The installer's fourteenth run on your real install is done**: four files of the kit and the
+   manifest changed, each with a backup, nothing removed; the five are one local commit there, not
+   pushed.
+10. **I removed nothing**, and I ended no process.
+11. **No real job, no real ssh target and no clock that was set back.** Everything remote ran against the
+    kit's two stand-ins.
+12. **Six points of the controller are named and left**, one of them brought in by this change, and what
+    was yours is yours still. Both lists are at the end.
+
+### GitHub's runs on the last record
+
+`61da4af` went to the test branch and to `main` at 13:04, each as a fast-forward of one commit and
+without force, after a search of its added lines and its message for private details that found none.
+
+- **Run 46887619859, on the test branch**, and **run 46887654984, on `main`**, pass in all six jobs, each
+  at its first attempt; I read both at 13:32.
+- In both, the jobs have 2,359 to 2,377 checks: 2,375 on `ubuntu-latest` under Python 3.15.2, 2,363 on
+  `ubuntu-24.04` under 3.8.18, 2,377 and 2,376 on Windows under 3.15.2 and 3.8.10, 2,367 and 2,359 on
+  macOS under 3.15.2 and the system's 3.9.6. These are the checks of the runs on `3a15fb8`, name by name.
+  No line begins with FAIL.
+- The local `main` of the main checkout followed to `61da4af`, as a fast-forward.
+
+### What was wrong
+
+`expctl stop RUN` writes a request file into the run's folder and, on Linux and macOS, signals the run's
+supervisor. For a remote run the supervisor is the run's controller on this machine, `nnremote.py`: it
+looks at the target in rounds, hands a stop on to it, kills the job when the stop's wait is over, and at
+the end starts a run anew where the job was cut off from outside and retries are left. On Windows there
+is no signal: the file is the whole stop.
+
+The section before this one named six limits of that controller and left them: five in the message of
+`3a15fb8`, one more in the list of what its reader's third look had named. Five of the six are taken up
+here, and the two readers of this round found four faults more. Nine in all, each older than this round:
+
+- **A stop was sent once** (named before for the ssh type). I ran it against the code of `61da4af` with a
+  stand-in whose stop call fails: one stop call, then the kill. The run got no stop at all.
+- **A stop by the file alone while the job goes away was not read** (named before as a loop that ends
+  before a request is read). Run against `61da4af`: the run ended as "the remote job ended without an
+  exit record", and the test of whether a resume would start said yes. With a signal the run ended in the
+  same words and no resume would start, so Linux and macOS met the resume only where the signal did not
+  arrive.
+- **The training side compared a request in the launch's own folder with the launch's time** (named
+  before). Run against `61da4af`: a request whose time reads as 100 seconds before the launch, as after a
+  clock that was set back, was not seen by `RunLog.should_stop()`. The loop would go on, and the
+  supervisor would kill the run after the wait without its last save.
+- **A stop in the moment between the controller's record and its signal handlers ended the controller**
+  (named before; Linux and macOS). An altered copy with the handlers put back late shows it in WSL: the
+  controller ends by the signal and the run reads as lost.
+- **An attach said nothing of a stop request from before** that the new controller does not take (named
+  before, as a stop that did not get through before a run was lost). That the request is not taken is the
+  rule of the last section and stays; that nobody was told is what is repaired.
+- **A job was taken for gone at the second round that did not see it alive, at any distance from the
+  first** (the first reader). Run against the first form of this change, which had it from `61da4af`:
+  rounds that read gone, alive, alive, gone ended the run at the fourth. One liveness check that failed,
+  as where `ps` on the target gave nothing for a moment, made the next such round, hours later too, the
+  end of a live job: it was killed, and with retries left started anew.
+- **A stop that reached the controller before anything was sent started the job all the same** and
+  stopped it at the first round (the first reader). I did not run this one before its repair; an altered
+  copy without the repair shows it.
+- **The `hfjobs` type's stop and kill calls had an hour each** (the first reader, by reading; the ssh
+  type's had two minutes). In that hour the controller would fetch nothing, watch no reserved time and
+  kill nothing.
+- **A run that ended before anything was sent still made a teardown call**, which has an hour (the second
+  reader, by reading; an altered copy shows the call). A target that did not answer held the run's exit
+  record back for as long.
+
+### What the two programs do now
+
+- **The stop goes to the target at every round that sees the job alive**, until one call has got through
+  or the kill is due. A call that did not come back in its time was made and is not made again: the next
+  one would hold the controller as long.
+- **The request is read before the controller looks whether the job is alive.** A job that is gone twice
+  in a row after a stop, by the file, by a signal or by both, ends the run as "stop requested", and no
+  resume follows. A job that goes away with no stop asked, or with only a request from before the
+  controller's start in its folder, is cut off as before.
+- **A round that sees the job alive starts the count of such rounds anew.** Gone means not seen alive
+  twice in a row.
+- **The controller installs its signal handlers first**, before it reads the request from before and
+  before it writes its record.
+- **Where a stop came before the start, nothing is started**: the run ends as failed with the reason
+  "stop requested", and its manifest names no start and no job. A stop that comes while the start is
+  under way is taken at the first round, as before.
+- **The target's teardown is called only where the start had begun.**
+- **The `hfjobs` type's stop and kill calls get two minutes**, as the ssh type's.
+- **`nnremote.py attach` answers with `stop_not_carried_over`** where the run's folder holds a request,
+  and says there to ask again with `expctl.py stop` if the run is to stop.
+- **`RunLog` takes a request in a launch's own folder whatever its time says**, as the launch's
+  supervisor does. In a folder of the script's own under a launch, and in one that was named by hand
+  without a launch, the time still decides: such a folder can hold a request of an earlier life.
+
+What a caller meets differently: a run that is stopped before anything was sent reads as failed with the
+reason "stop requested" and has no job, where before a job was started and stopped; a stopped run whose
+job went away at the same moment reads as stopped and is not resumed; and an attach's answer can have one
+key more. The reference says all of it in one passage, `docs/REFERENCE.md`, and `references/remote.md`
+has one sentence more under its limits.
+
+### The readers
+
+Two agents on Opus with read access only, the nineteenth and the twentieth reader that I have started
+under the goal. Each had a brief for correctness, with the paragraph of the readers before them: not to
+look for ways past the guard and to propose no line that would get past it. I gave each the difference
+and my questions, not my conclusions. Neither ran a test or wrote a file.
+
+- **The first, from 14:01 to 14:05, read the first form**: the five repairs that I had planned (the stop
+  sent again, the stop while the job goes away, the handlers, the attach's answer, the training side). It
+  found no fault that the form had brought in. In the older code around it, it found the count of rounds
+  and the stop before the start, both repaired as above, and the `hfjobs` calls' hour, now two minutes.
+  It found that a new check of mine waited 0.4 seconds for a second round, which a slow machine would not
+  meet; I ran that (one stop sent and not two) and the wait is 2 seconds now. It found fault with a
+  sentence of the reference, which is reworded. And it found that a script under a launch that names
+  another folder by hand is taken for the launch's own; I ran that too, it is so, and it is worded in the
+  code and in the reference and left.
+- **The second, from 14:32 to 14:39, read the second form**: all of the above, with its attention on the
+  three later repairs. It found no fault that it was sure of, and named four suspicions. One I repaired,
+  the teardown call of a run for which nothing was sent, with a check and an altered copy. The other
+  three are in the list of what is named and left: a dead `hfjobs` job whose answers go back and forth, a
+  timeout on Windows that may not end a call, and the 2 seconds of the new check.
+- **No reader read the last repair**, one condition in `finish` that the second reader itself had named.
+  That is my decision.
+
+My note for the other sessions said at 14:20 that I had run three of the first reader's points, the stop
+before the start among them. That was wrong in one: the three that I ran are the count of rounds, the 0.4
+seconds and the folder named by hand. The note's last section says so now.
+
+### The checks, and the altered copies
+
+`tests/test_remote.py` has 113 checks, six more than before, and one check is harder;
+`tests/test_runlog_units.py` has 20, one more.
+
+- **A stop whose call fails**, in four rows against a stand-in: where the target refused it and where the
+  call could not be made, it is sent again at the next round; one that did not come back in its time is
+  not; and to a target that takes none it goes at every round up to the one of the kill, and neither in
+  that round nor after it.
+- **A stop while the job goes away**, in six rows: by the file alone, by a signal alone and by both, the
+  run ends as stopped and nothing more is sent; with no stop, or with only a request from before the
+  controller's start, it is cut off as before; and a new request beside one from before is taken.
+- **The count**, in three orders of rounds: gone, alive, alive, gone, gone ends at the fifth round; gone
+  and alive by turns ends only where two rounds in a row do not see the job; and gone from the first
+  round ends at the second.
+- **The two minutes** of the `hfjobs` type's stop and kill.
+- **The close of a run**: without a call to the target where nothing was sent, with the teardown where
+  the start had begun.
+- **A stop right after the controller's record**, with a controller process of its own: by the request
+  file on both systems, and by a signal where there are signals. The run must end as failed with the stop
+  as its reason, with no start and no job in its manifest and nothing on the target.
+- **The attach's answer**, in the block in which an attach picks a run up.
+- **The training side**, in four rows: a request in the launch's folder whose time reads as older than
+  the launch is taken, also where the script logs to a folder of its own; a request in that folder of its
+  own counts by its time, the older not and the newer yes.
+
+Twenty altered copies of the final tree, each with one part taken out, ran on Windows from 14:58 to
+15:21, three test processes at a time. **Eighteen each fail one check of the changed file and pass the
+others**: fourteen in the remote file with 112 of 113, four in the units file with 19 of 20. **The two
+whose part shows only with a signal pass on Windows and each fail one check in WSL**: the handlers put
+late, and the look before the start that reads the file alone. The twenty: the stop sent once; a call
+that timed out sent again; the stop sent in the kill's round too; the request not read where the job is
+gone; there read by the signal alone, by the file alone, and with any file taken for a new one; the
+attach silent; the handlers late; on the training side the time compared everywhere, every folder taken
+for the launch's, the launch's folder missed where the script has its own, and no launch needed; the
+count never set back; the job started all the same, and the look before the start by the signal alone and
+by the file alone; the hour for the stop and for the kill; and the teardown called all the same. Two
+earlier sets, thirteen copies on the first form and nineteen on the second, did as expected too.
+
+### The commit and the tests
+
+`68a607e`, at 16:31: `nnremote.py`, `runlog.py`, `expctl.py` (one comment), `references/remote.md`,
+`docs/REFERENCE.md` and the two test files; 264 lines added, 31 taken out. Its message says what this
+section says, shorter.
+
+- **On this machine**, on the commit's tree as the snapshot `2ce9e31`, from 15:27 to 16:25, alone: all
+  eight test files, each "ALL PASS", in WSL under Python 3.12.3 (kit 1,428 checks, review fixes 346, loop
+  294, ports 136, remote 113, benchmarks 54, units 20, live guard 3) and on Windows under 3.11.7 (kit
+  1,427, review fixes 344, loop 293, ports 138, remote 113, benchmarks 54, units 20, live guard 6). These
+  are the counts of `61da4af` but for the remote file, which had 107, and the units file, which had 19.
+- **On GitHub**: `test/round-9` went from `61da4af` to `68a607e` at 16:31 and `main` at 17:26, each a
+  fast-forward of one commit without force, after a search for private details that found none. **Run
+  46933289703 on `main` passes in all six jobs**, each at its first attempt, with 2,366 to 2,384 checks
+  in a job: 2,382 on `ubuntu-latest` under Python 3.15.2, 2,370 on `ubuntu-24.04` under 3.8.18, 2,384 and
+  2,383 on Windows under 3.15.2 and 3.8.10, 2,374 and 2,366 on macOS under 3.15.2 and the system's 3.9.6.
+  Against the run on `61da4af` each job has one check more in the units file and six more in the remote
+  file, where seven names are new and one, the attach's, is gone for its harder wording; the other files'
+  checks are the same, name by name. No line begins with FAIL.
+- **Run 46926299471 on the test branch has one failed job.** Five jobs pass. The job `windows-latest,
+  Python 3.x`, under 3.15.2, ends with 2,383 checks that pass and one that fails, in the kit file: a row
+  of the guard's that wants no question for a line of three searches (`grep -c ^y data/train.csv; sed -n
+  /^x/p data/train.csv; grep ^src/ files.txt`) got the guard's own question, "the guard could not finish
+  checking this call in 12 seconds". The other seven test files pass in that job, the remote file with
+  all 113.
+- **What I make of it is a reading and no proof**: one guard process that the hosted machine held for 12
+  seconds. The guard and `tests/test_kit.py` are byte for byte those of `61da4af`, on which the same job
+  passed the row at 13:12. The Windows job under 3.8 of the same run passed it. The kit file took 8
+  minutes 32 seconds in the failed job against 8 minutes 09 in the run before, so the machine was not
+  slow as a whole. And the same job on the same commit passes on `main`, with 2,384 checks. I cannot run
+  that machine, and one event gives no rate. These record files name no earlier job that failed by this
+  question.
+- **The re-run got no machine.** I asked GitHub at 17:02 to run the failed job again, which is my
+  decision. At 17:57 the run still read as queued, at its first attempt and with no new job. While it is
+  queued GitHub serves no log of the five passing jobs, so their counts are not read: I have their
+  conclusions, and the failed job's log from before the re-run was asked.
+- **I pushed to `main` before the test branch's run was whole**, 23 minutes into that wait. That is my
+  decision too, and it leaves my own order: until now I had read the test branch's run before a push to
+  `main`. I took the step because the failed check is of a program and a file that the commit does not
+  touch, and because a push starts a new run. GitHub gave that one machines within three seconds.
+- Python 3.8 and 3.15 were not run on this machine; GitHub's jobs run them.
+
+### The installer's fourteenth run on your real install
+
+As the thirteen before it: a look that reads only, a rehearsal on copies, a dry run on the install, the
+run, the checks, and a local commit there of exactly the changed kit paths. The installer came from a
+clean clone of the public `main` at `68a607e`.
+
+- The dry run named `nnremote.py`, `runlog.py`, `expctl.py`, `references/remote.md` and the manifest as
+  changed and **no removal**.
+- The run changed those five at 17:27, each with a backup beside the earlier ones.
+- After it: the selftest passes, the status is as before, and the guard gives the answers that it gave
+  before to the 55 made-up calls of the earlier runs, which are asked for decisions only and never
+  carried out.
+- The five files are one local commit in that repository, not pushed. No sealed file was opened, no run
+  was launched or stopped there, and nothing there was removed.
+- The installer ran while GitHub's run on `main` was still going; that run passed 25 minutes later. Its
+  message there names the job that failed on the test branch.
+
+The local `main` of the main checkout went from `61da4af` to `68a607e` at 17:26.
+
+### What I did not do
+
+- **I removed nothing.** A search of my own commands and helpers for removals, 2,947 calls up to 17:29,
+  finds none that removed a file or a folder. Against the search of the last record 24 places more match,
+  and none is a removal: the word move in 15 places of texts that I wrote, this record's among them;
+  Python's replacement of text in 7 lines of my helpers; and the name `os.remove` in 2 places where I
+  searched the test file for a line of it. The installer makes backups and removes nothing, and its dry
+  run on the install named no removal before I let it run. The scratch of this work has grown by the
+  altered copies, seven snapshots, the clone and the copies of the installer run, and the logs.
+- **I ended no process.** A search of my own commands since the last record's search, 396 calls up to
+  17:30, finds none that ended a process. The 134 places that match are the kit's own code and checks,
+  whose stand-ins only count calls, the readers' briefs, this record's texts and the search itself. One
+  new check has the test's own controller process send a stop's signal to itself where there are signals,
+  which it takes as a stop: that is what the check is about.
+- **I set no clock.** The rows of the checks stand in for a clock that was set back.
+- **No real job on Hugging Face**, which costs money and waits for your word, **and no real ssh target.**
+  Two of the points below could only be settled by one.
+- **No reader for the last repair**, as said above, and none for this record.
+
+### What is named and left of the controller
+
+- **On a disk that takes no write, a stop by a signal alone hands on whatever request file is there.**
+  The one of the six from before that stays. Older.
+- **A stop that comes while the start is under way still starts the job** and is taken at the first
+  round. Older. To take it sooner the start itself would have to be cut off, with a job that may or may
+  not exist then.
+- **A dead `hfjobs` job whose answers go back and forth** between an ended stage and no stage at all
+  would, since the count starts anew, be taken for gone only at the end of its reserved time. **This one
+  my change brings in.** It is the second reader's reading; I could not run it, since only a real job
+  shows what that answer does. The cost would be a controller that watches a dead job for the rest of the
+  reserved time, and a reservation that stays booked as long.
+- **On Windows a timeout may not end a call to the `hf` program** where a child of it keeps the pipes
+  open. Older, and for every timed call of that type. By the second reader's reading, not run.
+- **A script under a launch that names another folder in `EXP_RUN_DIR` by hand** is taken for the
+  launch's own, so a request of an earlier life counts there. Run, and so; the launch's time is still
+  set, and nothing tells the two apart.
+- **Rounds whose pull failed neither count as gone nor start the count anew**, and the new check's 2
+  seconds can be missed by a machine that stands still for longer.
+
+### What is left
+
+One check failed once, on GitHub's Windows machine under Python 3.15 on the test branch, and passes on
+`main` on the same commit. Nothing else in this list is a failing check, and I can move none of it alone.
+
+- **A real session on a Mac.** The kit's tests pass on GitHub's macOS runner; no agent session, no
+  training and no sleep of the machine has run on a Mac.
+- **A real remote run**: a paid job on Hugging Face and a real ssh target. Everything remote, these
+  repairs too, ran against the kit's two stand-ins.
+- **What else needs your accounts, a purchase or an install** (section 9): Claude Code in WSL, Cursor,
+  Codex and Docker Desktop. And section 10's items, which need a measurement or a build.
+- **Whether the guard's added check times stand** (point 74), and the places of the guard that nobody
+  tried, which go to you and not into this file. With it now: one guard call of some 1,400 ran into the
+  guard's 12 seconds on a hosted Windows machine. The kit's checks could ask a row again that got the
+  timer's question. That would spare a job on a machine that stands still, and it could pass over a guard
+  that is slow once. I did not make that choice.
+- **The failed job of run 46926299471** stands as failed on the test branch, with its re-run queued. If
+  GitHub runs it after this record, the result is in no record file. The next push to that branch runs
+  all six jobs again.
+- **What the process session's record still leaves for you** (point 73), and **the pilot's** (point 75).
+- **What has had no fresh reader**: the pilot's round apart from its own five readers, the hand joins of
+  the two record files in the four merges, the last repair of this section, and the records themselves,
+  this one among them.
+- **The scratch of this work**: whether it goes is yours to say.
+- **This record is read by nobody but me.**
+
+On the goal itself: its condition, "everything is perfect" on every platform, cannot be met from this
+machine by me. Its check will refuse a close for as long as the first four items of this list stand, and
+no further round of mine changes them. Of the controller's points above I can run none further without a
+real target. You can end it by making the first items possible, or by clearing the goal.
+
+Sources: this session's own commands and their outputs on 2 December 2026; the two readers' reports; the
+lines of `nnremote.py`, `runlog.py` and `expctl.py` that they name, which I read; the outputs of my two
+helpers that ran the claims against the stand-ins; the altered copies' table and logs; GitHub's runs
+46887619859, 46887654984 and 46933289703, read through `gh`, and of run 46926299471 the jobs' conclusions
+and the failed job's log, which I fetched before I asked for the re-run; `git fetch` before and after
+each push; the helpers of the installer run and their outputs, which name nothing of the install but
+masked places; and a search of my own commands and helpers for removals, run right before this record.
+The logs and the helpers are in this session's scratch folder, which a restart or a cleanup of the
+machine may clear.
 
 ## 1. What changed and why
 

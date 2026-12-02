@@ -571,6 +571,10 @@ round are UTC.
   (Added on 1 December, later: the joined state is pushed, to `test/round-9` and to `main`, and the kit's installer
   ran a ninth time on the user's real install; REPORT.md, "The goal's last steps". A push, a run of GitHub's jobs and
   an installer run decide nothing that has a row here.)
+  (Added on 2 December: `c6dcde0` changes one row of `SKILL.md`, the advice on how to stop a run from an agent's
+  shell, with one check, and three wordings; it is on `test/round-9` and on `main`, and the installer ran a tenth time
+  on the user's real install; REPORT.md, "One more round under the goal". A row of the skill's table, a wording, a
+  push and an installer run decide nothing that has a row here.)
 
 ## Coverage map
 

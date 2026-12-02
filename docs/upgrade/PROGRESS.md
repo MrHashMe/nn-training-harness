@@ -164,10 +164,18 @@ the installer's ninth run on the real install is done from the public `main`, wi
 files as one local commit there; and the local `main` of the main checkout is at GitHub's. The
 public `main` and the real install have the repairs of the guard's five faults with that. Left under
 the goal is what the user decides or what needs the user's accounts or a Mac.
+The goal's check did not take that close, so the same session took one more round, on 1 and 2
+December ("One more round under the goal" below): `c6dcde0` repairs the stop that `SKILL.md`
+advises, with one check, and rewords two sentences of the reference and a comment after two more
+readers, who found no fault of behaviour in `0d4d6de`, `bc78842` and `cc325a9`; no program's
+behaviour changes. The eight test files pass on it on this machine and in all six of GitHub's jobs
+on `test/round-9` and on `main` (runs 46781462853 and 46785226120); the installer's tenth run on the
+real install is done, three files as one local commit there; and the local `main` is at `c6dcde0`.
+Nothing is left that the session can move alone.
 
 # Upgrade progress
 
-Last updated: 1 December 2026.
+Last updated: 2 December 2026.
 
 ## Standing decisions
 - 11 Nov, user: the usage limit of this session's model is the binding constraint. Do the most important things,
@@ -6602,6 +6610,57 @@ user's accounts, a purchase or an install; what the guard's repairs cost and whe
 sessions' answers stand; the process session's follow-ups, of which the advice `expctl stop <run>
 --wait 5m` in `SKILL.md` would be my first; a reader for the commits that had none; and what becomes
 of the scratch. None of it is a failing check. The goal's word "perfect" is not met by me alone.
+(Added with the entry "One more round under the goal", by the same session: of this "Left", the stop
+advice in `SKILL.md` is repaired and three of the commits that had no reader have had one; that
+entry follows.)
+
+## One more round under the goal (1 and 2 December): the stop advice fits an agent's shell, two more readers, GitHub's jobs pass, the tenth installer run is done
+
+What the session that keeps the records still moved after the goal's check, which runs at the end of
+a turn, had not taken the close of the entry above: "perfect" is not met. Done on 1 and 2 December
+under the user's goal of 24 November. One commit of the kit, `c6dcde0`. REPORT.md, "One more round
+under the goal" and point 78.
+
+Done:
+- GitHub's runs on the record before, `e62a042`, pass in all six jobs on `test/round-9`
+  (46760846007; one Mac job at the second attempt, after GitHub had cancelled it without a machine
+  and the session's helper asked for it again) and on `main` (46760886737).
+- `SKILL.md`: the row on stopping a run said `expctl stop <run> --wait 5m` and no word on a timeout.
+  An agent's shell ends a command after two minutes, and a stop with no supervisor left waits
+  `kill_after_s`, 120 s, before its wait begins: the shell ended the stop before its kill. The row
+  now says `--wait 60s` under a named shell timeout of 5 minutes. One check more in
+  `tests/test_kit.py` holds the arithmetic; it fails on the row as it was.
+- Two readers, the tenth and the eleventh under the goal (agents on Opus, read only, they ran
+  nothing; briefs for correctness), read `0d4d6de` and `bc78842` with `cc325a9`: no fault of
+  behaviour. Two sentences of `docs/REFERENCE.md` and one comment of `nnremote.py` are reworded
+  after them. One finding, a handed text read four times by the read-only rules, measured: it costs
+  0.012 s at most, so the guard is not changed. The others are named in REPORT.md.
+- `c6dcde0` (2 December, 00:44): four files, 18 lines added, 6 taken out. No program's behaviour
+  changes; `nnremote.py` compiles to the same code.
+- Tests on this machine, on the commit's tree: all eight files pass in WSL under Python 3.12.3 and
+  on Windows under 3.11.7; the kit's file has one check more (1,428 and 1,427). Python 3.8 and 3.15
+  were not run here for this round.
+- `test/round-9` went from `e62a042` to `c6dcde0` at 00:44, a fast-forward, no force, after a search
+  for private details that found none. GitHub's run 46781462853 passes in all six jobs at the first
+  attempt, 2,353 to 2,371 checks in a job, one more than before in each.
+- `main` went from `e62a042` to `c6dcde0` at 01:11, a fast-forward, no force, once that run had
+  passed. GitHub's run 46785226120 on it passes in all six jobs at its first attempt, with the
+  checks of the test branch's run, job by job and by the checks' names; its jobs ended between 01:25
+  and 01:35.
+- The installer's tenth run on the real install, at 01:12, from a clean clone of the public `main`,
+  after a look, a rehearsal on copies and a dry run that named no removal: `SKILL.md`, `nnremote.py`
+  and the manifest changed, each with a backup. The self-test passes there with the same two
+  optional checks not met; 55 made-up calls to its guard, none carried out, get the answers they
+  got. The three files are one local commit there (01:14), not pushed; its message corrects the
+  wrong number in the message of the ninth run's commit, which is not amended.
+- The local `main` of the main checkout went from `e62a042` to `c6dcde0` at 01:12.
+- Nothing removed, by a search of the session's own commands and helpers.
+
+Left, and the user's to say or to make possible: a real session on a Mac; the items that need the
+user's accounts, a purchase or an install; whether the guard's costs and the three sessions' answers
+stand; the commits that still only their authors have read, `c6dcde0` and this record among them;
+the readers' findings that are named and not repaired; and what becomes of the scratch. None of it
+is a failing check. After this round nothing is left that the session can move alone.
 
 ## Not done, and why
 - Live checks: Codex (hooks need trust in `/hooks`), Cursor terminal agent (not installed), Hugging Face Jobs
@@ -7175,6 +7234,10 @@ of the scratch. None of it is a failing check. The goal's word "perfect" is not 
   and the local `main` are done; "The goal's last steps" above. Open with that, and the user's to
   say: whether the sessions' answers and their costs stand, a reader for the commits that had none,
   a real session on a Mac, and what becomes of the scratch.)
+  (Added on 2 December by the same session: the stop advice is repaired and on `main`, and the tenth
+  installer run is done; "One more round under the goal" above. Open with that, and the user's to
+  say: whether the sessions' answers and their costs stand, a reader for the commits that still had
+  none, a real session on a Mac, and what becomes of the scratch.)
 - Open, from round 8: whether the clock of this machine's WSL is mended, which is configuration
   outside this folder (the remedies are in REPORT.md, "What needs your decision" of the section "The
   second reading's fixes on the test branch"); whether further readers of my own fixes are wanted

@@ -579,6 +579,12 @@ round are UTC.
   the controller's default and rewords one sentence of the reference, after a twelfth reader; it is on `test/round-9`
   and on `main`, and the installer ran an eleventh time on the user's real install; REPORT.md, "A twelfth reader". A
   reader, a wording, a push and an installer run decide nothing that has a row here.)
+  (Added on 2 December, later still: `1392b1a` makes a stop's own `--kill-after` count for a remote run, at the run's
+  controller and at its supervisor on the target, makes the row of `SKILL.md` on stopping a run give its shell timeout
+  as `kill_after_s` plus 3 minutes and name a shorter `--kill-after` for a shell that takes none so long, and ties the
+  row's check to those numbers, after five more readers; it is on `test/round-9` and on `main`, and the installer ran
+  a twelfth time on the user's real install; REPORT.md, "The stop's own wait". A repair of what the stop's help text
+  said already, a reader, a wording, a push and an installer run decide nothing that has a row here.)
 
 ## Coverage map
 

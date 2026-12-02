@@ -181,6 +181,19 @@ reference names the texts it holds for); no program changes. The eight test file
 machine and in all six of GitHub's jobs on `test/round-9` and on `main` (runs 46806353599 and
 46809198231); the installer's eleventh run on the real install is done, two files as one local
 commit there; and the local `main` is at `e426f4f`. What is left needs the user.
+The goal's check refused that close too, and of what it named the session could move the readers'
+points that the entry had left, so it took them on 2 December ("The stop's own wait" below), and the
+round grew: a stop's own `--kill-after` did not reach a remote run, a fault older than the round
+that a reader named, and the session repaired it. The skill's row on stopping a run gives its shell
+timeout as `kill_after_s` plus 3 minutes, and its check holds the sum; the two other points are
+closed with their reasons; the controller of a remote run waits the seconds that a stop names and
+hands them to the target; five readers, the thirteenth to the seventeenth, read before the commit,
+no fault of behaviour in the main paths, their points taken or named; `1392b1a` changes six files,
+two programs among them and not the guard. The eight test files pass on it on this machine and in
+all six of GitHub's jobs on `test/round-9` and on `main` (runs 46835254130 and 46838987399); the
+installer's twelfth run on the real install is done, four files as one local commit there; and the
+local `main` is at `1392b1a`. No real job and no real ssh target ran. Nothing is left that the
+session can move alone.
 
 # Upgrade progress
 
@@ -6718,6 +6731,73 @@ user's accounts, a purchase or an install; whether the guard's costs and the thr
 stand; what has had no fresh reader still (the pilot's round apart from its own readers, the hand
 joins of the record files, `e426f4f` and the records); the readers' points that are named and left;
 and what becomes of the scratch. None of it is a failing check.
+(Added with the entry "The stop's own wait", by the same session: of this "Left", the readers'
+points of the entry are settled and `e426f4f` has had a fresh reader; that entry follows.)
+
+## The stop's own wait (2 December): a stop's `--kill-after` reaches a remote run, the stop row's timeout holds for any `kill_after_s`, the readers' points that were left are settled, five more readers, GitHub's jobs pass, the twelfth installer run is done
+
+What the session that keeps the records took after the goal's check had refused the close of the
+entry above too, naming among what is the user's the readers' points that were still open. Done on 2
+December under the user's goal of 24 November. One commit of the kit, `1392b1a`. REPORT.md, "The
+stop's own wait" and point 80.
+
+Done:
+- GitHub's runs on the record before, `5d325c1`, pass in all six jobs at the first attempt on
+  `test/round-9` (46812509663) and on `main` (46812530892), with the checks of the run on `e426f4f`
+  by name.
+- The three readers' points that the entry above left. The row of `SKILL.md` on stopping a run gave
+  a shell timeout of 5 minutes for every project (with a `kill_after_s` of 300 s or more the shell
+  ended the call before its kill); it gives "`kill_after_s` plus 3 minutes, which is 5 minutes with
+  the default" now, and a shorter `--kill-after` where the shell takes none so long. The range "2.8
+  to 4.3 times" of the reference is inside what its rounded figures allow, and the value that is
+  "not a number" can stand in a record only by hand: both closed without a change.
+- A repair that the round grew by, the session's own decision: a stop's `--kill-after` reaches a
+  remote run. Before, the run's controller in `nnremote.py` and the supervisor on the target both
+  waited the configuration's `kill_after_s`, whatever the stop named. The controller reads the
+  request at every round now, waits its seconds on the clock that is never set, counted from the
+  stop, and hands them on: as the `--kill-after` of the stop on an ssh-type target (that call has
+  two minutes), and with the request file to a job, whose runner writes them into the run's request.
+  Past the run's reserved hours a stop's seconds count up to the configured ones. `expctl.py`: the
+  test for a finite number answers "no" for a whole number too large for a float, where it ended
+  with an error.
+- Six checks more in `tests/test_remote.py` (107): the controller's loop against a stand-in target
+  in fourteen cases, a run past its reserved time, the reader of the seconds on 14 inputs, the
+  command line for an ssh-type target, and two runs from end to end against the stand-ins for ssh
+  and for the job service.
+- Five readers, the thirteenth to the seventeenth (agents on Opus, read only, they ran nothing;
+  briefs for correctness that ask for no way past the guard), each before the commit: no fault of
+  behaviour in the main paths. The sixteenth found one fault that the repair had brought in (a stop
+  with a long wait switched off the kill of a run past its reserved hours); repaired. Their points
+  and what became of each are in REPORT.md.
+- Sixteen altered copies of the final form, each with one part of the repair taken out, run on
+  Windows: each fails one or two checks of `tests/test_remote.py`, none holds the pass and none ends
+  with an error. Two earlier sets, of six and of twelve, led to two changes of the checks themselves
+  (a stand-in target that ends after ten seconds; an error as a failing row).
+- `1392b1a` (2 December, 07:45): six files, 232 lines added, 28 taken out. The guard is unchanged.
+- Tests on this machine, on the commit's tree: all eight files pass in WSL under Python 3.12.3 and
+  on Windows under 3.11.7, with the counts that they had on `e426f4f` and six more in the remote
+  file. Python 3.8 and 3.15 were not run here.
+- `test/round-9` went from `5d325c1` to `1392b1a` at 07:45 and `main` at 08:11, each a fast-forward
+  of one commit without force, after a search for private details that found none. GitHub's runs
+  46835254130 and 46838987399 pass in all six jobs, each at its first attempt, with the checks of
+  the runs before by name but for one check whose name changed and six that are new.
+- The installer's twelfth run on the real install: `SKILL.md`, `nnremote.py`, `expctl.py` and the
+  manifest changed at 08:12, each with a backup, after a rehearsal on copies and a dry run that
+  named no removal. The selftest passes, the status and the guard's answers to 55 made-up calls are
+  as before, and the four files are one local commit there, not pushed.
+- The local `main` of the main checkout went from `5d325c1` to `1392b1a` at 08:11.
+- Nothing removed, by a search of the session's own commands and helpers. Seven processes of the
+  session's own were ended: the drivers of two test passes that it had stopped, and one test of an
+  altered copy that hung.
+
+Not run: a real job on Hugging Face, which costs money, and a real ssh target. The repair ran
+against the kit's two stand-ins.
+
+Left, and the user's to say or to make possible; the session can move none of it alone: a real
+session on a Mac; a real remote run; the items that need the user's accounts, a purchase or an
+install; whether the guard's added check times and the three sessions' answers stand; what has had
+no fresh reader (the pilot's round apart from its own readers, the hand joins of the record files,
+and the records); and what becomes of the scratch. None of it is a failing check.
 
 ## Not done, and why
 - Live checks: Codex (hooks need trust in `/hooks`), Cursor terminal agent (not installed), Hugging Face Jobs
@@ -7299,6 +7379,11 @@ and what becomes of the scratch. None of it is a failing check.
   none, and its points are repaired and on `main`; "A twelfth reader" above. Open with that, and the
   user's to say: whether the sessions' answers and their costs stand, a real session on a Mac, and
   what becomes of the scratch.)
+  (Added on 2 December, later still, by the same session: the readers' points that were left are
+  settled, `e426f4f` and the change behind it have had fresh readers, and a stop's own
+  `--kill-after` reaches a remote run; "The stop's own wait" above. Open with that, and the user's
+  to say: whether the sessions' answers and their costs stand, a real session on a Mac, a real
+  remote run, and what becomes of the scratch.)
 - Open, from round 8: whether the clock of this machine's WSL is mended, which is configuration
   outside this folder (the remedies are in REPORT.md, "What needs your decision" of the section "The
   second reading's fixes on the test branch"); whether further readers of my own fixes are wanted

@@ -375,6 +375,23 @@ run on your real install is done, with its two files as one local commit there. 
 session on a Mac, your accounts, purchases and installs, and whether the guard's costs stand. Its
 section, "A twelfth reader", is the last before "1. What changed and why" now. In it and in this
 statement "I" and "this branch" are those of the statement "On your "Push main" of 24 November".
+The goal's check refused that close too, and of what it named I could move the readers' points that the
+last section had named and left, so I took them on 2 December, and the round grew: a reader named a fault
+that is older than the round, that a stop's own `--kill-after` did not reach a remote run, and I repaired
+it. The run's controller waits the seconds that the stop names now and hands them to the run's supervisor
+on the target, on an ssh-type target and in a job; the skill's row on stopping a run gives its shell
+timeout as `kill_after_s` plus 3 minutes; the two other points are closed, each with its reason. Five
+readers, the thirteenth to the seventeenth, read the change before its commit: none found a fault of
+behaviour in the main paths, and what they named is taken or stays with its reason in the section. The
+commit is `1392b1a`, six files; all eight test files pass on it on this machine, and all six of GitHub's
+jobs on the test branch and on `main` (runs 46835254130 and 46838987399), as on the record before it
+(runs 46812509663 and 46812530892); and the installer's twelfth run on your real install is done, with
+its four files as one local commit there. The repair ran against the kit's two stand-ins only: no real
+job, which costs money, and no real ssh target. Nothing is left that I can move alone: a session on a
+Mac, a real remote run, your accounts, purchases and installs, and whether the guard's added check times
+stand are yours. Its section, "The stop's own wait", is the last before "1. What changed and why" now. In
+it and in this statement "I" and "this branch" are those of the statement "On your "Push main" of 24
+November".
 Decision record: `docs/upgrade/LEDGER.md`.
 
 ## Read this first
@@ -3129,6 +3146,49 @@ Decision record: `docs/upgrade/LEDGER.md`.
     whether the guard's costs stand (point 74); what points 73 and 75 leave for you; the readers'
     points that are named and left; and the scratch. None of it is a failing check. This record is
     read by nobody but me.
+    (Added with point 80: this record, `5d325c1`, went to the test branch and to `main` on 2
+    December and all six of GitHub's jobs pass on it on each. Of the readers' points that this point
+    names as left, the three of its section are settled: the row gives its timeout as `kill_after_s`
+    plus 3 minutes now, and the rounded range and the value that is "not a number" are closed, each
+    with its reason. And `e426f4f` has had a fresh reader, the thirteenth. Point 80.)
+80. **A stop's own `--kill-after` reaches a remote run; the stop row's timeout holds for any
+    `kill_after_s`; five more readers; GitHub's jobs pass, and the installer's twelfth run on your
+    real install is done** (2 December; "The stop's own wait"). The check that your goal runs at the
+    end of a turn refused my close of point 79 too. Of what it named I could move the readers'
+    points that point 79 had left, and the reader that I had decided against there. The row of
+    `SKILL.md` on stopping a run gave a shell timeout of 5 minutes for every project; with a
+    `kill_after_s` of 300 seconds or more the shell ended the call before its kill, and from 240 on
+    before the end of a wait that runs in full. It gives `kill_after_s` plus 3 minutes now, and a
+    shorter `--kill-after` where the shell takes none so long. The range "2.8 to 4.3 times" of the
+    reference is inside what its rounded figures allow, and the value that is "not a number" can
+    stand in a record only by hand and gets the cautious answer: both are closed without a change.
+    The fourteenth reader then named a fault that is older than this round: for a run on an ssh-type
+    target or in a job, nothing took a stop's `--kill-after`, and both sides waited the
+    configuration's `kill_after_s`. To repair it here was my decision. The run's controller reads
+    the stop's seconds at every round now, waits them on the clock that is never set, counted from
+    the stop, and hands them to the run's supervisor on the target; past the run's reserved hours
+    they count up to the configured seconds; and one function of `expctl.py` no longer ends with an
+    error on a whole number too large for a float. Five readers, the thirteenth to the seventeenth,
+    agents with read access only that ran nothing, each read before the commit: no fault of
+    behaviour in the main paths. The sixteenth found one fault that my repair had brought in, a stop
+    with a long wait that switched off the kill of a run past its reserved hours, and it is
+    repaired; what else they named is taken or stays with its reason, in the section. Sixteen copies
+    of the kit, each with one part of the repair taken out, each fail one or two checks of
+    `tests/test_remote.py` on Windows; none holds the pass. The commit is `1392b1a`: six files, 232
+    lines added and 28 taken out; the guard is unchanged. All eight test files pass on its tree on
+    this machine, in WSL under Python 3.12.3 and on Windows under 3.11.7, and all six of GitHub's
+    jobs pass on it on the test branch, run 46835254130, and on `main`, run 46838987399, each at its
+    first attempt, with the checks of the runs before, by name, but for one check whose name changed
+    and six that are new. On the record before it, `5d325c1`, all six pass on each branch (runs
+    46812509663 and 46812530892). The installer's twelfth run on your real install, from a clean
+    clone of the public `main`, changed `SKILL.md`, `nnremote.py`, `expctl.py` and the manifest,
+    each with a backup, after a dry run that named no removal; the checks there hold, and the four
+    files are one local commit in that repository, not pushed. The local `main` of the main checkout
+    is at `1392b1a`. I removed nothing. The repair ran against the kit's two stand-ins and not
+    against a real job or a real ssh target. Nothing is left that I can move alone. Yours: a real
+    session on a Mac; a real remote run; what needs your accounts, a purchase or an install (section
+    9); whether the guard's added check times stand (point 74); what points 73 and 75 leave for you;
+    and the scratch. None of it is a failing check. This record is read by nobody but me.
 
 ## The reading of the lines with many words that set a variable (21 November 2026): the change had made long loops slow; repaired, at a price on other long lines; its record corrected
 
@@ -30700,6 +30760,10 @@ checked a point, I say how.
   stays: a project that sets `kill_after_s` above 240 seconds gets from the row a timeout that is too
   short for it. The row names the setting, so an agent can see that; no check of the kit can know a
   project's value.
+  (Added with point 80: "above 240 seconds" is corrected there. With a `kill_after_s` of 300 seconds or
+  more the shell ended the call before its kill, and from 240 on before the end of a wait that runs in
+  full; and the row no longer leaves this to the agent: it gives the timeout as `kill_after_s` plus 3
+  minutes. "The stop's own wait".)
 - *The check itself is sound*: its patterns match the row, its arithmetic is right, it fails where the
   row gives the wait in minutes, and nothing in it rests on a system or a version.
 - *"Waits up to `kill_after_s` before the wait begins" is true*; on Linux and macOS that wait happens
@@ -30856,6 +30920,9 @@ took:
   project's state.
 - **The scratch of this work**: whether it goes is yours to say.
 - **This record is read by nobody but me.**
+- (Added with point 80: of this list, the three readers' points of this section are settled, one by a
+  change of the row and two by a reason, and `e426f4f` has had its fresh reader, the thirteenth, which I
+  had decided against here; "The stop's own wait". The other items stand.)
 
 Sources: this session's own commands and their outputs on 2 December 2026; the twelfth reader's report;
 the lines of the controller and of the run's log module that it names, which I read; GitHub's runs
@@ -30864,6 +30931,598 @@ each push; the helpers of the installer run and their outputs, which name nothin
 masked places; and a search of my own commands and helpers for removals, run right before this record.
 The logs and the helpers are in this session's scratch folder, which a restart or a cleanup of the
 machine may clear.
+
+## The stop's own wait (2 December 2026): a stop's `--kill-after` reaches a remote run, the stop row's timeout holds for any `kill_after_s`, the readers' points that were left are settled, five more readers, GitHub's jobs pass, the installer's twelfth run on your real install is done; nothing is left that I can move alone
+
+The check that your goal runs at the end of a turn refused the close of the section before this one too,
+at about 05:21. Its words: "perfect on all platforms" is not reached; no real agent session has run on a
+Mac; the items that need your accounts, purchases or installs remain; and "the guard's added check times
+and reader points are still open". Of these I could move one thing: the readers' points that the last
+section named and left, and the thirteenth reader that I had decided against there. This section takes
+both, and it grew on the way: the fourteenth reader named a fault that is older than this round, and I
+repaired it. The rest is not mine to move, and the end of this section says so. All times are UTC, of 2
+December 2026.
+
+In short:
+
+1. **A stop's own `--kill-after` reaches a remote run now.** `expctl stop RUN --kill-after N` was taken
+   by a local run's supervisor only. For a run on an ssh-type target or a job, the controller on this
+   machine and the supervisor on the target both waited the configuration's `kill_after_s`, whatever the
+   stop named. The fourteenth reader named it; to repair it in this round was my decision.
+2. **The three points that the last section named and left are settled**, one by a change and two by a
+   reason. The row of `SKILL.md` on stopping a run gave a shell timeout of 5 minutes for every project;
+   it gives `kill_after_s` plus 3 minutes now, which is 5 minutes with the default. The range "2.8 to 4.3
+   times" in the reference and its sentence on "what is no number" stay, each for a reason that is below.
+3. **Five readers, the thirteenth to the seventeenth, each before the commit**: none found a fault of
+   behaviour in the main paths. The sixteenth found one that my repair had brought in, at its edge: a
+   stop that names a long wait switched off the kill of a run past its reserved hours. Their points, 7,
+   5, 6, 4 and 5, are below, each with what I made of it.
+4. **One commit, `1392b1a`**: six files, 232 lines added and 28 taken out. Two programs change,
+   `nnremote.py` and one function of `expctl.py`; the guard is byte for byte that of `5d325c1`.
+5. **All eight test files pass on its tree on this machine**, in WSL and on Windows, and **in all six of
+   GitHub's jobs** on the test branch (run 46835254130) and on `main` (run 46838987399). GitHub's runs on
+   the record before, `5d325c1`, pass in all six jobs on each branch too.
+6. **The installer's twelfth run on your real install is done**: `SKILL.md`, `nnremote.py`, `expctl.py`
+   and the manifest changed, each with a backup, nothing removed; the four files are one local commit
+   there, not pushed.
+7. **I removed nothing.** I ended seven processes, all my own: the drivers of two test passes that I had
+   stopped, and one test of an altered copy that hung.
+8. **The paid path is not run.** The repair's path through a Hugging Face job ran against the kit's
+   stand-in only; a real job costs money and waits for your word. No real ssh target ran either.
+9. **Nothing is left that I can move alone.** What is left needs you; the list is at the end.
+
+### GitHub's runs on the last record
+
+`5d325c1` went to the test branch and to `main` at 04:48, each as a fast-forward of one commit and
+without force, after a search of its added lines and its message for private details that found none. I
+pushed `main` without waiting for the test branch's run, as before: the commit changes record files only,
+and no test and no workflow reads them. That was my decision.
+
+- **Run 46812509663, on the test branch**, passes in all six jobs at its first attempt, complete at
+  05:15.
+- **Run 46812530892, on `main`**, passes in all six jobs at its first attempt, complete at 05:14.
+- In both, each job has the checks of the run on `e426f4f` on `main` (46809198231), job by job and by the
+  checks' names: 2,353 to 2,371 in a job. No line begins with FAIL.
+- The local `main` of the main checkout followed from `e426f4f` to `5d325c1`, as a fast-forward.
+
+### The three points that the last section left
+
+- **A project with a long `kill_after_s`.** The row said: give the call a shell timeout of 5 minutes.
+  With no supervisor left a stop waits up to the run's `kill_after_s` before it kills, and then its
+  `--wait` of 60 seconds for as long as the process is still there. So from a `kill_after_s` of 300
+  seconds on the shell ended the call before its kill, and from 240 on before the end of a wait that runs
+  in full. The last section said that the row names the setting and left it there, and it said "above 240
+  seconds" for both, as the message of `e426f4f` does; the fourteenth reader's fifth point below is the
+  correction. The row gives the rule now and not one number for every project: "a shell timeout of
+  `kill_after_s` plus 3 minutes, which is 5 minutes with the default (in Claude Code the Bash tool's
+  `timeout` 300000)". The 3 minutes are the wait of 60 seconds and room for the kill, the stop's last
+  looks and Python's start. Changed.
+- **"2.8 to 4.3 times" with a lone carriage return.** The reference gives the times that the range rests
+  on to a tenth of a second: 7.7 seconds against 2.7, 6.2 against 1.9, and 7.4 to 7.9 against 1.8.
+  Divided as they stand they give 2.9 to 4.4. A time that reads 7.7 may be anything from 7.65 to 7.75 and
+  one that reads 2.7 anything from 2.65 to 2.75, so the first ratio lies between 2.78 and 2.92; in the
+  same way the last lies between 4.24 and 4.54. Both ends of the range, 2.8 and 4.3, are inside. The
+  range is the guard session's, from times that I do not have; arithmetic on rounded figures cannot make
+  it better, and it is not wrong by them. It stays, and the point is closed.
+- **The value that is "not a number".** The reference says that status takes a process for the supervisor
+  "where the record names none, or names what is no number, by the time of the launch". The controller's
+  test for a number lets one value through that is none, the float "not a number"; for that value no time
+  is compared, on Windows and macOS status does not take the process for the supervisor, and a stop sends
+  it no signal (on Linux the key decides first). The kit itself writes a time into that field. Only a
+  record written by hand, or by a run's own script, could hold that value, and what follows from it is
+  the cautious answer of the two. A change of the program for it would need a check with two processes
+  and would change nothing that a run of the kit meets. No change, and the point is closed.
+
+### The thirteenth reader
+
+An agent on Opus with read access only; it ran nothing and wrote nothing. Its brief was for correctness:
+whether each changed sentence is true of the code, whether `kill_after_s` plus 3 minutes is enough in
+every path of the stop, whether the check tests what its name says and can fail, whether another text of
+the kit disagrees, and anything else. A paragraph of its own said not to look for ways past the guard and
+to propose no line that would get past it. I gave it the commit's id and the uncommitted difference, not
+my conclusions, and I started it before the commit, so that no change of a kit file would go unread. It
+read for about three minutes from 05:25. The four readers after it are of the same kind and had the same
+paragraph. With the five I have started seventeen readers under the goal.
+
+It found no fault of behaviour in `e426f4f` or in the change: every changed sentence is true of the code,
+and the check can fail as its name says and cannot end in a traceback. Its seven points, and what I made
+of each. Where I checked a point I say how; I ran nothing of the guard for them.
+
+- *A project that sets `kill_after_s: 0`.* The controller reads a configured 0 as the 120 seconds of a
+  project that names none; the reference says so. For such a project "`kill_after_s` plus 3 minutes" is 3
+  minutes, and the stop can take 120 and 60 seconds and a few more. True; I read the controller's line.
+  What the shell cut there was the end of the wait and the stop's answer, not the kill. The row says
+  "(120 s by default, and for a configured 0)" now. Taken.
+- *A sum over what the shell takes.* From a `kill_after_s` of 420 seconds on, the sum is over 10 minutes,
+  the most that the Bash tool takes, and the row did not say what to do then. True. The reference has the
+  advice, a `--kill-after` below the caller's limit, and the row has it now: "where the shell takes none
+  so long, give the stop a shorter `--kill-after`", and to count from that. Taken; the fourteenth
+  reader's first point adds a caveat to it.
+- *"A call that the shell ends first kills nothing"* is true of a call that is ended during the wait
+  before the kill; one that is ended in the `--wait` behind it has killed already, and on Linux and macOS
+  the signal has gone out before either. The row's "first" is that: before the wait's end. Stays.
+- *The test's comment said "too short where kill_after_s is over 240 s"*, and at 240 seconds itself the
+  two waits fill the 5 minutes before the stop's last looks are counted. True. The comment was reworded
+  for it, and once more for the fourteenth reader's fifth point; what it says now is there. The message
+  of `e426f4f` and the last section say "above 240" too; a commit's message is not changed, and this
+  section is their correction. Taken.
+- *The check passed on rows that it should not pass on*: a wait of 179 seconds under a rule of 3 minutes;
+  the words "which is 5 minutes" beside another number for the tool; and a change of the controller's
+  fallback for a configured 0 while its default stays. True, and limits of a check of a text. The check
+  asks now for a minute to spare between the wait's end and the timeout, for the minutes in words to be
+  the tool's number, and for the controller's fallback to be its default. Taken.
+- *`docs/GUIDE.md` and one place of the reference advise `--wait 5m` with no word on a timeout.* They did
+  before, and they are written for a person at a terminal, which ends no command; the last section says
+  the same. Stay.
+- *On macOS without the package that reads processes, each look at a process is a call of `ps` that may
+  take up to 10 seconds if it hangs*, and several such looks in a row could carry a stop past the sum.
+  The reader inferred this and calls it unlikely. No Mac is here to measure it on. Stays, and is named.
+- **What the reader did not judge**: it ran nothing, so every time above is from reading; the guard; and
+  the "1.1 to 2 times" of the reference, which `e426f4f` narrowed and did not bring in.
+
+### The fourteenth reader
+
+It read the row and its check in the form that they had after the thirteenth reader's points; its report
+came at 05:41. It found no fault of behaviour: every statement of the row holds in the ordinary paths on
+Windows, Linux and macOS, with a live supervisor and with none left, and 3 minutes are enough in each (by
+its reading about 65 seconds over `kill_after_s` on Linux and on a Mac with the package that reads
+processes, about 100 on Windows, where `taskkill` may take up to 30). Its five points:
+
+- *"Give the stop a shorter `--kill-after`" needs a caveat.* With a live supervisor the stop itself never
+  waits those seconds: the supervisor does, and the call comes back after its `--wait`. There the shorter
+  value buys nothing against the shell's limit and only cuts the time that the run has to save its
+  checkpoint, and an agent cannot know beforehand whether a supervisor is left. True; I read the lines.
+  The row says now: "give the stop a shorter `--kill-after`, still long enough for the run to save its
+  checkpoint, and count from that". Taken.
+- *The reference said "names a `--kill-after` below that limit"*, and by the row it must be three minutes
+  below: under a limit of 10 minutes, 9 minutes are below and too long. True. The sentence says now
+  "three minutes or more below that limit (the `--wait` of 60 s and room for the kill; the skill's row on
+  stopping a run gives the sum) and still long enough for the run to save its checkpoint in". Taken. The
+  reader named the `--wait 5m` of the reference's command list too: for a person's terminal, as above.
+  Stays.
+- *For a remote run `--kill-after` was not taken at all*, and the stop's help text, "grace before SIGKILL
+  for this stop", was untrue there. True, and older than this round. Repaired; the next heading.
+- *The check holds "for a configured 0" against one line of the controller*, the stop's own. Four other
+  places read the setting in the same way today, and the check does not hold them. And there are wrong
+  rows that it would pass ("after the wait begins") and right ones that it would fail ("plus three
+  minutes" in words). Limits of a check of a text, as with the thirteenth reader's fifth point. Stays,
+  and is named.
+- *The comment's "too short from 240 s on" holds only where the `--wait` runs in full.* After a kill the
+  wait ends within about a second, so the shell ended the call before its kill only from 300 seconds on.
+  True; I read the loop. The comment says now: "with a kill_after_s of 300 s or more the shell ended the
+  call before its kill, and from 240 s on before the end of a --wait that runs in full". Taken, and the
+  first heading of this section is worded by it.
+- **What it did not judge**: whether a shell tool that ends a call ends the Python process or only the
+  shell above it (if the process lived on, the stop would go on and kill after all; finding out means
+  running something, and I did not); a configured `kill_after_s` that is no number, on which the stop's
+  line would fail after the request is written (I read that a launch reads the setting in the same way
+  for the manifest and fails on such a value before a run exists, so only a setting changed after the
+  launch could do it; not changed); and the guard.
+
+### A stop's `--kill-after` for a remote run
+
+**What was wrong.** `expctl stop RUN --kill-after N` writes N into the run's request file. For a local
+run the run's supervisor reads it and kills the run N seconds after the request, if the run has not ended
+by then. For a remote run nothing read it. The run's controller on this machine waited the
+configuration's `kill_after_s` before it killed the run on an ssh-type target or cancelled a job, and the
+supervisor on the target waited its own configuration's. So the row that I had just written advised
+something that did nothing for a remote run, and that is why I did not leave the point as named.
+
+**What changed in `nnremote.py`:**
+
+- The controller reads the request at every round, as a local run's supervisor does, and waits the
+  seconds that it names. A request that names none, or what is no finite number, gets the configured
+  seconds, as before. A later stop that names fewer cuts the wait.
+- It hands the seconds on. An ssh-type target gets them as the `--kill-after` of the stop that the
+  controller runs there. A job gets them with the request file, and the runner there writes them into the
+  run's request for its supervisor.
+- A request file from before the controller's start is not this stop's, and its seconds are not taken.
+  Where a stop comes by a signal alone, the controller writes the request anew, over an older file too.
+- The seconds after a stop count on the clock that is never set, as the supervisor's do. Before, they
+  counted on the system's clock, and one that was set forward during the wait killed a run while it
+  saved. And they count from the moment at which the controller takes the stop; before, from the round's
+  start, in front of the fetch of the run's files (the seventeenth reader's first point).
+- A run that has used up its reserved time is killed in the same round, whatever a request names that
+  comes later. Before, the kill came one round later, and with the new reading a late request could have
+  put it off.
+- Once a run is a minute past its reserved hours, a pending stop's own seconds count up to the configured
+  ones and no further, which is what every stop got before the repair (the sixteenth reader's first
+  point).
+- The controller looks at the signal's mark before it reads the request file, and a request that it
+  cannot write does not end it (the sixteenth reader's second and third points).
+- The stop that the controller runs on an ssh-type target has two minutes (it had an hour). Where the
+  supervisor on the target is gone, that stop waits the seconds itself before it comes back; without the
+  limit the controller would have fetched nothing and taken no later stop for as long as the stop named.
+
+**What changed in `expctl.py`:** one function. The test for a finite number answers "no" for a whole
+number that is too large for a float; before, it ended with an error. Only a request file written by hand
+can hold such a number. The local supervisor reads its request through the same function and gains the
+same.
+
+**What a caller that names no `--kill-after` meets differently**: the kill of a run past its reserved
+time one round earlier; the request file written anew where a stop comes by a signal beside an older one;
+a stop that goes on where that file cannot be written, and before it ended the controller; the wait on
+the other clock, and counted from the stop and not from the round's start; and the two minutes of the
+stop on an ssh-type target. Nothing else.
+
+**The checks**, six more in `tests/test_remote.py`, 107 now:
+
+- The controller's loop against a stand-in target that lives until it is killed, in fourteen cases: a
+  stop that names fewer seconds than the configuration and one that names more; one that names none; one
+  by a signal alone; a second stop that names fewer; a value that is "not a number" and one that is text;
+  a request from before the controller's start beside a stop by a signal; a system clock that is set
+  forward by 100 seconds during the wait; a stop whose signal lands while the controller reads the file;
+  a disk that takes no write; a stop that names 8 seconds for a run past its reserved hours under a
+  configuration of 0.3; a later stop that names more seconds; and a stop that comes at the end of a fetch
+  of half a second. Each case holds what the target was handed, when the kill came, and what the request
+  file holds afterwards.
+- A run past its reserved time: killed at once, and a stop that comes between two kills and names 8
+  seconds does not put the second off.
+- The reader of the request's seconds, on 14 inputs.
+- The command line that an ssh-type target gets, with its two minutes.
+- Two runs from end to end against the kit's stand-ins for ssh and for the job service: a training script
+  that does not end when asked, under a configured `kill_after_s` of 60 seconds, is ended after the 4
+  seconds that the stop names. On the ssh stand-in the check reads the command lines that went out; on
+  the job stand-in, the request file that the run there got.
+
+### The fifteenth reader
+
+It read the repair in its first form, before the commit; its report came at 06:09. It found no fault in
+the main paths: a stop by the request file, by a signal, the reserved time used up, a target that cannot
+be reached, odd and unreadable values, the kill on either kind of target, and Python 3.8. It found the
+row, the reference's sentences and the test's comment true of the code. Its six points; I took all six:
+
+- *One case of the new check could fail by timing alone*: the second stop was written 0.3 seconds after
+  the case's start, and on a loaded machine the controller's first round could come later than that. And
+  the cases measured on the system's clock, which is stepped in this machine's WSL. True. The second stop
+  is written once the first is taken, whenever that is, and the seconds are measured on the clock that is
+  never set.
+- *The controller's own wait counted on the system's clock*, older than this change, where the local
+  supervisor counts on the other. Changed, with the case of the clock set forward.
+- *The stop on an ssh-type target could hold the controller* for as long as the stop names where the
+  supervisor there is gone, and an hour at most. At `5d325c1` it was the target's configured seconds;
+  with the repair it would have been whatever the caller names. The two minutes are for this.
+- *A request file from before the controller's start gave its seconds to a later stop by a signal*: a 0
+  in it would have killed at once. The file's time decides now, with a case.
+- *The check on the job stand-in had 2 seconds between the stop and the cancel*, in which the runner
+  there must see the request; little, on a slow machine. Both end-to-end checks name 4 seconds now.
+- *A whole number too large for a float ended the reader of the seconds with an error*, and the
+  controller with it. The change of `expctl.py` above, with such a number among the 14 inputs.
+- And one that is no fault and is said in the reference now: a second stop on a job reaches the job's
+  supervisor only through the cancel. One that names fewer seconds cuts the controller's wait; one that
+  names more makes the controller wait longer, while the supervisor on the target still kills at the
+  first value.
+- **What it did not check**: the command that attaches to a run; whether a run's id could hold a sign
+  that the shell's quoting changes (the ids that the kit makes are letters, digits and hyphens, and the
+  check on the ssh stand-in reads them in the command line as they are); timings on macOS. It ran
+  nothing.
+
+After it I added two things of my own. One is the check of a run past its reserved time, above. The other
+is a limit of ten seconds in the stand-in targets: an altered copy of the kit whose controller never
+kills held the test for good, with nothing in its log, where it should fail it. I found that on the first
+set of altered copies, below.
+
+### The sixteenth reader
+
+It read the repair in the form that it had after the fifteenth reader's points, with the tests and the
+three texts, before the commit: about five minutes from 06:27. It found no fault that breaks the normal
+path. By reading it confirmed the reader of the seconds on every input, that the two clocks are mixed in
+no comparison, every caller, that the two minutes' end of the stop on the target is caught, Python 3.8,
+that each case of the checks fails if its behaviour is taken out, and the row's numbers. Its four points;
+I took all four:
+
+- *A stop with a long `--kill-after` switched the reserved-time backstop off.* The controller kills a run
+  that is a minute past its reserved hours, where neither its deadline nor the provider has ended it; it
+  looked for that only where no stop was pending. With the repair, a stop that names a day would have
+  been waited for in full, past the reserved hours, where at `5d325c1` the kill came at the stop plus the
+  configured seconds. On an ssh-type target with a rented machine behind it and a supervisor that is
+  gone, that is money that the ledger does not book. True, and a fault that my repair had brought in.
+  Past the reserved time a stop's own seconds count up to the configured ones now, which is what every
+  stop got before; with a case.
+- *The write of the request for a stop by a signal alone could end the controller* on a disk that takes
+  no write, and the run was then killed at once. At `5d325c1` that write was made for a missing file; my
+  change made it for an older file too. A write that fails no longer ends the controller in either case:
+  the stop goes on without the file. With a case.
+- *A narrow race, on Linux and macOS.* `expctl stop` writes the request and then signals. A signal that
+  landed between the controller's read of the file and its look at the signal's mark made the controller
+  write the request anew, over the fresh one, and the stop's seconds were lost. The mark is looked at
+  before the file is read now. With a case that writes the request and sets the mark during the read.
+- *The reference did not say what a later stop that names no seconds does.* The controller goes back to
+  the configured seconds then, as a local run's supervisor does. The reference says so now, and that past
+  the reserved hours the configured seconds are the most.
+- **What it did not check**: it ran nothing; whether the two end-to-end checks' change of the
+  configuration (60 seconds for one run, put back afterwards) touches what a later launch records of its
+  source (the checks behind them pass on both systems); whether the ssh stand-in's child outlives the two
+  minutes on Windows; and a real job or a real ssh client.
+
+### The seventeenth reader
+
+It read the controller's loop in the form that it had after the sixteenth reader's points, with its
+helpers and its unit checks, before the commit: about five minutes from 06:40. Its brief was narrower
+than the others': whether a kill can come later than at `5d325c1` once the reserved time is over, what
+can escape the loop or hold it, the reason that the loop gives back, the clocks, whether each case of the
+checks can fail, and Python 3.8. It found no regression against `5d325c1`. Its five points:
+
+- *The kill could come before the stop's seconds had passed.* The loop took its time at the round's
+  start, before it fetched the run's files, and counted a stop's seconds from there. A stop that came
+  during a fetch of 100 seconds lost those 100 seconds of its wait, while the run's supervisor on the
+  target, which got the stop after that fetch, counted in full. Older than this round: `5d325c1` did the
+  same. True; I read the lines. The seconds count from the moment at which the controller takes the stop
+  now, as a local run's supervisor counts; with a case of a fetch that takes half a second. Taken.
+- *A later stop that names more seconds, or none, changes the controller's wait alone*: the target is
+  handed the seconds once. The reference says so, since the fifteenth reader's last point. A case holds
+  it now: a stop that names 0.2 seconds and then one that names 0.6; the target keeps 0.2, and the
+  controller waits 0.6. Stays, with the case.
+- *A round in which the request file cannot be read falls back to the configured seconds*, and where a
+  stop with a longer wait is pending and the configured seconds are over, the kill comes in that round.
+  It takes a second stop that writes the file at that moment, and the write puts the file in place in one
+  step. A local run's supervisor does the same. Stays, and is named.
+- *A stop by a signal alone writes the request anew over a file that could not be read, too*; `5d325c1`
+  left such a file as it was. A file that can be read afterwards is the better of the two. Stays.
+- *On a job, a stop by a signal alone can hand on an older request's seconds* where the controller's own
+  write fails at the same moment. The first of the two limits under "What is left".
+- **On the checks**: by its reading every case fails if its behaviour is taken out, and nothing can hold
+  the pass. An error of the loop that is no `OSError` ended the test file where it should fail a check;
+  any error is a failing row now. It named two cases that were missing: the later stop that names more,
+  added, and a stop that is pending when the reserved time runs out, not added (the case of a run that is
+  past its reserved time from its start goes through the same line).
+- **What it did not check**: the runner's new lines beyond the hand-over to a job, the two end-to-end
+  checks, and what the stop on the target does where its supervisor is gone. It ran nothing.
+
+After it I start no further reader for this commit. Five have read it, the last two found nothing in the
+main paths, and what the seventeenth named led to one changed line of the loop and two cases; the altered
+copies below put that line to the checks.
+
+### The altered copies
+
+Copies of the work tree, each with one part of the change taken out, and `tests/test_remote.py` run on
+each on Windows under Python 3.11.7. A helper makes the copies and stops where the text to take out is
+not found exactly once; the table below is written from the logs by a second helper. There were three
+sets, since the change grew between them.
+
+- **The first set, six copies of the first form**, from 06:13: five failed a check as they should. The
+  sixth, a controller that never kills, held its test for good with nothing in its log; I ended that one
+  process at 06:22, and the stand-in targets end by themselves after ten seconds since then.
+- **The second set, twelve copies of the form of 06:26**, until 06:46: ten failed one or two checks. Two
+  ended the test file with an error in the check of the reader of the seconds, where they should fail it;
+  that check takes an error as a failing row since then.
+- **The third set, sixteen copies of the final form**, three at a time from 06:50 to 07:12, while the
+  full pass below ran in WSL. Every copy fails one or two checks and passes the others, 105 or 106 of the
+  107; none holds the pass, and none ends with an error.
+
+| What the copy takes out | Checks that fail | Cases of the loop's check that are off |
+|---|---|---|
+| a. The loop waits the configured seconds, whatever the stop names | the loop | short, long, second, stepped, race, more, slow |
+| b. The loop hands the target nothing | the loop; ssh from end to end | short, long, second, stepped, race, over, more, slow |
+| c. The stop on an ssh-type target gets no `--kill-after` | the command line; ssh from end to end | |
+| d. The runner of a job leaves the seconds out | the job from end to end | |
+| e. The reader of the seconds takes any number | the loop; the reader | nan (no kill in ten seconds) |
+| f. A value below 0 goes to the target as it is | the command line | |
+| g. The loop's time is the system's clock | the loop | all fourteen |
+| h. An older request's seconds are taken | the loop | older |
+| i. An older request is left as it is | the loop | older |
+| j. The stop on the target has no two minutes | the command line | |
+| k. The test for a finite number ends with an error again | the reader | |
+| l. The kill past the reserved hours goes through the stop's wait, as it did | the reserved time | |
+| m. Past the reserved hours a stop's seconds count in full | the loop | over |
+| n. The signal's mark is looked at after the file is read | the loop | race |
+| o. The request's write is not caught | the loop | full |
+| p. The wait counts from the round's start | the loop | slow |
+
+Copy g in this set mixes the two clocks, since the wait's start is read from the other clock now, and so
+every case is off. In the second set, where the same change left the loop on one clock throughout, the
+one case that was off was the clock set forward.
+
+The copies show that each part of the change is held by a check. They do not show that the checks hold
+everything: a reader's "every case fails if its behaviour is taken out" was by reading, and these sixteen
+are the parts that I thought of.
+
+### The commit: `1392b1a`
+
+Six files, 232 lines added and 28 taken out, committed at 07:45 in UTC with the no-reply address. One
+commit and not two: the reference's sentences on the row and on a remote run stand in one paragraph, and
+the tested tree is the tree of this one commit.
+
+- `.claude/skills/nn-training/scripts/nnremote.py` and `.claude/skills/nn-training/scripts/expctl.py`: as
+  under "A stop's `--kill-after` for a remote run".
+- `tests/test_remote.py`: the six checks.
+- `.claude/skills/nn-training/SKILL.md`: the row on stopping a run. Where it said "a shell timeout of 5
+  minutes" it says "a shell timeout of `kill_after_s` plus 3 minutes, which is 5 minutes with the
+  default", then "and where the shell takes none so long, give the stop a shorter `--kill-after`, still
+  long enough for the run to save its checkpoint, and count from that"; and "(120 s by default)" is "(120
+  s by default, and for a configured 0)".
+- `tests/test_kit.py`: the check of that row. It holds that the row gives the timeout as `kill_after_s`
+  plus a number of minutes, that the row's wait ends a minute or more before those minutes are over, that
+  the controller's default and those minutes together are the timeout that the row names, in minutes and
+  in the tool's number, and no more than 10 minutes, that the row names the default as the default and as
+  what a configured 0 gives, as the controller's line reads it, and that the row names the shorter
+  `--kill-after`. The count of checks is the same; one name is new and one is gone.
+- `docs/REFERENCE.md`: the sentence for a caller with a limit of its own, and the sentences on a remote
+  run behind it: that the call's `--kill-after` counts there since 2 December 2026, how, what a later
+  stop does that names fewer seconds, more or none, what holds past the reserved hours, what was before,
+  and that it ran against the two stand-ins and not against a real job.
+
+That the row's check can fail I saw by putting its expression to the row as it is and to twelve altered
+texts, in memory, with a helper that first shows that the expression's lines are the ones in the test
+file: it holds for the row as it is and for two altered texts that are right (a wait of 120 seconds; a
+default of 60 seconds with 4 minutes and the tool's number for them), and it fails for ten that are
+wrong, among them the row of `e426f4f`, a wait of 121 seconds, "which is 4 minutes" beside the tool's
+number for 5, the row without its word on a configured 0 or without its sentence on `--kill-after`, a
+wait given in minutes, and a controller whose default or whose fallback is another number.
+
+### The tests on this machine
+
+On a snapshot of the work tree, `7e08dfe`, whose tree is the tree of `1392b1a`: all eight files, in WSL
+under Python 3.12.3 from 06:50 to 07:05 and on Windows under Python 3.11.7 from 07:05 to 07:41, each "ALL
+PASS" with no failing check and no traceback.
+
+| System | Units | Kit | Review fixes | Ports | Loop | Remote | Benchmarks | Real shells |
+|---|---|---|---|---|---|---|---|---|
+| WSL, Python 3.12.3 | 19 | 1,428 | 346 | 136 | 294 | 107 | 54 | 3 |
+| Windows, Python 3.11.7 | 19 | 1,427 | 344 | 138 | 293 | 107 | 54 | 6 |
+
+Each file has the count that it had on `e426f4f`, but the remote file, which has six checks more. While
+the change grew, the remote file ran by itself seven times, six on Windows between 06:00 and 06:50 and
+once in WSL at 06:09, and the kit's file once on Windows, to 06:41; each run passed, the remote file with
+106 checks in the first form and with 107 from the run of 06:23 on.
+
+Two full passes before that one do not count for the commit, and I stopped both: one from 05:24 on the
+row's first form, stopped at about 05:33 for the thirteenth reader's points, and one from 05:33 on the
+row's second form, stopped at about 05:48, since the tree had changed under it with the repair of the
+remote stop. Parts of both went on to their end on Windows after the drivers were gone; every file of
+them that ran to its end passed, and one log is cut where I ended its driver. Their trees are not the
+commit's.
+
+The altered copies' runs overlapped the WSL part of the pass and the first minutes of its Windows part,
+so the pass's times are not a measure of anything. I did not run Python 3.8 and 3.15 on this machine for
+this round; GitHub's jobs do.
+
+### The test branch and `main`, and GitHub's runs on the commit
+
+- **The commit.** `1392b1a`, made at 07:45. Its tree is the tree of the snapshot that the tests above ran
+  on.
+- **The test branch.** At 07:45 it went from `5d325c1` to `1392b1a`, a fast-forward of one commit,
+  without force, after the search of the commit's added lines and message for private details: no line
+  matches, and the address and the dates are as they should be.
+- **Run 46835254130 on it** passes in all six jobs at its first attempt. Every job got a machine at once,
+  and the jobs ended between 07:57 and 08:07. No line begins with FAIL, and each job has eight result
+  lines, each of them "ALL PASS", with nothing behind the last.
+
+| Job | Interpreter | Units | Kit | Review fixes | Ports | Loop | Remote | Benchmarks | Real shells | All |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ubuntu-latest, Python 3.x | 3.15.2 | 19 | 1,428 | 346 | 136 | 294 | 107 | 42 | 3 | 2,375 |
+| ubuntu-24.04, Python 3.8 | 3.8.18 | 19 | 1,428 | 346 | 135 | 283 | 107 | 42 | 3 | 2,363 |
+| windows-latest, Python 3.x | 3.15.2 | 19 | 1,427 | 344 | 138 | 294 | 107 | 42 | 6 | 2,377 |
+| windows-latest, Python 3.8 | 3.8.10 | 19 | 1,427 | 344 | 137 | 294 | 107 | 42 | 6 | 2,376 |
+| macos-latest, Python 3.x | 3.15.2 | 19 | 1,428 | 346 | 136 | 283 | 107 | 42 | 6 | 2,367 |
+| macos-latest, Python system | 3.9.6 | 19 | 1,423 | 344 | 135 | 283 | 107 | 42 | 6 | 2,359 |
+
+- **Against the run on `5d325c1` on `main`** (46812530892), job by job and by the checks' names: in the
+  kit's file one name is gone and one is new in every job, the check whose name this commit changed; in
+  the remote file six names are new in every job, and each passes; no other file differs, and no other
+  check of the older run is missing in a job. So the fourteen cases of the loop and the two end-to-end
+  checks ran under Python 3.8 and 3.15 and on macOS there, where I did not run them.
+- **`main`.** At 08:11, once that run had passed, `main` went from `5d325c1` to `1392b1a`, a fast-forward
+  of one commit, without force; the helper pushed only after a fetch had shown that the test branch on
+  GitHub was at the same commit, so that the push made nothing newly public.
+- **Run 46838987399 on `main`** passes in all six jobs at its first attempt, with the checks of the test
+  branch's run, job by job and by the checks' names; its jobs ended between 08:26 and 08:38.
+- **The local `main`** of the main checkout went from `5d325c1` to `1392b1a` at 08:11, as a fast-forward.
+  It follows once more when this record is on `main`; this record cannot say that it did.
+
+### The installer's twelfth run on your real install
+
+Three of the commit's six files are files that the installer puts into a project, `nnremote.py`,
+`expctl.py` and `SKILL.md`, so your real install needed a run to have them. It went as the eleventh run
+did, under the goal and by my reading of it: a read-only look, a rehearsal on fresh copies of the
+install's files, a dry run on the install, the run, the checks, and a local commit there.
+
+- **Before the run.** The install was as the eleventh run's commit had left it: at 07:46 nothing was
+  staged there, its 27 kit files had the hashes of its manifest, its status entries numbered 418, no
+  process named it, and of the 333 files that I list there none was added, removed or changed. Between
+  that look and the run nothing else changed there: the lists from before and after the run differ in the
+  four files, their four backups and the guard's record alone.
+- **The rehearsal**, on fresh copies of those 333 files and with a clone of `1392b1a`: the installer's
+  dry run and its run named the same four files and no removal, the 55 made-up calls got the same answers
+  before and after, a commit limited to those four paths held on a copy that was a repository of its own,
+  and a second attempt committed nothing.
+- **What changed there**, at 08:12, from a clone that the helper had first shown to be a clean checkout
+  of GitHub's `main`: `nnremote.py`, `expctl.py`, `SKILL.md` and the manifest, each with a backup in a
+  new folder under the install's `.claude/backups/`, and each backup byte for byte my copy of that file
+  from before the run. The installer's other 29 files were up to date. The settings file, the config,
+  `CLAUDE.md`, `.gitignore`, the journal and the runs are as before. The dry run on the install, at
+  08:11, had named the same files as the rehearsal's and no removal; its lines differ from the
+  rehearsal's in the time that the installer took alone.
+- **Checked by running, there.** `expctl selftest` passes: 15 checks, no required one unmet, and the same
+  two optional ones not met as before. `expctl status` gives the same answer from the copy of the kit
+  before the run and from the new one, key by key: five runs, four completed and one failed, none active.
+  Through the command that its settings register, the guard lets a harmless read pass, refuses input it
+  cannot read, refuses both configured final commands typed directly and asks for `expctl final-eval`.
+  The 27 files of its skill, hooks and agents folders equal the kit's, apart from lines in five of them
+  that name its interpreter. `runlog.py` has the public names and call signatures that it had, and
+  `expctl.py` its twelve subcommands.
+- **The guard there decides as before.** The guard's file is not among the four. I put the 55 made-up
+  calls of the ninth run to it before and after this run, with that install's own config; none was
+  carried out, and all 55 get the answer that they got. A call took the guard 0.2 to 0.3 s in the checks'
+  five probes.
+- **Two programs change there this time**, `nnremote.py` and the one function of `expctl.py`. No run was
+  active there, so no controller was running on the older file. I did not look whether that install names
+  a remote target; `nnremote.py` is a program of its own that the controller's file does not load, and
+  for a local run what is left of the change is the function that answers False where it raised an error.
+- **Committed there.** The four files are one local commit in that repository, made at 08:13: exactly
+  those paths, by that repository's own identity, with no hook skipped, its parent the eleventh run's
+  commit, not pushed (its branch has no upstream). Right before it the four changed entries were the
+  paths of the installer's backup folder and nothing was staged; after it that repository's other status
+  entries number 418 as before, and a second attempt committed nothing. Git counts 53 lines added and 24
+  removed. The guard's record there, which git ignores, has 92 lines more than before this run: 87 marked
+  `upgrade-check` and 5 from the checks' own probes. The checks ran once. To undo the commit while it is
+  the newest one there: `git reset --soft HEAD~1`; and copying the four backups back would undo the run.
+- **Not done there.** Its two registered scripts, a launch, a stop and a final evaluation were not run,
+  no agent session was started, `install.py --worktrees` was not run, and that repository was not pushed.
+  No file below a sealed path was opened. The one alert that `expctl status` names there I did not read.
+- **To know.** A session in that project reads the new row of `SKILL.md` when it next loads the skill.
+  Nothing that a session there may or may not do changes with this run.
+
+### What I removed: nothing
+
+By a search of my own commands and of the helpers that I wrote, from the record of 24 November on, 2,314
+calls up to 08:39 on 2 December: no command of mine removed a file or a folder. Against the search for
+the last record 68 places more match, and none is a removal: the word "move" in 30 places of texts that I
+wrote, this record's and a reader's brief among them, Python's replacement of text inside a string in 36
+places of helpers, which changes a text in memory or a draft of mine in this session's scratch, and two
+letters at the start of file names in one listing, twice. The installer makes backups and removes
+nothing, and its dry run on the install named no removal before I let it run.
+
+I ended seven processes, all my own by their command lines and their parents: the two driver scripts of
+the pass of 05:24, in WSL; four driver processes of the pass of 05:33, on Windows; and at 06:22 one test
+of an altered copy that hung, which is why the loop's cases have a limit of ten seconds now.
+
+The scratch of this work stands and has grown by the clone, the copies and the lists of the twelfth
+installer run, by the altered copies of the remote controller in three sets, by the logs of this
+machine's test passes and by the logs of GitHub's runs; and this repository has four local branches more,
+the snapshots that the tests ran on, which are not pushed.
+
+### What is left
+
+None of this is a failing check, and none of it is mine to move. I say it plainly, since the goal's check
+will ask again: with this round every point of a reader that I could settle is settled, every commit of
+the kit's files on `main` has had a fresh reader or is named below as one that has not, and the tests
+pass wherever I can run them. "Perfect on every platform" is not reached, and I cannot reach it from
+here.
+
+- **A real session on a Mac.** GitHub's macOS runner runs the tests, in two jobs; no agent session, no
+  training and no sleep has run on a Mac. I have no Mac. The thirteenth reader's point on `ps` is for
+  that session too.
+- **A real remote run.** The repair ran against the kit's two stand-ins. A job on Hugging Face costs
+  money and needs your word and your account; an ssh-type target needs a machine of yours. Two things
+  only such a run can show: that the two minutes of the stop on the target end the call of a real ssh
+  client (on Windows a waiting call can go on for as long as a child of the client holds its pipes), and
+  that the job service's own cancel behaves as the stand-in's.
+- **What else needs your accounts, a purchase or an install** (section 9): Claude Code in WSL, Cursor,
+  Codex and Docker Desktop. And section 10's items, which need a measurement or a build.
+- **Whether the guard's added check times stand** (point 74). The figures are in the reference under "How
+  long it takes"; the decision is yours, and no reader and no test can make it. And the places of the
+  guard that nobody tried, which go to you and not into this file.
+- **Two limits of the remote controller that are named and left.** On a disk that takes no write, a stop
+  by a signal alone on a job hands on whatever request file is there, an older one too; the stop itself
+  goes on. And where a stop reaches it by the request file alone, as on Windows, and the system's clock
+  was set back past the controller's start in between, the request reads as older than the controller and
+  is not taken. The local supervisor was repaired for that earlier; the controller's loop was not, and a
+  repair needs a decision on what "older" should mean there. No run of the kit's tests meets it.
+- **What the process session's record still leaves for you** (point 73), and **the pilot's** (point 75).
+- **What has had no fresh reader**: the pilot's round apart from its own five readers, the hand joins of
+  the two record files in the four merges, and the records themselves, this one among them.
+- **`expctl status` on your real install names one alert** that I did not read, since it is that
+  project's state.
+- **The scratch of this work**: whether it goes is yours to say.
+- **This record is read by nobody but me.**
+
+Sources: this session's own commands and their outputs on 2 December 2026; the five readers' reports; the
+lines of the controller and of `nnremote.py` that they name, which I read; GitHub's runs 46812509663,
+46812530892, 46835254130 and 46838987399, read through `gh`; `git fetch` before and after each push; the
+helpers of the installer run and their outputs, which name nothing of the install but masked places; and
+a search of my own commands and helpers for removals, run right before this record. The logs and the
+helpers are in this session's scratch folder, which a restart or a cleanup of the machine may clear.
 
 ## 1. What changed and why
 

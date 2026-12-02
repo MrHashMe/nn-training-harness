@@ -363,6 +363,112 @@ def unit_tests(tmp):
           and real.monotonic() - m < 5,
           "a run past its reserved time is killed at once, and a stop that comes then and names a wait of its own does "
           f"not put the next kill off ({why}, {acts[:6]}, {real.monotonic() - m:.2f} s)")
+
+    # a stop whose call to the target fails goes to it again at the next round, until one call got through or the
+    # kill is due; one that did not come back in its time is not made again
+    def resent(name, errs):
+        d, acts, m, errs = tmp / ("grace-" + name), [], real.monotonic(), list(errs)
+        d.mkdir()
+        # two seconds until the kill: the second round has to come within them, on a machine under load too
+        nnremote.expctl.write_json_atomic(d / "stop.json", {"requested_ts": real.time(), "kill_after_s": 2})
+
+        def stop(self, grace=None):
+            acts.append("stop")
+            err = errs.pop(0) if len(errs) > 1 else errs[0]  # the last one is what every later call gets
+            if err:
+                raise err
+        def pull(self):
+            acts.append("round")
+            return {"alive": "kill" not in acts and real.monotonic() - m < 10}
+        drv = type("Drv", (), {"pull": pull, "stop": stop, "kill": lambda self: acts.append("kill")})()
+        try:
+            why = nnremote.follow(drv, d, {"remote": {}}, {"poll_s": 0.02, "unreachable_s": 5}, {"kill_after_s": 8},
+                                  {"stop": False}, real.time() - 1)[0]
+        except Exception as e:  # a row that fails, and the checks behind this one still run
+            why = f"the controller ended with {type(e).__name__}"
+        return [why] + [a for a, b in zip(acts, [None] + acts) if a != b]  # rounds in which nothing was sent count once
+    down = nnremote.Transport("remote command failed (exit 255): connection refused")
+    got = [resent("refused", [down, None]), resent("nossh", [OSError(2, "no such program"), None]),
+           resent("late", [subprocess.TimeoutExpired("ssh", 120), None]), resent("down", [down])]
+    twice, last = ["stop requested", "round", "stop", "round", "stop"], ["round", "kill", "round"]
+    check(got[:3] == [twice + last] * 2 + [twice[:3] + last] and got[3][:5] == twice and got[3][-4:] == ["stop"] + last
+          and got[3].count("kill") == 1,
+          "a stop whose call to the target fails is sent again at the next round, where the target refused it and "
+          "where the call could not be made; one that did not come back in its time is not made again; and to a "
+          "target that takes none it goes at every round up to the one of the kill, and neither in that round nor "
+          "after it (was: one call, and a run that it did not reach was killed after the wait without having been "
+          f"asked) ({[g[:8] for g in got[:3]]}, {got[3][-5:]}, {len(got[3])})")
+
+    # a stop that comes while the job goes away: the run ends as stopped, which finish() does not start anew
+    def vanish(name, req, signal=False, was=None):
+        d, n, acts, flag = tmp / ("grace-" + name), [], [], {"stop": False}
+        d.mkdir()
+        if was:
+            nnremote.expctl.write_json_atomic(d / "stop.json", was)
+
+        def pull(self):
+            n.append(1)
+            if len(n) == 2:  # one round with the job alive, then the stop, and the job is not seen alive again
+                if req is not None:
+                    nnremote.expctl.write_json_atomic(d / "stop.json", dict({"requested_ts": real.time()}, **req))
+                flag["stop"] = signal
+            return {"alive": len(n) < 2}
+        drv = type("Drv", (), {"pull": pull, "stop": lambda self, grace=None: acts.append("stop"),
+                               "kill": lambda self: acts.append("kill")})()
+        try:
+            why = nnremote.follow(drv, d, {"remote": {}}, {"poll_s": 0.02, "unreachable_s": 5}, {"kill_after_s": 8},
+                                  flag, real.time() - 1, was)[0]
+        except Exception as e:  # a row that fails, and the checks behind this one still run
+            why = f"the controller ended with {type(e).__name__}"
+        return [why] + acts
+    before = {"requested_ts": real.time() - 100}
+    got = [vanish("file", {}), vanish("sig", None, signal=True), vanish("both", {"kill_after_s": 3}, signal=True),
+           vanish("cut", None), vanish("held", None, was=before), vanish("anew2", {}, was=before)]
+    check(got == [["stop requested"]] * 3 + [[nnremote.GONE]] * 2 + [["stop requested"]],
+          "a stop that comes while the job goes away, by the request file alone, by a signal alone or by both, ends "
+          "the run as stopped and not as cut off from outside, so that no automatic resume follows it, and nothing "
+          "more is sent to a job that is gone; a job that goes away with no stop asked, or with only a request from "
+          "before the controller's start in its folder, is cut off as before (was: the request was read only in a "
+          f"round with the job alive, and a run with retries left was started anew after a stop) ({got})")
+
+    # gone means not seen alive twice in a row: a single round without a sign of life does not count for a later one
+    def flapped(name, alive):
+        d, n = tmp / ("grace-" + name), []
+        d.mkdir()
+        drv = type("Drv", (), {"pull": lambda self: n.append(1) or {"alive": alive[min(len(n), len(alive)) - 1]}})()
+        try:
+            why = nnremote.follow(drv, d, {"remote": {}}, {"poll_s": 0.02, "unreachable_s": 5}, {}, {"stop": False}, 0)[0]
+        except Exception as e:  # a row that fails, and the checks behind this one still run
+            why = f"the controller ended with {type(e).__name__}"
+        return why, len(n)
+    got = [flapped("once", [False, True, True, False, False]), flapped("flap", [False, True] * 3 + [False]),
+           flapped("first", [False])]
+    check(got == [(nnremote.GONE, 5), (nnremote.GONE, 8), (nnremote.GONE, 2)],
+          "a remote job counts as gone when two rounds in a row do not see it alive: a round that sees it alive "
+          "starts the count anew (was: the count was never set back, and a job whose liveness check had failed once "
+          f"was taken for gone at the next such round, killed, and with retries left started anew) ({got})")
+    times = []
+    me = type("Me", (), {"call": lambda self, *a, **k: times.append(k.get("timeout")), "d": tmp, "prefix": "b/r",
+                         "man": {"remote": {"handle": {"job": "j"}}}})()
+    nnremote.HfJobs.stop(me)
+    nnremote.HfJobs.kill(me)
+    check(times == [120] * 2,
+          "a stop's and a kill's call to a target of the hfjobs type is given two minutes, as the ssh type's below "
+          f"(was: an hour, in which the controller fetched nothing and watched no reserved time) ({times})")
+    # the end of a run for which nothing was sent makes no call to the target
+    torn = []
+    drv = type("Drv", (), {"teardown": lambda self, state: torn.append(self.d.name), "where": "nowhere"})()
+    for name, more in (("unsent", {}), ("partly", {"starting_ts": real.time()})):
+        drv.d = tmp / ("grace-" + name)
+        drv.d.mkdir()
+        nnremote.finish(tmp, {}, {"targets": {}}, drv, drv.d, {"run_id": name, "created_ts": real.time(), "remote": dict(
+            {"target": "box"}, **more)}, "stop requested", {}, {"stop": False})
+    closed = [read(tmp / ("grace-" + n) / "exit.json").get("stopped_for") for n in ("unsent", "partly")]
+    check(torn == ["grace-partly"] and closed == ["stop requested"] * 2,
+          "a run that ends before anything was sent, as after a stop before the start, is closed without a call to "
+          "the target, and one whose start had begun is torn down there as before (was: a teardown call in both "
+          "cases, and a target that did not answer held the exit record back for as long as that call took) "
+          f"({torn}, {closed})")
     asks = [{"kill_after_s": 7}, {"kill_after_s": 0}, {"kill_after_s": 2.5, "requested_ts": 1.0}, {}, None, [7], "7",
             {"kill_after_s": None}, {"kill_after_s": True}, {"kill_after_s": "7"}, {"kill_after_s": float("inf")},
             {"kill_after_s": float("nan")}, {"kill_after_s": 10 ** 400}, {"_error": "unreadable"}]
@@ -813,6 +919,26 @@ def ssh_tests(tmp, proj):
     ex = ended(d, 10)
     check("not the archive the launch packed" in str(ex.get("error")) and not (rroot / rid).exists(),
           f"an archive that is not the one the launch packed is not sent ({ex.get('error')})")
+    # a stop in the controller's first moment, right after it went on record: by the request file, and where the
+    # platform has signals by the signal (Windows has none)
+    first = ("import os,signal,sys;sys.path.insert(0,sys.argv[1]);import nnremote as n;n.expctl.keep_awake=lambda pid:"
+             "%s;sys.exit(n.main(['_control',sys.argv[2]]))")
+    ways = {"early-file": "n.expctl.write_json_atomic(n.Path(sys.argv[2])/'stop.json',{'requested_ts':n.time.time()})"}
+    if os.name != "nt":
+        ways["early-signal"] = "os.kill(pid,signal.SIGTERM)"
+    got = {}
+    for name, way in ways.items():
+        rid, d = packed(name)
+        r = tk.sh([PY, "-c", first % way, str(proj / SCRIPTS), str(d)], cwd=proj, env=ENV, timeout=150)
+        ex = ended(d, 60) if r.returncode == 0 else {}
+        rem = read(d / "manifest.json").get("remote") or {}
+        got[name] = (r.returncode, ex.get("stopped_for"), ex.get("returncode", "none"), state(proj, rid),
+                     sorted(k for k in rem if k in ("starting_ts", "started_ts", "handle")), (rroot / rid).exists())
+    check(all(g == (0, "stop requested", None, "failed", [], False) for g in got.values()),
+          "a stop that reaches the controller of a remote run right after it went on record, before anything was "
+          "sent, is taken, and nothing is started: the run ends with the stop as its reason (was: the job was "
+          "started and then stopped; and until the controller listened for the signal that early, it was ended by "
+          f"it and the run stood without an end until an attach) ({got})")
 
     print("== target unreachable: nothing torn down, attach picks the run up ==")
     out = launch(proj, "--name", "split", "--on", "box", "--", "{python}", "train_remote.py", "4000")
@@ -833,8 +959,10 @@ def ssh_tests(tmp, proj):
     back = until(proj, rid, ("running",), 30) == "running" and tk.wait_for(lambda: step_of(d) > at and step_of(d), timeout=30)
     on = back and tk.wait_for(lambda: step_of(d) >= back + 40, timeout=30)
     asked = [str(p.relative_to(rroot)) for p in (rroot / rid).rglob("stop.json")]
-    check(att.get("attached") and on and state(proj, rid) == "running" and not asked,
-          "nnremote attach takes control again, and a stop request that the folder held before is not a stop for it "
+    check(att.get("attached") and on and state(proj, rid) == "running" and not asked
+          and "expctl.py stop" in str(att.get("stop_not_carried_over")),
+          "nnremote attach takes control again, and a stop request that the folder held before is not a stop for it, "
+          "which the attach's answer says "
           f"({att}, steps {at}, {back}, {on}, requests on the target: {asked})")
     stop(proj, rid)
     ex = ended(d)

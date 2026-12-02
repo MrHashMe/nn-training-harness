@@ -1104,8 +1104,31 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   the controller's start, a stop that came by the file alone, as every stop does on Windows, named a time before that
   start and was not taken, later either: the run went on, on a machine that may be paid for, while the stop's answer
   said that the request was sent, until a stop was asked again once the clock had passed the start's time. And after
-  a clock that was set back before an attach, the request from before read as a new one and stopped the run.) The
-  kill is for a process that was started for the run.
+  a clock that was set back before an attach, the request from before read as a new one and stopped the run.)
+  Since 2 December 2026, later that day: the controller sends a stop to the target at every round that sees the job
+  alive, until one call has got through or the kill is due (before: one call, and a run that it did not reach, on a
+  line that dropped for a moment or on an ssh-type target that did not have the run on record yet, was killed after
+  the wait without having been asked; a call that did not come back in its time is not made again). A stop's and a
+  kill's call is given two minutes with either type of target (before: an hour with `hfjobs`, in which the controller
+  fetched nothing and watched no reserved time). A stop that reaches the controller before anything was sent starts
+  nothing: the run ends as `failed` with the reason `stop requested` (before: the job was started and stopped at the
+  first round; a stop that comes while the start is under way is still taken at that round). A run that ends before
+  anything was sent makes no call to the target (before: a teardown call, and a target that did not answer held the
+  exit record back for as long as that call took). A job counts as gone when two rounds in a row do not see it alive
+  (before: two rounds at any distance, so that a liveness check that failed once made the next such round, hours
+  later too, the end of a live job). A stop that comes while the job goes away ends the run as stopped, so that no
+  automatic resume follows it (before: one that came by the file alone was not read in that round, and a run with
+  retries left was started anew after a stop). The controller listens for a stop's
+  signal before it goes on record (before: a signal in the moment between ended it, and the run stood without an end
+  until an attach). `nnremote attach` says in its answer, under `stop_not_carried_over`, where the folder holds a
+  request from before. And on the training side `RunLog.should_stop()` takes a request in a launch's own folder
+  whatever its time says, as the launch's supervisor does (before: compared with the launch's time; after a clock
+  that was set back since the launch, a stop by the file alone, as on Windows, was not seen by the loop, and the run
+  was killed after the wait without its last save). A request in a folder of the script's own under a launch, or in
+  a folder that was named by hand without a launch, still counts by its time, since such a folder can hold one of an
+  earlier life. (A script under a launch that names another folder in `EXP_RUN_DIR` by hand is taken for the launch's
+  own, since the launch's time is still set and nothing tells the two apart: a request of an earlier life counts
+  there.) The kill is for a process that was started for the run.
   One that only hosts it, a script that was run directly and goes on with other work, a study's next trial, a
   notebook's kernel, is killed after the wait only where status still takes the run as active then: once it does not,
   as when the run's result is written, the stop leaves the process and comes back, with `--wait` too (before, on

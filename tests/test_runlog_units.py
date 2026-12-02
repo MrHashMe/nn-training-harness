@@ -235,6 +235,32 @@ print("startup-stop", RunLog().should_stop())
 r = run_py(code, tmp)
 check("startup-stop True" in r.stdout, f"stop requested during startup is honoured ({r.stdout.strip()} {r.stderr[-300:]})")
 
+# a request in a launch's own folder is taken whatever its time says: after a clock that was set back since the launch
+# it reads as older than the launch. A folder of the script's own under that launch still passes over an older one
+code = r"""
+import json, os, time
+from runlog import RunLog
+def req(d, ts):
+    os.makedirs(d)
+    json.dump({"requested_ts": ts}, open(os.path.join(d, "stop.json"), "w"))
+    return os.path.abspath(d)
+t = time.time()
+os.environ.update(EXP_RUN_DIR=req("sup-back", t - 100), EXP_LAUNCH_TS=repr(t))
+print("set-back-stop", RunLog()._stop_file())
+os.environ["EXP_RUN_DIR"] = os.path.abspath("sup-none"); os.makedirs("sup-none")
+print("own-folder-older", RunLog(req("trial-old", t - 100))._stop_file())
+print("own-folder-newer", RunLog(req("trial-new", t + 1))._stop_file())
+os.environ["EXP_RUN_DIR"] = req("sup-runner", t - 100)
+print("runner-set-back", RunLog(req("trial-quiet", t - 100))._stop_file())
+"""
+r = run_py(code, tmp)
+check(all(s in r.stdout for s in ("set-back-stop True", "own-folder-older False", "own-folder-newer True",
+                                  "runner-set-back True")),
+      "a launched run takes a stop request in the launch's folder whose time reads as older than the launch, as after "
+      "a clock that was set back, also where the script logs to a folder of its own; a request in that folder of its "
+      "own counts by its time, as before (was: not seen, and the run was killed after the wait without its last save) "
+      f"({r.stdout.strip()} {r.stderr[-300:]})")
+
 # a result write that Windows refuses for a moment (a reader or a virus scan holds the file) is retried
 code = """
 import json, os, runlog

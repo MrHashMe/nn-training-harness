@@ -351,6 +351,15 @@ class RunLog:
             self._life = float(os.environ["EXP_LAUNCH_TS"]) if env_dir else self.t0
         except (KeyError, ValueError):
             self._life = self.t0
+        # The folder of a launch is that launch's own, so a request in it is taken whatever its time says, as the
+        # launch's supervisor takes it. (Was until 2 December 2026: compared with the launch's time like any other.
+        # After a clock that was set back since the launch, a stop that comes by the file alone, as every stop does on
+        # Windows, read as older than the launch and was not seen here: the loop went on, and the supervisor killed
+        # the run after the wait, without its last save.) A folder of the script's own under a launch, and a folder
+        # that was named by hand without a launch, can hold a request of an earlier life: there the time decides. (A
+        # script under a launch that names another folder in EXP_RUN_DIR by hand is taken for the launch's own: the
+        # launch's time is still set, and nothing tells the two apart)
+        self._own_dir = (self._runner_dir or self.dir) if env_dir and "EXP_LAUNCH_TS" in os.environ else None
         self._last_hb = 0.0
         self._rate = []
         self._lock = threading.Lock()
@@ -526,7 +535,7 @@ class RunLog:
         for d in filter(None, (self.dir, self._runner_dir)):
             try:
                 with open(d / "stop.json", encoding="utf-8") as f:
-                    if float(json.load(f).get("requested_ts")) >= self._life:
+                    if float(json.load(f).get("requested_ts")) >= (float("-inf") if d is self._own_dir else self._life):
                         return True
             except (OSError, ValueError, TypeError, AttributeError):
                 pass

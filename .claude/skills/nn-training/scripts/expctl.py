@@ -2473,7 +2473,9 @@ def cmd_supervise(args):
                          "nothing and ends\n")
         return 1
     t0, m0 = now(), time.monotonic()
-    env = dict(os.environ, EXP_LAUNCH_TS=repr(t0))  # RunLog ignores a stop.json older than this launch
+    # RunLog knows a launch by it: a stop.json in the launch's folder counts whatever its time says (since 2 December
+    # 2026), and one in a folder of the script's own that is older than this launch is passed over
+    env = dict(os.environ, EXP_LAUNCH_TS=repr(t0))
     kw = dict(stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, cwd=cwd, env=env)
     if os.name == "nt":
         kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW: without it every run opens a console window

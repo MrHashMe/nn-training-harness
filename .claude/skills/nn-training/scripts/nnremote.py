@@ -529,11 +529,13 @@ class HfJobs:
                     state["sums"][name] = digest(p)
         return state
 
+    # Two minutes for a stop's and a kill's call, as for the ssh type's (was until 2 December 2026: an hour, in which
+    # this controller would fetch nothing, watch no reserved time and kill nothing while one call hung)
     def stop(self, grace=None):  # the request file that is copied holds the stop's own --kill-after
-        self.call("buckets", "cp", str(self.d / "stop.json"), f"hf://buckets/{self.prefix}/ctl/stop.json")
+        self.call("buckets", "cp", str(self.d / "stop.json"), f"hf://buckets/{self.prefix}/ctl/stop.json", timeout=120)
 
     def kill(self):
-        self.call("jobs", "cancel", self.man["remote"]["handle"]["job"])
+        self.call("jobs", "cancel", self.man["remote"]["handle"]["job"], timeout=120)
 
     def teardown(self, state):
         self.call("buckets", "rm", f"{self.prefix}/", "--recursive")
@@ -651,7 +653,7 @@ def follow(drv, d, man, st, cfg, flag, t0, was=None):
     kill_default = float(cfg.get("kill_after_s") or 120)
     span = rem["hours"] * 3600 if rem.get("hours") else None  # the reserved time, counted as the ledger counts it
     bad_since = stop_at = killed_at = None
-    why, state, gone, over = None, {}, 0, False
+    why, state, gone, over, unsent = None, {}, 0, False, False
     while True:
         time.sleep(st["poll_s"])
         t, m = time.time(), time.monotonic()
@@ -665,11 +667,6 @@ def follow(drv, d, man, st, cfg, flag, t0, was=None):
             continue
         if (d / "remote-exit.json").exists():
             return why, state
-        if not state.get("alive"):
-            gone += 1  # twice in a row: the exit record may be written between a pull and its liveness check
-            if gone > 1:
-                return why or (USED_UP if span and used_s(rem, drv, t) >= span else GONE), state
-            continue
         signalled = flag["stop"]  # looked at before the request is read: `expctl stop` writes the file, then signals
         req = expctl.read_json(d / "stop.json")
         ts = req.get("requested_ts") if isinstance(req, dict) else None
@@ -683,6 +680,21 @@ def follow(drv, d, man, st, cfg, flag, t0, was=None):
         # that the request was sent. And after one that was set back before an attach, the request from before read
         # as a new one and stopped the run.) A time that is no number at all is no request's (NaN equals nothing).
         ours = expctl.is_num(ts) and (ts >= t0 if blind else ts == ts and ts != left)
+        if not state.get("alive"):
+            gone += 1  # twice in a row: the exit record may be written between a pull and its liveness check
+            if gone > 1:
+                # A stop that was asked while the job went away is a stop all the same. (Was until 2 December 2026: the
+                # request was read only in a round that found the job alive. One that came by the file alone, as every
+                # stop does on Windows, between the job's last sign of life and this round was not seen, the run ended
+                # as one that was cut off from outside, and with retries left finish() started it anew: a new run,
+                # on a machine that may be paid for, after a stop.)
+                return why or ("stop requested" if signalled or ours else
+                               USED_UP if span and used_s(rem, drv, t) >= span else GONE), state
+            continue
+        # In a row: a round that sees the job alive starts the count anew. (Was until 2 December 2026: never. A job
+        # whose liveness check failed once, as where `ps` on the target gave nothing for a moment, was taken for gone
+        # at the next such round, hours later too: it was killed, and with retries left started anew.)
+        gone = 0
         # The stop's own --kill-after counts here and goes to the remote side with the request, as a local run's
         # supervisor takes it. It is read at every round, as there, so a later stop that names a shorter one cuts the
         # wait. (Was until 2 December 2026: the configuration's kill_after_s on both sides, whatever it named.) The seconds
@@ -696,12 +708,27 @@ def follow(drv, d, man, st, cfg, flag, t0, was=None):
             stop_at, why = time.monotonic(), "stop requested"
             if not ours:  # a stop that came by a signal alone: the request is written here, over an older one too
                 quiet(expctl.write_json_atomic, d / "stop.json", {"requested_ts": t})  # a full disk does not end this
-            quiet(drv.stop, grace)
+            unsent = True
         over = over or bool(span) and used_s(rem, drv, t) > span + 60  # neither its deadline nor the provider ended it
         if over and stop_at is None:
             stop_at, why = float("-inf"), USED_UP  # killed now, whatever a request that comes later names
         # past its reserved time a stop's own seconds count up to the configured ones, as they did before they counted
-        if stop_at is not None and m > stop_at + (min(kill_after, kill_default) if over else kill_after):
+        due = stop_at is not None and m > stop_at + (min(kill_after, kill_default) if over else kill_after)
+        # The stop goes to the target at every round until one call has got through or the kill is due. (Was until
+        # 2 December 2026: one call. Where that one failed, as on a line that dropped for a moment, or on an ssh-type
+        # target that did not have the run on record yet, the run was never asked: it went on for the whole wait and
+        # was then killed without its last save, while the stop's answer said that the request was sent.) A call
+        # that did not come back in its time was made, and is not made again: the next one would hold this
+        # controller as long
+        if unsent and not due:
+            try:
+                drv.stop(grace)
+                unsent = False
+            except subprocess.TimeoutExpired:
+                unsent = False
+            except PULL_ERRORS:
+                pass
+        if due:
             quiet(drv.kill)
             killed_at = killed_at or m
             if m - killed_at > max(60.0, 4 * st["poll_s"]):
@@ -768,7 +795,9 @@ def finish(root, cfg, st, drv, d, man, why, state, flag):
             note = f"kept, because the last pull did not complete: {drv.where}"
     elif getattr(drv, "unsure", False):
         ended, note = False, f"a job may have been started without its id reaching this machine: {drv.where}"
-    else:
+    elif rem.get("starting_ts"):  # the start had begun and failed: what it sent is removed
+        # (Was until 2 December 2026: also where nothing was sent, as with an archive that was not the launch's. That
+        # call has an hour, and a target that did not answer held this run's exit record back for as long.)
         quiet(drv.teardown, state)
     used = used_s(rem, drv, t1) / 3600
     usd = round(min(rem.get("reserved_usd") or 0.0, used * (rem.get("usd_per_hour") or 0.0)), 4)
@@ -808,6 +837,15 @@ def op_control(a):
     man = expctl.read_json(d / "manifest.json")
     rem = man["remote"]
     t0, me = time.time(), os.getpid()
+    # Before this process goes on record in pid.json, from which moment `expctl stop` may signal it. (Was until
+    # 2 December 2026: after the record and after keep_awake, which starts a program on a Mac. A stop in between ended
+    # this controller by the signal itself, and its run stood without an end until an attach.)
+    flag = {"stop": False}
+    for name in ("SIGTERM", "SIGINT"):  # `expctl stop` signals this process where the platform has signals
+        try:
+            signal.signal(getattr(signal, name), lambda *_: flag.update(stop=True))
+        except (ValueError, OSError, AttributeError):
+            pass
     # A request from an earlier controller's time, if there is one (see follow). Only an attach finds one: a launch's
     # folder is new, and `expctl stop` writes no request for a run before this process is on record in pid.json.
     was = expctl.read_json(d / "stop.json")
@@ -822,12 +860,6 @@ def op_control(a):
                                               "proc_start": born, "proc_key": expctl.proc_key(me),
                                               "supervisor_key": expctl.proc_key(me), "supervisor_start": born})
     expctl.keep_awake(me)  # a sleeping Mac cannot watch the spending cap or tear the machine down
-    flag = {"stop": False}
-    for name in ("SIGTERM", "SIGINT"):  # `expctl stop` signals this process where the platform has signals
-        try:
-            signal.signal(getattr(signal, name), lambda *_: flag.update(stop=True))
-        except (ValueError, OSError, AttributeError):
-            pass
     drv = DRIVERS[rem["type"]](st, d, man)
     why, state = None, {}
     try:
@@ -837,14 +869,21 @@ def op_control(a):
                 raise Refuse(f"{BUNDLE} is not the archive the launch packed, so nothing was sent")
             extra = below(root, cfg, expctl.rel_to(root, expctl.runs_root(root, cfg) / man["resume_of"]), run=True) \
                 if man.get("resume_of") else {}
-            rem["starting_ts"] = time.time()  # from here on something may exist remotely (see cmd_attach)
-            expctl.write_json_atomic(d / "manifest.json", man)
-            rem["handle"] = drv.start(d / BUNDLE, extra, run_args(man), env)
-            rem["started_ts"] = time.time()
-            expctl.write_json_atomic(d / "manifest.json", man)
+            # A stop that came before anything was sent: nothing is started. (Was until 2 December 2026: the job was
+            # started all the same, on a machine that may be paid for, and stopped at follow's first round.) One that
+            # comes from here on, while the start is under way, is taken at that first round as before
+            if flag["stop"] or expctl.read_json(d / "stop.json") != was:
+                why = "stop requested"
+            else:
+                rem["starting_ts"] = time.time()  # from here on something may exist remotely (see cmd_attach)
+                expctl.write_json_atomic(d / "manifest.json", man)
+                rem["handle"] = drv.start(d / BUNDLE, extra, run_args(man), env)
+                rem["started_ts"] = time.time()
+                expctl.write_json_atomic(d / "manifest.json", man)
         if rem.get("started_ts"):  # this controller's own count of the run's time starts where the clock puts it now
             drv.since = time.monotonic() - max(0.0, time.time() - rem["started_ts"])
-        why, state = follow(drv, d, man, st, cfg, flag, t0, was)
+        if why is None:
+            why, state = follow(drv, d, man, st, cfg, flag, t0, was)
     except Unreachable as e:
         # No exit record: the run shows as "lost", its reservation stays booked in full, and attach picks it up.
         print(f"nnremote: {e}. Nothing was torn down. When the target answers again: nnremote.py attach "
@@ -1067,8 +1106,13 @@ def cmd_attach(a):
             and expctl.same_process(pj["pid"], pj.get("proc_start"), pj.get("proc_key")):
         raise Refuse(f"the controller of {d.name} is still running")
     if rem.get("handle"):
+        # A stop request that the folder holds is one from before, which the new controller does not take (see follow):
+        # the answer says so, since the stop that wrote it said that the request was sent (since 2 December 2026)
+        held = (d / "stop.json").exists()
         spawn_controller(root, d)
-        print(json.dumps({"ok": True, "run_id": d.name, "attached": True}))
+        print(json.dumps(dict({"ok": True, "run_id": d.name, "attached": True}, **({"stop_not_carried_over": (
+            f"the folder holds a stop request from before the attach, which is not taken: if {d.name} is to stop, "
+            f"ask again with expctl.py stop")} if held else {}))))
         return 0
     # The controller died before it recorded a remote job. If it had not begun to start one, nothing exists and
     # the reservation is released; otherwise something may exist, and the reservation stays booked in full.

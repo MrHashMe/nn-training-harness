@@ -156,7 +156,8 @@ bucket is the last there is, so it counts.
 - Not built: Slurm (`sbatch`) as its own target type, SkyPilot, Modal, machine-shaped rentals (Runpod, Vast.ai,
   Lambda). An ssh target reaches a Slurm login node or a rented VM, but then you manage the allocation or the VM
   (`on_finish` can stop the VM when a run has ended; nothing starts one).
-- A stop requested while the controller was down is not carried over by `attach`: stop again afterwards.
+- A stop requested while the controller was down is not carried over by `attach`: stop again afterwards. The
+  attach's answer names it (`stop_not_carried_over`) where the run's folder holds such a request.
 - A Hugging Face job that is cut off between copying a file and listing its checksum leaves a list that is one
   copy behind. If the sync passed over that same file, the mirror keeps the copy before it (one `copy_every_s`
   older) and the bucket prefix is removed all the same.

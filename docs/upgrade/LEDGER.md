@@ -597,6 +597,11 @@ round are UTC.
   a row, with four smaller repairs beside them, after two more readers; it is on `test/round-9` and on `main`, and the
   installer ran a fourteenth time on the user's real install; REPORT.md, "A stop that gets through". Repairs of what a
   stop does already, readers, a push and an installer run decide nothing that has a row here.)
+  (Added on 2 December, last: on the user's "Look into it" the guard's added check times were measured, and the
+  session's recommendation is that they stand; `0c51b5f` makes the kit's tests ask a guard row once more that got the
+  guard's own question after its 12 seconds, in three test files and no program; it is on `test/round-9` and on
+  `main`; REPORT.md, "One more try for a guard row". A measurement, a recommendation and a change of tests decide
+  nothing that has a row here; whether the times stand is the user's.)
 
 ## Coverage map
 

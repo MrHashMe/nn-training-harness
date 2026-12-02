@@ -220,6 +220,19 @@ touch, and its re-run got no machine; the installer's fourteenth run on the real
 five files as one local commit there; and the local `main` is at `68a607e`. No real job or ssh
 target ran. Six points of the controller are named and left. Nothing is left that the session can
 move alone, and the goal's condition cannot be met by it from this machine.
+On 2 December, after that close, the user answered the session's question whether the guard's added
+check times stand with "Look into it" ("One more try for a guard row" below). The session measured
+and changed nothing of the guard: the row that had failed one job on GitHub takes the guard 0.2
+seconds on this machine, the failed job was as quick as the one before but for 22 seconds in the kit
+file, and the added times are what the reference says, on long texts with carriage returns. Its
+recommendation is that the times stand; the decision is the user's. It then asked whether the kit's
+tests should ask a guard row once more that got the guard's question after its 12 seconds, and took
+that step under the goal before the user had answered, as its own decision: `0c51b5f` changes three
+test files and no program. The eight test files pass on it on this machine and in all six of
+GitHub's jobs on each branch (runs 46969241669 and 46980441124); on the record before it all six
+pass on each branch too. No installer run was due and the commit had no reader. The local `main` is
+at `0c51b5f`. What is the user's stands as it stood, with one item more: whether the one more try
+stays.
 
 # Upgrade progress
 
@@ -6962,6 +6975,83 @@ this entry's last repair, and the records); and what becomes of the scratch. The
 46926299471 stands as failed with its re-run queued; apart from that one check, none of it is a
 failing check. The goal's condition cannot be met by the session from this machine: its check
 refuses a close for as long as the first four stand.
+(Added with the entry "One more try for a guard row", by the same session: GitHub's runs on this
+entry's record pass in all six jobs on each branch, the job that had failed once among them; the
+guard's check times are measured and the tests ask a guard row once more; that entry follows.)
+
+## One more try for a guard row (2 December): the guard's check times are measured and the session would let them stand; the kit's tests ask a guard row once more that got the guard's 12-second question; GitHub's jobs pass
+
+What the session that keeps the records did after the user had answered its question whether the
+guard's added check times stand with "Look into it" (2 December, about 19:30), and one step that it
+then took in the kit's tests under the user's goal of 24 November, before the user had answered its
+next question. One commit of the kit's tests, `0c51b5f`. REPORT.md, "One more try for a guard row"
+and point 83.
+
+Done:
+- GitHub's runs on the record before, `739183b`, pass in all six jobs at the first attempt on
+  `test/round-9` (46935355223) and on `main` (46941045781), with the checks of run 46933289703. The
+  job that had failed once on `68a607e` passes there with the same guard and the same test files.
+  The re-run of that failed job was still queued at 22:28, five and a half hours after the session
+  had asked for it, with no new job; the session asked for no further one, and that run stands as
+  failed in one job.
+- Measured on this machine, Windows under Python 3.11.7, with no file of the kit changed: the row
+  that had got the guard's question on GitHub takes the guard 0.2 seconds (400 guard processes,
+  0.195 to 0.292). GitHub's log holds no time for one row; by the files' durations the failed job
+  was as quick as the same job of the run before but for 22 seconds in the kit file. The session
+  takes the 12 seconds for the hosted machine's, which is a reading from one event.
+- Measured too: long texts with line feeds, with Windows line ends, and with a lone carriage return
+  besides. 2,000 of the reference's training line take 2.6 seconds, 4.4 and 8.3; a here-document of
+  2,000 lines 1.9, 2.9 and 5.0; `bash -c "…"` around 1,000 lines 1.0, 2.1 and 4.6; 2,000 two-line
+  commands that PowerShell's sign joins 7.0 seconds and, with either kind of carriage return, the
+  guard's question after 12.1. By a profile the time is spread over the readings: the function that
+  reads a command line runs 302, 904 and 1,808 times on 600 such commands.
+- The session's recommendation: the added check times stand. The cost falls on texts of thousands of
+  lines with carriage returns, and its end is a question, never a pass. The decision is the user's.
+  Nothing of the guard was changed.
+- The step in the tests, the session's own decision under the goal: `guard_sh()` in
+  `tests/test_kit.py` asks a guard row once more where the answer is the guard's own question after
+  its time, and prints a line that begins with NOTE. The kit file's, the review-fixes file's and the
+  ports file's helpers call it, and the loop and remote files' guard rows go through the ports
+  file's helper. A guard that is slow on a row every time fails as before. One new check in the kit
+  file holds it.
+- The first form of the new check set a name that the two checks after it read; the first full pass
+  showed it in WSL (two checks of the kit file failed). Repaired with names of the check's own. That
+  pass was let run out, with a one-line stand-in for each of the eleven logs that it had not come
+  to; nothing of it was ended.
+- Two altered copies of the test file, in WSL: one without the second try and one with a try more.
+  Each fails the new check and passes the other 1,428 checks of the kit file: in the first the
+  stand-ins are each started once, in the second the one that always gives the question is started
+  three times.
+- `0c51b5f` (2 December, 20:58): three test files, 33 lines added, 7 taken out. No program of the
+  kit and no text of the reference changes.
+- Tests on this machine, on the commit's tree: all eight files pass in WSL under Python 3.12.3 and
+  on Windows under 3.11.7, with the counts of `68a607e` but for the kit file, which has one check
+  more on each. No log of the pass has a line that begins with NOTE: no row was asked twice. The
+  Windows part did not run alone: beside it, WSL ran the two altered copies and a copy that counts
+  guard rows. Python 3.8 and 3.15 were not run here.
+- `test/round-9` went from `739183b` to `0c51b5f` at 20:58 and `main` at 22:00, each a fast-forward
+  of one commit without force, after a search for private details that found none. GitHub's runs
+  46969241669 and 46980441124 pass in all six jobs, each at its first attempt but for the test
+  branch's job on macOS under the system's Python, which got no machine at the first and passed at
+  the second, with 2,367 to 2,385 checks in a job, one more than on `739183b` in each, and no line
+  that begins with FAIL or with NOTE. GitHub had cancelled that macOS job after fifteen minutes in
+  the queue, without a step; the session asked once for it again, at 21:26, and `main` went after it
+  had passed.
+- The local `main` of the main checkout went from `739183b` to `0c51b5f` at 22:00.
+- Nothing removed, by a search of the session's own commands and helpers. The session stopped two
+  tasks of its own in the app, its waiter on the queued re-run and the first pass's task seconds
+  after its start, and no other process.
+
+Not done: an installer run on the real install, since nothing under `tests/` is installed; a reader,
+for a commit of tests alone; any change of the guard.
+
+Left, and the user's to say or to make possible; the session can move none of it alone: whether the
+guard's added check times stand (the session's recommendation: yes); whether the one more try in the
+tests stays (a "Leave as is" is answered by one commit that takes it back); a real session on a Mac;
+a real remote run; the items that need the user's accounts, a purchase or an install; the six points
+of the controller that the entry above names; what has had no fresh reader, this commit and this
+entry among it; and what becomes of the scratch. No check fails. The goal's condition cannot be met
+by the session from this machine.
 
 ## Not done, and why
 - Live checks: Codex (hooks need trust in `/hooks`), Cursor terminal agent (not installed), Hugging Face Jobs
@@ -7556,6 +7646,11 @@ refuses a close for as long as the first four stand.
   call has got through, and no resume follows a stop; "A stop that gets through" above. Open with
   that, and the user's to say: whether the sessions' answers and their costs stand, a real session
   on a Mac, a real remote run, and what becomes of the scratch.)
+  (Added on 2 December, last, by the same session: the guard's added check times are measured and
+  the session would let them stand, and the kit's tests ask a guard row once more that got the
+  guard's 12-second question; "One more try for a guard row" above. Open with that, and the user's
+  to say: whether the times stand, whether the one more try stays, a real session on a Mac, a real
+  remote run, and what becomes of the scratch.)
 - Open, from round 8: whether the clock of this machine's WSL is mended, which is configuration
   outside this folder (the remedies are in REPORT.md, "What needs your decision" of the section "The
   second reading's fixes on the test branch"); whether further readers of my own fixes are wanted

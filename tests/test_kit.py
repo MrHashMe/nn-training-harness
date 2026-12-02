@@ -39,6 +39,18 @@ def sh(cmd, cwd, env=None, inp=None, timeout=60):
     return r
 
 
+def guard_sh(cmd, note=print, **kw):
+    """sh() for one row of the guard's. Where the answer is the guard's own question after its 12 seconds, the row
+    is asked once more, and a line that begins with NOTE says so. One row of a job's 1,400 got that question on a
+    hosted Windows machine on 2 December 2026 and failed the job; the row takes the guard 0.2 s, of which 0.1 s
+    lie in the timer's seconds. A guard that is slow on a row fails as before: both answers are the timer's then."""
+    r = sh(cmd, **kw)
+    if "could not finish checking this call" in r.stdout:
+        note("NOTE the guard's timer answered this row, which is asked once more: " + (kw.get("inp") or "")[:160])
+        r = sh(cmd, **kw)
+    return r
+
+
 def expctl(proj, *args, env=None, timeout=60):
     return sh([PY, str(proj / ".claude/skills/nn-training/scripts/expctl.py"), *args], cwd=proj, env=env, timeout=timeout)
 
@@ -2763,9 +2775,9 @@ def main():
     wait_for(lambda: state_of(proj, active["run_id"])[0] == "running", 15)
 
     def guard(tool, ti, env=None, cwd=None):  # ripgrep's configuration file on the machine that runs the tests stays out
-        r = sh([PY, str(proj / ".claude/hooks/nn_guard.py")], cwd=proj,
-               env={"CLAUDE_PROJECT_DIR": str(proj), "RIPGREP_CONFIG_PATH": "", **(env or {})},
-               inp=json.dumps({"tool_name": tool, "tool_input": ti, "cwd": str(cwd or proj), "session_id": "t"}))
+        r = guard_sh([PY, str(proj / ".claude/hooks/nn_guard.py")], cwd=proj,
+                     env={"CLAUDE_PROJECT_DIR": str(proj), "RIPGREP_CONFIG_PATH": "", **(env or {})},
+                     inp=json.dumps({"tool_name": tool, "tool_input": ti, "cwd": str(cwd or proj), "session_id": "t"}))
         if not r.stdout.strip():
             return None, r.stderr
         o = json.loads(r.stdout)["hookSpecificOutput"]
@@ -4607,6 +4619,20 @@ def main():
     check('"ask"' in r.stdout and "could not finish" in r.stdout and time.monotonic() - t0 < 30,  # was: no answer at all
           f"guard: a check that takes longer than the guard allows itself ends as a question, instead of running "
           f"into the hook's time limit ({r.stdout[:80]!r} after {time.monotonic() - t0:.0f} s)")
+    # A row of these tests that got that question from a machine that stood still for a moment is asked once more
+    # (guard_sh(), 2 December 2026). A guard that is slow on a row gives the question both times and fails as before
+    slow_row = ("import os, sys\n"
+                "n = len(open(sys.argv[1]).read()) if os.path.exists(sys.argv[1]) else 0\n"
+                "open(sys.argv[1], 'a').write('x')\n"
+                "if n < int(sys.argv[2]):\n"
+                "    print('the guard could not finish checking this call in 12 seconds')")
+    row_notes, row_names = [], ("asked-once", "asked-twice", "asked-never")
+    row_outs = [guard_sh([PY, "-c", slow_row, str(tmp / n), late], note=row_notes.append, cwd=proj).stdout.strip()
+                for n, late in zip(row_names, "190")]
+    row_got = [row_outs[0], "could not finish" in row_outs[1], row_outs[2], len(row_notes),
+               [len((tmp / n).read_text()) for n in row_names]]
+    check(row_got == ["", True, "", 2, [2, 2, 1]], f"tests: a guard row that got the timer's question is asked once "
+          f"more and no further time, with a note, and a row with another answer is asked once ({row_got})")
     # The timer gives what the sets of rules that have ended by then have found (29 November 2026): each gives its
     # findings when it has read a call to its end. Was: its question alone, so the refusal that a read-only agent's
     # rules had found was not given where the other rules took the line past the limit, and a question about one of

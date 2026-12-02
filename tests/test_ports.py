@@ -61,8 +61,8 @@ CURSOR_MCP = dict(CURSOR_COMMON, hook_event_name="beforeMCPExecution", tool_name
 def guard(proj, payload, *flags, env=None, cwd=None, script="nn_guard.py"):
     """Run the guard on one payload. Returns (exit code, decision or None when it printed nothing, stdout, stderr)."""
     text = payload if isinstance(payload, str) else json.dumps(payload)
-    r = tk.sh([PY, str(proj / ".claude/hooks" / script), *flags], cwd=cwd or proj, inp=text,
-              env=dict({"NN_UNATTENDED": ""}, **(env or {})))
+    r = tk.guard_sh([PY, str(proj / ".claude/hooks" / script), *flags], cwd=cwd or proj, inp=text,
+                    env=dict({"NN_UNATTENDED": ""}, **(env or {})))
     dec = None
     if r.stdout.strip():
         out = json.loads(r.stdout)

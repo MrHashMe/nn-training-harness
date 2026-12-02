@@ -72,8 +72,8 @@ def guard(proj, tool, ti, cwd=None, mode=None):
     payload = {"tool_name": tool, "tool_input": ti, "cwd": str(cwd or proj), "session_id": "t"}
     if mode:
         payload["permission_mode"] = mode
-    r = tk.sh([PY, str(proj / ".claude/hooks/nn_guard.py")], cwd=proj, env={"CLAUDE_PROJECT_DIR": str(proj)},
-              inp=json.dumps(payload))
+    r = tk.guard_sh([PY, str(proj / ".claude/hooks/nn_guard.py")], cwd=proj, env={"CLAUDE_PROJECT_DIR": str(proj)},
+                    inp=json.dumps(payload))
     if not r.stdout.strip():
         return None
     return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"]

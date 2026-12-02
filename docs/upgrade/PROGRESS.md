@@ -172,6 +172,15 @@ behaviour changes. The eight test files pass on it on this machine and in all si
 on `test/round-9` and on `main` (runs 46781462853 and 46785226120); the installer's tenth run on the
 real install is done, three files as one local commit there; and the local `main` is at `c6dcde0`.
 Nothing is left that the session can move alone.
+The goal's check refused that close too and named the commits and findings that were still unread or
+unrepaired, so the same session took them on 2 December ("A twelfth reader" below): a twelfth reader
+read the guard session's `5c43689`, `d3a8e2d`, `1f618ce` and `7424b96` and the session's own
+`c6dcde0` and found no fault of behaviour; `e426f4f` repairs three of its points (the skill's row
+names 120 seconds as the default, its check ties the number to the controller's, one sentence of the
+reference names the texts it holds for); no program changes. The eight test files pass on it on this
+machine and in all six of GitHub's jobs on `test/round-9` and on `main` (runs 46806353599 and
+46809198231); the installer's eleventh run on the real install is done, two files as one local
+commit there; and the local `main` is at `e426f4f`. What is left needs the user.
 
 # Upgrade progress
 
@@ -6661,6 +6670,54 @@ user's accounts, a purchase or an install; whether the guard's costs and the thr
 stand; the commits that still only their authors have read, `c6dcde0` and this record among them;
 the readers' findings that are named and not repaired; and what becomes of the scratch. None of it
 is a failing check. After this round nothing is left that the session can move alone.
+(Added with the entry "A twelfth reader", by the same session: of this "Left", the guard session's
+four commits and `c6dcde0` have had a fresh reader, and three of its points are repaired; that entry
+follows.)
+
+## A twelfth reader (2 December): the commits of texts and tests that had no fresh reader are read, three points repaired, GitHub's jobs pass, the eleventh installer run is done
+
+What the session that keeps the records took after the goal's check had refused the close of the
+entry above as well, naming the commits and the readers' findings that were still unread or
+unrepaired. Done on 2 December under the user's goal of 24 November. One commit of the kit,
+`e426f4f`. REPORT.md, "A twelfth reader" and point 79.
+
+Done:
+- GitHub's runs on the record before, `7d3de2d`, pass in all six jobs at the first attempt on
+  `test/round-9` (46789054594) and on `main` (46789115105), with the checks of the runs on `c6dcde0`
+  by name.
+- A twelfth reader (an agent on Opus, read only, it ran nothing; a brief for correctness that asks
+  for no way past the guard) read the guard session's `5c43689`, `d3a8e2d`, `1f618ce` and `7424b96`
+  and the session's own `c6dcde0`: no fault of behaviour. Three of its points hold.
+- `SKILL.md`: the row on stopping a run gave `kill_after_s` as "(120 s)"; a stop takes the project's
+  own value, and 120 s is the default. The row says "(120 s by default)" now, and its check in
+  `tests/test_kit.py` holds that the row's number is the default in the controller's file. On a
+  snapshot with the new check and the row as it was the kit's file fails that check alone.
+- `docs/REFERENCE.md`: the sentence that PowerShell's forms make the main session's check 1.1 to 2
+  times as long holds for texts with line feeds, by the reference's own figures, and says so now.
+- The message of `c6dcde0` and one sentence of REPORT.md said that with the old advice "the run went
+  on". The stop writes its request before any wait, so a run that heeds it ended all the same; the
+  kill of a run that does not was what was lost. A note at the sentence says so; the message is not
+  changed.
+- `e426f4f` (2 December, 03:56): three files, 7 lines added, 6 taken out. No program changes.
+- Tests on this machine, on the commit's tree: all eight files pass in WSL under Python 3.12.3 and
+  on Windows under 3.11.7, with the counts that they had on `c6dcde0`. Python 3.8 and 3.15 were not
+  run here.
+- `test/round-9` went from `7d3de2d` to `e426f4f` at 03:57 and `main` at 04:20, each a fast-forward
+  of one commit without force, after a search for private details that found none. GitHub's runs
+  46806353599 and 46809198231 pass in all six jobs, each at its first attempt, with the checks of
+  the runs before by name but for the one check whose name changed.
+- The installer's eleventh run on the real install: `SKILL.md` and the manifest changed at 04:22,
+  each with a backup, after a rehearsal on copies and a dry run that named no removal. The selftest
+  passes, the status and the guard's answers to 55 made-up calls are as before, and the two files
+  are one local commit there, not pushed.
+- The local `main` of the main checkout went from `7d3de2d` to `e426f4f` at 04:21.
+- Nothing removed, by a search of the session's own commands and helpers.
+
+Left, and the user's to say or to make possible: a real session on a Mac; the items that need the
+user's accounts, a purchase or an install; whether the guard's costs and the three sessions' answers
+stand; what has had no fresh reader still (the pilot's round apart from its own readers, the hand
+joins of the record files, `e426f4f` and the records); the readers' points that are named and left;
+and what becomes of the scratch. None of it is a failing check.
 
 ## Not done, and why
 - Live checks: Codex (hooks need trust in `/hooks`), Cursor terminal agent (not installed), Hugging Face Jobs
@@ -7238,6 +7295,10 @@ is a failing check. After this round nothing is left that the session can move a
   installer run is done; "One more round under the goal" above. Open with that, and the user's to
   say: whether the sessions' answers and their costs stand, a reader for the commits that still had
   none, a real session on a Mac, and what becomes of the scratch.)
+  (Added on 2 December, later, by the same session: a twelfth reader has read the commits that had
+  none, and its points are repaired and on `main`; "A twelfth reader" above. Open with that, and the
+  user's to say: whether the sessions' answers and their costs stand, a real session on a Mac, and
+  what becomes of the scratch.)
 - Open, from round 8: whether the clock of this machine's WSL is mended, which is configuration
   outside this folder (the remedies are in REPORT.md, "What needs your decision" of the section "The
   second reading's fixes on the test branch"); whether further readers of my own fixes are wanted

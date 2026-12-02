@@ -362,6 +362,19 @@ move alone: a session on a Mac, your accounts, purchases and installs, and wheth
 stand are yours. Its section, "One more round under the goal", is the last before "1. What changed and
 why" now. In it and in this statement "I" and "this branch" are those of the statement "On your "Push
 main" of 24 November".
+The goal's check refused that close as well and named the commits and the readers' findings that were
+still unread or unrepaired, so I took those on 2 December: a twelfth reader read the five commits of
+texts and tests that had had no fresh reader, the guard session's `5c43689`, `d3a8e2d`, `1f618ce` and
+`7424b96` and my `c6dcde0`, and found no fault of behaviour; three of its points hold and are repaired in
+`e426f4f` (the skill's row names 120 seconds as the default that it is, and its check ties the row's
+number to the controller's; one sentence of the reference on what PowerShell's forms cost says which
+texts it holds for), and one sentence of my last record that said too much has a note at its place; all
+six of GitHub's jobs pass on `e426f4f` on the test branch and on `main` (runs 46806353599 and
+46809198231), as on the record before it (runs 46789054594 and 46789115105); and the installer's eleventh
+run on your real install is done, with its two files as one local commit there. What is left needs you: a
+session on a Mac, your accounts, purchases and installs, and whether the guard's costs stand. Its
+section, "A twelfth reader", is the last before "1. What changed and why" now. In it and in this
+statement "I" and "this branch" are those of the statement "On your "Push main" of 24 November".
 Decision record: `docs/upgrade/LEDGER.md`.
 
 ## Read this first
@@ -3082,6 +3095,40 @@ Decision record: `docs/upgrade/LEDGER.md`.
     (section 9); whether the guard's costs stand (point 74); what points 73 and 75 leave for you;
     the commits that still only their authors have read, this round's among them; and the scratch.
     None of it is a failing check. This record is read by nobody but me.
+    (Added with point 79: this record, `7d3de2d`, went to the test branch and to `main` on 2
+    December and all six of GitHub's jobs pass on it on each; of what this point names as left, the
+    guard session's four commits of texts and tests and `c6dcde0` have had a fresh reader since, and
+    three of its points are repaired. "So the shell ended the stop before its kill" stands; the
+    section's "the run went on" said too much and has a note. Point 79.)
+79. **A twelfth reader for the five commits that had had none: no fault of behaviour, three points
+    repaired; GitHub's jobs pass, and the installer's eleventh run on your real install is done** (2
+    December; "A twelfth reader"). The check that your goal runs at the end of a turn refused my
+    close of point 78 too and named the commits and the findings that were still unread or
+    unrepaired. I had decided against a twelfth reader; I took that back. The reader, an agent with
+    read access only that ran nothing, read the guard session's `5c43689`, `d3a8e2d`, `1f618ce` and
+    `7424b96`, which change texts and tests, and my `c6dcde0`: no fault of behaviour. Three of its
+    points hold. The row of `SKILL.md` gave `kill_after_s` as 120 seconds as if for every project;
+    that is the default, the row says so now, and its check holds that the row's number is the
+    controller's default. A sentence of the reference said that PowerShell's forms make the main
+    session's check 1.1 to 2 times as long; the reference's own figures bear that out for texts with
+    line feeds and show more with carriage returns, and the sentence says so now. And the message of
+    `c6dcde0` and a sentence of my last record said that with the advice as it was "the run went
+    on": the stop writes its request before any wait, so a run that heeds the request ended all the
+    same, and what was lost was the kill of a run that does not; a note at the sentence says so, and
+    the message stands as it is. The commit is `e426f4f`: three files, 7 lines added and 6 taken
+    out, no program changed. All eight test files pass on its tree on this machine, in WSL under
+    Python 3.12.3 and on Windows under 3.11.7, and all six of GitHub's jobs pass on it on the test
+    branch, run 46806353599, and on `main`, run 46809198231, each at its first attempt, with the
+    checks of the runs before, by name, but for the one check whose name changed. On the record
+    before it, `7d3de2d`, all six pass on each branch (runs 46789054594 and 46789115105). The
+    installer's eleventh run on your real install, from a clean clone of the public `main`, changed
+    `SKILL.md` and the manifest, each with a backup, after a dry run that named no removal; the
+    checks there hold, and the two files are one local commit in that repository, not pushed. The
+    local `main` of the main checkout is at `e426f4f`. I removed nothing. Left, and not mine to
+    move: a real session on a Mac; what needs your accounts, a purchase or an install (section 9);
+    whether the guard's costs stand (point 74); what points 73 and 75 leave for you; the readers'
+    points that are named and left; and the scratch. None of it is a failing check. This record is
+    read by nobody but me.
 
 ## The reading of the lines with many words that set a variable (21 November 2026): the change had made long loops slow; repaired, at a price on other long lines; its record corrected
 
@@ -30344,6 +30391,13 @@ In short:
   before its `--wait` begins: for `kill_after_s`, 120 seconds as configured. So the stop was ended by the
   shell before it had killed anything, the run went on, and the agent saw a timeout and no answer. The
   process session's record names this as a follow-up (point 73); it changes no program.
+  (Added with point 79: "the run went on" says too much. The stop writes its request file before any
+  wait, a run whose loop asks the kit's log module at each step reads that file about once a second, and
+  on Linux and macOS the stop sends its signal before the wait as well: a run that heeds the request
+  saved and ended although the shell had ended the stop. What was lost was the kill at the end of the
+  wait, of a run that does not heed the request; that run went on. The twelfth reader's point, which the
+  controller's lines bear out; the message of `c6dcde0` says the same as this sentence did and is not
+  changed. "A twelfth reader".)
 - **What the row says now.** `expctl stop <run> --wait 60s`; that the call gets a shell timeout of 5
   minutes, which in Claude Code is the Bash tool's `timeout` 300000; the reason, in one sentence; and
   what to do if the run is still active afterwards, which is `expctl watch <run> --until terminal`. 120
@@ -30546,6 +30600,9 @@ last steps" stands, less the stop advice and the three commits that now had a re
   November; I would not.
 - **The scratch of this work**: whether it goes is yours to say.
 - **This record is read by nobody but me.**
+- (Added with point 79: of this list, the guard session's four commits and `c6dcde0` have had a fresh
+  reader, the twelfth, and three of its points are repaired in `e426f4f`; "A twelfth reader". The other
+  items stand.)
 
 Sources: this session's own commands and their outputs on 1 and 2 December 2026; the two readers'
 reports; GitHub's runs 46760846007, 46760886737, 46781462853 and 46785226120, read through `gh`; `git
@@ -30553,6 +30610,260 @@ fetch` before and after each push; the helpers of the installer run and their ou
 of the install but masked places; and a search of my own commands and helpers for removals, run right
 before this record. The logs and the helpers are in this session's scratch folder, which a restart or a
 cleanup of the machine may clear.
+
+## A twelfth reader (2 December 2026): the five commits of texts and tests that had had no fresh reader are read, no fault of behaviour, three points repaired; GitHub's jobs pass, the installer's eleventh run on your real install is done; what is left needs you
+
+The check that your goal runs at the end of a turn refused the close of the section before this one as
+well. Its words named commits and readers' findings that were still unread or unrepaired, and besides
+them what I cannot move: that no real session has run on a Mac, that accounts, purchases and installs
+remain with you, and that the guard's costs are undecided. The first I could move, and I had decided
+against it in point 78; I took that decision back. The session stood twice in this round, between 02:20
+and 02:45 and again some time between 03:12 and 03:56, and you wrote "Try again" each time, and once more
+at about 03:56 while I was working. All times are UTC, of 2 December 2026.
+
+In short:
+
+1. **A twelfth reader read the five commits that had had no fresh reader**: the guard session's
+   `5c43689`, `d3a8e2d`, `1f618ce` and `7424b96`, which change the reference and three test files, and my
+   `c6dcde0`. No fault of behaviour.
+2. **Three of its points hold and are repaired.** The row of `SKILL.md` on stopping a run names 120
+   seconds as the default that it is, and its check holds that the row's number is the controller's
+   default. One sentence of the reference on what PowerShell's forms cost says which texts it holds for.
+   And a sentence of my last record that said too much has a note at its place.
+3. **One commit, `e426f4f`**: three files, 7 lines added and 6 taken out. No program changes; the guard,
+   the controller and every script are byte for byte those of `7d3de2d`.
+4. **All eight test files pass on its tree on this machine**, in WSL and on Windows, and **in all six of
+   GitHub's jobs** on the test branch (run 46806353599) and on `main` (run 46809198231). GitHub's runs on
+   the record before, `7d3de2d`, pass in all six jobs on each branch too.
+5. **The installer's eleventh run on your real install is done**: `SKILL.md` and the manifest changed,
+   each with a backup, nothing removed; the two files are one local commit there, not pushed.
+6. **I removed nothing.**
+7. **What is left needs you**; the list is at the end.
+
+### GitHub's runs on the last record
+
+`7d3de2d` went to the test branch and to `main` at 01:40, each as a fast-forward of one commit and
+without force, after a search of its added lines and its message for private details that found none. I
+pushed `main` without waiting for the test branch's run: the commit changes record files only, and no
+test and no workflow reads them. That was my decision.
+
+- **Run 46789054594, on the test branch**, passes in all six jobs at its first attempt, complete at
+  02:04.
+- **Run 46789115105, on `main`**, passes in all six jobs at its first attempt, complete at 02:06.
+- In both, each job has the checks of the runs on `c6dcde0`, job by job and by the checks' names: 2,353
+  to 2,371 in a job. No line begins with FAIL.
+- The local `main` of the main checkout went from `c6dcde0` to `7d3de2d` at 01:40.
+
+### The twelfth reader
+
+An agent on Opus with read access only; it ran nothing and wrote nothing. Its brief was for correctness:
+for each changed sentence whether it is true of the code, for each changed row or check whether it tests
+what its name says and whether it could fail, and for each message whether the difference bears it out. A
+paragraph of its own said not to look for ways past the guard and to propose no line that would get past
+it. I gave it the commits' ids and the files, not my conclusions. It read for about three minutes from
+02:13. With it I have started twelve readers under the goal.
+
+What it found, commit by commit, and what I made of each. I ran nothing of the guard for these; where I
+checked a point, I say how.
+
+- **`5c43689`, the reference on what two readings cost in time.** *One sentence says that PowerShell's
+  forms made the main session's check "1.1 to 2 times as long"; the figures that the same commit gives
+  under "How long it takes" go past that.* True, by the reference's own figures: with line feeds 6.3
+  seconds against 5.5 and 1.7 against 1.1, which is 1.1 and 1.5 times; with Windows line ends the limit
+  of 12 seconds against 5.6 and 4.2 against 1.1, at least 2.1 and 3.8 times; with a lone carriage return
+  besides 6.8 against 1.1, which is 6.2 times. The sentence holds for texts with line feeds and now says
+  so, and that it is more where the text has carriage returns. I measured nothing anew.
+- *"2.8 to 4.3 times" with a lone carriage return, where `bash -c` at 1.8 seconds against 7.4 to 7.9
+  gives up to 4.4.* The figures are rounded to a tenth of a second, and the reader says itself that the
+  true ratio may be inside the range. Left.
+- *The rest agrees with itself*, and the refusal "after 12.1 seconds" fits the order in which the guard
+  runs its rules.
+- **`d3a8e2d`, three test files.** No fault. The counts of the message are right; the rows are each a
+  check of their own and can fail; nothing rests on a system or on a version of Python. The reader could
+  not tell by reading whether two rows fail on the altered copies that the message names; that is the
+  author's own table, which I did not run again.
+- **`1f618ce`, six lines of the reference.** No fault.
+- **`7424b96`, one row of a test file.** No fault by reading, with the same word on the altered copies.
+- **`c6dcde0`, mine.** *The commit's message says that with the advice as it was the shell ended the stop
+  "before the stop's own kill: the run went on".* That says too much, and so did a sentence of my last
+  record. The stop writes its request file before any wait, a run whose loop asks the kit's log module at
+  each step reads that file about once a second, and on Linux and macOS the stop sends its signal before
+  the wait as well. So a run that heeds the request saved and ended although the shell had ended the
+  stop. What was lost was the kill at the end of the wait, of a run that does not heed the request: that
+  run went on. I read the lines of the controller that the reader names and they say so. The row itself,
+  "a call that the shell ends first kills nothing", is right. The message of a commit is not changed; a
+  note at my sentence says it, and this paragraph is the message's correction.
+- *The row's "(120 s)" is the default, not what a stop uses*: a stop takes the project's own
+  `kill_after_s`, or the value given on the command line. *And the check never compared the number in the
+  row with the default*, so the row could have gone stale unseen. Both true. The row now says "120 s by
+  default", and the check holds that the number in the row is the default in the controller's file. What
+  stays: a project that sets `kill_after_s` above 240 seconds gets from the row a timeout that is too
+  short for it. The row names the setting, so an agent can see that; no check of the kit can know a
+  project's value.
+- *The check itself is sound*: its patterns match the row, its arithmetic is right, it fails where the
+  row gives the wait in minutes, and nothing in it rests on a system or a version.
+- *"Waits up to `kill_after_s` before the wait begins" is true*; on Linux and macOS that wait happens
+  only where the system gives a key or a fitting start time for the process, which "up to" covers.
+- *The two reworded sentences of the reference and the comment are true.* One edge: the controller's test
+  for a number takes the value that is "not a number" for one, so "names what is no number" is loose for
+  that value. Only a run that writes its own record could hold it. Left.
+- **What the reader did not judge**: the guard's reading of the new rows; whether a shell that ends a
+  call ends the controller's process with it, which the row rests on; and every figure of time beyond
+  whether the figures agree with each other. `docs/GUIDE.md` and one place of the reference keep `--wait
+  5m`: those are for a person's terminal, which ends no command.
+
+### The commit: `e426f4f`
+
+Three files, 7 lines added and 6 taken out, committed at 03:56 in UTC with the no-reply address:
+
+- `.claude/skills/nn-training/SKILL.md`: in the row on stopping a run, "(120 s)" is "(120 s by default)".
+- `tests/test_kit.py`: the check of that row asks for the words "`kill_after_s` (N s by default)" with N
+  the default in the controller's file, where it asked only for the setting's name; and its name says so.
+  The count of checks is the same; one name is new and one is gone.
+- `docs/REFERENCE.md`: the sentence on what PowerShell's forms cost, as above.
+
+That the tightened check can fail I saw on a snapshot with the new check and the row as it was: there the
+kit's file, on Windows under Python 3.11.7, passes 1,426 checks and fails this one alone.
+
+### The tests on this machine
+
+On a snapshot of the work tree, `c6b8a94`, whose tree is the tree of `e426f4f`: all eight files, in WSL
+under Python 3.12.3 from 02:58 to 03:12 and on Windows under Python 3.11.7 from 03:12 to 03:49, each "ALL
+PASS" with no failing check.
+
+| System | Units | Kit | Review fixes | Ports | Loop | Remote | Benchmarks | Real shells |
+|---|---|---|---|---|---|---|---|---|
+| WSL, Python 3.12.3 | 19 | 1,428 | 346 | 136 | 294 | 101 | 54 | 3 |
+| Windows, Python 3.11.7 | 19 | 1,427 | 344 | 138 | 293 | 101 | 54 | 6 |
+
+Each file has the count that it had on `c6dcde0`. Before that pass the kit's file ran by itself on the
+snapshot with the row as it was, on Windows from 02:48 to 02:58: the one failure named above. I did not
+run Python 3.8 and 3.15 on this machine for this round; GitHub's jobs do.
+
+### The test branch and `main`, and GitHub's runs on the commit
+
+- **The commit.** `e426f4f`, made at 03:56. Its tree is the tree of the snapshot that the tests above ran
+  on.
+- **The test branch.** At 03:57 it went from `7d3de2d` to `e426f4f`, a fast-forward of one commit,
+  without force, after the search of the commit's added lines and message for private details: no line
+  matches, and the address and the dates are as they should be.
+- **Run 46806353599 on it** passes in all six jobs at its first attempt. Every job got a machine at once,
+  and the jobs ended between 04:09 and 04:18. No line begins with FAIL, and each job has eight result
+  lines, each of them "ALL PASS", with nothing behind the last.
+
+| Job | Interpreter | Units | Kit | Review fixes | Ports | Loop | Remote | Benchmarks | Real shells | All |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ubuntu-latest, Python 3.x | 3.15.2 | 19 | 1,428 | 346 | 136 | 294 | 101 | 42 | 3 | 2,369 |
+| ubuntu-24.04, Python 3.8 | 3.8.18 | 19 | 1,428 | 346 | 135 | 283 | 101 | 42 | 3 | 2,357 |
+| windows-latest, Python 3.x | 3.15.2 | 19 | 1,427 | 344 | 138 | 294 | 101 | 42 | 6 | 2,371 |
+| windows-latest, Python 3.8 | 3.8.10 | 19 | 1,427 | 344 | 137 | 294 | 101 | 42 | 6 | 2,370 |
+| macos-latest, Python 3.x | 3.15.2 | 19 | 1,428 | 346 | 136 | 283 | 101 | 42 | 6 | 2,361 |
+| macos-latest, Python system | 3.9.6 | 19 | 1,423 | 344 | 135 | 283 | 101 | 42 | 6 | 2,353 |
+
+- **Against the run on `7d3de2d` on `main`** (46789115105), job by job and by the checks' names: in the
+  kit's file one name is gone and one is new in every job, the check whose name this commit changed; no
+  other file differs, and no other check of the older run is missing in a job.
+- **`main`.** At 04:20, once that run had passed, `main` went from `7d3de2d` to `e426f4f`, a fast-forward
+  of one commit, without force; the helper pushed only after a fetch had shown that the test branch on
+  GitHub was at the same commit, so that the push made nothing newly public.
+- **Run 46809198231 on `main`** passes in all six jobs at its first attempt, with the checks of the test
+  branch's run, job by job and by the checks' names; its jobs ended between 04:33 and 04:45.
+- **The local `main`** of the main checkout went from `7d3de2d` to `e426f4f` at 04:21, as a fast-forward.
+  It follows once more when this record is on `main`; this record cannot say that it did.
+
+### The installer's eleventh run on your real install
+
+One of the commit's three files is a file that the installer puts into a project, `SKILL.md`, so your
+real install needed a run to have the row as it is now. It went as the tenth run did, under the goal and
+by my reading of it: a read-only look, a rehearsal on fresh copies of the install's files, a dry run on
+the install, the run, the checks, and a local commit there.
+
+- **Before the run.** The install was as the tenth run's commit had left it: at 02:49 nothing was staged
+  there, its 27 kit files had the hashes of its manifest and its status entries numbered 418, and of the
+  331 files that I list there none was added, removed or changed, then and again at 03:59.
+- **The rehearsal**, on fresh copies of those 331 files and with a clone of `e426f4f`: the installer's
+  dry run and its run named the same two files and no removal, the 55 made-up calls got the same answers
+  before and after, and a commit limited to those two paths held on a copy that was a repository of its
+  own.
+- **What changed there**, at 04:22, from a clone that the helper had first shown to be a clean checkout
+  of GitHub's `main`: `SKILL.md` and the manifest, each with a backup in a new folder under the install's
+  `.claude/backups/`, and each backup byte for byte my copy of that file from before the run. The
+  installer's other 31 files were up to date. The settings file, the config, `CLAUDE.md`, `.gitignore`,
+  the journal and the runs are as before. The dry run on the install had named the same files as the
+  rehearsal's and no removal.
+- **Checked by running, there.** `expctl selftest` passes: 15 checks, no required one unmet, and the same
+  two optional ones not met as before. `expctl status` gives the same answer from the copy of the kit
+  before the run and from the new one, key by key: five runs, four completed and one failed. Through the
+  command that its settings register, the guard lets a harmless read pass, refuses input it cannot read,
+  refuses both configured final commands typed directly and asks for `expctl final-eval`. The 27 files of
+  its skill, hooks and agents folders equal the kit's, apart from lines in five of them that name its
+  interpreter. `runlog.py` has the public names and call signatures that it had, and `expctl.py` its
+  twelve subcommands.
+- **The guard there decides as before.** The guard's file is not among the two. I put the 55 made-up
+  calls of the ninth run to it before and after this run, with that install's own config; none was
+  carried out, and all 55 get the answer that they got. A call took the guard 0.2 to 0.4 s.
+- **Committed there.** The two files are one local commit in that repository, made shortly before 04:25:
+  exactly those paths, by that repository's own identity, with no hook skipped, its parent the tenth
+  run's commit, not pushed (its branch has no upstream). Right before it the two changed entries were the
+  paths of the installer's backup folder and nothing was staged; after it that repository's other status
+  entries number 418 as before. Git counts 2 lines added and 2 removed. The guard's record there, which
+  git ignores, has 100 lines more than before this run: 90 marked `upgrade-check` and 10 from the checks'
+  own probes. The checks ran twice there: the first time I had cut their first lines, the selftest's
+  summary among them, out of what I read. To undo the commit while it is the newest one there: `git reset
+  --soft HEAD~1`; and copying the two backups back would undo the run.
+- **A paragraph of that commit's message is headed "A correction" and is none.** It quotes the tenth
+  run's message, "so the shell ended the stop before its kill", and adds that a run which heeds the
+  request ended all the same. The quoted sentence is true and stands; the paragraph adds what it left
+  unsaid. I did not amend either commit: an amend rewrites a commit in a repository of yours that is not
+  this kit's.
+- **Not done there.** Its two registered scripts, a launch and a final evaluation were not run, no agent
+  session was started, `install.py --worktrees` was not run, and that repository was not pushed. No file
+  below a sealed path was opened. The one alert that `expctl status` names there I did not read.
+- **To know.** A session in that project reads the new row of `SKILL.md` when it next loads the skill.
+  Nothing that a session there may or may not do changes with this run.
+
+### What I removed: nothing
+
+By a search of my own commands and of the helpers that I wrote, from the record of 24 November on, 1,887
+calls up to 04:47 on 2 December: no command of mine removed a file or a folder. Against the search for
+the last record fourteen places more match, and none is a removal: the word "move" in eleven places of
+texts that I wrote, this record's among them, and two letters inside a file's name, three times. The
+installer makes backups and removes nothing, and its dry run on the install named no removal before I let
+it run. The scratch of this work stands and has grown by the clone, the copies and the lists of the
+eleventh installer run, by the logs of this machine's test passes and by the logs of GitHub's runs; and
+this repository has two local branches more, the snapshots that the tests ran on, which are not pushed.
+
+### What is left
+
+None of this is a failing check. The list of "One more round under the goal" stands, less what this round
+took:
+
+- **A real session on a Mac.** GitHub's macOS runner runs the tests, in two jobs; no agent session, no
+  training and no sleep has run on a Mac. I have no Mac.
+- **What needs your accounts, a purchase or an install** (section 9): Claude Code in WSL, a paid run on
+  Hugging Face Jobs, Cursor, Codex and Docker Desktop. And section 10's items, which need a measurement
+  or a build.
+- **Whether the guard's costs stand** (point 74), and the places of the guard that nobody tried, which go
+  to you and not into this file.
+- **What the process session's record still leaves for you** (point 73), and **the pilot's** (point 75).
+- **What has had no fresh reader still**: the pilot's round apart from its own five readers, the hand
+  joins of the two record files in the four merges, and this round's `e426f4f` and the records. I start
+  no thirteenth reader for one word in a row, one clause of a check and one sentence: that decision is
+  mine and can be taken back.
+- **The readers' points that are named and left**: those of this section (the rounded range, a project
+  with a long `kill_after_s`, the value that is "not a number") and those of the sections before.
+- **`expctl status` on your real install names one alert** that I did not read, since it is that
+  project's state.
+- **The scratch of this work**: whether it goes is yours to say.
+- **This record is read by nobody but me.**
+
+Sources: this session's own commands and their outputs on 2 December 2026; the twelfth reader's report;
+the lines of the controller and of the run's log module that it names, which I read; GitHub's runs
+46789054594, 46789115105, 46806353599 and 46809198231, read through `gh`; `git fetch` before and after
+each push; the helpers of the installer run and their outputs, which name nothing of the install but
+masked places; and a search of my own commands and helpers for removals, run right before this record.
+The logs and the helpers are in this session's scratch folder, which a restart or a cleanup of the
+machine may clear.
 
 ## 1. What changed and why
 

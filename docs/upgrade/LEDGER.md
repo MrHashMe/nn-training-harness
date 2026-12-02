@@ -575,6 +575,10 @@ round are UTC.
   shell, with one check, and three wordings; it is on `test/round-9` and on `main`, and the installer ran a tenth time
   on the user's real install; REPORT.md, "One more round under the goal". A row of the skill's table, a wording, a
   push and an installer run decide nothing that has a row here.)
+  (Added on 2 December, later: `e426f4f` adds two words to the row of `SKILL.md` on stopping a run, ties its check to
+  the controller's default and rewords one sentence of the reference, after a twelfth reader; it is on `test/round-9`
+  and on `main`, and the installer ran an eleventh time on the user's real install; REPORT.md, "A twelfth reader". A
+  reader, a wording, a push and an installer run decide nothing that has a row here.)
 
 ## Coverage map
 

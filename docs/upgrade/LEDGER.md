@@ -585,6 +585,12 @@ round are UTC.
   row's check to those numbers, after five more readers; it is on `test/round-9` and on `main`, and the installer ran
   a twelfth time on the user's real install; REPORT.md, "The stop's own wait". A repair of what the stop's help text
   said already, a reader, a wording, a push and an installer run decide nothing that has a row here.)
+  (Added on 2 December, last: `3a15fb8` makes the controller of a remote run know a stop request from an earlier
+  controller's time by the time that it names, not by the system's clock, so that a stop after a clock that was set
+  back is taken and an attach after one does not stop its run, after one more reader's three looks; it is on
+  `test/round-9` and on `main`, and the installer ran a thirteenth time on the user's real install; REPORT.md, "The
+  request that is a stop". A repair of what a stop does already, a reader, a push and an installer run decide nothing
+  that has a row here.)
 
 ## Coverage map
 

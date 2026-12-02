@@ -194,6 +194,18 @@ all six of GitHub's jobs on `test/round-9` and on `main` (runs 46835254130 and 4
 installer's twelfth run on the real install is done, four files as one local commit there; and the
 local `main` is at `1392b1a`. No real job and no real ssh target ran. Nothing is left that the
 session can move alone.
+The goal's check refused that close too, and named only what is the user's. Of what the entry had
+left, one thing was still the session's to move, and it took it on 2 December ("The request that is
+a stop" below): a stop that a remote run's controller did not take after the system's clock was set
+back. The controller knows a request from an earlier controller's time by the time that it names
+now; an attach that stopped its run after a clock set back is repaired with it; one reader, the
+eighteenth, looked three times before the commit, the third time without a fault of behaviour;
+`3a15fb8` changes three files, one program among them and not the guard. The eight test files pass
+on it on this machine and in all six of GitHub's jobs on `test/round-9` and on `main` (runs
+46875764134 and 46880670389); the installer's thirteenth run on the real install is done, two files
+as one local commit there; and the local `main` is at `3a15fb8`. No clock was set back and no real
+job or ssh target ran. Nothing is left that the session can move alone, and the goal's condition
+cannot be met by it from this machine.
 
 # Upgrade progress
 
@@ -6798,6 +6810,66 @@ session on a Mac; a real remote run; the items that need the user's accounts, a 
 install; whether the guard's added check times and the three sessions' answers stand; what has had
 no fresh reader (the pilot's round apart from its own readers, the hand joins of the record files,
 and the records); and what becomes of the scratch. None of it is a failing check.
+(Added with the entry "The request that is a stop", by the same session: of this "Left", the stop
+after a clock that was set back, one of the two limits of the remote controller that REPORT.md
+names, is repaired; that entry follows.)
+
+## The request that is a stop (2 December): a stop reaches a remote run's controller after a clock that was set back too, one reader's three looks, GitHub's jobs pass, the thirteenth installer run is done
+
+What the session that keeps the records took after the goal's check had refused the close of the
+entry above too, naming only what is the user's. Of what that entry left, one thing was still the
+session's to move: a stop that a remote run's controller does not take after the system's clock was
+set back. Done on 2 December under the user's goal of 24 November. One commit of the kit, `3a15fb8`.
+REPORT.md, "The request that is a stop" and point 81.
+
+Done:
+- GitHub's runs on the record before, `ad26369`, pass in all six jobs at the first attempt on
+  `test/round-9` (46843614883) and on `main` (46843639559), with the counts of the runs on
+  `1392b1a`.
+- The repair, the session's own decision. The controller in `nnremote.py` told a new stop request
+  from one of an earlier controller's time by the request's time against its own start. After a
+  clock that was set back since that start, a stop that comes by the request file alone, as every
+  stop does on Windows, was not taken, and the run went on while the stop's answer said that the
+  request was sent. After one that was set back before an attach, the old request stopped the run.
+  The controller reads the request file once at its start now and knows the old request by the time
+  that it names; any other that names a time is taken, whatever the clock says. Where that first
+  read fails, the time against the start decides, as before.
+- Five cases more in one check of `tests/test_remote.py` and a harder attach check (107 checks, as
+  before).
+- One reader, the eighteenth (an agent on Opus, read only, it ran nothing; a brief for correctness
+  that asks for no way past the guard), three looks, each before the commit. The first found a fault
+  that the first form had brought in and the second fault above; both repaired. The second took a
+  case for a fault that `expctl stop` cannot make; a clause and a check for it stood for an hour,
+  and the third look showed that, so both are out again. The third found no fault of behaviour. Four
+  older points that it named stay, with their reasons, in REPORT.md.
+- Eight altered copies of the committed form, each with one part of the rule taken out, run on
+  Windows: each fails one or two checks, and the tree passes. Three earlier sets, of five, seven and
+  eight, on the forms before.
+- `3a15fb8` (2 December, 11:53): three files, 68 lines added, 17 taken out. The guard is unchanged.
+- Tests on this machine, on the commit's tree: all eight files pass in WSL under Python 3.12.3 and
+  on Windows under 3.11.7, with the counts that they had on `ad26369`. Python 3.8 and 3.15 were not
+  run here.
+- `test/round-9` went from `ad26369` to `3a15fb8` at 11:54 and `main` at 12:23, each a fast-forward
+  of one commit without force, after a search for private details that found none. GitHub's runs
+  46875764134 and 46880670389 pass in all six jobs, each at its first attempt, with the checks of
+  the runs before by name but for one check whose name changed.
+- The installer's thirteenth run on the real install: `nnremote.py` and the manifest changed at
+  12:24, each with a backup, after a rehearsal on copies and a dry run that named no removal. The
+  selftest passes, the status and the guard's answers to 55 made-up calls are as before, and the two
+  files are one local commit there, not pushed.
+- The local `main` of the main checkout went from `ad26369` to `3a15fb8` at 12:24.
+- Nothing removed, by a search of the session's own commands and helpers. No process was ended.
+
+Not run: a real job on Hugging Face, which costs money, and a real ssh target; and no clock was set
+back, which is not the session's to do. The cases of the check stand in for it.
+
+Left, and the user's to say or to make possible; the session can move none of it alone: a real
+session on a Mac; a real remote run; the items that need the user's accounts, a purchase or an
+install; whether the guard's added check times and the three sessions' answers stand; one limit of
+the remote controller on a disk that takes no write; what has had no fresh reader (the pilot's round
+apart from its own readers, the hand joins of the record files, and the records); and what becomes
+of the scratch. None of it is a failing check. The goal's condition cannot be met by the session
+from this machine: its check refuses a close for as long as the first four stand.
 
 ## Not done, and why
 - Live checks: Codex (hooks need trust in `/hooks`), Cursor terminal agent (not installed), Hugging Face Jobs
@@ -7384,6 +7456,10 @@ and the records); and what becomes of the scratch. None of it is a failing check
   `--kill-after` reaches a remote run; "The stop's own wait" above. Open with that, and the user's
   to say: whether the sessions' answers and their costs stand, a real session on a Mac, a real
   remote run, and what becomes of the scratch.)
+  (Added on 2 December, last, by the same session: a stop reaches a remote run's controller after a
+  clock that was set back too; "The request that is a stop" above. Open with that, and the user's to
+  say: whether the sessions' answers and their costs stand, a real session on a Mac, a real remote
+  run, and what becomes of the scratch.)
 - Open, from round 8: whether the clock of this machine's WSL is mended, which is configuration
   outside this folder (the remedies are in REPORT.md, "What needs your decision" of the section "The
   second reading's fixes on the test branch"); whether further readers of my own fixes are wanted

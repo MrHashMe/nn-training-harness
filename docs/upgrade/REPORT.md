@@ -392,6 +392,21 @@ Mac, a real remote run, your accounts, purchases and installs, and whether the g
 stand are yours. Its section, "The stop's own wait", is the last before "1. What changed and why" now. In
 it and in this statement "I" and "this branch" are those of the statement "On your "Push main" of 24
 November".
+The goal's check refused that close too, and named only what is yours. Of what the last section had left,
+one thing was still mine to move, and I took it on 2 December: a stop that the controller of a remote run
+did not take after the system's clock was set back. The controller knows a request from an earlier
+controller's time by the time that it names now, not by the clock; a second fault of the old comparison,
+an attach that stopped its run after a clock set back, is repaired with it. One reader, the eighteenth,
+looked three times before the commit; its third look found no fault of behaviour. The commit is
+`3a15fb8`, three files; all eight test files pass on it on this machine, and all six of GitHub's jobs on
+the test branch and on `main` (runs 46875764134 and 46880670389), as on the record before it (runs
+46843614883 and 46843639559); and the installer's thirteenth run on your real install is done, with its
+two files as one local commit there. No clock was set back for it and no real job or ssh target ran.
+Nothing is left that I can move alone, and the goal's condition cannot be met from here by me: a session
+on a Mac, a real remote run, your accounts, purchases and installs, and whether the guard's added check
+times stand are yours. Its section, "The request that is a stop", is the last before "1. What changed and
+why" now. In it and in this statement "I" and "this branch" are those of the statement "On your "Push
+main" of 24 November".
 Decision record: `docs/upgrade/LEDGER.md`.
 
 ## Read this first
@@ -3189,6 +3204,47 @@ Decision record: `docs/upgrade/LEDGER.md`.
     session on a Mac; a real remote run; what needs your accounts, a purchase or an install (section
     9); whether the guard's added check times stand (point 74); what points 73 and 75 leave for you;
     and the scratch. None of it is a failing check. This record is read by nobody but me.
+    (Added with point 81: this record, `ad26369`, went to the test branch and to `main` on 2
+    December and all six of GitHub's jobs pass on it on each. Of the "two limits of the remote
+    controller" that this point's section names as left, the second, the stop after a clock that was
+    set back, is repaired in `3a15fb8`. Point 81.)
+81. **A stop reaches a remote run's controller after a clock that was set back too; one reader,
+    three looks; GitHub's jobs pass, and the installer's thirteenth run on your real install is
+    done** (2 December; "The request that is a stop"). The check that your goal runs at the end of a
+    turn refused my close of point 80 too, and named only what is yours. Of what point 80 left, one
+    thing was still mine to move: the second of its two limits of the remote controller. The
+    controller told a new stop request from one of an earlier controller's time by the request's
+    time against its own start. After a clock that was set back since that start, a stop that comes
+    by the request file alone, as every stop does on Windows, was not taken, and the run went on, on
+    a machine that may be paid for, while the stop's answer said that the request was sent. And
+    after a clock that was set back before an attach, the old request stopped the run that the
+    attach was to pick up. What "older" should mean there was my decision: the controller reads the
+    request file once at its start and knows the old request by the time that it names; any other
+    request that names a time is taken, whatever the clock says; where that first read fails, the
+    time against the start decides, as before. One reader, the eighteenth, an agent with read access
+    only that ran nothing, looked three times, each before the commit. Its first look found a fault
+    that my first form had brought in and the second fault above; both are repaired. Its second look
+    took a case for a fault that `expctl stop` cannot make, and I followed it without running it
+    first; its third look showed that, and that part is out again. The third look found no fault of
+    behaviour; four older points that it named stay with their reasons, in the section. Eight copies
+    of the kit, each with one part of the rule taken out, each fail one or two checks of
+    `tests/test_remote.py` on Windows. The commit is `3a15fb8`: three files, 68 lines added and 17
+    taken out; the guard is unchanged. All eight test files pass on its tree on this machine, in WSL
+    under Python 3.12.3 and on Windows under 3.11.7, and all six of GitHub's jobs pass on it on the
+    test branch, run 46875764134, and on `main`, run 46880670389, each at its first attempt, with
+    the checks of the runs before, by name, but for one check whose name changed. On the record
+    before it, `ad26369`, all six pass on each branch (runs 46843614883 and 46843639559). The
+    installer's thirteenth run on your real install, from a clean clone of the public `main`,
+    changed `nnremote.py` and the manifest, each with a backup, after a dry run that named no
+    removal; the checks there hold, and the two files are one local commit in that repository, not
+    pushed. The local `main` of the main checkout is at `3a15fb8`. I removed nothing, ended no
+    process and set no clock: the cases of the check stand in for a clock that was set back, and the
+    repair ran against the kit's stand-ins and not against a real job or a real ssh target. Nothing
+    is left that I can move alone, and the goal's condition cannot be met from this machine by me.
+    Yours: a real session on a Mac; a real remote run; what needs your accounts, a purchase or an
+    install (section 9); whether the guard's added check times stand (point 74); what points 73 and
+    75 leave for you; and the scratch. None of it is a failing check. This record is read by nobody
+    but me.
 
 ## The reading of the lines with many words that set a variable (21 November 2026): the change had made long loops slow; repaired, at a price on other long lines; its record corrected
 
@@ -31509,6 +31565,9 @@ here.
   was set back past the controller's start in between, the request reads as older than the controller and
   is not taken. The local supervisor was repaired for that earlier; the controller's loop was not, and a
   repair needs a decision on what "older" should mean there. No run of the kit's tests meets it.
+  (Added with point 81: the second of the two is repaired in `3a15fb8`. The decision on "older" was mine:
+  the controller knows the request from before by the time that it names, which it reads at its start.
+  The first stands. "The request that is a stop".)
 - **What the process session's record still leaves for you** (point 73), and **the pilot's** (point 75).
 - **What has had no fresh reader**: the pilot's round apart from its own five readers, the hand joins of
   the two record files in the four merges, and the records themselves, this one among them.
@@ -31516,10 +31575,256 @@ here.
   project's state.
 - **The scratch of this work**: whether it goes is yours to say.
 - **This record is read by nobody but me.**
+- (Added with point 81: of this list, the second of the two limits of the remote controller is repaired;
+  "The request that is a stop". The other items stand.)
 
 Sources: this session's own commands and their outputs on 2 December 2026; the five readers' reports; the
 lines of the controller and of `nnremote.py` that they name, which I read; GitHub's runs 46812509663,
 46812530892, 46835254130 and 46838987399, read through `gh`; `git fetch` before and after each push; the
+helpers of the installer run and their outputs, which name nothing of the install but masked places; and
+a search of my own commands and helpers for removals, run right before this record. The logs and the
+helpers are in this session's scratch folder, which a restart or a cleanup of the machine may clear.
+
+## The request that is a stop (2 December 2026): a stop reaches a remote run's controller after a clock that was set back too, one reader's three looks, GitHub's jobs pass, the installer's thirteenth run on your real install is done; what is left needs you
+
+The check that your goal runs at the end of a turn refused the close of the section before this one too,
+at about 09:15. Its words: no real session has run on a Mac, only GitHub's macOS runner; no real remote
+run has been done; accounts, purchases and installs remain with you; the guard's check times are
+undecided; and passing jobs and local tests "do not establish perfection on every platform". Each of
+these is yours, and I say so again at the end. Of what the last section named as left, one thing was
+still mine to move: the second of its "two limits of the remote controller", a stop that the controller
+does not take after the system's clock was set back. The section said that a repair "needs a decision on
+what "older" should mean there". I made that decision, and it is mine: this section says which, and what
+came of it. All times are UTC, of 2 December 2026.
+
+In short:
+
+1. **A stop reaches a remote run's controller whatever the system's clock did.** The controller told a
+   new request from an old one by comparing the request's time with its own start. After a clock that was
+   set back, a stop that comes by the request file alone, as every stop does on Windows, read as the old
+   one and was not taken: the run went on, on a machine that may be paid for, while the stop's answer
+   said that the request was sent. The controller reads the request file once at its start now and knows
+   the old request by the time that it names.
+2. **A second fault of the same comparison is repaired with it**, found by the reader: after a clock that
+   was set back before an attach, the old request read as a new one and stopped the run.
+3. **One reader, the eighteenth, looked three times, each time before the commit.** Its first look found
+   a fault that my first form had brought in, and the second fault above. Its second look took something
+   for a fault that is none, and I followed it for an hour; its third look showed that, and that part is
+   out again. The third look found no fault of behaviour.
+4. **One commit, `3a15fb8`**: three files, 68 lines added and 17 taken out. One program changes,
+   `nnremote.py`; the guard is byte for byte that of `5d325c1`.
+5. **All eight test files pass on its tree on this machine**, in WSL and on Windows, and **in all six of
+   GitHub's jobs** on the test branch (run 46875764134) and on `main` (run 46880670389). GitHub's runs on
+   the record before, `ad26369`, pass in all six jobs on each branch too.
+6. **The installer's thirteenth run on your real install is done**: `nnremote.py` and the manifest
+   changed, each with a backup, nothing removed; the two files are one local commit there, not pushed.
+7. **I removed nothing**, and I ended no process.
+8. **No clock was set back for this, and the paid path is not run.** The machine's clock is not mine to
+   change: the checks give the controller requests whose times read as older. No real job and no real ssh
+   target ran.
+9. **Nothing is left that I can move alone.** What is left needs you; the list is at the end.
+
+### GitHub's runs on the last record
+
+`ad26369` went to the test branch and to `main` at 08:41, each as a fast-forward of one commit and
+without force, after a search of its added lines and its message for private details that found none.
+
+- **Run 46843614883, on the test branch**, and **run 46843639559, on `main`**, pass in all six jobs, each
+  at its first attempt; I read both at 09:13.
+- In both, the jobs have 2,359 to 2,377 checks: 2,375 on `ubuntu-latest` under Python 3.15.2, 2,363 on
+  `ubuntu-24.04` under 3.8.18, 2,377 and 2,376 on Windows under 3.15.2 and 3.8.10, 2,367 and 2,359 on
+  macOS under 3.15.2 and the system's 3.9.6. These are the counts of the runs on `1392b1a`. No line
+  begins with FAIL.
+- The local `main` of the main checkout followed to `ad26369`, as a fast-forward.
+
+### What was wrong
+
+`expctl stop RUN` writes a request file into the run's folder, with the time of the request, and on Linux
+and macOS it also signals the run's supervisor. For a remote run the supervisor is the run's controller
+on this machine. On Windows there is no signal: the file is the whole stop, and where the controller is
+proven as the supervisor the stop does nothing more than write it.
+
+A run's folder can hold a request from an earlier controller's time: a run that was stopped while its
+target could not be reached, was lost and is picked up by `nnremote.py attach`. That request must not
+stop the run again. The controller told the two apart by time: a request whose time is not before the
+controller's own start was this controller's, any other was the old one.
+
+- **After a clock that was set back since the controller's start**, a new stop names a time before that
+  start. By the file alone it was not taken, at no later round either, until a stop was asked again once
+  the clock had passed the start's time. Point 80 named this as a limit and left it. This machine's WSL
+  clock has been stepped back and forth by two time services (the notes of round 8), so the case is not
+  far-fetched here; on Linux a stop also signals, and the signal was taken.
+- **After a clock that was set back before an attach**, the old request names a time after the new
+  controller's start and was taken: the attach stopped the run that it was to pick up. The reader's first
+  look found this.
+
+### What the controller does now
+
+It reads the request file once, at its start, before it is on record as the run's supervisor. From then
+on:
+
+- A request that names **another time** than the one at the start did, or any time where there was no
+  request, was written since. It is taken, whatever the system's clock says.
+- A request that names **the time that the one at the start named** is the old one and is not taken. A
+  stop by a signal alone writes the request anew over it, as before.
+- Where **the read at the start failed** (the file was there and could not be read), the request's time
+  against the controller's start decides, as it did for every request before. The first form of my change
+  took every request there; the reader's first look found that an unreadable file at an attach then made
+  the old request a stop.
+- A time that is **no number**, the float "not a number" too, is no request's.
+
+Only an attach finds a request at the start. A launch's folder is new, and `expctl stop` refuses a run
+that has no process on record, so it writes no request before the controller's own record is there. I
+read both in the code after the reader's third look.
+
+What a caller meets differently while the clock runs forward: nothing.
+
+### The reader
+
+An agent on Opus with read access only; it ran nothing and wrote nothing. Its brief was for correctness,
+with the paragraph of the readers before it: not to look for ways past the guard and to propose no line
+that would get past it. I gave it the difference and my questions, not my conclusions. It is the
+eighteenth reader that I have started under the goal. It looked three times, the first two between about
+09:29 and 09:57 and the third from 10:22 to 10:26, each before the commit.
+
+- **First look, at the first form** (a request is taken if its time is not before the start, or is
+  another than the one at the start). Two faults: the unreadable file at an attach, which my form had
+  brought in, and the old request with a time after the start, which is older. Both repaired as above. It
+  also said that the attach check could pass without the rule, and named a missing case; both taken.
+- **Second look, at the form that is committed now but for a comment and two test cases.** It found
+  nothing wrong in the rule. It named as an older fault that a stop which is asked before a launch's
+  controller has started is never taken. I took its word, added a clause that lets a launch's first
+  controller take a request that is there already, and a check for it. I did not run the claim first,
+  which is against my own rule for a reader's finding.
+- **Third look, at the form with that clause.** It followed every path that starts a controller and found
+  the clause sound, and then showed that the case cannot arise: `expctl stop` refuses a run that is not
+  active, and a launch's folder reads as "unknown" until the controller has written its record, which is
+  after its read of the request. I read the lines that it named, `expctl.py` 1568 to 1585 and 2589, and
+  it is so. The clause changed nothing that a user can meet, and three texts called it a repair. The
+  clause, its check and those sentences are out again. From its other points: one case of the check could
+  not tell "another time" from "a later time" and is sharper now (the new request's time reads as before
+  the old one's); one sentence of a comment was unclear and is reworded. The program's lines after this
+  are those that the second look read.
+
+What the third look named beside that, each older than this change, none repaired here:
+
+- *A stop that did not get through before a run was lost.* The controller takes the stop, the stop's call
+  to the target fails because the target is down, and the controller ends for the same reason. After an
+  attach the request is the old one and is not taken; the run goes on until a stop is asked again. That
+  is what the rule is for, seen from its cost. The reference says it now, in one clause.
+- *A stop in the moment between the controller's record and its signal handlers*, on Linux and macOS,
+  ends the controller by the signal's default. Nothing is started on the target before that moment is
+  over.
+- *A first stop that reaches an ssh-type target before the run's supervisor there is on record* is
+  refused there, and the controller swallows that; the run is killed after the stop's wait, with one
+  second to save. With the default round of 30 seconds the supervisor is on record long before.
+- *A job that never shows as alive twice in a row* ends the controller's loop before a request is read.
+
+It did not read the two stand-ins, the stop's wait-and-kill path past its first lines, and the reference
+outside the paragraph.
+
+### The checks, and the altered copies
+
+`tests/test_remote.py` has 107 checks, as before; one check has five cases more and one check's block is
+harder.
+
+- The controller's loop against a stand-in target, in **five cases more**: a stop whose time reads as 100
+  seconds before the start, in a folder that held no request, and in one that held one from before whose
+  time reads as later than the new one's; a request from before whose time is "not a number", one whose
+  time reads as after the start, and one that the read at the start could not read. The first two must be
+  taken with the seconds that they name, the three others not.
+- **The block in which an attach picks a run up** puts a request from an hour before into the folder
+  first, and looks that the run goes on for 40 steps and that no stop reached the target.
+
+Four sets of altered copies ran on Windows, each copy with one part of the rule taken out: five and seven
+on the first two forms, eight on the form with the clause, and **eight on the committed form**, from
+10:31 to 10:45. Each of the eight fails one or two of the two checks and passes the others; the tree
+itself passes. The eight: the old rule by time alone; the first read not handed to the loop; every
+request taken; "not a number" taken; a failed read taken for no request; no read at the start; the time's
+test put first; and "a later time" in place of "another time".
+
+### The commit and the tests
+
+`3a15fb8`, at 11:53: `nnremote.py`, `tests/test_remote.py` and `docs/REFERENCE.md`; 68 lines added, 17
+taken out. Its message says what this section says, shorter.
+
+- **On this machine**, on the commit's tree as the snapshot `e211b9e`, from 10:59 to 11:52, alone: all
+  eight test files, each "ALL PASS", in WSL under Python 3.12.3 (1,428 checks in the kit file, 346, 294,
+  136, 107, 54, 19 and 3 in the others) and on Windows under 3.11.7 (1,427, 344, 293, 138, 107, 54, 19
+  and 6). These are the counts of `ad26369`.
+- A pass before it, from 10:02 to 10:57 on the form with the clause, passed in all eight files on both
+  systems too, with 108 checks in the remote file. It ran beside the altered copies on Windows.
+- **On GitHub**: `test/round-9` went from `ad26369` to `3a15fb8` at 11:54 and `main` at 12:23, each a
+  fast-forward of one commit without force, after a search for private details that found none. Run
+  46875764134 on the test branch and run 46880670389 on `main` pass in all six jobs, each at its first
+  attempt, with the checks of the runs on `ad26369` by name but for one, the attach check, whose name
+  changed. (The comparison takes a name up to its first bracket, so the longer text of the other changed
+  check does not show in it.)
+- Python 3.8 and 3.15 were not run on this machine; GitHub's jobs run them.
+
+### The installer's thirteenth run on your real install
+
+As the twelve before it: a look that reads only, a rehearsal on copies, a dry run on the install, the
+run, the checks, and a local commit there of exactly the changed kit paths. The installer came from a
+clean clone of the public `main` at `3a15fb8`.
+
+- The dry run named `nnremote.py` and the manifest as changed and **no removal**.
+- The run changed those two at 12:24, each with a backup beside the earlier ones.
+- After it: the selftest passes, the status is as before, and the guard gives the answers that it gave
+  before to the 55 made-up calls of the earlier runs, which are asked for decisions only and never
+  carried out.
+- The two files are one local commit in that repository, not pushed. No sealed file was opened, no run
+  was launched or stopped there, and nothing there was removed.
+
+The local `main` of the main checkout went from `ad26369` to `3a15fb8` at 12:24.
+
+### What I did not do
+
+- **I removed nothing.** A search of my own commands and helpers for removals, 2,554 calls up to 12:29,
+  finds none that removed a file or a folder. Against the search for the last record 19 places more
+  match, and none is a removal: the word "move" in 13 places of texts that I wrote, this record's among
+  them; Python's replacement of text inside a string in 5 places of helpers, which changes a text in
+  memory or a scratch copy of the kit; and one line of `tests/test_remote.py` that an edit of mine
+  carried along unchanged, with which that test removes its own flag file in its temporary folder, as it
+  did in `ad26369`. The installer makes backups and removes nothing, and its dry run on the install named
+  no removal before I let it run. The scratch of this work has grown by the altered copies, two
+  snapshots, the clone and the copies of the installer run, and the logs.
+- **I ended no process.** A search of my calls since the last record for the ways to end one finds none;
+  every pass and every copy's run ended by itself.
+- **I set no clock.** The cases of the check stand in for a clock that was set back.
+- **No real job on Hugging Face**, which costs money and waits for your word, **and no real ssh target.**
+- **No further reader for the last form.** Its program lines are those of the second look; what changed
+  after the third look is a comment, two cases of a check and a paragraph of the reference. That is my
+  decision.
+
+### What is left
+
+Nothing in this list is a failing check, and I can move none of it alone.
+
+- **A real session on a Mac.** The kit's tests pass on GitHub's macOS runner; no agent session, no
+  training and no sleep of the machine has run on a Mac.
+- **A real remote run**: a paid job on Hugging Face and a real ssh target. Everything remote, this repair
+  too, ran against the kit's two stand-ins.
+- **What else needs your accounts, a purchase or an install** (section 9): Claude Code in WSL, Cursor,
+  Codex and Docker Desktop. And section 10's items, which need a measurement or a build.
+- **Whether the guard's added check times stand** (point 74), and the places of the guard that nobody
+  tried, which go to you and not into this file.
+- **One limit of the remote controller that is named and left**, the first of point 80's two: on a disk
+  that takes no write, a stop by a signal alone on a job hands on whatever request file is there. And the
+  four older points of the reader's third look, above.
+- **What the process session's record still leaves for you** (point 73), and **the pilot's** (point 75).
+- **What has had no fresh reader**: the pilot's round apart from its own five readers, the hand joins of
+  the two record files in the four merges, and the records themselves, this one among them.
+- **The scratch of this work**: whether it goes is yours to say.
+- **This record is read by nobody but me.**
+
+On the goal itself: its condition, "everything is perfect" on every platform, cannot be met from this
+machine by me. Its check will refuse a close for as long as the first four items of this list stand, and
+no further round of mine changes them. You can end it by making them possible, or by clearing the goal.
+
+Sources: this session's own commands and their outputs on 2 December 2026; the reader's three reports;
+the lines of `nnremote.py` and `expctl.py` that they name, which I read; GitHub's runs 46843614883,
+46843639559, 46875764134 and 46880670389, read through `gh`; `git fetch` before and after each push; the
 helpers of the installer run and their outputs, which name nothing of the install but masked places; and
 a search of my own commands and helpers for removals, run right before this record. The logs and the
 helpers are in this session's scratch folder, which a restart or a cleanup of the machine may clear.

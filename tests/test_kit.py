@@ -4865,9 +4865,9 @@ def main():
     grace = re.search(r'"kill_after_s": (\d+)', (KIT / ".claude/skills/nn-training/scripts/expctl.py").read_text(encoding="utf-8"))
     wait, limit = re.search(r"--wait (\d+)s\b", row), re.search(r"`timeout` (\d+)\b", row)
     check(bool(grace and wait and limit) and int(grace.group(1)) + int(wait.group(1)) < int(limit.group(1)) / 1000 <= 600
-          and "kill_after_s" in row,
-          "SKILL.md's stop advice fits an agent's shell: the default kill_after_s and its wait end before the timeout "
-          "that it names, and that timeout is one that a shell tool takes")
+          and f"`kill_after_s` ({grace.group(1)} s by default)" in row,
+          "SKILL.md's stop advice fits an agent's shell: the row names the default kill_after_s as the default, that "
+          "and its wait end before the timeout that it names, and that timeout is one that a shell tool takes")
 
     # 9. the final evaluation: single-use, with a receipt
     (proj / "eval/final.py").write_text(FINAL)

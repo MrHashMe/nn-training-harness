@@ -680,8 +680,9 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   parameter a form reads a join or a glue that PowerShell does not make; a sign that the sign before it
   escapes (two of them before a line's end, where PowerShell ends the line, 7.7 and 5.1 asked) is read as
   one that joins all the same; and a POSIX line that ends in a closing backtick is joined with its next line
-  in these forms. And time: on the texts measured the forms made the main session's check 1.1 to 2 times as
-  long (the figures are under "How long it takes", below). cmd's caret before a line's end is read as before.
+  in these forms. And time: on the texts measured with line feeds the forms made the main session's check
+  1.1 to 2 times as long, and more where the text has carriage returns besides (the figures are under "How
+  long it takes", below). cmd's caret before a line's end is read as before.
   A carriage return is a blank to the guard's splitting, and that to no shell (each run on 29 November 2026
   with texts that only write empty files): the Bash tool's shell on Windows (Git Bash) and cmd drop every
   one of a text that they read, inside quotes too; PowerShell (7.7 and 5.1) takes one that stands alone as a

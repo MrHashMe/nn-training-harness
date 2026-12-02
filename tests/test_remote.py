@@ -114,6 +114,24 @@ def stop(proj, rid):
     return tk.jout(tk.expctl(proj, "stop", rid, "--wait", "40s", timeout=70))
 
 
+def deaf_stop(proj, on, *more):
+    """A run that does not end when it is asked to, under a configured kill_after_s of 60 s, stopped with
+    `--kill-after 4s`. Returns the run's id, the seconds from the stop to the mirror's exit record, and that record."""
+    path = proj / ".claude/nn-training.json"
+    was = path.read_text(encoding="utf-8")
+    path.write_text(json.dumps(dict(json.loads(was), kill_after_s=60), indent=1), encoding="utf-8")
+    try:
+        out = launch(proj, "--name", "deaf" + on, "--on", on, *more, "--", "{python}", "train_remote.py", "100000", "deaf")
+        rid, d = out.get("run_id"), proj / "runs" / str(out.get("run_id"))
+        tk.wait_for(lambda: step_of(d) >= 3, timeout=40)
+        t = nnremote.time.monotonic()
+        tk.expctl(proj, "stop", rid, "--kill-after", "4s", "--wait", "40s", timeout=70)
+        ex = ended(d, 90)
+        return rid, nnremote.time.monotonic() - t, ex
+    finally:
+        path.write_text(was, encoding="utf-8")
+
+
 def ledger(proj, rid):
     return [r for r in nnremote.ledger(proj) if r["run"] == rid]
 
@@ -229,6 +247,130 @@ def unit_tests(tmp):
           == nnremote.USED_UP,
           "a job that ended after its reserved time has used it up, although the clock was set back during the run "
           "(was: taken for a job that was taken away, and resumed as a new one)")
+    # A stop's own --kill-after counts for a remote run: the controller waits that long before it kills, and hands
+    # the seconds to the target with the request. (Was until 2 December 2026: the configuration's kill_after_s on
+    # both sides, whatever the stop named.) The target here stays alive until it is killed
+    real = nnremote.time
+
+    class Stepped:  # the system's clock, set forward by 100 s once the stop is taken; the clock that is never set
+        monotonic, sleep = staticmethod(real.monotonic), staticmethod(real.sleep)
+
+        def __init__(self, calls):
+            self.calls = calls
+
+        def time(self):
+            return real.time() + (100 if self.calls else 0)
+
+    def stopped(name, req, configured, later=None, signal=False, step=False, rem=None, full=False, race=None, slow=None):
+        d, calls, t, todo = tmp / ("grace-" + name), [], real.time(), [later] if later else []
+        ctl, flag = nnremote.expctl, {"stop": (req is None or signal) and not (race or slow)}
+        read_json, write = ctl.read_json, ctl.write_json_atomic
+        d.mkdir()
+        if req is not None:
+            write(d / "stop.json", dict({"requested_ts": t}, **req))
+
+        def pull(self):
+            if slow and not (d / "stop.json").exists():  # a pull of half a second, and the stop comes at its end
+                real.sleep(0.5)
+                write(d / "stop.json", dict(slow, requested_ts=real.time()))
+            if todo and calls:  # a second stop, once the first was taken
+                write(d / "stop.json", dict(todo.pop(), requested_ts=real.time()))
+            # ten seconds at most, so that a controller which never kills fails the check and does not hold the pass
+            return {"alive": not any(c[0] == "kill" for c in calls) and real.monotonic() - m < 10}
+
+        def racing(p):  # the stop writes its request and signals while the controller reads the file
+            was = read_json(p)
+            if race and not flag["stop"]:
+                write(d / "stop.json", dict(race, requested_ts=real.time()))
+                flag["stop"] = True
+            return was
+
+        def no_room(*a):
+            raise OSError(28, "No space left on device")
+        m = real.monotonic()
+        drv = type("Drv", (), {"pull": pull, "stop": lambda self, grace=None: calls.append(("stop", grace)),
+                               "kill": lambda self: calls.append(("kill", real.monotonic() - m))})()
+        nnremote.time, ctl.read_json, ctl.write_json_atomic = Stepped(calls) if step else real, racing, no_room if full else write
+        try:
+            why = nnremote.follow(drv, d, {"remote": rem or {}}, {"poll_s": 0.02, "unreachable_s": 5},
+                                  {"kill_after_s": configured}, flag, t - 1)[0]
+        except Exception as e:  # a row that fails, and the checks behind this one still run
+            why = f"the controller ended with {type(e).__name__}"
+        finally:
+            nnremote.time, ctl.read_json, ctl.write_json_atomic = real, read_json, write
+        left, got = read(d / "stop.json"), {c[0]: c[1] for c in reversed(calls)}  # the first stop and the first kill
+        return [why, got.get("stop", "no stop"), round(got.get("kill", -1), 2), "kill_after_s" in left,
+                left.get("requested_ts", 0) >= t - 1]
+    got = [stopped("short", {"kill_after_s": 0.4}, 8), stopped("none", {}, 0.4), stopped("long", {"kill_after_s": 1.0}, 0.05),
+           stopped("signal", None, 0.3), stopped("second", {"kill_after_s": 8}, 8, later={"kill_after_s": 0.2}),
+           stopped("nan", {"kill_after_s": float("nan")}, 0.3), stopped("text", {"kill_after_s": "9"}, 0.3),
+           stopped("older", {"kill_after_s": 0, "requested_ts": real.time() - 100}, 0.4, signal=True),
+           stopped("stepped", {"kill_after_s": 0.6}, 8, step=True),
+           stopped("race", None, 8, race={"kill_after_s": 0.4}), stopped("full", None, 0.3, full=True),
+           stopped("over", {"kill_after_s": 8}, 0.3, rem={"started_ts": real.time() - 100, "hours": 1 / 3600}),
+           stopped("more", {"kill_after_s": 0.2}, 8, later={"kill_after_s": 0.6}),
+           stopped("slow", None, 8, slow={"kill_after_s": 0.3})]
+    want = [(0.4, 0.4, True, True), (None, 0.4, False, True), (1.0, 1.0, True, True), (None, 0.3, False, True),
+            (8.0, 0.2, True, True), (None, 0.3, True, True), (None, 0.3, True, True), (None, 0.4, False, True),
+            (0.6, 0.6, True, True), (0.4, 0.4, True, True), (None, 0.3, False, False), (8.0, 0.3, True, True),
+            (0.2, 0.6, True, True), (0.3, 0.7, True, True)]
+    check(all(g[:2] + g[3:] == ["stop requested", w[0], w[2], w[3]] and w[1] <= g[2] < w[1] + 5 for g, w in zip(got, want)),
+          "a stop's own --kill-after is what the controller of a remote run waits before it kills, under a longer "
+          "configured kill_after_s and over a shorter one, and what it hands to the target with the request; a stop "
+          "that names none, one that came by a signal and one whose value is no finite number get the configured "
+          "seconds; a second stop that names a shorter one cuts the wait, and one that names a longer one makes the "
+          "controller wait longer, while the target keeps what it was handed; a request from before the controller's start "
+          "gives a later stop by a signal nothing of its own and is written anew; a system clock that is set forward "
+          "during the wait does not cut it; a stop whose signal comes while the controller reads the request keeps what "
+          "it names; a request that cannot be written here does not end the controller; and past the run's reserved "
+          "time a stop's own seconds count up to the configured ones; and the seconds of a stop that comes during a "
+          "pull of half a second count from the stop, not from the pull's start (was: the configured seconds, whatever the stop "
+          "named, on the system's clock) (what the target got, the seconds to the kill, the request's value kept, its "
+          f"time: {[g[1:] for g in got]})")
+    # a run that has used up its reserved time is killed at once, also where a stop that names a long wait comes then
+    # (the target here outlives the first kill, and the stop comes between the two)
+    used, acts, t = tmp / "grace-used", [], real.time()
+    used.mkdir()
+
+    def pull_used(self):
+        acts.append("pull")
+        if acts.count("pull") == 2:
+            nnremote.expctl.write_json_atomic(used / "stop.json", {"requested_ts": real.time(), "kill_after_s": 8})
+        return {"alive": acts.count("kill") < 2 and real.monotonic() - m < 10}
+    drv = type("Drv", (), {"pull": pull_used, "stop": lambda self, grace=None: acts.append("stop"),
+                           "kill": lambda self: acts.append("kill")})()
+    m = real.monotonic()
+    why = nnremote.follow(drv, used, {"remote": {"started_ts": t - 100, "hours": 1 / 3600}},
+                          {"poll_s": 0.02, "unreachable_s": 5}, {"kill_after_s": 0.05}, {"stop": False}, t - 1)[0]
+    check(why == nnremote.USED_UP and acts[:4] == ["pull", "kill", "pull", "kill"] and "stop" not in acts
+          and real.monotonic() - m < 5,
+          "a run past its reserved time is killed at once, and a stop that comes then and names a wait of its own does "
+          f"not put the next kill off ({why}, {acts[:6]}, {real.monotonic() - m:.2f} s)")
+    asks = [{"kill_after_s": 7}, {"kill_after_s": 0}, {"kill_after_s": 2.5, "requested_ts": 1.0}, {}, None, [7], "7",
+            {"kill_after_s": None}, {"kill_after_s": True}, {"kill_after_s": "7"}, {"kill_after_s": float("inf")},
+            {"kill_after_s": float("nan")}, {"kill_after_s": 10 ** 400}, {"_error": "unreadable"}]
+    def asked(a):  # an error is a row that fails, and the checks behind this one still run
+        try:
+            return nnremote.own_grace(a)
+        except (ArithmeticError, TypeError, ValueError) as e:
+            return type(e).__name__
+
+    check([asked(a) for a in asks] == [7.0, 0.0, 2.5] + [None] * 11,
+          "the seconds that a stop's request names are read as the supervisor reads them: a finite number counts, a 0 "
+          "too, and a request that names none, is no object or names what is no finite number gives none, a whole "
+          "number too large for a float among them (was: that one ended the reader with an error, the supervisor too)")
+    box, lines, two = object.__new__(nnremote.Ssh), [], {"timeout": 120}
+    box.py, box.tool, box.work, box.id = "py", "kit/", "w", "r1"
+    box.call = lambda argv, **kw: lines.append(argv[6:] + [kw])
+    for arg in ((), (7.5,), (0.0,), (-3.0,), (1e9,)):
+        box.stop(*arg)
+    box.kill()
+    check(lines == [[two], ["--kill-after", "7.500s", two], ["--kill-after", "0.000s", two], ["--kill-after", "0.000s", two],
+                    ["--kill-after", "1000000000.000s", two], ["--kill-after", "1s", two]]
+          and [nnremote.expctl.parse_duration(ln[1], None) for ln in lines[1:]] == [7.5, 0.0, 0.0, 1e9, 1.0],
+          "the stop that an ssh-type target gets names the stop's own --kill-after in a form that expctl reads, none "
+          "where the stop named none, and one second for a kill, as before; and the call has two minutes, so that a "
+          f"stop which waits on the target does not hold the controller for as long as it names ({lines})")
     # Amounts that are no finite number. No comparison with a NaN is true, so `--hours nan` passed every check and
     # booked a reservation of NaN dollars; after that the ledger's sum was NaN, which no cap refuses
     nan, inf, went = float("nan"), float("inf"), []
@@ -567,6 +709,13 @@ def ssh_tests(tmp, proj):
     stop(proj, str(out3.get("run_id")))
     ended(d3)
     src.write_bytes(code)
+    rid4, took, ex4 = deaf_stop(proj, "box")
+    sent4 = [ln.split(f" stop {rid4}")[1] for ln in (tmp / "logs/ssh.log").read_text(encoding="utf-8").splitlines()
+             if f" stop {rid4}" in ln]
+    check(took < 30 and ex4.get("stopped_for") == "stop requested" and sent4[:1] == [" --kill-after 4.000s"],
+          "a stop's own --kill-after reaches a run on an ssh-type target: a run that does not end when asked is ended "
+          "after the 4 s that the stop names, under a configured kill_after_s of 60 s, and the target's stop names them "
+          f"(was: the configured seconds on both sides, whatever the stop named) ({took:.1f} s, {sent4}, {ex4.get('stopped_for')})")
 
     print("== preemption: automatic resume from the last checkpoint ==")
     # the target's on_finish command (the user's: it stops a rented machine) notes each call in a file
@@ -760,6 +909,12 @@ def hf_tests(tmp, proj):
     ex = ended(d)
     check(state(proj, rid) == "interrupted" and ex.get("stopped_for") == "stop requested" and not (bucket / rid).exists()
           and step_of(d) >= 5, f"expctl stop ends a job gracefully and it is torn down ({ex.get('stopped_for')})")
+    rid, took, ex = deaf_stop(proj, "hf", "--hours", "0.05")
+    asked = [read(p).get("kill_after_s") for p in (tmp / "hf/work").glob(f"*/runs/{rid}/stop.json")]
+    check(took < 30 and ex.get("stopped_for") == "stop requested" and asked == [4.0],
+          "a stop's own --kill-after reaches a job: one that does not end when asked is ended after the 4 s that the "
+          "stop names, under a configured kill_after_s of 60 s, and the request that the job's side hands to the run's "
+          f"supervisor names them (was: the configured seconds on both sides) ({took:.1f} s, {asked}, {ex.get('stopped_for')})")
 
     out = launch(proj, "--name", "hfpre", "--on", "hf", "--hours", "0.05", "--retries", "1", "--", "{python}",
                  "train_remote.py", "120")

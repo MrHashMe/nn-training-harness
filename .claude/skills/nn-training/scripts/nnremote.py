@@ -89,6 +89,12 @@ def quiet(fn, *args):
         return None
 
 
+def own_grace(req):
+    """The seconds that a stop's own --kill-after names in its request (what a stop.json holds), or None."""
+    v = req.get("kill_after_s") if isinstance(req, dict) else None
+    return float(v) if expctl.finite(v) else None
+
+
 def settings(cfg):
     r = cfg.get("remote")
     r = r if isinstance(r, dict) else {}
@@ -423,9 +429,14 @@ class Ssh:
         self.newer = 0.0  # a file changed without a newer date (copied with its old one, clock set back): take all
         return self.pull(last=True)
 
-    def stop(self, kill=False):
+    def stop(self, grace=None, kill=False):
+        # grace: the stop's own --kill-after, for the run's supervisor on the target (was until 2 December 2026: not
+        # passed on, and that supervisor waited its configuration's kill_after_s, whatever the stop named)
+        own = "1s" if kill else None if grace is None else f"{max(0.0, grace):.3f}s"
+        # Two minutes for the call: where the supervisor on the target is gone, that stop waits the seconds itself
+        # before it comes back, and this controller would fetch nothing and take no later stop for as long
         self.call([self.py, self.tool + "expctl.py", "--root", self.work, "stop", self.id]
-                  + (["--kill-after", "1s"] if kill else []))
+                  + (["--kill-after", own] if own else []), timeout=120)
 
     def kill(self):
         self.stop(kill=True)
@@ -518,7 +529,7 @@ class HfJobs:
                     state["sums"][name] = digest(p)
         return state
 
-    def stop(self):
+    def stop(self, grace=None):  # the request file that is copied holds the stop's own --kill-after
         self.call("buckets", "cp", str(self.d / "stop.json"), f"hf://buckets/{self.prefix}/ctl/stop.json")
 
     def kill(self):
@@ -634,13 +645,13 @@ def follow(drv, d, man, st, cfg, flag, t0):
     """Keep the mirror in step until the remote run has ended. Returns (why it was ended from outside, or None;
     the last remote state)."""
     rem = man["remote"]
-    kill_after = float(cfg.get("kill_after_s") or 120)
+    kill_default = float(cfg.get("kill_after_s") or 120)
     span = rem["hours"] * 3600 if rem.get("hours") else None  # the reserved time, counted as the ledger counts it
     bad_since = stop_at = killed_at = None
-    why, state, gone = None, {}, 0
+    why, state, gone, over = None, {}, 0, False
     while True:
         time.sleep(st["poll_s"])
-        t = time.time()
+        t, m = time.time(), time.monotonic()
         try:
             state = drv.pull()
             bad_since = None
@@ -656,20 +667,32 @@ def follow(drv, d, man, st, cfg, flag, t0):
             if gone > 1:
                 return why or (USED_UP if span and used_s(rem, drv, t) >= span else GONE), state
             continue
+        signalled = flag["stop"]  # looked at before the request is read: `expctl stop` writes the file, then signals
         req = expctl.read_json(d / "stop.json")
-        asked = flag["stop"] or (isinstance(req, dict) and expctl.is_num(req.get("requested_ts"))
-                                 and req["requested_ts"] >= t0)
-        if asked and stop_at is None:
-            stop_at, why = t, "stop requested"
-            if not isinstance(req, dict):
-                expctl.write_json_atomic(d / "stop.json", {"requested_ts": t})
-            quiet(drv.stop)
-        if span and used_s(rem, drv, t) > span + 60 and stop_at is None:  # neither its deadline nor the provider ended
-            stop_at, why = t - kill_after, USED_UP
-        if stop_at is not None and t > stop_at + kill_after:
+        ours = isinstance(req, dict) and expctl.is_num(req.get("requested_ts")) and req["requested_ts"] >= t0
+        # The stop's own --kill-after counts here and goes to the remote side with the request, as a local run's
+        # supervisor takes it. It is read at every round, as there, so a later stop that names a shorter one cuts the
+        # wait. A request from before this controller's start is not this stop's, and neither is what it names. (Was
+        # until 2 December 2026: the configuration's kill_after_s on both sides, whatever the stop named.) The seconds
+        # after a stop count on the clock that is never set, as the supervisor's do (was until then: on the system's
+        # clock, and one that was set forward during the wait killed a run while it saved)
+        grace = own_grace(req) if ours else None
+        kill_after = kill_default if grace is None else grace
+        if (signalled or ours) and stop_at is None:
+            # counted from here, as the supervisor counts (was until 2 December 2026: from the round's start, before the
+            # pull, and a stop that came during a pull of a minute lost that minute of its wait)
+            stop_at, why = time.monotonic(), "stop requested"
+            if not ours:  # a stop that came by a signal alone: the request is written here, over an older one too
+                quiet(expctl.write_json_atomic, d / "stop.json", {"requested_ts": t})  # a full disk does not end this
+            quiet(drv.stop, grace)
+        over = over or bool(span) and used_s(rem, drv, t) > span + 60  # neither its deadline nor the provider ended it
+        if over and stop_at is None:
+            stop_at, why = float("-inf"), USED_UP  # killed now, whatever a request that comes later names
+        # past its reserved time a stop's own seconds count up to the configured ones, as they did before they counted
+        if stop_at is not None and m > stop_at + (min(kill_after, kill_default) if over else kill_after):
             quiet(drv.kill)
-            killed_at = killed_at or t
-            if t - killed_at > max(60.0, 4 * st["poll_s"]):
+            killed_at = killed_at or m
+            if m - killed_at > max(60.0, 4 * st["poll_s"]):
                 return why, state  # it would not end: finish() reports what is left
 
 
@@ -903,7 +926,10 @@ def op_run(a):
             copy_out(run_dir, out, seen)
             if not stopped and (out.parent / "ctl" / "stop.json").exists():
                 stopped = True
-                expctl.write_json_atomic(run_dir / "stop.json", {"requested_ts": time.time()})
+                # the stop's own --kill-after goes on to the run's supervisor (was until 2 December 2026: left out)
+                grace = own_grace(expctl.read_json(out.parent / "ctl" / "stop.json"))
+                expctl.write_json_atomic(run_dir / "stop.json", dict(
+                    {"requested_ts": time.time()}, **({} if grace is None else {"kill_after_s": grace})))
                 if os.name != "nt":
                     sup.send_signal(signal.SIGTERM)
     if out:  # the last round is retried: nothing comes after it, and the job's own disk goes with the job

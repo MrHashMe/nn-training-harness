@@ -188,7 +188,10 @@ def is_num(v) -> bool:
 
 
 def finite(v) -> bool:
-    return is_num(v) and math.isfinite(v)
+    try:
+        return is_num(v) and math.isfinite(v)
+    except OverflowError:  # an integer too large for a float (was until 2 December 2026: the error went to the caller)
+        return False
 
 
 def clean(obj):

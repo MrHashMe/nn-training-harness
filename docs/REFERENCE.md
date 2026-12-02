@@ -1086,7 +1086,17 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   Windows as before; on Linux and macOS it came back at once, with the one signal sent). Those seconds are the call's
   `--kill-after`, else the configuration's `kill_after_s`, and 120 where neither names any; a `--wait` counts on top
   of them only where the process is still there after them. So a caller with a limit of its own for one command, as an
-  agent's shell has, names a `--kill-after` below that limit. The kill is for a process that was started for the run.
+  agent's shell has, names a `--kill-after` that is three minutes or more below that limit (the `--wait` of 60 s and
+  room for the kill; the skill's row on stopping a run gives the sum) and still long enough for the run to save its
+  checkpoint in. For a remote run the call's `--kill-after` counts too, since 2 December 2026: the run's controller
+  waits those seconds, on the clock that is never set, before it kills the run on an ssh-type target or cancels a job,
+  and it hands them to the run's supervisor there with the request. A later stop that names fewer cuts the wait. One
+  that names more, or none (which is the configured seconds again, as for a local run), changes the controller's wait
+  alone: the supervisor there keeps the seconds that it was given first. And once a run is a minute past its reserved
+  hours, the controller waits the configured seconds at most, whatever the stop names. (Until then both sides waited
+  the configuration's `kill_after_s`, whatever the stop named, the controller on the system's clock. Run against the
+  two stand-ins of `tests/test_remote.py`, not against a real job, which costs money.) The kill is for a process that
+  was started for the run.
   One that only hosts it, a script that was run directly and goes on with other work, a study's next trial, a
   notebook's kernel, is killed after the wait only where status still takes the run as active then: once it does not,
   as when the run's result is written, the stop leaves the process and comes back, with `--wait` too (before, on

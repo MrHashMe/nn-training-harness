@@ -4860,14 +4860,24 @@ def main():
     check(all(f"references/{n}" in skill for n in heads), "SKILL.md points to every reference")
     # The stop that the skill advises has to end inside the time that an agent's shell gives one command. (Was until
     # 1 December 2026: `--wait 5m` with no word on a timeout. A shell tool's default is two minutes, and with no
-    # supervisor left a stop waits kill_after_s by itself before its --wait begins: the shell ended it before its kill.)
+    # supervisor left a stop waits kill_after_s by itself before its --wait begins: the shell ended it before its kill.
+    # And until 2 December 2026 the row gave 5 minutes for every project: with a kill_after_s of 300 s or more the shell
+    # ended the call before its kill, and from 240 s on before the end of a --wait that runs in full.)
+    # The minute that the check asks for between the wait's end and the timeout is for the kill (taskkill may take 30 s),
+    # the loop's last sleeps and Python's start.
     row = next((ln for ln in skill.splitlines() if "expctl stop <run>" in ln), "")
-    grace = re.search(r'"kill_after_s": (\d+)', (KIT / ".claude/skills/nn-training/scripts/expctl.py").read_text(encoding="utf-8"))
+    stop_src = (KIT / ".claude/skills/nn-training/scripts/expctl.py").read_text(encoding="utf-8")
+    grace = re.search(r'"kill_after_s": (\d+)', stop_src)
     wait, limit = re.search(r"--wait (\d+)s\b", row), re.search(r"`timeout` (\d+)\b", row)
-    check(bool(grace and wait and limit) and int(grace.group(1)) + int(wait.group(1)) < int(limit.group(1)) / 1000 <= 600
-          and f"`kill_after_s` ({grace.group(1)} s by default)" in row,
-          "SKILL.md's stop advice fits an agent's shell: the row names the default kill_after_s as the default, that "
-          "and its wait end before the timeout that it names, and that timeout is one that a shell tool takes")
+    plus = re.search(r"`kill_after_s` plus (\d+) minutes, which is (\d+) minutes with the default", row)
+    check(bool(grace and wait and limit and plus) and int(wait.group(1)) + 60 <= int(plus.group(1)) * 60
+          and int(limit.group(1)) / 1000 == int(grace.group(1)) + int(plus.group(1)) * 60 == int(plus.group(2)) * 60 <= 600
+          and f"`kill_after_s` ({grace.group(1)} s by default, and for a configured 0)" in row
+          and f'else cfg.get("kill_after_s") or {grace.group(1)})' in stop_src and "a shorter `--kill-after`" in row,
+          "SKILL.md's stop advice fits an agent's shell: the row gives the timeout as kill_after_s plus minutes that "
+          "its wait ends within with a minute to spare, names the default kill_after_s as the default and as what a "
+          "configured 0 gives, as the controller reads it, names that sum for the default as the timeout in minutes and "
+          "in the tool's number, one that a shell tool takes, and a shorter --kill-after for a shell that takes none so long")
 
     # 9. the final evaluation: single-use, with a receipt
     (proj / "eval/final.py").write_text(FINAL)

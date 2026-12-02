@@ -4858,6 +4858,16 @@ def main():
     check(len(refs) >= 10 and not bad, f"every reference starts with a Checked: date and a Refresh: line ({bad})")
     skill = (KIT / ".claude/skills/nn-training/SKILL.md").read_text(encoding="utf-8")
     check(all(f"references/{n}" in skill for n in heads), "SKILL.md points to every reference")
+    # The stop that the skill advises has to end inside the time that an agent's shell gives one command. (Was until
+    # 1 December 2026: `--wait 5m` with no word on a timeout. A shell tool's default is two minutes, and with no
+    # supervisor left a stop waits kill_after_s by itself before its --wait begins: the shell ended it before its kill.)
+    row = next((ln for ln in skill.splitlines() if "expctl stop <run>" in ln), "")
+    grace = re.search(r'"kill_after_s": (\d+)', (KIT / ".claude/skills/nn-training/scripts/expctl.py").read_text(encoding="utf-8"))
+    wait, limit = re.search(r"--wait (\d+)s\b", row), re.search(r"`timeout` (\d+)\b", row)
+    check(bool(grace and wait and limit) and int(grace.group(1)) + int(wait.group(1)) < int(limit.group(1)) / 1000 <= 600
+          and "kill_after_s" in row,
+          "SKILL.md's stop advice fits an agent's shell: the default kill_after_s and its wait end before the timeout "
+          "that it names, and that timeout is one that a shell tool takes")
 
     # 9. the final evaluation: single-use, with a receipt
     (proj / "eval/final.py").write_text(FINAL)

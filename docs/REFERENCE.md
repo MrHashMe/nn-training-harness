@@ -666,9 +666,10 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   public version (the form of eval's reading right before this one, of 29 November and in no public version,
   passed it). A text in single quotes keeps the sign for the shell that gets the text, and the third form of
   the line puts its pair of quotes where they end such a text: `pwsh -c 'iex echo`, the sign, and
-  `"kill 1"'` on the next line, which hands `iex` two lines, was asked about in the main session and passed
-  for a read-only subagent, as in every form before and in the public `main` (found by a reader of the
-  repair on 29 November 2026 and repaired that day). So the read-only rules read each text that a line
+  `"kill 1"'` on the next line, which hands `iex` two lines, was asked about in the main session, since the
+  repair of 29 November, and passed for a read-only subagent, as it had in every form before and in the
+  public `main` of that day (found by a reader of the repair on 29 November 2026 and repaired that day). So
+  the read-only rules read each text that a line
   hands to a shell in the three forms of its own, three levels deep (a text that is handed on a fourth time
   in none of them, and no sign or line's end that only an escape inside such a text writes); the main rules
   read each such text with all their readings already. Within one form every sign of the text is read by one
@@ -1242,7 +1243,8 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   is there after the run's process has gone, status does not take the run for ended: the supervisor has yet to write
   the exit record. Status takes a process that has the supervisor's number for the supervisor by the start time that
   the supervisor's record names for it (`supervisor_start`), to within five seconds, as `expctl stop` does, since 1
-  December 2026; where the record names none, by the time of the launch, as before; and on Linux by the key first.
+  December 2026; where the record names none, or names what is no number, by the time of the launch, as before; and on
+  Linux by the key first.
   (Before, by the time of the launch alone, which the supervisor takes after its start-up. Where five seconds or more
   lay between the two, as on a loaded machine, a run whose process had gone and that had written no result read as
   `lost` until the exit record was there, on Windows and on a Mac, where there is no key. Run with stand-ins in a

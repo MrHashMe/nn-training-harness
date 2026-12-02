@@ -776,7 +776,7 @@ def op_control(a):
     born = expctl.proc_start_time(me)
     # supervisor_start: this process's own start time, as a launch's supervisor names its own. Where the system has no
     # key for a process (Windows, macOS), `expctl stop` proves a supervisor by its start time to within five seconds,
-    # and started_at is the time of the line above, which comes after this program's start-up. (Was: started_at alone.
+    # and started_at is the time that t0 took above, which comes after this program's start-up. (Was: started_at alone.
     # Where that start-up took five seconds or more, as on a machine under load, a stop took this controller for the
     # run's process and not for its supervisor, and a stop that waits for that process and then kills it ended a
     # controller that had not finished by then, with the run's files not all fetched or the machine not torn down.)

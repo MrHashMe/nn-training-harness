@@ -1095,8 +1095,17 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   alone: the supervisor there keeps the seconds that it was given first. And once a run is a minute past its reserved
   hours, the controller waits the configured seconds at most, whatever the stop names. (Until then both sides waited
   the configuration's `kill_after_s`, whatever the stop named, the controller on the system's clock. Run against the
-  two stand-ins of `tests/test_remote.py`, not against a real job, which costs money.) The kill is for a process that
-  was started for the run.
+  two stand-ins of `tests/test_remote.py`, not against a real job, which costs money.) Which request is a stop for a
+  controller: every one that names a time, but for one from an earlier controller's time, which the run's folder can
+  still hold after an attach. The new controller reads that one at its start, knows it by the time that it names, and
+  does not take it, whatever the system's clock says; so a stop that did not get through before a run was lost is
+  asked again after the attach. Where that first read fails, the request's time against the controller's start
+  decides. (Until 2 December 2026 that comparison decided for every request. After a clock that was set back since
+  the controller's start, a stop that came by the file alone, as every stop does on Windows, named a time before that
+  start and was not taken, later either: the run went on, on a machine that may be paid for, while the stop's answer
+  said that the request was sent, until a stop was asked again once the clock had passed the start's time. And after
+  a clock that was set back before an attach, the request from before read as a new one and stopped the run.) The
+  kill is for a process that was started for the run.
   One that only hosts it, a script that was run directly and goes on with other work, a study's next trial, a
   notebook's kernel, is killed after the wait only where status still takes the run as active then: once it does not,
   as when the run's result is written, the stop leaves the process and comes back, with `--wait` too (before, on

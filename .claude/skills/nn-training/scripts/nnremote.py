@@ -641,10 +641,13 @@ def start_run(root, cfg, st, *, name, target, cmd, hours, retries, seed=None, no
             "type": tgt["type"], "hours": hours, "held": sent["not_sent"]}
 
 
-def follow(drv, d, man, st, cfg, flag, t0):
+def follow(drv, d, man, st, cfg, flag, t0, was=None):
     """Keep the mirror in step until the remote run has ended. Returns (why it was ended from outside, or None;
-    the last remote state)."""
+    the last remote state). `was` is what the folder's stop request read as when this controller started, or None
+    where there was none."""
     rem = man["remote"]
+    left = was.get("requested_ts") if isinstance(was, dict) else None
+    blind = isinstance(was, dict) and "_error" in was  # the file was there and could not be read
     kill_default = float(cfg.get("kill_after_s") or 120)
     span = rem["hours"] * 3600 if rem.get("hours") else None  # the reserved time, counted as the ledger counts it
     bad_since = stop_at = killed_at = None
@@ -669,11 +672,20 @@ def follow(drv, d, man, st, cfg, flag, t0):
             continue
         signalled = flag["stop"]  # looked at before the request is read: `expctl stop` writes the file, then signals
         req = expctl.read_json(d / "stop.json")
-        ours = isinstance(req, dict) and expctl.is_num(req.get("requested_ts")) and req["requested_ts"] >= t0
+        ts = req.get("requested_ts") if isinstance(req, dict) else None
+        # A request from an earlier controller's time is not this stop's, and neither is what it names: after an
+        # attach the folder can still hold one (`was`; op_control says when). That one is known by the time it
+        # names, which op_control read at its start; a request with any other time was written since, whatever the
+        # system's clock says. Where that read failed, the request's time against the start's decides, as it
+        # did for every request until 2 December 2026. (Then, after a clock that was set back since the start, a
+        # stop that came by the file alone, as every stop does on Windows, read as the older one and was not taken,
+        # at no later round either: the run went on, on a machine that may be paid for, while the stop's answer said
+        # that the request was sent. And after one that was set back before an attach, the request from before read
+        # as a new one and stopped the run.) A time that is no number at all is no request's (NaN equals nothing).
+        ours = expctl.is_num(ts) and (ts >= t0 if blind else ts == ts and ts != left)
         # The stop's own --kill-after counts here and goes to the remote side with the request, as a local run's
         # supervisor takes it. It is read at every round, as there, so a later stop that names a shorter one cuts the
-        # wait. A request from before this controller's start is not this stop's, and neither is what it names. (Was
-        # until 2 December 2026: the configuration's kill_after_s on both sides, whatever the stop named.) The seconds
+        # wait. (Was until 2 December 2026: the configuration's kill_after_s on both sides, whatever it named.) The seconds
         # after a stop count on the clock that is never set, as the supervisor's do (was until then: on the system's
         # clock, and one that was set forward during the wait killed a run while it saved)
         grace = own_grace(req) if ours else None
@@ -796,6 +808,9 @@ def op_control(a):
     man = expctl.read_json(d / "manifest.json")
     rem = man["remote"]
     t0, me = time.time(), os.getpid()
+    # A request from an earlier controller's time, if there is one (see follow). Only an attach finds one: a launch's
+    # folder is new, and `expctl stop` writes no request for a run before this process is on record in pid.json.
+    was = expctl.read_json(d / "stop.json")
     born = expctl.proc_start_time(me)
     # supervisor_start: this process's own start time, as a launch's supervisor names its own. Where the system has no
     # key for a process (Windows, macOS), `expctl stop` proves a supervisor by its start time to within five seconds,
@@ -829,7 +844,7 @@ def op_control(a):
             expctl.write_json_atomic(d / "manifest.json", man)
         if rem.get("started_ts"):  # this controller's own count of the run's time starts where the clock puts it now
             drv.since = time.monotonic() - max(0.0, time.time() - rem["started_ts"])
-        why, state = follow(drv, d, man, st, cfg, flag, t0)
+        why, state = follow(drv, d, man, st, cfg, flag, t0, was)
     except Unreachable as e:
         # No exit record: the run shows as "lost", its reservation stays booked in full, and attach picks it up.
         print(f"nnremote: {e}. Nothing was torn down. When the target answers again: nnremote.py attach "

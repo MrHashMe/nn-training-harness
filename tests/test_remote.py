@@ -261,8 +261,11 @@ def unit_tests(tmp):
         def time(self):
             return real.time() + (100 if self.calls else 0)
 
-    def stopped(name, req, configured, later=None, signal=False, step=False, rem=None, full=False, race=None, slow=None):
-        d, calls, t, todo = tmp / ("grace-" + name), [], real.time(), [later] if later else []
+    def stopped(name, req, configured, later=None, signal=False, step=False, rem=None, full=False, race=None, slow=None,
+                seen=None):
+        """`req` with a time of its own is a request that the folder held at the controller's start, and `seen` is
+        what the controller's read of it gave where that is not `req`."""
+        d, calls, t, todo, late = tmp / ("grace-" + name), [], real.time(), [later] if later else [], [slow] if slow else []
         ctl, flag = nnremote.expctl, {"stop": (req is None or signal) and not (race or slow)}
         read_json, write = ctl.read_json, ctl.write_json_atomic
         d.mkdir()
@@ -270,9 +273,9 @@ def unit_tests(tmp):
             write(d / "stop.json", dict({"requested_ts": t}, **req))
 
         def pull(self):
-            if slow and not (d / "stop.json").exists():  # a pull of half a second, and the stop comes at its end
+            if late:  # a pull of half a second, and the stop comes at its end
                 real.sleep(0.5)
-                write(d / "stop.json", dict(slow, requested_ts=real.time()))
+                write(d / "stop.json", dict({"requested_ts": real.time()}, **late.pop()))
             if todo and calls:  # a second stop, once the first was taken
                 write(d / "stop.json", dict(todo.pop(), requested_ts=real.time()))
             # ten seconds at most, so that a controller which never kills fails the check and does not hold the pass
@@ -293,7 +296,7 @@ def unit_tests(tmp):
         nnremote.time, ctl.read_json, ctl.write_json_atomic = Stepped(calls) if step else real, racing, no_room if full else write
         try:
             why = nnremote.follow(drv, d, {"remote": rem or {}}, {"poll_s": 0.02, "unreachable_s": 5},
-                                  {"kill_after_s": configured}, flag, t - 1)[0]
+                                  {"kill_after_s": configured}, flag, t - 1, seen or req)[0]
         except Exception as e:  # a row that fails, and the checks behind this one still run
             why = f"the controller ended with {type(e).__name__}"
         finally:
@@ -309,11 +312,19 @@ def unit_tests(tmp):
            stopped("race", None, 8, race={"kill_after_s": 0.4}), stopped("full", None, 0.3, full=True),
            stopped("over", {"kill_after_s": 8}, 0.3, rem={"started_ts": real.time() - 100, "hours": 1 / 3600}),
            stopped("more", {"kill_after_s": 0.2}, 8, later={"kill_after_s": 0.6}),
-           stopped("slow", None, 8, slow={"kill_after_s": 0.3})]
+           stopped("slow", None, 8, slow={"kill_after_s": 0.3}),
+           stopped("back", None, 8, slow={"kill_after_s": 0.3, "requested_ts": real.time() - 100}),
+           stopped("anew", {"kill_after_s": 0, "requested_ts": real.time() - 50}, 8,
+                   slow={"kill_after_s": 0.3, "requested_ts": real.time() - 100}),
+           stopped("notime", {"kill_after_s": 0, "requested_ts": float("nan")}, 0.4, signal=True),
+           stopped("ahead", {"kill_after_s": 0, "requested_ts": real.time() + 100}, 0.4, signal=True),
+           stopped("unread", {"kill_after_s": 0, "requested_ts": real.time() - 100}, 0.4, signal=True,
+                   seen={"_error": "PermissionError: [Errno 13] Permission denied"})]
     want = [(0.4, 0.4, True, True), (None, 0.4, False, True), (1.0, 1.0, True, True), (None, 0.3, False, True),
             (8.0, 0.2, True, True), (None, 0.3, True, True), (None, 0.3, True, True), (None, 0.4, False, True),
             (0.6, 0.6, True, True), (0.4, 0.4, True, True), (None, 0.3, False, False), (8.0, 0.3, True, True),
-            (0.2, 0.6, True, True), (0.3, 0.7, True, True)]
+            (0.2, 0.6, True, True), (0.3, 0.7, True, True), (0.3, 0.7, True, False), (0.3, 0.7, True, False),
+            (None, 0.4, False, True), (None, 0.4, False, True), (None, 0.4, False, True)]
     check(all(g[:2] + g[3:] == ["stop requested", w[0], w[2], w[3]] and w[1] <= g[2] < w[1] + 5 for g, w in zip(got, want)),
           "a stop's own --kill-after is what the controller of a remote run waits before it kills, under a longer "
           "configured kill_after_s and over a shorter one, and what it hands to the target with the request; a stop "
@@ -324,7 +335,13 @@ def unit_tests(tmp):
           "during the wait does not cut it; a stop whose signal comes while the controller reads the request keeps what "
           "it names; a request that cannot be written here does not end the controller; and past the run's reserved "
           "time a stop's own seconds count up to the configured ones; and the seconds of a stop that comes during a "
-          "pull of half a second count from the stop, not from the pull's start (was: the configured seconds, whatever the stop "
+          "pull of half a second count from the stop, not from the pull's start; and a request that was written after the "
+          "controller's start is taken with what it names where its time reads as older than that start, as after a "
+          "clock that was set back, in a folder that held no request and in one that held one from before, whose time "
+          "reads as later than the new one's; while a "
+          "request from before stays one from before where its time is no number, where its time reads as later than "
+          "the start, and, by its time, where the controller's read of it at the start failed "
+          "(was: the configured seconds, whatever the stop "
           "named, on the system's clock) (what the target got, the seconds to the kill, the request's value kept, its "
           f"time: {[g[1:] for g in got]})")
     # a run that has used up its reserved time is killed at once, also where a stop that names a long wait comes then
@@ -807,8 +824,18 @@ def ssh_tests(tmp, proj):
           and "attach" in (d / "supervisor.log").read_text(errors="replace"),
           f"after the target stops answering the run is 'lost', nothing is removed, and the log names attach ({st})")
     os.remove(ENV["FAKE_SSH_DOWN"])
+    # the folder holds a stop request from before: the controller that attaches now does not take it for a stop of its
+    # own. The mirror first catches up with the run, the run then goes on for two seconds more, and no request has
+    # reached the target by then
+    nnremote.expctl.write_json_atomic(d / "stop.json", {"requested_ts": nnremote.time.time() - 3600, "kill_after_s": 0})
+    at = step_of(d)
     att = parsed(remote(proj, "attach", rid))
-    check(att.get("attached") and until(proj, rid, ("running",), 30) == "running", f"nnremote attach takes control again ({att})")
+    back = until(proj, rid, ("running",), 30) == "running" and tk.wait_for(lambda: step_of(d) > at and step_of(d), timeout=30)
+    on = back and tk.wait_for(lambda: step_of(d) >= back + 40, timeout=30)
+    asked = [str(p.relative_to(rroot)) for p in (rroot / rid).rglob("stop.json")]
+    check(att.get("attached") and on and state(proj, rid) == "running" and not asked,
+          "nnremote attach takes control again, and a stop request that the folder held before is not a stop for it "
+          f"({att}, steps {at}, {back}, {on}, requests on the target: {asked})")
     stop(proj, rid)
     ex = ended(d)
     check(state(proj, rid) == "interrupted" and not (rroot / rid).exists(), "and the run can then be stopped and torn down")

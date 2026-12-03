@@ -2675,7 +2675,7 @@ def main():
             "        st={'conditions': {'gpus': []}, 'counters': {'runs': 0, 'gpu_s': 0}},\n"
             "        L={'run_budget_s': 5, 'train_command': ['x']}, fill=lambda cmd, **k: list(cmd),\n"
             "        root=root, dir=root, cfg={}, gpus=[], cap=lambda what: None, used=lambda: {'hours': 0},\n"
-            "        save=lambda: None, ro_hint=lambda said: '',\n"
+            "        save=lambda: None, ro_hint=lambda said: '', halt=None, stopping=lambda: False,\n"
             "        expctl=lambda *a, **k: types.SimpleNamespace(stdout=json.dumps(ans) if ans else '', stderr=err))\n"
             "    status, why, rid = nnloop.Campaign.train(me, 1, 'iter1')\n"
             "    out.append([status, why, rid, me.st['counters']['runs']])\n"

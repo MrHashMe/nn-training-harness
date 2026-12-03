@@ -3,12 +3,14 @@
 No model, no network, no account, no GPU. Run: python tests/test_loop.py"""
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
 import random
 import re
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
@@ -985,6 +987,8 @@ def refusal_tests(tmp, proj, exe):
     # go by name, as the function that main() sets for the command finds cmd_run when it is called in its turn: a start
     # reached without the mark of the one for cmd_run says that it is found another way, and is an answer of its own,
     # what was handed on not being read then
+    how = []  # how each of those starts was asked for: its session, and on Windows its console
+
     def handed(cwd, *argv):
         seen = {}
 
@@ -993,6 +997,7 @@ def refusal_tests(tmp, proj, exe):
 
         def popen(a, **kw):
             seen.update(argv=list(a)[2:], cwd=kw["cwd"])
+            how.append({k: v for k, v in kw.items() if k in ("creationflags", "start_new_session")})
             raise Started
 
         class Sub:  # the module, with the one start replaced
@@ -1036,6 +1041,12 @@ def refusal_tests(tmp, proj, exe):
           "bare -- in front of the command's name where the parser lets one pass (was: a relative --root as typed, so "
           "that loop read another folder, the start having answered ok; and --det as typed, so that loop started a "
           "further one in the background, and that one the next)" + ("" if ok else f" ({got})"))
+    want = {"creationflags": 0x08000000 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
+    check(len(how) >= 5 and all(h == want for h in how),
+          "the loop in the background is started as a run's supervisor is: in a session of its own, and on Windows in "
+          "a process group of its own with a console that has no window (was, on Windows: with no console, so that "
+          "under a virtual environment's python.exe a terminal window stood on the screen for as long as that loop "
+          f"ran) ({how[:1]} in {len(how)} starts)")
     # the settings file is JSON, where a backslash begins an escape: a Windows path written there with single
     # backslashes is no JSON ("E:\Runs"), or another text ("E:\runs" holds a carriage return), or a text that does
     # not end ("E:\", where the quotation mark behind the backslash counts as part of it: told as a control character
@@ -1782,6 +1793,16 @@ def campaign_b(tmp, proj, exe):
     info = json.loads(r.stdout) if r.stdout.strip().startswith("{") else {}
     new = tk.wait_for(lambda: [d for d in (proj / "runs").glob("*-b-i*") if d.name not in before
                                and (d / "pid.json").exists()], timeout=120)
+    if os.name == "nt":
+        try:
+            seen = tk.consoles([info["pid"], state(proj, "b")["pid"]], proj)
+        except (ValueError, KeyError, OSError) as e:
+            seen = f"{type(e).__name__}: {e}"
+        check(seen == [[True, False]] * 2,
+              "on Windows the loop in the background has a console of its own without a window, as the program that the "
+              "start started and as the interpreter that runs the loop (was: no console, [False, 6], and where an "
+              "environment's python.exe is that program, a console with a window for the interpreter, for as long as "
+              f"the loop ran) ({seen}, of [console, a window that is shown])")
     r2 = tk.expctl(proj, "stop", new[0].name, "--wait", "60s") if new else r
     done = tk.wait_for(lambda: state(proj, "b").get("status") == "stopped" and not nnloop.expctl.pid_alive(info.get("pid") or 0),
                        timeout=60) if info and new else None
@@ -1817,6 +1838,336 @@ def campaign_b(tmp, proj, exe):
     if not check(r.returncode == 0 and str(st.get("stop_reason")).startswith("limit reached: hours")
                  and st["counters"]["runs"] == 0, "a wall-clock limit stops the campaign before the next run"):
         show(r)
+
+
+def interrupt_tests(tmp, proj, exe):
+    """A loop that is told to end, ends what it started. Until 3 December 2026 Ctrl+C left the agent at work in its
+    own process group and a run in flight to its deadline, and SIGTERM, SIGHUP and Ctrl+Break ended the loop with
+    nothing written. First the two waits by themselves, with the signals raised in this process while the loop
+    waits; then the loop as a process, with the system's own signal."""
+    print("== an interruption: the loop ends what it started ==")
+    log = Path(str(tmp / "plan.json") + ".log")
+
+    def campaign():
+        C = nnloop.Campaign(proj, nnloop.expctl.load_config(proj), "zz", argparse.Namespace())
+        C.dir, C.exe, C.wt = tmp / "halt", exe, tmp
+        C.dir.mkdir(exist_ok=True)
+        C.L["agent_timeout_s"] = 300  # not the project's 10 s: no hang ends these sessions, which sleep for 60 s
+        C.st = {"agent": "claude", "limits": {"hours": 1.0}, "conditions": {"gpus": C.gpus},
+                "counters": {"runs": 0, "elapsed_s": 0.0, "gpu_s": 0.0, "usd": 0.0, "tokens": 0, "sessions": 0}}
+        return C
+
+    def at_work():  # the stand-in agent has written the line with its process id
+        return log.exists() and log.read_bytes().endswith(b"\n")
+
+    def cut(C, call, when, sigs=(), fail=None):
+        """call() with C listening, and once when() holds, the loop's own look at the time used (each of its waits
+        takes one four times a second) raises the signals or fails. -> how call() ended, how often the loop said
+        that it is ending, and whether the signals are as they were afterwards."""
+        used, done, err, old = C.used, [], io.StringIO(), os.environ.get("FAKE_PLAN")
+
+        def look():
+            if when() and not done:
+                done.append(1)
+                if fail:
+                    raise fail
+                for s in sigs:
+                    signal.raise_signal(s)
+            return used()
+        C.used, os.environ["FAKE_PLAN"] = look, str(tmp / "plan.json")
+        was = C.listen()
+        try:
+            with contextlib.redirect_stderr(err):
+                try:
+                    call()
+                    how = "it went on to its end"
+                except (nnloop.Stop, KeyboardInterrupt, OSError) as e:
+                    how = f"{type(e).__name__}: {e}"
+        finally:
+            C.unlisten(was)
+            os.environ.pop("FAKE_PLAN") if old is None else os.environ.update(FAKE_PLAN=old)
+        back = bool(was) and all(signal.getsignal(s) == h for s, h in was.items())
+        return how, err.getvalue().count("ending the step in flight"), back
+
+    def session(sigs=(), fail=None):
+        plan(tmp, [{"sleep": 60}])
+        C = campaign()
+        got = cut(C, lambda: C.session("worker", "wait", C.dir), at_work, sigs, fail)
+        ss = sessions(tmp)  # gone, and not by itself: an agent that ends by itself reports the tokens it used
+        return got + (bool(ss and tk.wait_for(lambda: not nnloop.expctl.pid_alive(ss[0]["pid"]), timeout=10))
+                      and not C.st["counters"]["tokens"],)
+
+    def run(sigs=(), fail=None):  # a run in flight, which only the loop's stop ends
+        C, calls = campaign(), []
+        C.wt, C.verify = proj, lambda **kw: None
+
+        def expctl(verb, *a, **kw):
+            calls.append(verb)
+            return argparse.Namespace(stderr="", stdout=json.dumps(
+                {"ok": True, "run_id": "r", "run_dir": str(tmp / "halt" / "run"), "supervisor_pid": 0}))
+        C.expctl = expctl
+        return cut(C, lambda: C.train(1, "x"), lambda: "launch" in calls, sigs, fail) + (calls,)
+
+    heard = [s for s in (getattr(signal, n, None) for n in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"))
+             if s is not None and signal.getsignal(s) is not signal.SIG_IGN]
+    once = {s.name: session([s]) for s in heard}
+    check(bool(heard) and once == {s.name: (f"Stop: interrupted ({s.name})", 1, True, True) for s in heard},
+          "a signal to end the loop during an agent session is a request to stop: the session is ended, its process "
+          "gone before it had ended by itself, and the signal's name is the stop reason; the loop says so, and the "
+          f"signals are as they were when the campaign's run is over ({once})")
+    more, own = session([signal.SIGTERM] + heard), session(fail=OSError("the disk is gone"))
+    C, old = campaign(), signal.signal(signal.SIGTERM, signal.SIG_IGN)  # as nohup sets SIGHUP for what it starts
+    try:
+        was = C.listen()
+        ignored = signal.SIGTERM not in was and signal.getsignal(signal.SIGTERM) is signal.SIG_IGN
+        C.unlisten(was)
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    check(more == ("Stop: interrupted (SIGTERM)", 1 + len(heard), True, True)
+          and own == ("OSError: the disk is gone", 0, True, True) and ignored,
+          "further signals interrupt nothing: the stop goes its way under the first one's name; where the loop's own "
+          "look at a session fails, the agent is ended on the way out (was: it went on in its own process group, with "
+          "nothing to end it at agent_timeout_s); and a signal that the caller had set to be ignored stays ignored "
+          f"(more signals {more}; an error {own}; ignored {ignored})")
+    asked, cut_short = run([signal.SIGTERM]), run(fail=OSError("the disk is gone"))
+    check(asked == ("Stop: interrupted (SIGTERM)", 1, True, ["launch", "stop"])
+          and cut_short == ("OSError: the disk is gone", 0, True, ["launch", "stop"]),
+          "a run in flight is stopped at a signal as at a stop request, and where the loop's own wait for it fails "
+          f"(was: it went on to its deadline, in a worktree that the campaign's end removes) ({asked}; {cut_short})")
+
+    # A signal from the terminal reaches what the loop started in its own process group too: a launch, the evaluator.
+    # What such a step answers after the signal is not the change's result, but for an evaluation that ended with its
+    # score: that one is whole, and where the signal did not reach the evaluator its training run would be made again.
+    # And no evaluation is started after the signal: the self-test, which follows the baseline's last one, has several
+    def answer(step, out="", early=False):
+        C = campaign()
+        C.wt, C.verify = proj, lambda **kw: None
+
+        def expctl(verb, *a, **kw):  # the launch ends as the signal ends it
+            C.halt = "interrupted (SIGINT)"
+            return argparse.Namespace(stderr="KeyboardInterrupt", stdout="")
+
+        def ran(cmd, **kw):  # the evaluator's run, during which the signal comes: it printed `out`, or failed without it
+            C.halt = "interrupted (SIGINT)"
+            return argparse.Namespace(returncode=0 if out else 1, stdout=out, stderr="")
+
+        class Sub:  # the module, with that run in the place of its own
+            def __getattr__(self, name):
+                return ran if name == "run" else getattr(subprocess, name)
+        kept = nnloop.subprocess
+        try:
+            if step == "launch":
+                C.expctl = expctl
+                return C.train(1, "x")
+            C.halt, nnloop.subprocess = "interrupted (SIGINT)" if early else None, Sub()
+            return nnloop.score_of(C.evaluate(C.dir))
+        except nnloop.Stop as e:
+            return f"Stop: {e}"
+        finally:
+            nnloop.subprocess = kept
+    got = [answer("launch"), answer("evaluate"), answer("evaluate", '{"error": "no model"}'),
+           answer("evaluate", '{"score": 0.5}'), answer("evaluate", '{"score": 0.5}', early=True)]
+    check(got == ["Stop: interrupted (SIGINT)"] * 3 + [0.5, "Stop: interrupted (SIGINT)"],
+          "a launch that failed, and an evaluation that ended without a score, after a signal to end the loop are not "
+          "booked as the change's crash or as the evaluator's refusal: the iteration stays undecided, with the signal as "
+          "the reason; an evaluation that ended with its score during which the signal came is taken, and none is "
+          f"started after the signal ({got})")
+
+    # A stop between two steps of an iteration: where a near-miss would get its second seed panel, and where a change
+    # that failed would get its repair turn. A limit there settles the iteration; a stop leaves it undecided
+    def between(step, halt=None, request=False, runs=None):
+        C = campaign()
+        C.st.update(baseline={"scores": {}}, kept_commit="k")
+        C.st["limits"]["runs"], C.halt = runs, halt
+        if request:
+            (C.dir / "stop.request").write_text("now", encoding="utf-8")
+        try:
+            return (C.second(1, {"delta": 0.1, "margin": 0.2}, {}, []) if step == "second" else
+                    C.repair(1, {"commit": "c"}, C.dir, "it failed", "training failed"))[0]
+        except nnloop.Stop as e:
+            return f"Stop: {e}"
+        finally:
+            (C.dir / "stop.request").unlink(missing_ok=True)
+    got = [[between(step, runs=0), between(step, halt="interrupted (SIGTERM)"), between(step, request=True)]
+           for step in ("second", "repair")]
+    check(got == [["inconclusive", "Stop: interrupted (SIGTERM)", "Stop: stop requested"],
+                  ["crash", "Stop: interrupted (SIGTERM)", "Stop: stop requested"]],
+          "a signal or a request to stop that arrives where a near-miss would get its second seed panel, or a change "
+          "that failed its repair turn, leaves the iteration undecided, as one that arrives during a run does; a limit "
+          "there settles it as before (was: the first was booked as inconclusive, so the change proposed again counted "
+          f"as a duplicate, and the second as a crash, which counts among the failures that end a campaign) ({got})")
+
+    # The campaign's end: its reason where the signal ended a call of the loop's as well, which then fails with words
+    # of its own, and the order in which the stop's row and the state are written
+    def ending(halt):
+        C, seen = campaign(), []
+        C.st.update(kept_commit="k", base_commit="k")
+        C.verify, C.drop_worktree, rec = (lambda **kw: None), (lambda: None), C.record
+
+        def baseline():
+            C.halt = halt
+            raise nnloop.Stop("git worktree failed: fatal: interrupted")
+
+        def record(**row):
+            now = nnloop.expctl.read_json(C.dir / "state.json") or {}
+            seen.append((row.get("type"), row.get("reason"), now.get("status")))
+            rec(**row)
+        C.baseline, C.record = baseline, record
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = C.run()
+        return code, seen, (nnloop.expctl.read_json(C.dir / "state.json") or {}).get("status")
+    got = [ending("interrupted (SIGINT)"), ending(None)]
+    check(got == [(1, [("stop", "interrupted (SIGINT)", "running")], "stopped"),
+                  (1, [("stop", "git worktree failed: fatal: interrupted", "running")], "stopped")],
+          "a campaign that a signal ends stops with the signal's name as its reason also where a call of the loop's "
+          "failed with words of its own because the signal reached it too, and without a signal those words are the "
+          "reason; the stop's row is on the ledger before the state says stopped, from which a resume may write the "
+          f"ledger (was: the call's words were the reason, and the state said stopped first) ({got})")
+
+    # the loop's own short calls, as they are started: out of a terminal's reach, so its signal reaches the loop alone
+    how, kept, C = [], nnloop.subprocess, campaign()
+
+    def ran(a, **kw):
+        how.append({k: v for k, v in kw.items() if k in ("creationflags", "start_new_session")})
+        return argparse.Namespace(returncode=0, stdout="", stderr="")
+
+    class Sub:  # the module, with the one start replaced
+        def __getattr__(self, name):
+            return ran if name == "run" else getattr(subprocess, name)
+    nnloop.subprocess = Sub()
+    try:
+        nnloop.git(proj, "status")
+        C.expctl("status")
+    finally:
+        nnloop.subprocess = kept
+    want = {"creationflags": 0x08000000} if os.name == "nt" else {"start_new_session": True}
+    check(how == [want, want],
+          "the loop's own calls of git and of the run controller are started out of a terminal's reach: with a console "
+          "of their own on Windows, in a session of their own elsewhere (was, elsewhere: in the loop's process group, "
+          "so Ctrl+C ended a git call in flight, whose failure was the stop reason, and a launch that had started its "
+          f"run and not yet answered, whose run went on with no one to stop it) ({how})")
+
+    # the loop as a process: SIGTERM, or Ctrl+Break on Windows, which is the one console event that reaches a single
+    # process group. It needs a console that these tests share with the loop. The campaign that is resumed for it has
+    # a ledger that ends in the middle of a line, as where a loop was ended while it wrote a row
+    sig = signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGTERM
+    name = "SIGBREAK" if os.name == "nt" else "SIGTERM"
+    led, part = proj / "experiments/loop/b/ledger.jsonl", b'{"iter": 99, "status": "ke'
+    with open(led, "ab") as f:
+        f.write(part)
+    before = json.loads(loop(proj, "status", "--campaign", "b").stdout or "{}")
+    plan(tmp, [{"sleep": 60}])
+    e = dict(os.environ, FAKE_PLAN=str(tmp / "plan.json"), FAKE_AGENT="", CLAUDECODE="1")
+    e.pop("CLAUDE_PROJECT_DIR", None)
+    runs = (state(proj, "b").get("counters") or {}).get("runs", 0)
+    p = subprocess.Popen([PY, str(proj / ".claude/skills/nn-training/scripts/nnloop.py"), "--root", str(proj), "resume",
+                          "--campaign", "b", "--agent-exe", exe, "--max-runs", str(runs + 10)],
+                         cwd=str(proj), env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
+                         errors="replace", **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}))
+    out, sent, skip = "", False, False
+    try:
+        if tk.wait_for(at_work, timeout=120):
+            try:
+                p.send_signal(sig)
+                sent = True
+            except OSError as err:
+                skip = True
+                print(f"SKIP a loop that Ctrl+Break interrupts: these tests have no console to send it through ({err})")
+        if sent:
+            out = p.communicate(timeout=120)[0]
+    except subprocess.TimeoutExpired:
+        pass
+    finally:
+        if p.poll() is None:
+            p.kill()
+            out += p.communicate()[0] or ""
+            # the loop was killed, so nothing ends its agent, which has a process group of its own and would sleep on
+            # for a minute in the campaign's worktree: these tests end it
+            for s in sessions(tmp):
+                try:
+                    if nnloop.expctl.pid_alive(s["pid"]):
+                        tk.hard_kill(s["pid"])
+                except OSError:
+                    pass
+    if not skip:
+        st, ss, last = state(proj, "b"), sessions(tmp), (rows(proj, "b") or [{}])[-1]
+        gone = bool(ss and tk.wait_for(lambda: not nnloop.expctl.pid_alive(ss[0]["pid"]), timeout=10))
+        if not check(sent and p.returncode == 1 and gone and (st.get("status"), st.get("pid")) == ("stopped", None)
+                     and st.get("stop_reason") == last.get("reason") == f"interrupted ({name})" and last.get("type") == "stop"
+                     and not (proj / ".claude/worktrees/nnloop-b").exists()
+                     and out.count("ending the step in flight") == 1 and f"stopped: interrupted ({name})" in out,
+                     f"the loop as a process, sent {name} during an agent session: the agent is gone, the state and "
+                     "the ledger say stopped with the signal's name, the worktree is removed, exit code 1 (was: the "
+                     "loop ended at once, its state still running and its agent at work)"):
+            print("  exit", p.returncode, "state:", st.get("status"), st.get("stop_reason"), "last row:", last,
+                  "\n  output:", out[-1500:])
+    aside, after = led.with_name("ledger.cut-" + hashlib.sha256(part).hexdigest()[:12]), loop(proj, "status", "--campaign", "b")
+    after, (all_rows, chain) = json.loads(after.stdout or "{}"), nnloop.ledger_rows(led)
+    mends = [(r.get("bytes"), r.get("kept")) for r in all_rows if r.get("type") == "mend"]
+    if not check(before.get("ledger_chain_ok") is False and "no line end" in before.get("ledger_note", "")
+                 and out.count("ended in the middle of a line") == 1 and aside.is_file() and aside.read_bytes() == part
+                 and chain and after.get("ledger_chain_ok") is True and "ledger_note" not in after
+                 and mends == [(len(part), aside.name)],
+                 "a campaign whose ledger ends in the middle of a line, because the loop was ended while it wrote a row, "
+                 "is resumed: status names it, the resume moves those bytes to a file beside the ledger, says so and "
+                 "records it, and the ledger's chain holds (was: such a campaign could not be resumed, as one whose "
+                 "ledger was changed)"):
+        print("  before:", before.get("ledger_chain_ok"), before.get("ledger_note"), "after:", after.get("ledger_chain_ok"),
+              after.get("ledger_note"), "chain:", chain, "mend rows:", mends, "\n  output:", out[:600])
+
+
+def ledger_tests(tmp, proj):
+    """A row is on the disk before the loop acts on it, and a last line that was cut off while the loop wrote it is
+    taken out by the next resume (interrupt_tests has a resume of such a campaign)."""
+    print("== the ledger: a row on the disk, a last line that was cut off ==")
+    C = nnloop.Campaign(proj, nnloop.expctl.load_config(proj), "zy", argparse.Namespace())
+    C.dir = tmp / "mend"
+    C.dir.mkdir()
+    led, seen, sync, err, part = C.dir / "ledger.jsonl", [], os.fsync, io.StringIO(), b'{"a": 3, "type": "x'
+    os.fsync = lambda fd: seen.append(led.read_bytes()[-1:])
+    try:
+        C.record(type="x", a=1)
+    finally:
+        os.fsync = sync
+    check(seen == [b"\n"], f"a row of the ledger is handed to the disk when it is written, whole (was: left to the system, "
+                           f"so a machine that went down could take a row that the state told of) ({seen})")
+    led.write_bytes(led.read_bytes()[:-1])  # a whole row that lacks its line end
+    with contextlib.redirect_stderr(err):
+        C.mend()
+        C.record(type="x", a=2)
+        with open(led, "ab") as f:
+            f.write(part)
+        C.mend()
+        C.mend()  # nothing is left for a second one
+        C.record(type="x", a=4)
+    got, ok = nnloop.ledger_rows(led)
+    got = [(r.get("type"), r.get("a"), r.get("bytes")) for r in got]
+    aside = [(p.name, p.read_bytes()) for p in C.dir.glob("ledger.cut-*")]
+    check(ok and got == [("x", 1, None), ("x", 2, None), ("mend", None, len(part)), ("x", 4, None)]
+          and aside == [("ledger.cut-" + hashlib.sha256(part).hexdigest()[:12], part)]
+          and err.getvalue().count("ended in the middle of a line") == 1,
+          "a ledger's last line that has no end is mended: a whole row gets its line end, and bytes that are no row are "
+          "moved to a file beside the ledger, with a row and a line for the user that tell of it; the rows that follow "
+          f"are whole lines and the chain holds ({ok}; {got}; {[n for n, _ in aside]})")
+    with open(led, "ab") as f:
+        f.write(part)
+    held, real, err = led.read_bytes(), os.truncate, io.StringIO()
+
+    def refused(path, length):
+        raise PermissionError(13, "Permission denied")
+    os.truncate = refused
+    try:
+        with contextlib.redirect_stderr(err):
+            C.mend()
+        how = "it went on"
+    except (SystemExit, OSError) as e:
+        how = f"{type(e).__name__} {getattr(e, 'code', '')}".strip()
+    finally:
+        os.truncate = real
+    check(how == "SystemExit 2" and "cannot be resumed" in err.getvalue() and "could not be changed" in err.getvalue()
+          and led.read_bytes() == held,
+          "where a ledger's cut-off last line cannot be taken out, because the ledger may not be written, the resume "
+          f"says so and starts nothing, and the ledger is as it was ({how}; {err.getvalue().strip()[:160]})")
 
 
 def other_agents(tmp, proj, exe):
@@ -2659,6 +3010,8 @@ def main():
             confirm_tests(tmp, proj, exe)
             second_panel(tmp, proj, exe)
             campaign_b(tmp, proj, exe)
+            ledger_tests(tmp, proj)
+            interrupt_tests(tmp, proj, exe)
             other_agents(tmp, proj, exe)
             resume_refusals(tmp, proj, exe)
             search_tests(tmp, proj, exe)

@@ -74,6 +74,16 @@ NUMBER = r"[-+]?(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][-+]?\d+)?"
 IDENT = {"GIT_AUTHOR_NAME": "nnloop", "GIT_AUTHOR_EMAIL": "nnloop@localhost",
          "GIT_COMMITTER_NAME": "nnloop", "GIT_COMMITTER_EMAIL": "nnloop@localhost"}
 NOWIN = {"creationflags": 0x08000000} if os.name == "nt" else {}  # CREATE_NO_WINDOW: no console window per child
+# The loop's own short calls, git and the run controller, are out of a terminal's reach: on Windows NOWIN gives them a
+# console of their own, elsewhere they get a session of their own (since 3 December 2026). Ctrl+C in the loop's
+# terminal, or the SIGHUP of a terminal that closes, is then heard by the loop alone, which ends the step in flight
+# itself (Campaign.listen). Until then such a signal ended those calls too: a git call in flight failed, and that
+# failure was the campaign's stop reason; a launch that had started its run's supervisor and not yet answered left a
+# run that the loop did not know of, to its deadline; and a second Ctrl+C could end the stop of a run. The evaluator
+# stays as it was: where it shares the loop's terminal the signal ends it, and it then has no score (evaluate()).
+# shortcut: a signal that is sent to a whole group of processes by other means still reaches such a call where the
+# sender finds it; upgrade when a job scheduler that ends its jobs so runs loops in the foreground
+APART = NOWIN or {"start_new_session": True}
 # code that reaches the network or starts programs; looked for in a change only where the run cannot be sandboxed
 NET = re.compile(r"\b(?:socket|urllib|requests|httpx|aiohttp|http\.client|ftplib|smtplib|paramiko|subprocess|"
                  r"os\.system|os\.popen|webbrowser)\b|\b(?:curl|wget)\b")
@@ -221,7 +231,7 @@ GIT = ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=" + os.devnull]
 
 def git(cwd, *args, check=True, env=None, inp=None):
     r = subprocess.run([*GIT, "-C", str(cwd), *args], capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", env=env, input=inp, **NOWIN)
+                       errors="replace", env=env, input=inp, **APART)
     if check and r.returncode != 0:
         raise Stop(f"git {' '.join(args[:2])} failed: {(r.stderr or r.stdout).strip()[:300]}")
     return r.stdout
@@ -351,6 +361,20 @@ def last_json(text):
         if isinstance(o, dict):
             return o
     return None
+
+
+def ledger_cut(path):
+    """What stands behind a ledger's last line end -> (where it begins, those bytes, whether they are a whole row
+    that only lacks its line end). No bytes: the ledger ends with a line end, or there is none. Campaign.mend()
+    acts on it, and `status` tells of it."""
+    data = path.read_bytes() if path.is_file() else b""
+    keep = data.rfind(b"\n") + 1
+    cut = data[keep:]
+    try:
+        whole = bool(cut) and isinstance(json.loads(cut), dict)
+    except ValueError:
+        whole = False
+    return keep, cut, whole
 
 
 def both_ends(text, room=285, tail=100):
@@ -608,6 +632,7 @@ class Campaign:
         self.gpus = gpu_names()
         self.restricted = False  # set by preflight: whether this Claude Code has --restricted
         self.confirming = False  # True while the confirmation runs use what was held back for them
+        self.halt = None  # set by a signal to end the loop (listen): the stop reason, and the campaign stops on it
         self.tip = self.ledger_tip()
 
     # ---- state, ledger, limits
@@ -634,7 +659,42 @@ class Campaign:
                           sort_keys=True).encode("utf-8")
         with open(path, "ab") as f:
             f.write(line + b"\n")
+            f.flush()
+            try:  # on the disk before the loop acts on the row (since 3 December 2026: a machine that went down
+                os.fsync(f.fileno())  # could take a row with it that the state, which is written so, told of)
+            except OSError:  # a file system without it
+                pass
         self.tip = hashlib.sha256(line).hexdigest()
+
+    def mend(self):
+        """What a resume does with a ledger whose last line has no end: the loop was ended while it wrote that line
+        (a full disk, a machine that went down), so those bytes are no row, and nothing came after them. They are
+        moved to a file beside the ledger, the ledger ends with its last whole row again, a row tells of it, and so
+        does a line for the user. A whole row that only lacks its line end gets it. (Until 3 December 2026 such a
+        campaign could not be resumed: its ledger counted as one whose chain is broken.)"""
+        path = self.dir / "ledger.jsonl"
+        keep, cut, whole = ledger_cut(path)
+        if not cut:
+            return
+        sha = hashlib.sha256(cut).hexdigest()
+        aside = self.dir / f"ledger.cut-{sha[:12]}"
+        try:
+            if whole:
+                with open(path, "ab") as f:
+                    f.write(b"\n")
+                return
+            aside.write_bytes(cut)
+            os.truncate(path, keep)
+        except OSError as e:
+            fail(f"campaign '{self.name}' cannot be resumed: the last line of experiments/loop/{self.name}/ledger.jsonl "
+                 f"has no line end, because the loop was ended while it wrote it, and the ledger could not be changed "
+                 f"to put that right ({type(e).__name__}: {e}). Make the campaign's folder and its ledger writable, "
+                 f"then resume")
+        self.record(type="mend", bytes=len(cut), sha256=sha, kept=aside.name)
+        sys.stderr.write(f"nnloop: the ledger of campaign {self.name} ended in the middle of a line: {len(cut)} bytes with no "
+                         f"line end, which the loop was writing when it was ended (a full disk, a machine that went "
+                         f"down). They are no row. They were moved to experiments/loop/{self.name}/{aside.name}, and "
+                         f"the ledger goes on after its last whole row.\n")
 
     def used(self):
         """What the campaign has used. The time since the last save is what the wall clock or the monotonic clock
@@ -644,6 +704,50 @@ class Campaign:
         return {"runs": c["runs"], "hours": (c["elapsed_s"] + since) / 3600,
                 "gpu_hours": c["gpu_s"] / 3600, "usd": c["usd"], "tokens": c["tokens"]}
 
+    def stopping(self):
+        """Whether the campaign was asked to stop: by `nnloop stop`, which leaves a file, or by a signal (listen)."""
+        return bool(self.halt) or (self.dir / "stop.request").exists()
+
+    def listen(self):
+        """From here a signal to end the loop is a request to stop, as `nnloop stop` makes one: Ctrl+C, SIGTERM, the
+        SIGHUP of a terminal that closes, Ctrl+Break on Windows. The session or the run in flight is ended, an
+        iteration whose change was not decided is recorded as unfinished (one whose worker session the signal ended
+        has no row, and its number is given again), and the campaign rests on its best commit with
+        the first signal's name in its stop reason. (Was until 3 December 2026: Ctrl+C left the agent at work in its
+        own process group, in a worktree that the campaign's end removed, with no one to end it or to count what it
+        used, and left a run in flight to its deadline; SIGTERM, SIGHUP and Ctrl+Break ended the loop with nothing
+        written, the state still "running".) The signal only leaves its word, which the loop's waits ask four times
+        a second: no signal interrupts the loop, so a second one cannot come between the loop and the end of the
+        agent, or cut the writing of the state short. A signal that the caller had set to be ignored (nohup) stays
+        so. -> what to hand to unlisten().
+        shortcut: an evaluation in flight is left to end, which its time limit bounds (eval_timeout_s); upgrade when
+        that wait is too long for a loop that is told to end. And no signal reaches a loop that is killed outright
+        (SIGKILL, taskkill /F, a console window that is closed on Windows): its agent and its run go on, the run to
+        its deadline; upgrade when a start puts both where they end with the loop (a job object on Windows, a
+        control group or a parent-death signal on Linux)."""
+        def heard(signum, frame):
+            self.halt = self.halt or f"interrupted ({signal.Signals(signum).name})"
+            try:  # the signal may have come in the middle of a write there: then without the line
+                sys.stderr.write(f"nnloop: {self.halt}: ending the step in flight, then the campaign's state is written\n")
+                sys.stderr.flush()
+            except (OSError, RuntimeError, ValueError):
+                pass
+
+        was = {}
+        for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"):
+            s = getattr(signal, name, None)
+            try:
+                if s is not None and signal.getsignal(s) is not signal.SIG_IGN:
+                    was[s] = signal.signal(s, heard)
+            except ValueError:  # not the main thread: signals stay as they were
+                break
+        return was
+
+    @staticmethod
+    def unlisten(was):
+        for s, old in was.items():
+            signal.signal(s, old if old is not None else signal.SIG_DFL)
+
     def check(self, runs=0, hours_up=False):
         """Raise Stop at the first limit reached, or when a stop was requested. runs: training runs the next step
         needs, so that no session is spent on an iteration whose seed panel no longer fits. hours_up: the caller has
@@ -651,8 +755,8 @@ class Campaign:
         is the reason then, whatever a second count says: save() may have rounded it down by up to 0.05 s, and a wall
         clock that was ahead may have been set back since (was: such a session's end was called a hang, such a
         run's a stop from outside the loop)."""
-        if (self.dir / "stop.request").exists():
-            raise Stop("stop requested")
+        if self.stopping():
+            raise Stop(self.halt or "stop requested")
         used = self.used()
         for k in LIMITS:
             lim, full = self.cap(k), self.st["limits"].get(k)
@@ -808,7 +912,7 @@ class Campaign:
     def expctl(self, *args, cwd=None):
         return subprocess.run([sys.executable, str(HERE / "expctl.py"), "--root", str(self.root), *args],
                               cwd=str(cwd or self.root), env=self.run_env, capture_output=True, encoding="utf-8",
-                              errors="replace", **NOWIN)
+                              errors="replace", **APART)
 
     def fill(self, xs, seed="", run_dir=""):
         return [x.replace("{python}", self.py).replace("{seed}", str(seed)).replace("{run_dir}", str(run_dir)) for x in xs]
@@ -848,6 +952,8 @@ class Campaign:
 
     def evaluate(self, run_dir):
         """The frozen evaluator on one folder, started by the harness itself; None when it timed out."""
+        if self.halt:  # none is started after a signal to end the loop: the self-test would go on with its next one
+            raise Stop(self.halt)
         try:
             cmd = self.eval_box(run_dir) + self.fill(self.L["eval_command"], run_dir=run_dir)
             # the evaluator is the project's: a relative path to its program is read from the project root. Outside
@@ -856,11 +962,18 @@ class Campaign:
             # which runs a batch file, splits a full path without a space at a comma, `;`, `=` or a bracket
             if os.name == "nt" and os.path.dirname(cmd[0]) and not os.path.samefile(".", self.root):
                 cmd[0] = os.path.join(self.root, cmd[0])
-            return subprocess.run(cmd, executable=expctl.in_env(cmd[0]), cwd=str(self.root), env=self.run_env,
-                                  capture_output=True, encoding="utf-8", errors="replace",
-                                  timeout=float(self.L.get("eval_timeout_s") or 600), **NOWIN)
+            r = subprocess.run(cmd, executable=expctl.in_env(cmd[0]), cwd=str(self.root), env=self.run_env,
+                               capture_output=True, encoding="utf-8", errors="replace",
+                               timeout=float(self.L.get("eval_timeout_s") or 600), **NOWIN)
         except subprocess.TimeoutExpired:
             return None
+        # A signal to end the loop reaches the evaluator too where it shares the loop's terminal: an evaluation that then
+        # ended without a score was cut short, which is not the change's failure, and the iteration stays undecided. One
+        # that ended with its score is whole and is taken: on Windows, and where the signal was sent to the loop alone,
+        # it did not reach the evaluator, and the training run behind that score would have to be made again
+        if self.halt and score_of(r) is None:
+            raise Stop(self.halt)
+        return r
 
     def probe(self, name, fill):
         """The evaluator's score for a folder that fill builds for the self-test (None: no score). The folder goes."""
@@ -995,6 +1108,12 @@ class Campaign:
         # goes on. What does not end stays beside the next run; upgrade when a launch puts a run's processes where a
         # stop finds them all without the run's supervisor (a job object on Windows, a control group on Linux)
         if failed and not (out.get("command_may_run") and rid and out.get("run_dir")):
+            # the signal reached the launch too: not the change's failure. (A launch shared the loop's terminal until
+            # 3 December 2026; since then a signal reaches it only where it is sent to more than the loop, see APART.)
+            # shortcut: a launch that such a signal ended after it had started its run's supervisor leaves that run
+            # to its deadline, with no one to stop it; upgrade with a look for the campaign's active runs here
+            if self.halt:
+                raise Stop(self.halt)
             return "crash", failed, rid
         run_dir = self.root / out["run_dir"]
         # A run can write its own folder, an exit record among it. The supervisor that this launch started replaces it by
@@ -1028,13 +1147,20 @@ class Campaign:
                 late = time.monotonic() > end
                 lim = self.cap("hours")
                 up = lim is not None and self.used()["hours"] >= lim
-                if late or (self.dir / "stop.request").exists() or up:
+                if late or self.stopping() or up:
                     # the harness stops its own run, so no approval is involved: a request first, a kill after 20 s
                     self.expctl("stop", rid, "--kill-after", "20s", "--wait", "30s")
                     if late:
                         return "crash", failed or "the run did not end", rid
                     self.check(hours_up=up)
                 time.sleep(0.25)
+        except Stop:
+            raise
+        except BaseException:
+            # an interruption or an error of the loop's own while the run was in flight: the run ends with the wait
+            # (was until 3 December 2026: it went on to its deadline, in a worktree that the campaign's end removes)
+            self.expctl("stop", rid, "--kill-after", "20s", "--wait", "30s")
+            raise
         finally:
             c["gpu_s"] += (time.monotonic() - t0) * max(1, len(self.gpus))
             self.save()
@@ -1091,18 +1217,24 @@ class Campaign:
                 p = subprocess.Popen(argv, stdin=inp, stdout=out, stderr=err, cwd=str(self.wt), env=env, **kw)
             except OSError as e:
                 raise Stop(f"the agent could not be started ({self.exe}): {e}")
-            while p.poll() is None:
-                # by the campaign's count, as train() asks it, not by a bound worked out when the session began: the
-                # count has both clocks, so time that only the wall clock counts (a machine asleep) ends the session
-                # too (was, for one commit: the bound ran on the monotonic clock alone)
-                up = hours is not None and self.used()["hours"] >= hours
-                hung = up or time.monotonic() - t0 > timeout
-                if free:
-                    paid, seen = paid_usage(tfile, seen)
-                if hung or paid or (self.dir / "stop.request").exists():
+            try:
+                while p.poll() is None:
+                    # by the campaign's count, as train() asks it, not by a bound worked out when the session began:
+                    # the count has both clocks, so time that only the wall clock counts (a machine asleep) ends the
+                    # session too (was, for one commit: the bound ran on the monotonic clock alone)
+                    up = hours is not None and self.used()["hours"] >= hours
+                    hung = up or time.monotonic() - t0 > timeout
+                    if free:
+                        paid, seen = paid_usage(tfile, seen)
+                    if hung or paid or self.stopping():
+                        break
+                    time.sleep(0.25)
+            finally:
+                # However the wait ends, the session ends with it. The agent has a process group of its own, which no
+                # Ctrl+C reaches: an interruption or an error of the loop's own in this wait left it at work (until
+                # 3 December 2026), with nothing to end it at agent_timeout_s and no count of what it used
+                if p.poll() is None:
                     kill_tree(p)
-                    break
-                time.sleep(0.25)
         (self.wt / PROMPT_FILE).unlink(missing_ok=True)
         text = read_text(tfile)
         res = AGENTS[st["agent"]]["parse"](text, read_text(idir / f"stderr-{role}.log"))
@@ -1110,8 +1242,8 @@ class Campaign:
         c["tokens"] += res["tokens"] or 0
         c["usd"] += res["usd"] or 0
         self.save()
-        if (self.dir / "stop.request").exists():
-            raise Stop("stop requested")
+        if self.stopping():
+            raise Stop(self.halt or "stop requested")
         if free and (paid or paid_usage(tfile, seen)[0]):  # the second look covers a session that ended between two
             raise Stop(PAID)
         if hung:
@@ -1387,7 +1519,12 @@ class Campaign:
         try:
             self.check(runs=need["runs"])
             room = all(self.cap(k) is None or used[k] + need[k] <= self.cap(k) for k in ("hours", "gpu_hours"))
-        except Stop:  # whatever stops here stops the next step too; this change stays undecided
+        except Stop:
+            # A limit stops the next step too, and this change stays undecided. A request to stop, or a signal, is not
+            # booked so: the iteration ends unfinished, as one that a stop reaches during a run. (Was until 3 December
+            # 2026: recorded as inconclusive "for the limits", and proposed again the change counted as a duplicate.)
+            if self.stopping():
+                raise
             room = False
         if not room:  # a panel that the time limits would cut short decides nothing and costs its runs
             return "inconclusive", (f'better by {entry["delta"]:.4g}, which is within the noise margin '
@@ -1505,7 +1642,7 @@ class Campaign:
             rows.append((path, ma, mb, a, b))
             for mode, sha in ((ma, a), (mb, b)):
                 if path.endswith(".py") and mode in ("100644", "100755"):  # a plain file on that side
-                    blob = subprocess.run([*GIT, "-C", str(self.wt), "cat-file", "blob", sha], capture_output=True, **NOWIN)
+                    blob = subprocess.run([*GIT, "-C", str(self.wt), "cat-file", "blob", sha], capture_output=True, **APART)
                     blobs[sha] = [base64.b64encode(blob.stdout).decode("ascii"), path]
         if blobs:
             try:
@@ -1572,7 +1709,12 @@ class Campaign:
         st, L, first = self.st, self.L, entry["commit"]
         try:
             self.check(runs=len(L["seeds"]))
-        except Stop:  # whatever stops here stops the next iteration too; this one ends as it failed
+        except Stop:
+            # A limit stops the next iteration too, and this one ends as it failed. A request to stop, or a signal,
+            # leaves it unfinished. (Was until 3 December 2026: booked as a crash, which counts among the failures
+            # in a row that end a campaign as a repeated failure, and after those the confirmation started.)
+            if self.stopping():
+                raise
             return "crash", failed, first
         self.fresh_worktree(first)  # without what a failed run left there: what differs afterwards is the session's
         files = [x for x in git(self.wt, "diff", "--name-only", st["kept_commit"], "HEAD").splitlines() if x]
@@ -1898,7 +2040,9 @@ class Campaign:
                 st.update(st.pop("best", {}))  # after a restart: the commit to confirm is the best one, as below
                 self.confirm()  # a stop in there takes the reason's place
         except Stop as e:
-            st["stop_reason"] = str(e)
+            # A signal's word goes first (since 3 December 2026): where the signal reached a call of the loop's as
+            # well, that call fails with words of its own ("git ... failed"), which were the reason until then
+            st["stop_reason"] = self.halt or str(e)
         except KeyboardInterrupt:
             st["stop_reason"] = "interrupted"
         except Exception as e:  # noqa: BLE001 - whatever goes wrong, the state is written and the loop ends
@@ -1913,8 +2057,13 @@ class Campaign:
             self.drop_worktree()
         except Stop:
             pass
-        self.save()
-        self.record(type="stop", reason=st["stop_reason"], used=self.used())
+        # The stop's row before the state that says stopped (since 3 December 2026): from that state on a `resume` may
+        # write the ledger. Until then it could do so while this loop wrote its last row: two rows on one place of the
+        # chain, or that row taken for a line that was cut off (mend). The state is written whatever becomes of the row
+        try:
+            self.record(type="stop", reason=st["stop_reason"], used=self.used())
+        finally:
+            self.save()
         if st["counters"]["runs"] or st["counters"]["sessions"]:
             self.journal()
         print(f"nnloop: campaign {self.name} stopped: {st['stop_reason']}", flush=True)
@@ -2166,13 +2315,17 @@ def cmd_run(args, resume):
     cfg = expctl.load_config(root)
     name = expctl.slug(args.campaign)
     C = Campaign(root, cfg, name, args)
-    if resume and (not C.st or "_error" in C.st or not ledger_rows(C.dir / "ledger.jsonl")[1]):
-        fail(f"campaign '{name}' cannot be resumed: experiments/loop/{name}/state.json is missing or unreadable, or "
-             f"the ledger's hash chain is broken")
+    if resume and (not C.st or "_error" in C.st):
+        fail(f"campaign '{name}' cannot be resumed: experiments/loop/{name}/state.json is missing or unreadable")
     if not resume and C.st:
         fail(f"campaign '{name}' exists; continue it with `resume` or choose another name")
     if C.st.get("status") == "running" and C.st.get("pid") and expctl.pid_alive(C.st["pid"]):
         fail(f"campaign '{name}' is running (pid {C.st['pid']})")
+    if resume:
+        C.mend()  # here and not before: a loop of the campaign that runs may be writing the ledger's last line
+        if not ledger_rows(C.dir / "ledger.jsonl")[1]:
+            fail(f"campaign '{name}' cannot be resumed: the hash chain of experiments/loop/{name}/ledger.jsonl is "
+                 f"broken (a line of it was changed, or is no row)")
     agent = args.agent or C.st.get("agent")
     if not agent:
         fail("--agent is required")
@@ -2196,9 +2349,9 @@ def cmd_run(args, resume):
         # a relative --root was handed on as typed: the start answered ok, and that loop read another folder)
         argv = [sys.executable, os.path.abspath(__file__), *rest[:k], "--root", str(root), *rest[k:]]
         argv += ["--agent-exe", C.exe]  # as this call read it: the loop in the background starts in the project root
-        kw = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
-        with open(C.dir / "loop.log", "ab") as log:
-            p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, cwd=str(root), **kw)
+        with open(C.dir / "loop.log", "ab") as log:  # (until 3 December 2026 with no console: expctl.DETACH says why not)
+            p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, cwd=str(root),
+                                 **expctl.DETACH)
         print(json.dumps({"ok": True, "campaign": name, "pid": p.pid, "log": f"experiments/loop/{name}/loop.log",
                           "status": f"nnloop.py status --campaign {name}", "stop": f"nnloop.py stop --campaign {name}"}))
         return 0
@@ -2228,7 +2381,11 @@ def cmd_run(args, resume):
                 "counters": {"runs": 0, "elapsed_s": 0.0, "gpu_s": 0.0, "usd": 0.0, "tokens": 0, "sessions": 0},
                 "hashes": {r: file_sha(root / r) for r in protected_files(root, C.pats, C.runs_rel)}}
     expctl.keep_awake(os.getpid())  # a Mac would otherwise fall asleep during an agent session, between two runs
-    return C.run()
+    was = C.listen()
+    try:
+        return C.run()
+    finally:
+        C.unlisten(was)
 
 
 def cmd_status(args):
@@ -2240,7 +2397,9 @@ def cmd_status(args):
         st = expctl.read_json(base / name / "state.json")
         if not isinstance(st, dict):
             fail(f"there is no campaign named '{name}'")
-        rows, ok = ledger_rows(base / name / "ledger.jsonl")
+        led = base / name / "ledger.jsonl"
+        rows, ok = ledger_rows(led)
+        _, cut, whole = ledger_cut(led)
         its = [e for e in rows if e.get("type") == "iteration"]
         alive = st.get("status") == "running" and bool(st.get("pid")) and expctl.pid_alive(st["pid"])
         z = st.get("noise") or {}
@@ -2252,6 +2411,9 @@ def cmd_status(args):
                     "margin": st.get("margin"),
                     "noise": {"sd": math.sqrt(z["ss"] / z["df"]), "df": z["df"]} if z.get("df") else None,
                     "confirm": st.get("confirm"), "ledger_chain_ok": ok,
+                    **({"ledger_note": "the ledger's last line has no line end: the loop was ended while it wrote it, and "
+                                       + ("`resume` gives that row its line end" if whole else
+                                          "`resume` takes that line out")} if cut else {}),
                     "iterations": [{k: e.get(k) for k in ("iter", "status", "title", "source", "delta", "why")} for e in its[-10:]]})
     print(json.dumps(expctl.clean(out[0] if args.campaign else out), indent=1))
     return 0

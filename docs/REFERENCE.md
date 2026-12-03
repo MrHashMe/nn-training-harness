@@ -1557,9 +1557,10 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   program runs (both on Windows, Claude Code's in WSL too; the `codex` that WSL found was the Windows installation's
   file, which lacks its Linux part and ends with 1 there, for `--version` too, and is refused now); Cursor's agent
   was not installed, and how its `--help` ends was not measured. With `--detach` the check runs a second time, in
-  the loop in the background, which stands in the project root, without a console on Windows and in a session of its
-  own elsewhere; a refusal that comes there alone stands in `loop.log`, after the start has answered. The installed
-  agents' `--help` ended there as in the foreground (measured on 28 November 2026 on Windows and in WSL). That loop
+  the loop in the background, which stands in the project root, on Windows with a console of its own that has no
+  window (until 3 December 2026 without a console) and in a session of its own elsewhere; a refusal that comes there
+  alone stands in `loop.log`, after the start has answered. The installed agents' `--help` ended there as in the
+  foreground (measured on 28 November 2026 on Windows and in WSL, with the loop started as it was then). That loop
   is handed the project root and the agent's program as the call read them, since 29 November 2026 the root too:
   until then a relative `--root`, typed in another folder than the project root, was handed on as typed, the start
   answered `"ok": true`, and the loop in the background read another folder: with `--root proj` typed in the folder

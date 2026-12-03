@@ -386,6 +386,8 @@ python .claude/skills/nn-training/scripts/nnloop.py status --campaign NAME
 ```bash
 python .claude/skills/nn-training/scripts/nnloop.py stop --campaign NAME
 ```
+Ctrl+C in the terminal of a loop that runs in the foreground, or SIGTERM, stops it the same way: the agent session
+or the run in flight is ended and the state is written. Do not kill the loop outright: its agent would go on.
 
 **3. Read the verdict** in `nnloop status` and the journal. Claim the gain the confirmation measured, not the best
 score along the way. Kept code sits on the branch `nnloop/NAME`; nothing is merged for you.

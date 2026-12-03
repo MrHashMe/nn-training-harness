@@ -470,7 +470,18 @@ because it starts no agent session. It uses the validation split like every othe
 replace Phase 5.
 
 ## It stops instead of working around
-A reached limit · `nnloop stop` · a training run of the loop that something else stopped (`expctl stop RUN`, or
+A reached limit · `nnloop stop` · a signal to end the loop (Ctrl+C, SIGTERM, the SIGHUP of a terminal that
+closes, Ctrl+Break on Windows: the loop ends the session or the run in flight, records an iteration whose
+change was not decided as `unfinished` (one whose worker session the signal ended has no row, and its number
+is given again), and pauses with `interrupted (SIGINT)`, or the signal it was, and exit code 1;
+`resume` goes on from there. It hears the signal within a quarter of a second while a session or a run is in
+flight, and after an evaluation in flight has ended: one that ended with its score is taken, one without a
+score leaves the iteration undecided, and no further one is started. Since 3 December 2026; before, Ctrl+C
+left the agent at
+work with no one to end it, and the other signals ended the loop with its state still `running`. A loop that
+is killed outright (SIGKILL, `taskkill /F`, its console window closed on Windows) hears nothing: its agent
+goes on and its run runs to its deadline, so end a loop with `nnloop stop` or one of these signals) · a
+training run of the loop that something else stopped (`expctl stop RUN`, or
 a signal to its supervisor: the run was cut short, so it is not scored whatever it saved, its end is not booked
 as the change's failure, and the campaign pauses with `stop requested: the training run ...` and exit code 0) ·
 two sessions in a row that decline to propose a change (`search exhausted`;
@@ -485,6 +496,14 @@ session, or a session (scouting included) that used tools or changed files while
 of running. Each stop writes
 `state.json` (`stop_reason`), a ledger row and a journal entry; `resume` continues from there. `resume` refuses
 when the commands, seeds, budget, interpreter, platform or GPUs differ from the start: begin a new campaign.
+
+A loop that is ended while it writes a ledger row (a full disk, a machine that went down) leaves a last line
+without its end. `status` names it (`ledger_note`), and `resume` takes those bytes out, keeps them beside the
+ledger (`ledger.cut-…`), says so, records it in a row `mend` and goes on (since 3 December 2026; before, such a
+campaign could not be resumed, as one whose ledger was edited). A last row that is whole and only lacks its line
+end gets it, with no `mend` row. Where the ledger cannot be changed (a folder that may not be written), `resume`
+says so and starts nothing. A row is handed to the disk when it is written, and a loop that ends writes its
+`stop` row before its state says `stopped`, so a `resume` does not write beside it.
 
 ## Agents and what each start means
 | Agent | Started as | Unattended permissions |
@@ -561,7 +580,7 @@ on. The hashes that `expctl` keeps of large frozen files (`.claude/state/frozen-
 file of a campaign, because every launch may write them.
 
 ## Records
-`experiments/loop/NAME/`: `state.json`, `ledger.jsonl` (every baseline run, control, the self-test, scout, iteration, restart, confirmation and stop; each row
+`experiments/loop/NAME/`: `state.json`, `ledger.jsonl` (every baseline run, control, the self-test, scout, iteration, restart, confirmation, stop and mend; each row
 names the hash of the one before), `loop.log`, and per iteration the prompt, transcript, guard record and
 `diff.patch` (those of a repair turn in `iter-NNN/repair/`). Each run directory has `loop_eval.json` (the harness's evaluation). The journal gets one entry per
 campaign stop. Kept code is on branch `nnloop/NAME`; nothing is merged for you.

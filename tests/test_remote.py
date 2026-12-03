@@ -176,6 +176,25 @@ def unit_tests(tmp):
     rows = [{"event": "reserve", "run": "a", "usd": 2.0}, {"event": "settle", "run": "a", "usd": 0.5},
             {"event": "reserve", "run": "b", "usd": 1.0}]
     check(nnremote.committed(rows) == 1.5, "committed dollars = what ended runs were charged + open reservations in full")
+    # how the controller of a run is started, and with the same word the run itself on a target of the ssh kind
+    how, sub = [], nnremote.subprocess
+
+    class Sub:  # the module, with the start replaced
+        def __getattr__(self, name):
+            return (lambda a, **kw: how.append(kw)) if name == "Popen" else getattr(sub, name)
+    (tmp / "controller-start").mkdir()
+    nnremote.subprocess = Sub()
+    try:
+        nnremote.spawn_controller(tmp, tmp / "controller-start")
+    finally:
+        nnremote.subprocess = sub
+    want = {"creationflags": 0x08000000 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
+    flags = [{k: v for k, v in h.items() if k in ("creationflags", "start_new_session")} for h in how]
+    check(flags == [want] and nnremote.DETACH == want,
+          "the controller of a remote run, and the run on a target of the ssh kind, are started as a run's supervisor "
+          "is: in a session of their own, and on Windows in a process group of their own with a console that has no "
+          "window (was, on Windows: with no console, so that under a virtual environment's python.exe a terminal "
+          f"window stood on the screen for as long as each ran) ({flags}, {nnremote.DETACH})")
     # launches and controllers book at the same moment. On Windows two appends could land on one offset: a row
     # was lost (a reservation the cap then did not count) or torn (and a torn line refuses every paid start)
     code = ("import sys; sys.path.insert(0, sys.argv[1]); import nnremote; from pathlib import Path\n"
@@ -516,6 +535,35 @@ def unit_tests(tmp):
             went.append("not a ledger row" in str(e))
     check(went == [True, True], f"a ledger row whose amount is NaN or below zero refuses every paid start (was: the "
                                 f"first switched the cap off, the second widened it) ({went})")
+    ends, sync, led = [], os.fsync, nnremote.ledger_path(tmp / "synced")
+    os.fsync = lambda fd: ends.append(led.read_bytes()[-1:])
+    try:
+        nnremote.book(tmp / "synced", event="reserve", run="r", usd=0.1)
+    finally:
+        os.fsync = sync
+    check(ends == [b"\n"], f"a row of the money ledger is handed to the disk when it is written, whole, before the paid "
+                           f"start that it reserves for (was: left to the system) ({ends})")
+    joined = []
+    for name, tail in (("row", b'{"event": "reserve", "run": "q", "usd": 0.2}'), ("part", b'{"event": "reserve", "run": "q", "us')):
+        led = nnremote.ledger_path(tmp / ("endless-" + name))
+        led.parent.mkdir(parents=True)
+        led.write_bytes(b'{"event": "reserve", "run": "p", "usd": 0.1}\n' + tail)
+        nnremote.book(tmp / ("endless-" + name), event="settle", run="p", usd=0.05)
+        lines = led.read_bytes().splitlines()
+        try:
+            last = json.loads(lines[-1]).get("event")
+        except ValueError:
+            last = None
+        try:
+            said = round(nnremote.committed(nnremote.ledger(tmp / ("endless-" + name))), 4)
+        except nnremote.Refuse as e:
+            said = "line 2 of 3;" in str(e)
+        joined.append((len(lines), lines[1] == tail, last, said))
+    check(joined == [(3, True, "settle", 0.25), (3, True, "settle", True)],
+          "a row that is booked behind a last line without its line end stands on a line of its own: behind a whole row "
+          "the ledger reads on, with both rows counted, and behind a line that was cut off the refusal names that line "
+          "(was: the new row stood on that line, which then was no row, so nothing paid started, and a row that settles "
+          f"a run was lost in it) ({joined})")
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
         for name in ("../escape.txt", "/abs.txt", "manifest.json", "exit.json", "pid.json", "sub/../../up.txt",
@@ -984,6 +1032,15 @@ def cap_tests(tmp, proj):
     s = parsed(remote(proj, "status"))
     check(s.get("committed_usd") == 0.5 and [o["run"] for o in s.get("open", [])] == [rid], "nnremote status shows the open reservation")
     tk.wait_for(lambda: step_of(d) >= 3, timeout=40)
+    if os.name == "nt":
+        try:
+            seen = tk.consoles([json.loads((d / "pid.json").read_text())["supervisor_pid"]], proj)
+        except (ValueError, KeyError, OSError) as e:
+            seen = f"{type(e).__name__}: {e}"
+        check(seen == [[True, False]],
+              "on Windows the controller of a remote run has a console of its own without a window (was: no console, "
+              "[False, 6], and where an environment's python.exe starts it, a console with a window for the "
+              f"interpreter, for as long as the run took) ({seen}, of [console, a window that is shown])")
     stop(proj, rid)
     ended(d)
     rows = ledger(proj, rid)
@@ -998,6 +1055,15 @@ def cap_tests(tmp, proj):
     nnremote.ledger_path(proj).write_text(text + "not a ledger row\n", encoding="utf-8")
     e = launch(proj, "--name", "paid3", "--on", "paid", "--hours", "0.1", *cmd)
     check(e.get("ok") is False and "not a ledger row" in e.get("error", ""), "a damaged ledger refuses every paid start")
+    n, part = len(text.splitlines()) + 1, b'{"event": "reserve", "run": "x", "us'
+    nnremote.ledger_path(proj).write_bytes(text.encode("utf-8") + part)
+    e2 = launch(proj, "--name", "paid3b", "--on", "paid", "--hours", "0.1", *cmd)
+    check(f"line {n} of {n};" in e.get("error", "") and "To repair it" in e.get("error", "") and e2.get("ok") is False
+          and f"line {n} of {n}, which has no line end (a write that was cut off);" in e2.get("error", "")
+          and nnremote.ledger_path(proj).read_bytes().endswith(part),
+          "the refusal names the line that is no ledger row and what repairs it, and says of a last line without its "
+          "end that its write was cut off; that line stays where it is, because it may be the reservation of a run "
+          f"that was started (was: neither which line nor what to do) ({e.get('error', '')[:160]}; {e2.get('error', '')[:160]})")
     nnremote.ledger_path(proj).write_text(text, encoding="utf-8")
     away = nnremote.ledger_path(proj).with_suffix(".away")
     nnremote.ledger_path(proj).rename(away)

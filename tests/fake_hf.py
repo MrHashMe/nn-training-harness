@@ -22,7 +22,7 @@ from pathlib import Path
 KEEP = ("PATH", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE", "LANG")
 PREFIX = "hf://buckets/"
 NOWIN = {"creationflags": 0x08000000} if os.name == "nt" else {}
-DETACH = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
+DETACH = {"creationflags": 0x08000000 | 0x00000200} if os.name == "nt" else {"start_new_session": True}  # as the kit's
 
 
 def home():

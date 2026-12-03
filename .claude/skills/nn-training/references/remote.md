@@ -76,7 +76,12 @@ where `nnremote` can call it, sign in with `hf auth login` on an account that ma
 - The ledger is this harness's upper bound from the listed price, not the provider's invoice. Storage in the
   bucket during a run, and anything started outside `nnremote`, is not in it.
 - The cap counts from the ledger. If the file is gone while run directories record earlier paid runs, nothing paid
-  starts until the user restores it, or creates an empty one to start the count anew.
+  starts until the user restores it, or creates an empty one to start the count anew. A line that is no ledger
+  row stops every paid start too: the refusal names the line and what repairs it, and says of a last line
+  without its end that its write was cut off (since 3 December 2026). Such a line is not taken out for you: it
+  may be the reservation of a run that was started. A row is handed to the disk when it is written, and a row
+  that is written behind a line without its end starts a line of its own (before, it stood on that line: a row
+  that settles a run was lost there, and a whole row that only lacked its end became a line that is no row).
 - An ssh target has no provider-side time limit: if the controller and the network both fail, the remote process
   runs until its own deadline (set from `--hours`) or its end. Put a shutdown timer on rented machines yourself.
 - A rented machine costs money for as long as it is up, not only while a run is on it, and the ledger books the

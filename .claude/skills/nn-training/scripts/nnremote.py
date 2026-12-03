@@ -64,7 +64,7 @@ UNTAR = (b'import os,tarfile;d=sys.argv[1];os.makedirs(d,exist_ok=True);'
          b'tarfile.open(fileobj=sys.stdin.buffer,mode="r|gz").extractall('
          b'd,**({"filter":"data"} if hasattr(tarfile,"data_filter") else {}))\n')
 NOWIN = {"creationflags": 0x08000000} if os.name == "nt" else {}  # CREATE_NO_WINDOW
-DETACH = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
+DETACH = expctl.DETACH  # for a run's controller and the run on an ssh target (until 3 December 2026 with no console)
 
 
 class Refuse(Exception):
@@ -117,18 +117,27 @@ def ledger_path(root):
 def ledger(root):
     rows = []
     try:
-        lines = ledger_path(root).read_text(encoding="utf-8").splitlines()
+        data = ledger_path(root).read_bytes()
     except FileNotFoundError:
         return rows
-    for line in lines:
+    lines = data.splitlines()
+    for i, line in enumerate(lines, 1):
         try:
             row = json.loads(line)
         except ValueError:
             row = None
         # an amount that is no number, or below zero, would switch the cap off or widen it for every later launch
         if not (isinstance(row, dict) and expctl.finite(row.get("usd")) and row["usd"] >= 0 and row.get("run")):
-            raise Refuse(f"{expctl.rel_to(root, ledger_path(root))} has a line that is not a ledger row; "
-                         "nothing paid starts until the user has repaired it")
+            # which line, and what to do about it (until 3 December 2026 neither was said). A last line without its
+            # end is a write that was cut off (a full disk, a machine that went down). It is not taken out here as
+            # the loop's ledger does: it may be the reservation of a run that was started, and the cap counts that
+            cut = i == len(lines) and not data.endswith(b"\n")
+            raise Refuse(f"{expctl.rel_to(root, ledger_path(root))} has a line that is not a ledger row: line {i} of "
+                         f"{len(lines)}" + (", which has no line end (a write that was cut off)" if cut else "")
+                         + "; nothing paid starts until the user has repaired it. To repair it: see at the provider, "
+                           "and in the run's folder where the line names a run, whether that run was started and what "
+                           "it cost, then write the line whole (\"event\", \"run\", \"usd\") or take it out; the "
+                           "other lines stay as they are.")
         rows.append(row)
     return rows
 
@@ -155,9 +164,21 @@ def booking(root):
     p.parent.mkdir(parents=True, exist_ok=True)
     with expctl.locked(p) as f:
         def put(**row):
+            # A last line without its line end gets it first, so the new row stands on a line of its own (since
+            # 3 December 2026). Until then it stood on that line. A whole row that only lacked its end, which ledger()
+            # takes, became a line of two rows, which is no row: from then on nothing paid started. And a row that
+            # settles a run, written behind a line that was cut off, was lost in that line
+            end, gap = f.seek(0, 2), b""
+            if end:
+                f.seek(end - 1)
+                gap = b"" if f.read(1) == b"\n" else b"\n"
             f.seek(0, 2)
-            f.write((json.dumps({"ts": round(time.time(), 1), **row}) + "\n").encode("utf-8"))
+            f.write(gap + (json.dumps({"ts": round(time.time(), 1), **row}) + "\n").encode("utf-8"))
             f.flush()
+            try:  # on the disk before the paid start that the row reserves for (since 3 December 2026)
+                os.fsync(f.fileno())
+            except OSError:  # a file system without it
+                pass
         yield put
 
 

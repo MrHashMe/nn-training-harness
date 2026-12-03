@@ -1351,11 +1351,17 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   lay between the two, as on a loaded machine, a run whose process had gone and that had written no result read as
   `lost` until the exit record was there, on Windows and on a Mac, where there is no key. Run with stand-ins in a
   check, and as the whole command `expctl status --run` with a process of a trial's own for the supervisor, on
-  Windows, in WSL and in WSL on the copy that answers as a Mac does; not seen in a real run.) Not repaired: `nnloop
-  start --detach` and the controller of a remote run are started as before, without a console, and nothing looks
-  whether they came up. Under an environment's `python.exe` each of those two then has a terminal window of its own on
-  the screen for as long as it runs, as the supervisor had (seen beside the loop's and the remote module's tests on 21
-  November 2026). On a Mac, what has run of this is the kit's tests on GitHub's macOS runners: 20 of this bullet's
+  Windows, in WSL and in WSL on the copy that answers as a Mac does; not seen in a real run.) `nnloop start
+  --detach` and the controller of a remote run are started as the supervisor is, since 3 December 2026: on Windows
+  with a console of their own that has no window. So is the run on a target of the ssh kind, which the kit's copy
+  there starts. (Before, without a console: under an environment's `python.exe` each of the first two then had a
+  terminal window of its own on the screen for as long as it ran, as the supervisor had; seen beside the loop's and
+  the remote module's tests on 21 November 2026.) The tests ask the loop in the background and a remote run's
+  controller on Windows for their console and for a window that is shown: both have a console and no such window,
+  under Python 3.11.7 and under an environment's `python.exe` made from it (3 December 2026). Not run: the start on
+  a Windows machine that is reached over ssh, where the ssh server starts the kit. Not repaired: nothing looks
+  whether those two came up.
+  On a Mac, what has run of this is the kit's tests on GitHub's macOS runners: 20 of this bullet's
   checks passed there on 24 November 2026, under the system's Python 3.9.6 and under 3.15.2, in the run on `main`.
   What 29 November and 1 December 2026 added had run on no Mac when it was written. Where there is no `/proc`, the
   first heartbeat of a process asks `ps` once for its start time, and a stop with no supervisor left asks `ps` about

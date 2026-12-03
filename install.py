@@ -24,7 +24,7 @@ Options:
 Writes only inside the target project, except with --worktrees (those entries, and one line in the repository's
 .git/info/exclude where git does not ignore that file yet). Your own settings are merged key by key, the
 instruction file gets one marked block, and every file that changes is first copied to
-.claude/backups/nn-training-<timestamp>/.
+.claude/backups/nn-training-<timestamp>/ and then replaced whole (written beside it, then given its name).
 A kit file that was edited after install is replaced too, and named in the report with its backup.
 A settings file of yours that is not valid JSON, or whose hooks are not in the form its agent documents, stops the
 installer before anything is changed. Removal takes the hook entries out before the scripts they run.
@@ -115,7 +115,13 @@ def check_python(py: str):
 class Plan:
     def __init__(self, target: Path, dry: bool, old_manifest: dict):
         self.target, self.dry = target, dry
-        self.backup_dir = target / ".claude" / "backups" / f"nn-training-{time.strftime('%Y%m%d-%H%M%S')}"
+        stamp, n = f"nn-training-{time.strftime('%Y%m%d-%H%M%S')}", 1
+        self.backup_dir = target / ".claude" / "backups" / stamp
+        while self.backup_dir.exists():
+            # a second install within the second gets a folder of its own (was until 3 December 2026: the same
+            # folder, where its copy of a file went over the first install's copy of it)
+            n += 1
+            self.backup_dir = target / ".claude" / "backups" / f"{stamp}-{n}"
         self.log = []
         self.backed_up = 0
         self.old_files = old_manifest.get("files") or {}
@@ -170,7 +176,71 @@ class Plan:
             return
         self.backup(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        self.write(path, data)
+
+    @staticmethod
+    def write(path: Path, data: bytes):
+        """The file's new content whole or not at all: it is written to a file beside it, which then takes its name.
+        An install that is cut off in the middle of a file (a full disk, the process ended, the power gone) leaves
+        that file as it was. (Was until 3 December 2026: written in place, where a write that was cut off left a
+        part of the file or an empty one, and an empty hook file lets every call pass.) A link stays a link, and a
+        file keeps its mode, its owner and its group.
+        Written in place as before, because taking the name would change more than the content: a file that may
+        not be written (the error is the caller's, as it was), a file with a second name (a hard link, whose other
+        name would keep the old content), and a file whose mode, owner or group this user cannot give a new one.
+        shortcut: in place as well where no file can be made beside it, where its name cannot be taken within a
+        second (on Windows: another program has the file open) and where it cannot be taken at all (a file that is
+        a mount of its own in a container). Upgrade when an install has to hold there too: then stop instead, and
+        name the file and the program to close.
+        shortcut: on Windows an access list of the file's own, one that is set on the file and not passed down by
+        its folder, is not kept: the new file has its folder's. Upgrade with ReplaceFileW when a project keeps such
+        lists on the kit's files. Elsewhere the same holds for what a file has beyond its mode, owner and group
+        (extended attributes, an access list, a security label): the new file has what a new file gets in that
+        folder. Upgrade with a copy of them when a project keeps such on the kit's files.
+        shortcut: an install that is killed outright before the file beside it has taken the old file's place
+        leaves that one, `.<name>.<process id>.tmp`, with the old file whole, and nothing clears it. Upgrade when
+        such files are seen: the next install clears those whose process is gone."""
+        real = Path(os.path.realpath(path))
+        try:
+            old = os.stat(real)
+        except OSError:
+            old = None
+        if old is not None and (not os.access(real, os.W_OK) or old.st_nlink > 1):
+            real.write_bytes(data)
+            return
+        tmp = real.with_name(f".{real.name}.{os.getpid()}.tmp")
+        try:
+            f = open(tmp, "wb")
+        except OSError:
+            f = None
+        if f is not None:
+            try:
+                with f:
+                    f.write(data)
+                    f.flush()
+                    with contextlib.suppress(OSError):  # a file system without it
+                        os.fsync(f.fileno())
+                tries = 10
+                if os.name != "nt" and old is not None:
+                    try:
+                        shutil.copymode(real, tmp)
+                        new = os.stat(tmp)
+                        if (new.st_uid, new.st_gid) != (old.st_uid, old.st_gid):
+                            os.chown(tmp, old.st_uid, old.st_gid)
+                    except OSError:
+                        tries = 0  # not this user's to give: in place, which keeps them
+                for _ in range(tries):
+                    try:
+                        os.replace(tmp, real)
+                        return
+                    except PermissionError:
+                        time.sleep(0.1)
+                    except OSError:
+                        break  # no matter of waiting: a file that is a mount of its own (EBUSY)
+            finally:
+                with contextlib.suppress(OSError):  # gone where it took the file's name
+                    tmp.unlink()
+        real.write_bytes(data)
 
     def remove(self, path: Path, detail=""):
         self.note("remove", path, detail)

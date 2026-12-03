@@ -159,7 +159,21 @@ runs inside one.
   `.claude/nn-training.json` (new keys and new protected paths are added), the journal, the run directories and
   your own settings; rewrites the kit's hook entries to the current form and names what it changed; replaces kit
   files, including ones you edited after install, and names each of those with its backup in
-  `.claude/backups/nn-training-<timestamp>/`. Training scripts that import `runlog` and commands that call
+  `.claude/backups/nn-training-<timestamp>/`. Each file is replaced whole: written beside the old one and then
+  given its name, so an install that is cut off leaves each file as it was or as it will be, never a part of one
+  (since 3 December 2026; before, a file was written in place). The new file keeps the old one's mode, owner
+  and group, and a link stays a link. A file is still written in place, where a cut-off write can leave a part
+  of it, in the cases in which taking its name would change more than its content or cannot be done: a file
+  with a second name (a hard link), a file whose owner or group the installing user cannot give to a new one,
+  a folder in which no file can be made, and a name that cannot be taken (on Windows a file that another
+  program holds open for more than a second, in a container a file that is a mount of its own). On Windows an
+  access list that is set on the file itself, and not passed down by its folder, is not kept; elsewhere a
+  file's extended attributes, its access list and its security label are not kept either, and the new file has
+  what a new file gets in that folder (read from the code, not run). An install that is killed outright in
+  the middle of a file that is replaced so leaves that file whole and a file `.<name>.<process id>.tmp` beside
+  it, which nothing clears. A second install
+  within the same second gets a
+  backup folder of its own, `…-2`. Training scripts that import `runlog` and commands that call
   `expctl.py` at the skill path keep working. An upgrade without `--worktrees` writes nothing in the other
   checkouts and names each entry there that an earlier `--worktrees` run left in an older form. A settings file
   of yours that is not valid JSON, or whose hooks are not in the form its agent documents, stops an install or an

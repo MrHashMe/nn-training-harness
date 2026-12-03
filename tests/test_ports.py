@@ -5,6 +5,7 @@ real shells, fresh install, upgrade over the 23 October layout, removal. No netw
 Hook payloads are copied from vendor documentation (source and date beside each) or, where a vendor publishes
 only a schema, built from it and marked so. Tests replace only the fields a case is about.
 """
+import errno
 import importlib.util
 import json
 import os
@@ -649,6 +650,135 @@ def install_tests(tmp: Path):
     r = install(lp, env=env)
     check(r.returncode == 0 and json.loads((lp / ".claude/nn-training.json").read_text(encoding="utf-8"))["python"] == exe,
           f"an upgrade without --python-cmd keeps the interpreter the old hook entries name {r.stdout[-200:] if r.returncode else ''}")
+
+    print("== install: a file is replaced whole ==")
+    w = tmp / "whole"
+    f = w / ".claude/hooks/nn_guard.py"
+    f.parent.mkdir(parents=True)
+    f.write_bytes(b"old\n")
+
+    def put(data, module, name, stand_in):
+        """One put() of a plan of its own, with one function of a module that the installer uses replaced for it
+        -> (the error it raised, the file's content, what else is in the file's folder)."""
+        was = getattr(module, name, None)
+        setattr(module, name, stand_in)
+        try:
+            err = None
+            try:
+                inst.Plan(w, False, {}).put(f, data)
+            except OSError as e:
+                err = type(e).__name__
+        finally:
+            setattr(module, name, was) if was is not None else delattr(module, name)
+        return err, f.read_bytes(), sorted(p.name for p in f.parent.iterdir() if p != f)
+
+    class Full:
+        """A file that takes the first half of what is written to it and then says that the disk is full."""
+        def __init__(self, path, mode):
+            self.f = open(path, mode)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.f.close()
+
+        def write(self, data):
+            self.f.write(data[:len(data) // 2])
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    def held(*a):
+        raise PermissionError(errno.EACCES, "another program has the file open")
+
+    cut, seen = put(b"new\n", inst, "open", Full), []
+    check(cut == ("OSError", b"old\n", []),
+          f"a file is written whole or not at all: where its write is cut off, the file is as it was, the error is passed on "
+          f"and no part of a file is left beside it {cut}")
+    whole = put(b"new\n", os, "fsync", lambda fd: seen.append(f.read_bytes()))
+    check(whole == (None, b"new\n", []) and seen == [b"old\n"],
+          f"the new content is handed to the disk before it takes the file's name {whole} {seen}")
+    taken, alone = put(b"newer\n", os, "replace", held), put(b"newest\n", inst, "open", held)
+    tries, replace = [], os.replace
+
+    def third(a, b):  # the name can be taken at the third try, as when a scanner holds the file for a moment
+        tries.append(a)
+        if len(tries) < 3:
+            held()
+        replace(a, b)
+    later = put(b"at last\n", os, "replace", third)
+    check(taken == (None, b"newer\n", []) and alone == (None, b"newest\n", []) and later == (None, b"at last\n", [])
+          and len(tries) == 3,
+          f"where the file's name cannot be taken (on Windows: another program has the file open) or no file can be made "
+          f"beside it, the file is written in place as before, and nothing is left beside it; where the name can be "
+          f"taken at a later try, it is taken then {taken} {alone} {later} {len(tries)}")
+
+    def busy(a, b):  # as for a file that is a mount of its own in a container: no wait changes that
+        tries.append(a)
+        raise OSError(errno.EBUSY, "Device or resource busy")
+    del tries[:]
+    mounted = put(b"mounted\n", os, "replace", busy)
+    check(mounted == (None, b"mounted\n", []) and len(tries) == 1,
+          f"where the file's name cannot be taken at all, the file is written in place at once, as before: the install "
+          f"does not stop there {mounted} {len(tries)}")
+    one, twin = w / "one.py", w / "twin.py"
+    one.write_bytes(b"old\n")
+    try:
+        os.link(one, twin)
+    except OSError:
+        print("SKIP a file with a second name: this volume makes no hard link")
+    else:
+        inst.Plan(w, False, {}).put(one, b"both\n")
+        check(one.read_bytes() == twin.read_bytes() == b"both\n" and one.stat().st_nlink == 2,
+              "a file with a second name (a hard link) is written in place: its other name has the new content too")
+    if os.name != "nt":
+        shared = w / "shared.py"
+        shared.write_bytes(b"old\n")
+        usual, given = shared.stat().st_gid, None
+        for g in os.getgroups():  # a group of this user's that a new file here does not get by itself
+            if g != usual and given is None:
+                try:
+                    os.chown(shared, -1, g)
+                    given = g
+                except OSError:
+                    pass
+        if given is None:
+            print("SKIP a file keeps its group: this user has no second group to give a file")
+        else:
+            inst.Plan(w, False, {}).put(shared, b"new\n")
+            kept, chown = [(shared.read_bytes(), shared.stat().st_gid == given)], os.chown
+
+            def not_mine(*a):
+                raise PermissionError(errno.EPERM, "Operation not permitted")
+            os.chown = not_mine
+            try:
+                inst.Plan(w, False, {}).put(shared, b"newer\n")
+            finally:
+                os.chown = chown
+            kept.append((shared.read_bytes(), shared.stat().st_gid == given))
+            check(kept == [(b"new\n", True), (b"newer\n", True)] and not list(w.glob(".*.tmp")),
+                  f"a file keeps its group: the new file is given it, and where this user cannot give it, the file is "
+                  f"written in place {kept}")
+    if os.name != "nt":
+        real, link = w / "elsewhere.json", w / ".claude/settings.json"
+        real.write_bytes(b"{}\n")
+        os.chmod(real, 0o750)
+        link.symlink_to(real)
+        inst.Plan(w, False, {}).put(link, b'{"a": 1}\n')
+        check(link.is_symlink() and real.read_bytes() == b'{"a": 1}\n' and stat.S_IMODE(real.stat().st_mode) == 0o750,
+              "a file that is a link stays a link, whose target gets the content, and a file keeps its mode")
+    b, was = tmp / "twice", inst.time.strftime
+    b.mkdir()
+    (b / "CLAUDE.md").write_bytes(b"mine\n")
+    inst.time.strftime = lambda *a: "20261203-000000"
+    try:
+        for data in (b"first\n", b"second\n"):
+            inst.Plan(b, False, {}).put(b / "CLAUDE.md", data)
+    finally:
+        inst.time.strftime = was
+    copies = sorted((p.parent.name, p.read_bytes()) for p in (b / ".claude/backups").rglob("CLAUDE.md"))
+    check(copies == [("nn-training-20261203-000000", b"mine\n"), ("nn-training-20261203-000000-2", b"first\n")],
+          f"a second install within the same second keeps its copies in a backup folder of its own: the first one's copy "
+          f"of a file is not written over {copies}")
 
     print("== removal ==")
     (a / ".claude/agents/run-analyst.md").write_text("mine now\n", encoding="utf-8")

@@ -1,3 +1,7 @@
+If the user says "I am on my Macbook pro, continue the testing": read "The MacBook Pro" below first, the
+last entry before "Not done, and why". Until that testing has run, the kit is not tested on a MacBook: only
+its tests have run on a Mac, on GitHub's macOS runner. (Added on 3 December 2026, on the user's word.)
+
 Read docs/upgrade/PROMPT.md first: it is the task and stays in force (it is kept out of git on purpose). Then
 docs/upgrade/ROUND2.md: the round the user ordered on 12 November 2026 ("Round 2" below says where it stands).
 "Round 3" below is the work after it: three items of the build order, built in a session of its own, and
@@ -7052,6 +7056,69 @@ a real remote run; the items that need the user's accounts, a purchase or an ins
 of the controller that the entry above names; what has had no fresh reader, this commit and this
 entry among it; and what becomes of the scratch. No check fails. The goal's condition cannot be met
 by the session from this machine.
+
+## The MacBook Pro (3 December): not tested on a MacBook; the testing goes on there when the user says "I am on my Macbook pro, continue the testing"
+
+On 3 December 2026 the user said that they have a MacBook Pro on which the kit can run, that the kit
+stays "Macbook not tested" for now, and that they will open the work there and say
+"I am on my Macbook pro, continue the testing". This entry is the note for the session that hears
+those words. Nothing in it has run. The list of steps is the proposal of the session that wrote it,
+on Windows: the session on the Mac checks each line against the code before it relies on it.
+
+What stands on 3 December:
+
+- The eight test files pass on GitHub's macOS runner, under Python 3.15.2 and under the system's
+  3.9.6, last on `5cd68b1` (runs 46985921860 and 46990023504; 2,375 and 2,367 checks). The runner is
+  a virtual machine without PyTorch, not a Mac that a person uses.
+- Never run on a Mac: an agent session, training or anything with PyTorch (so nothing on the Apple
+  GPU), sleep and a closed lid, the unattended loop, a remote run started from a Mac.
+- Not built: a Seatbelt box for the loop, and the `mps` device in the benchmark tasks and in the
+  probe of `expctl env` (the tasks choose between `cuda` and `cpu`, the probe skips its CUDA rows).
+- The kit's own pages say so to its users: `docs/GUIDE.md`, "Limits to keep in mind", and section 9
+  of `references/performance.md` in the skill. They change only after results from the Mac.
+
+Before the testing, on the Mac:
+
+- Read this entry, the "What is left" of REPORT.md's newest section, REPORT.md's section 9, and
+  section 9 of `references/performance.md`.
+- `docs/upgrade/PROMPT.md` is kept out of git, so a clone does not have it, and the notes that the
+  sessions on the Windows machine keep for themselves are not on the Mac either. Ask the user for
+  the task file. Until then hold to what these records show of the user's limits: dates in UTC;
+  nothing private in a public file (names, addresses, the machine's name, its paths, its hardware
+  beyond what the user allows); no push, no install of a package, no paid or metered run and no
+  deletion without the user's word there; and the guard is not tried for ways past it.
+
+The testing, the free steps first:
+
+- **The machine.** `sw_vers`, `uname -m`, `/usr/bin/python3 --version`, every other Python on it,
+  `zsh --version`, `bash --version`, and whether `tmux` and `git` are there. Into the record go the
+  macOS version, the chip's family and the interpreters, and more only if the user says so.
+- **The eight test files**, as `.github/workflows/tests.yml` runs them and in its order, under
+  `/usr/bin/python3` and under each newer Python on the machine, with `HF_TOKEN` taken out of the
+  environment and each file's output in a log. Count the lines that begin with PASS, FAIL, SKIP and
+  NOTE and compare them with the runner's of the same commit. A person's Mac is not the runner: a
+  home folder with real settings, a shell with its own start files, tmux or none, iCloud.
+- **An install** into a new scratch project with `install.py`, then the kit's selftest and
+  `expctl env` there, as `docs/GUIDE.md` describes the first steps.
+- **A real agent session** in that scratch project: the guard answers live (rows of the kit's own
+  tests only: a line that reaches sealed data is refused, a harmless one passes), a short run is
+  launched, watched, stopped and resumed through `expctl`, `caffeinate` stands beside the run, and
+  the status is right after the session ends. It uses the user's subscription: their yes first.
+- **Sleep.** With a run going: the machine left idle, then the Sleep menu item, then a closed lid;
+  what `expctl status` and the run's deadline say after the wake.
+- **PyTorch**, if the user allows its install into a virtual environment: a benchmark task on the
+  processor, `expctl env --probe`, and whether `mps` is available. Nothing is built for `mps`: what
+  shows there is a finding, and a change for it is a new decision of the user's.
+- **The unattended loop** for a few runs, limited with `--max-runs` (it refuses `--max-gpu-hours`
+  on a Mac). It confines nothing on a Mac and it is metered: the user's yes first.
+- **A remote run** from the Mac has the kit's two stand-ins in the tests; a real target stays the
+  user's to give.
+
+A failure gets its failing line and its log first, then a repair in a commit of its own with a
+test, and the passes of the other systems through a push that the user allows. The results go into
+REPORT.md as a new point and into an entry here, and then the two pages named above change to what
+ran. Until then a sentence about the Mac says which of the two backs it: GitHub's runner, or read
+and not run.
 
 ## Not done, and why
 - Live checks: Codex (hooks need trust in `/hooks`), Cursor terminal agent (not installed), Hugging Face Jobs

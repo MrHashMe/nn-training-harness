@@ -32514,6 +32514,10 @@ No check fails. I can move none of this alone.
 - **Whether the one more try in the tests stays.** It is in `0c51b5f` by my decision.
 - **A real session on a Mac.** The kit's tests pass on GitHub's macOS runner; no agent session, no
   training and no sleep of the machine has run on a Mac.
+  (Added on 3 December 2026, on your word: you have a MacBook Pro on which the kit can run, and you
+  will open the work there and say "I am on my Macbook pro, continue the testing". Until then the kit
+  stands as not tested on a MacBook. The note for the session that hears those words is in PROGRESS.md,
+  "The MacBook Pro": what stands, what to read first, and the steps I propose, none of which has run.)
 - **A real remote run**: a paid job on Hugging Face and a real ssh target.
 - **What else needs your accounts, a purchase or an install** (section 9): Claude Code in WSL, Cursor,
   Codex and Docker Desktop. And section 10's items, which need a measurement or a build.

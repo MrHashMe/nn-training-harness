@@ -237,10 +237,24 @@ GitHub's jobs on each branch (runs 46969241669 and 46980441124); on the record b
 pass on each branch too. No installer run was due and the commit had no reader. The local `main` is
 at `0c51b5f`. What is the user's stands as it stood, with one item more: whether the one more try
 stays.
+On 3 December the user gave their word on the MacBook Pro ("The MacBook Pro" below; GitHub's runs on
+its note, `c4a9821`, pass in all six jobs on each branch), asked for a deep review and a plan, and
+answered the session's question whether to start with the plan's confirmed defects with "Yes, start"
+("The review's confirmed defects" below). The plan is a file that git does not track. Its first ten
+defects are repaired, in five commits by area, `b9c5019` to `c915a8a`: a signal ends a loop's agent
+and stops the campaign, the guard's 12 seconds begin before its input is read and the input is read
+as UTF-8, the installer replaces each file whole, the ledgers' rows reach the disk, launches take
+turns, `status` says first what needs a look now and finds a named run however old, and the starts
+in the background open no window. No rule of the guard changes. Six read-only readers read the
+changes before any commit; the repair of the sixth one's points had no reader after it. All eight
+test files pass on the last commit's tree in WSL (2,437 checks) and on Windows (2,438), and GitHub's
+six jobs pass on `c915a8a` on both branches. The installer's fifteenth run brought the commits to
+the user's real install, committed there and not pushed; nothing was removed. What is the user's
+stands as it stood, with what the round names and leaves and with the plan's further steps.
 
 # Upgrade progress
 
-Last updated: 2 December 2026.
+Last updated: 3 December 2026.
 
 ## Standing decisions
 - 11 Nov, user: the usage limit of this session's model is the binding constraint. Do the most important things,
@@ -7119,6 +7133,125 @@ test, and the passes of the other systems through a push that the user allows. T
 REPORT.md as a new point and into an entry here, and then the two pages named above change to what
 ran. Until then a sentence about the Mac says which of the two backs it: GitHub's runner, or read
 and not run.
+(Added on 3 December, later, by the same session: five commits of repairs followed this entry,
+`b9c5019` to `c915a8a`, "The review's confirmed defects" below. GitHub's two macOS jobs pass on
+`c915a8a`, with 2,417 and 2,409 checks, on the test branch and on `main`; on the test branch one of
+them got no machine at the first attempt. Two of the repairs are of the kind that this entry's steps
+would meet on a Mac: Ctrl+C in a loop's terminal now ends the agent, and the SIGHUP of a terminal
+that closes is heard. Neither has run on a Mac that a person uses.)
+
+## The review's confirmed defects (3 December): ten defects repaired in five commits after six readers; tested here and in GitHub's six jobs, pushed, and on the real install
+
+What the session that keeps the records did on the user's "Yes, start" of 3 December: the first ten
+confirmed defects of its review of that day (D1 to D10, the plan's first step) are repaired, in five
+commits by area, after six readers. `b9c5019` (controller), `2fbbd6e` (guard), `f547cc0`
+(installer), `f405485` (loop), `c915a8a` (remote). REPORT.md, "The review's confirmed defects" and
+point 84.
+
+Done:
+- GitHub's runs on the note for the MacBook, `c4a9821`, pass in all six jobs on `test/round-9`
+  (47023165834) and on `main` (47023178859), with the checks of `5cd68b1`.
+- The review and its plan were made on the user's request earlier that day. The plan is a file in
+  the session's work tree, `docs/upgrade/ROADMAP.md`, which is not in git; it lists fourteen
+  confirmed defects, each older than this round. The session asked "Start with the confirmed
+  defects, the loop's leftover agent first?", and the user answered "Yes, start". D11 to D14 belong
+  to later steps of the plan and stand as they stood.
+- D1, `nnloop.py`: Ctrl+C in a loop's terminal left the agent at work in a worktree that the
+  campaign's end removed. SIGINT, SIGTERM, SIGHUP and Ctrl+Break are now a request to stop: the
+  session or the run in flight is ended, an iteration whose change was not decided is recorded as
+  unfinished, the campaign stops with the signal's name as its reason and exit code 1, and resume
+  goes on.
+- D2 to D4, `nn_guard.py` and `nn_readonly.py`: the read-only agents' hook goes through the last
+  net; the hook's input is read as UTF-8 and not in the system's encoding; the guard's 12 seconds
+  begin before the input is read, and input that has not ended by then is refused. With the readers'
+  points: an answer that the timer gives before the project's folder is found leaves no log line,
+  one answer is given where the timer's cannot be, and no answer is lost to a stream that takes no
+  line (exit code 2 where the hook ended with 1 or 120, and where a hook without stdout ended with 0
+  and no answer). No rule of the guard changes.
+- D5, `install.py`: a file is written beside the old one, handed to the disk and then given its
+  name, so an install that is cut off leaves no file half written, and a second install within a
+  second has a backup folder of its own. Written in place as before: a file that may not be written,
+  a file with a second name, a file whose owner or group cannot be given, and where the name cannot
+  be taken.
+- D6: the loop's ledger and the money ledger hand each row to the disk. Resume mends a loop's ledger
+  whose last line was cut off: the bytes go to a file beside it, with a row that says so. The money
+  ledger's refusal names the line and the repair, and its cut-off line is not taken out.
+- D7 to D9, `expctl.py`: a project's launches take turns by a lock in the runs folder, and a run
+  that a launch made counts as held during its first minute; `status` says first what needs a look
+  now, and the brief form how many alerts it left out; a named run is found among all run folders,
+  and status and compare say how many a scan did not read.
+- D10: the loop with `--detach`, a remote run's controller and the run on an ssh target are started
+  with the flags of a run's supervisor: on Windows a console of their own that has no window. The
+  tests ask the loop and the controller for their console, under the installed Python and under an
+  environment's.
+- Six readers, each read-only, with a brief for faults of correctness and of software quality and
+  none for ways past the guard, each before any commit; none was stopped. Thirty-six numbered
+  points. The faults of the session's own changes among them are repaired, and most of the older
+  ones, each with a check; the rest is named. REPORT.md lists every point and what was done with it.
+  The repair of the sixth reader's five points had no reader after it: the session's decision.
+- Altered copies, each a copy of the kit with one part of a repair taken out or changed:
+  ninety-three, in rounds by area (the guard 20, the launches 8, `status` 9, the signals 14, the
+  loop's ledger and later repairs 19, the installer 15, the money ledger 5, the starts in the
+  background 3). Each fails a check on Windows or in WSL, and each unaltered copy passes. The
+  guard's, the launches', the signals' and the starts' rounds ran on the final tree; the others ran
+  before the sixth reader's repairs, which changed none of the lines they alter or run but a
+  docstring of the installer. Each check that is new in a pass fails in at least one of them.
+- Tests on this machine, on the final tree: all eight files pass in WSL under Python 3.12.3 and on
+  Windows under 3.11.7. WSL: kit 1,446, review fixes 346, loop 307, ports 144, remote 117,
+  benchmarks 54, units 20, live guard 3 (2,437). Windows: kit 1,445, review fixes 344, loop 307,
+  ports 144, remote 118, benchmarks 54, units 20, live guard 6 (2,438). 42 more than at `0c51b5f` on
+  each. Python 3.8 and 3.15 were not run here; the changed programs parse as Python 3.8.
+- The five commits (3 December, 20:05 UTC), cut by area from that tree with a helper that builds
+  each shared file from the lines themselves: fifteen files, 1,605 lines added, 146 taken out; the
+  last commit's tree is the tested one. Each of the four commits before the last passes all eight
+  test files in WSL on its own tree (2,402, 2,412, 2,420 and 2,433 checks), run after the push of
+  the test branch; on Windows those trees compile, parse as Python 3.8 and pass their own area's
+  narrow checks, and the whole files ran there on the last tree alone, by the session's decision.
+  The plan says one commit for each defect; the session cut by area, since several defects share
+  lines.
+- Pushed as fast-forwards, after a search of the added lines and the five messages for private
+  details that found no line: `test/round-9` at 20:11 UTC, and `main` at 21:05 after the test
+  branch's six jobs had passed. GitHub's runs 47193255568 (test branch) and 47202927688 (`main`) on
+  `c915a8a` pass in all six jobs, with 2,425, 2,413, 2,427, 2,426, 2,417 and 2,409 checks
+  (ubuntu-latest, ubuntu-24.04 under Python 3.8, Windows, Windows under 3.8, macOS, macOS under the
+  system's Python), 42 more in every job than on `c4a9821`; no line begins with FAIL or NOTE. In the
+  test branch's run the macOS job with Python 3.x got no machine at the first attempt; the session
+  asked for it once more, and it passed.
+- The local `main` of the main checkout went to `c915a8a` with the push of `main`, as a
+  fast-forward.
+- The installer's fifteenth run on the real install (3 December, 21:06 UTC), after a rehearsal on a
+  copy and from a clone of the public `main`: eight files changed (the two hooks, `expctl.py`,
+  `nnloop.py`, `nnremote.py`, the skill's `loop.md` and `remote.md`, the manifest), nothing removed,
+  and the installer's backups equal the files from before, byte for byte. Selftest, status, the
+  guard through the registered command and the 55 made-up calls came out as in the runs before.
+  Committed there with exactly the eight paths, not pushed. It was the first run of the installer's
+  new write on a real project, and no file is left beside a file.
+- Nothing removed, by a search of the session's own commands and helpers, and no process ended but
+  the tests' own children.
+
+Not done: a change of a rule of the guard; a paid or metered run, a real agent session, a real
+remote target; a seventh reader; a count of the terminal windows that the passes put on the screen
+(no watcher ran), and of those that a whole pass under a virtual environment still puts there after
+the change to the starts (before it: 36); D11 to D14 and the plan's further steps.
+
+Named in this round and left: for the loop, the tokens and dollars of a session that an error of the
+loop's own ended, a signal sent to a whole group of processes by other means than a terminal, an
+evaluation in flight, a training run that ended in the moment before a signal, a loop that is killed
+outright, and that nothing looks whether a loop in the background came up; for the controller, a
+supervisor slower than a minute, a launch longer than two, and a failed start on a disk that takes
+no write; for the installer, the cases that stay in place, a file's own access list, extended
+attributes and security label, and the file that an install which is killed outright leaves beside a
+whole one; for the guard, a hook file on a server that does not answer; for the remote module, that
+nothing looks whether the controller came up, and the start on a Windows machine reached over ssh,
+which was not run; for the tests, the timer's checks with half a second, and the stand-in that runs
+on for a minute where the signals' test is skipped on Windows.
+
+Left, and the user's to say or to make possible: whether the one more try in the tests stays;
+whether the guard's added check times stand (the session's recommendation: yes); the plan's further
+steps, and whether its file is committed in some form; the MacBook Pro, when the user says the
+words; a real remote run; the items that need the user's accounts, a purchase or an install; what
+has had no fresh reader, the last guard edit of this round and this entry among it; and what becomes
+of the scratch. No check fails. The goal's condition cannot be met by the session from this machine.
 
 ## Not done, and why
 - Live checks: Codex (hooks need trust in `/hooks`), Cursor terminal agent (not installed), Hugging Face Jobs
@@ -7718,6 +7851,11 @@ and not run.
   guard's 12-second question; "One more try for a guard row" above. Open with that, and the user's
   to say: whether the times stand, whether the one more try stays, a real session on a Mac, a real
   remote run, and what becomes of the scratch.)
+  (Added on 3 December, by the same session: ten confirmed defects of a review are repaired on the
+  user's "Yes, start"; "The review's confirmed defects" above. Open with that, and the user's to
+  say: whether the one more try stays, whether the check times stand, the plan's further steps and
+  whether its file is committed, the MacBook when the user says the words, a real remote run, and
+  what becomes of the scratch.)
 - Open, from round 8: whether the clock of this machine's WSL is mended, which is configuration
   outside this folder (the remedies are in REPORT.md, "What needs your decision" of the section "The
   second reading's fixes on the test branch"); whether further readers of my own fixes are wanted

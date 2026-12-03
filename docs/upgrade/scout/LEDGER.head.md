@@ -602,6 +602,14 @@ round are UTC.
   guard's own question after its 12 seconds, in three test files and no program; it is on `test/round-9` and on
   `main`; REPORT.md, "One more try for a guard row". A measurement, a recommendation and a change of tests decide
   nothing that has a row here; whether the times stand is the user's.)
+  (Added on 3 December: on the user's "Yes, start" the first ten confirmed defects of a review of that day were
+  repaired in five commits, `b9c5019` to `c915a8a`, after six readers: a signal ends a loop's agent, the guard's time
+  begins before its input, the installer replaces files whole, ledger rows reach the disk, launches take turns,
+  `status` puts first what needs a look now, and the starts in the background open no window; all eight test files
+  pass on Windows, in WSL and in GitHub's six jobs on `c915a8a`, and the installer's fifteenth run brought the commits
+  to the real install; REPORT.md, "The review's confirmed defects". Repairs of what the kit does already, readers and
+  pushes decide nothing that has a row here; the review's plan is a file outside git, and its steps are the user's to
+  choose.)
 
 ## Coverage map
 

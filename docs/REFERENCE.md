@@ -1012,6 +1012,31 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   the other finds the first one's row ahead of its own in the record, gives way before it starts the command,
   and stays in the receipt as an attempt, which counts as a use afterwards (since 15 November 2026; both ran
   before).
+- A project's launches take turns, since 3 December 2026. `expctl launch` refuses a command that is active already
+  on the same source (exit code 4) and a GPU that an active run holds (exit code 5), and a run counts as active only
+  once its supervisor has left the record of its process, a second or so into the launch. Launches at the same
+  moment each found nothing before, and all started: four of one command, and four on one GPU (run so on Windows and
+  in WSL). A launch now holds a lock in the runs folder (`.launch.lock`) from that look to its answer, so one of them
+  starts and the others are refused. It waits for the lock for two minutes at most and then goes on without it, as
+  on a file system that has none. A run that a launch has made, and whose supervisor has not left its record yet,
+  counts for the next launch as an active run does during its first minute: the launch's own look for that record
+  ends after five seconds. A launch whose supervisor cannot be started, or whose supervisor's log cannot be opened,
+  leaves the run's exit record with that reason: the run reads as failed and holds nothing, and the same command can
+  be launched again at once (the second of these ended in a traceback before). Not covered: a supervisor that takes
+  longer than that minute, a launch that needs more than the two minutes before its run's folder holds a manifest (a
+  very large snapshot), and a start that fails on a disk which takes no write, where the minute stands.
+- What `expctl status` reads, and what it says first, since 3 December 2026. Status reads the newest 2,000 run
+  folders, by the folders' time, and says in a note how many older ones it did not read; `compare` says so too. A run
+  that is named is found among all of them (`status --run`, `stop`, `resume`, `watch`, `curve`, and a run's id in
+  `compare`). Before, such a run was "no run" to these commands while its folder was there, and nothing said that the
+  counts and the ranking were those of the newest 2,000. The alerts begin with what needs a look now: a run that is
+  stalled or past its deadline, a live run's non-finite values, a run whose files cannot be read, lost runs, a GPU
+  that several runs share, low disk. What is said of runs that have ended comes after it (non-finite values,
+  unreadable files, a seed that the run did not take, a recorded checkpoint that is missing), so the cap on the list
+  (`limits.alerts`, 12) cuts that first, and the brief form, which shows five, says how many alerts it left out.
+  A run whose state is `unknown` counts as one that needs a look now, however old its folder is.
+  Before, the list stood in the order of the code: a dozen old runs with non-finite values pushed a lost run, a
+  shared GPU and a nearly full disk off it, and the brief form left out all after its fifth without a word.
 - How a launched run's processes are followed, since 20 November 2026. `expctl launch` looks at the supervisor it
   started, for five seconds, and five more where it starts a second one. (Through tmux it starts none itself: it waits
   five seconds for the supervisor's record and answers `ok` with a warning when there is none. The session's name is

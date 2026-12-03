@@ -150,6 +150,14 @@ DEFAULT_CONFIG = {
     "limits": {"top_k": 5, "failures": 5, "active": 10, "recent": 5, "alerts": 12},
 }
 
+# How the kit starts a process that outlives its caller: a run's supervisor, the loop in the background, the
+# controller of a remote run and, on a target of the ssh kind, the run there. On Windows CREATE_NO_WINDOW |
+# CREATE_NEW_PROCESS_GROUP: a console of its own that has no window, apart from the caller's. (Was
+# DETACHED_PROCESS, no console at all, and Windows gives a console program that such a process starts a new
+# console with a window. Under a virtual environment's python.exe that program is the process's own interpreter,
+# so a terminal window stood on the screen for its whole life; without an environment one came up at each kill,
+# for taskkill. The supervisor is started so since 20 November 2026, the other three since 3 December 2026.)
+DETACH = {"creationflags": 0x08000000 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
 ACTIVE_STATES = ("starting", "running", "stalled")
 TERMINAL_STATES = ("completed", "failed", "pruned", "timeout", "interrupted", "incomplete", "lost")
 ALL_STATES = ACTIVE_STATES + TERMINAL_STATES + ("unknown",)
@@ -1396,7 +1404,10 @@ def runs_root(root: Path, cfg) -> Path:
     return (root / cfg["runs_dir"]).resolve()
 
 
-def list_run_dirs(rdir: Path, limit=2000):
+RUNS_READ = 2000  # the run folders that a scan reads: the newest, by their folders' time
+
+
+def list_run_dirs(rdir: Path, limit=None):
     if not rdir.is_dir():
         return []
     dirs = []
@@ -1588,6 +1599,10 @@ def load_run(root: Path, d: Path, cfg, t: float):
         # so this is read from the records alone. The launch notices a supervisor that ends within its first seconds;
         # this is for one that the launch did not see end (--via tmux, a start slower than those seconds) and for a
         # run of before 20 November 2026 (was: unknown with no reason, for good)
+        # Within that minute its supervisor is on its way, and the next launch counts the run as it counts an active
+        # one (launch_run(), since 3 December 2026)
+        if man.get("launched_by") == "expctl" and is_num(man.get("created_ts")) and abs(t - man["created_ts"]) <= 60:
+            run["_launching"] = True
         if man.get("launched_by") == "expctl" and is_num(man.get("created_ts")) and t - man["created_ts"] > 60:
             reason = (f"launched {fmt_secs(t - man['created_ts'])} ago, and its supervisor left no record of the command's "
                       "process: " + ("it had opened the run's log, so the command may have run (stdout.log, "
@@ -1655,26 +1670,55 @@ def load_run_safe(root: Path, d: Path, cfg, t: float):
                 "metric": {"value": None, "source": None, "step": None, "ckpt": None, "why_missing": "unreadable"}}
 
 
+class Runs(list):
+    """The runs that a scan read. left: the number of run folders that it did not read, older than those."""
+    left = 0
+
+
 def scan(root: Path, cfg):
     t = now()
-    return [load_run_safe(root, d, cfg, t) for d in list_run_dirs(runs_root(root, cfg))]
+    dirs = list_run_dirs(runs_root(root, cfg))
+    runs = Runs(load_run_safe(root, d, cfg, t) for d in dirs[:RUNS_READ])
+    runs.left = max(0, len(dirs) - RUNS_READ)
+    return runs
+
+
+def not_read(runs, cfg):
+    """What status and compare say where a scan left run folders unread (since 3 December 2026; before, no word:
+    the counts, the ranking and a selection by name or tag were those of the newest 2,000 runs, as if of all)."""
+    n = getattr(runs, "left", 0)
+    return [f"{n} older run folders under {cfg['runs_dir']}/ were not read: counts, ranking and a selection by name "
+            f"or tag take the newest {RUNS_READ}, by their folders' time. A run that is named by its id is found among "
+            f"all of them"] if n else []
 
 
 def resolve_run(root: Path, cfg, ref: str) -> Path:
+    """The folder of the run that a word names: `latest`, a run's id, or a part of one id. A named run is looked
+    for among the names of all run folders (since 3 December 2026; before, among the 2,000 newest folders, so an
+    older run was no run to status, stop, resume, watch, curve and compare while its folder was there)."""
     rdir = runs_root(root, cfg)
-    dirs = list_run_dirs(rdir)
-    if not dirs:
-        raise SystemExit(f"expctl: no runs under {rel_to(root, rdir)}")
     if ref in ("latest", "last"):
+        dirs = list_run_dirs(rdir, RUNS_READ)  # the newest by their folders' time: the run made last is among them
+        if not dirs:
+            raise SystemExit(f"expctl: no runs under {rel_to(root, rdir)}")
+
         def created(d):
             m = read_json(d / "manifest.json") or {}
             c = m.get("created_ts")
             return c if is_num(c) else d.stat().st_mtime
         return max(dirs, key=created)
+    try:
+        names = sorted((n for n in os.listdir(rdir) if not n.startswith((".", "_"))), reverse=True)
+    except OSError:
+        names = []
+    dirs = [rdir / n for n in names if ref in n]  # by the names alone, and only these are looked at
+    dirs = [d for d in dirs if d.is_dir()]
+    if not dirs and not any((rdir / n).is_dir() for n in names):
+        raise SystemExit(f"expctl: no runs under {rel_to(root, rdir)}")
     exact = [d for d in dirs if d.name == ref]
     if exact:
         return exact[0]
-    cands = [d for d in dirs if d.name.startswith(ref) or d.name.endswith(ref) or ref in d.name]
+    cands = dirs
     if len(cands) == 1:
         return cands[0]
     if not cands:
@@ -1776,7 +1820,11 @@ def build_status(root: Path, cfg, with_gpu=True):
     counts = {k: v for k, v in counts.items() if v}
     mcfg = cfg.get("metric") or {}
     direction = (mcfg.get("direction") or "").lower() or None
-    alerts, notes = [], []
+    # past: what is said of a run that has ended. It comes after what needs a look now, so that the cap below, and
+    # the five lines of the brief form, cut it first. (Was until 3 December 2026: one list in the order of the code,
+    # where the non-finite values, unreadable files and other seed of every run however old stood before a lost run,
+    # a GPU that two runs share and a disk that is nearly full, which a dozen old runs so pushed off the list.)
+    alerts, past, notes = [], [], not_read(runs, cfg)
     if cfg.get("_config_error"):
         alerts.append(f"config {CONFIG_REL} unreadable: {cfg['_config_error']}")
     if not mcfg.get("name"):
@@ -1796,14 +1844,15 @@ def build_status(root: Path, cfg, with_gpu=True):
         if is_num(r.get("deadline")) and t > r["deadline"]:
             alerts.append(f"{r['run_id']}: still running {fmt_secs(t - r['deadline'])} past its deadline")
     for r in runs:
+        said = past if r["state"] in TERMINAL_STATES else alerts  # a run that is active, or whose state is unknown: now
         if r.get("nonfinite"):
-            alerts.append(f"{r['run_id']} ({r['state']}): non-finite values in {', '.join(map(str, r['nonfinite'][:4]))}")
+            said.append(f"{r['run_id']} ({r['state']}): non-finite values in {', '.join(map(str, r['nonfinite'][:4]))}")
         if r.get("file_errors"):
-            alerts.append(f"{r['run_id']}: unreadable run files ({'; '.join(r['file_errors'])[:160]})")
+            said.append(f"{r['run_id']}: unreadable run files ({'; '.join(r['file_errors'])[:160]})")
         if r.get("seed_mismatch"):
             sm = r["seed_mismatch"]
-            alerts.append(f"{r['run_id']}: seed recorded by the run ({sm['recorded_by_run']}) differs from the launch "
-                          f"--seed ({sm['launch']}); the training code must read --seed or $EXP_SEED")
+            said.append(f"{r['run_id']}: seed recorded by the run ({sm['recorded_by_run']}) differs from the launch "
+                        f"--seed ({sm['launch']}); the training code must read --seed or $EXP_SEED")
     lost = [r for r in runs if r["state"] == "lost"]
     for r in lost[:3]:
         alerts.append(f"{r['run_id']}: {r.get('reason', 'process gone without result')}")
@@ -1849,7 +1898,7 @@ def build_status(root: Path, cfg, with_gpu=True):
                 continue
             if m.get("ckpt") and m.get("ckpt_exists") is False:
                 ineligible += 1
-                alerts.append(f"{r['run_id']}: recorded checkpoint missing: {m['ckpt']}")
+                past.append(f"{r['run_id']}: recorded checkpoint missing: {m['ckpt']}")
                 continue
             top.append(r)
         top.sort(key=lambda r: r["metric"]["value"], reverse=(direction == "maximize"))
@@ -1898,6 +1947,7 @@ def build_status(root: Path, cfg, with_gpu=True):
         if running_trials and not active:
             alerts.append(f"Optuna reports {running_trials} RUNNING trial(s) but no live run process "
                           f"(possible zombie trials from a crash)")
+    alerts += past
     max_alerts = int(lim.get("alerts", 12))
     if len(alerts) > max_alerts:
         alerts = alerts[:max_alerts] + [f"(+{len(alerts) - max_alerts} more alerts)"]
@@ -1949,8 +1999,14 @@ def brief_text(st) -> str:
         lines.append(f"  TOP: {tops}")
     for f in st.get("recent_failures", [])[:2]:
         lines.append(f"  {f['state'].upper()}: {f['run_id']}: {f.get('reason') or ''}"[:220])
-    for a in st.get("alerts", [])[:5]:
+    al = st.get("alerts", [])
+    for a in al[:5]:
         lines.append(f"  ALERT: {a}"[:240])
+    if len(al) > 5:  # was until 3 December 2026: left out without a word
+        # the alerts, not the lines: the last line of a list that the cap cut is its count of those it left out
+        cap = re.fullmatch(r"\(\+(\d+) more alerts\)", al[-1])
+        more = len(al) - 5 + (int(cap.group(1)) - 1 if cap else 0)
+        lines.append(f"  ALERT: (+{more} more alerts: `status` without --brief shows them, up to limits.alerts)")
     opt = st.get("optuna")
     if isinstance(opt, dict):
         if opt.get("error"):
@@ -1975,6 +2031,7 @@ def cmd_status(args):
         d = resolve_run(root, cfg, args.run)
         r = load_run_safe(root, d, cfg, now())
         r.pop("_created", None)
+        r.pop("_launching", None)
         r["files"] = sorted(p.name for p in d.iterdir())[:40]
         r["manifest"] = read_json(d / "manifest.json")
         r["result"] = read_json(d / "result.json")
@@ -2038,6 +2095,26 @@ def changed_source(run_id, was, is_now, tool):
 
 
 def cmd_launch(args):
+    """A project's launches take turns (since 3 December 2026). A launch looks at the runs for the same command and
+    for its GPUs before it starts, and a run shows there as active only once its supervisor has left the record of
+    its process, a second or more after the look: launches at the same moment each found nothing, and all started.
+    A launch now holds a lock in the runs folder from that look to its answer. It waits for the lock for two
+    minutes at most and then goes on without it, as where a file system has none, so that a launch that hangs
+    holds up no other for good. And a run that a launch has made, whose supervisor has left no record yet, counts
+    for the next launch during its first minute as an active run does: the launch's own look for that record ends
+    after five seconds, with the lock.
+    shortcut: not after that minute, and not a launch that needs more than the two minutes before its run's folder
+    holds a manifest (a very large snapshot); upgrade when either is seen."""
+    if list(args.cmd or []) in ([], ["--"]):
+        return launch_run(args)  # its error for no command, with nothing made
+    root = find_root(args.root)
+    rdir = runs_root(root, load_config(root))
+    rdir.mkdir(parents=True, exist_ok=True)
+    with locked(rdir / ".launch.lock", wait=120):
+        return launch_run(args)
+
+
+def launch_run(args):
     root = find_root(args.root)
     cfg = load_config(root)
     cmd = list(args.cmd or [])
@@ -2056,7 +2133,10 @@ def cmd_launch(args):
     was_hash = ((read_json(resume_of / "manifest.json") or {}).get("snapshot") or {}).get("source_hash") if resume_of else None
     if was_hash and was_hash != prov["source_hash"] and not getattr(args, "allow_code_change", False):
         return fail(2, changed_source(resume_of.name, was_hash, prov["source_hash"], "expctl.py"))
-    active = [r for r in scan(root, cfg) if r["state"] in ACTIVE_STATES]
+    # Active, or being launched: load_run() marks a run of the kit's in its first minute that has no record of a
+    # process yet. (Was until 3 December 2026: active runs alone. Such a run reads as unknown, so a supervisor that
+    # was slower than the launch's look let the next launch of the same command, or on its GPU, pass.)
+    active = [r for r in scan(root, cfg) if r["state"] in ACTIVE_STATES or r.get("_launching")]
     for r in active:
         same_code = (r.get("source_hash") or "") == prov["source_hash"][:12]
         if r.get("cmd") == cmd and same_code and not args.allow_duplicate:
@@ -2155,7 +2235,22 @@ def cmd_launch(args):
         front = [str(snap_root)] + ([str(snap_root / "src")] if (snap_root / "src").is_dir() else [])
         env["PYTHONPATH"] = os.pathsep.join(front + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
     sup_cmd = [sys.executable, os.path.abspath(__file__), "_supervise", str(run_dir)]
-    sup_log = open(run_dir / "supervisor.log", "ab")
+
+    def no_start(what):
+        # The run's exit record, so that it reads as failed with this reason and counts for no later launch: without
+        # it the folder would count as a run that is being launched (load_run), and would hold its command and its
+        # GPUs against the next launch for a minute, with nothing running. (Was until 3 December 2026: no record, and
+        # the folder read as unknown; where the log could not be opened, the launch ended in a traceback.)
+        # shortcut: where this record cannot be written either (a disk that takes no write), that minute stands;
+        # upgrade when a launch is to be tried again there within it
+        with contextlib.suppress(OSError):
+            write_json_atomic(run_dir / "exit.json", {"returncode": None, "error": what, "ended_ts": now(),
+                                                      "ended_at": iso(now())})
+        return fail(7, what, run_dir=rel_to(root, run_dir))
+    try:
+        sup_log = open(run_dir / "supervisor.log", "ab")
+    except OSError as e:
+        return no_start(f"could not open the supervisor's log: {e}")
     if via == "tmux":
         tmux = shutil.which("tmux")
         if not tmux:
@@ -2183,20 +2278,12 @@ def cmd_launch(args):
         sp = None
     else:
         kw = dict(stdin=subprocess.DEVNULL, stdout=sup_log, stderr=subprocess.STDOUT, cwd=str(cwd), env=env,
-                  close_fds=True)
-        if os.name == "nt":
-            # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP: a console of its own that has no window, apart from the
-            # caller's. (Was DETACHED_PROCESS, no console at all, and Windows gives a console program that such a
-            # process starts a new console with a window. Under a virtual environment's python.exe that program is
-            # the supervisor's interpreter, so a terminal window stood on the screen for the run's whole life; without
-            # an environment one came up at each kill, for taskkill.)
-            kw["creationflags"] = 0x08000000 | 0x00000200
-        else:
-            kw["start_new_session"] = True
+                  close_fds=True, **DETACH)
         try:
             sp = subprocess.Popen(sup_cmd, **kw)
         except OSError as e:
-            return fail(7, f"could not start supervisor: {e}", run_dir=rel_to(root, run_dir))
+            sup_log.close()
+            return no_start(f"could not start supervisor: {e}")
     # The supervisor's first record, looked for during five seconds: the number of the command's process, or why the
     # command could not start. And whether the supervisor is there at all (was: never asked, so a supervisor that had
     # ended before it began left a launch that said ok, with no process number, and a run that read as unknown for
@@ -2879,9 +2966,10 @@ def cmd_watch(args):
     max_time = parse_duration(args.max_time, 1500.0)
     hb_every = parse_duration(args.heartbeat, 300.0)
     metric = (cfg.get("metric") or {}).get("name")
-    targets = None
+    targets, named = None, None
     if args.run and args.run != "all":
-        targets = {resolve_run(root, cfg, args.run).name}
+        named = resolve_run(root, cfg, args.run)
+        targets = {named.name}
     t_start, last_emit, first = now(), 0.0, True
     prev = {}
 
@@ -2890,7 +2978,9 @@ def cmd_watch(args):
         print(json.dumps(clean(obj), separators=(",", ":"), default=str)[:600], flush=True)
 
     while True:
-        runs = scan(root, cfg)
+        # a run that is named is read by its folder, however old it is (was until 3 December 2026: looked for in a
+        # scan, which reads the newest 2,000 run folders)
+        runs = scan(root, cfg) if named is None else [load_run_safe(root, named, cfg, now())]
         if targets is None:
             watch_set = {r["run_id"] for r in runs if r["state"] in ACTIVE_STATES} | set(prev)
         else:
@@ -3240,7 +3330,8 @@ def cmd_compare(args):
         return fail(2, "--alpha divided by --tried is below 1e-9: no number of runs holds a level that strict")
     if args.effect is not None and not (finite(args.effect) and args.effect):
         return fail(2, "--effect is the smallest difference that matters: a number other than 0")
-    runs, left, warn = scan(root, cfg), [], []
+    runs, left, older = scan(root, cfg), [], {}
+    warn = not_read(runs, cfg)
 
     def group(g, sel):
         """(the runs that a selection names, those of them that can be compared: ended by themselves or at their
@@ -3252,8 +3343,15 @@ def cmd_compare(args):
                 hit = [r for r in runs if val == (r.get("name") if k == "name" else str(
                     (r.get("tags") if isinstance(r.get("tags"), dict) else {}).get(k)))]
             else:
-                one = rel_to(root, resolve_run(root, cfg, item))
-                hit = [r for r in runs if r["dir"] == one]
+                d = resolve_run(root, cfg, item)
+                hit = [r for r in runs if r["dir"] == rel_to(root, d)]
+                if not hit:
+                    # An older run than the scan read: it is read now, once, whichever group names it. Not put among
+                    # the scan's: a selection by name or tag then takes the same runs whichever group comes first
+                    key = rel_to(root, d)
+                    if key not in older:
+                        older[key] = load_run_safe(root, d, cfg, now())
+                    hit = [older[key]]
             got += [r for r in hit if r not in got]
         use = [r for r in got if r["state"] in ("completed", "timeout") and finite(r["metric"]["value"])]
         left.extend({"group": g, "run": r["run_id"], "why": f"state {r['state']}" if r["state"] not in (
@@ -3417,27 +3515,38 @@ FINAL_SHARED = "nn-training-final-eval.jsonl"  # in git's common folder, which o
 
 
 @contextlib.contextmanager
-def locked(path: Path):
+def locked(path: Path, wait=None):
     """The file, open to read and to append bytes, under a lock that other writers of it wait for: on Windows one
     byte far beyond the end of the file, where no reader meets it, elsewhere flock. Where no lock is to be had
     (after about 3 s on Windows, or on a file system without one) the caller goes on without it rather than lose
-    its row. Not to be taken a second time inside: flock would wait for itself."""
+    its row. Not to be taken a second time inside: flock would wait for itself.
+    wait: the seconds to wait for the lock at most, on every system, for a holder that takes longer than a writer
+    of one row (a launch). Without it flock waits until the lock is free."""
+    end = None if wait is None else time.monotonic() + wait
     with open(path, "ab+") as f:
         if os.name == "nt":
             import msvcrt
-            for _ in range(300):  # about 3 s
+            for _ in range(300 if end is None else 1 << 40):  # about 3 s
                 try:
                     os.lseek(f.fileno(), 1 << 40, 0)
                     msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
                     break
                 except OSError as e:
-                    if e.errno != 13:  # 13 (EACCES): another writer holds the lock; anything else: no locking here
+                    # 13 (EACCES): another writer holds the lock; anything else: no locking here
+                    if e.errno != 13 or (end is not None and time.monotonic() > end):
                         break
                     time.sleep(0.01)
         else:
             try:
                 import fcntl
-                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+                while True:
+                    try:
+                        fcntl.flock(f.fileno(), fcntl.LOCK_EX if end is None else fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:  # another holder, and this caller waits for a time only
+                        if time.monotonic() > end:
+                            break
+                        time.sleep(0.05)
             except (ImportError, OSError):
                 pass
         yield f

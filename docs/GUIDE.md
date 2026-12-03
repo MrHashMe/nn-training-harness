@@ -432,7 +432,8 @@ python .claude/skills/nn-training/scripts/nnremote.py launch --name NAME --on TA
 
 ### I. A run goes wrong
 - `expctl status --brief` lists the alerts: stalled, past its deadline, failed, non-finite values, a GPU shared by
-  several runs, low disk. Stopping a run still needs your approval.
+  several runs, low disk. What needs a look now comes first, and what it says of runs that have ended after it.
+  Stopping a run still needs your approval.
 - Ask one precise question ("why did run X diverge at step 12k?"). The agent hands the logs to its `run-analyst`
   helper, which keeps them out of the main conversation.
 - `expctl resume RUN` continues an ended run from its checkpoint. It refuses if the code changed since, unless you

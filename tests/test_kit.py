@@ -10,6 +10,7 @@ import itertools
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import statistics
@@ -71,6 +72,24 @@ def hard_kill(pid, tree=False):
         os.killpg(pid, signal.SIGKILL)
     else:
         os.kill(pid, signal.SIGKILL)
+
+
+def consoles(pids, cwd):
+    """On Windows, of each process: [True, whether its console has a window that is shown], or [False, the error's
+    number] where it has no console. AttachConsole fails with error 6 for a process that has none. A window is one
+    that Windows reports as visible. (Was, for one commit: any window of the console's. The console had none where
+    this was run, on Windows 11; whether another Windows gives such a console a window that is not shown was not
+    tried.) Asked by a process of its own, which leaves its console for each one's."""
+    code = ("import ctypes, json, sys\nfrom ctypes import wintypes\n"
+            "k, u, out = ctypes.WinDLL('kernel32', use_last_error=True), ctypes.WinDLL('user32'), []\n"
+            "k.GetConsoleWindow.restype, u.IsWindowVisible.argtypes = wintypes.HWND, [wintypes.HWND]\n"
+            "for pid in map(int, sys.argv[1:]):\n"
+            "    k.FreeConsole()\n"
+            "    ok = k.AttachConsole(pid)\n"
+            "    err, h = ctypes.get_last_error(), k.GetConsoleWindow() if ok else None\n"
+            "    out.append([True, bool(h and u.IsWindowVisible(h))] if ok else [False, err])\n"
+            "k.FreeConsole()\nprint(json.dumps(out))\n")
+    return json.loads(sh([PY, "-c", code] + [str(p) for p in pids], cwd=cwd).stdout.strip() or "null")
 
 
 TRAIN = r'''
@@ -458,6 +477,87 @@ def compare_tests(tmp, proj):
         check(all(w in got for w in want) and not any(w in got for w in never),
               f"curve findings, {rid}: " + ("says " + "; ".join(want) if want else "no finding")
               + (f" (and nothing of: {', '.join(never)})" if never and never != [" "] else "") + f" (got: {got[:300] or 'none'})")
+
+
+def status_tests(tmp, proj):
+    """What status says first, and the run folders beyond those that a scan reads, on run folders written by hand in
+    a project of their own: each folder's time is set, so which ones are the newest is known beforehand."""
+    print("== status: what comes first, and the run folders that a scan does not read ==")
+    root, t0 = tmp / "many", time.time()
+    (root / ".claude").mkdir(parents=True)
+    (root / ".claude/nn-training.json").write_text(json.dumps(
+        {"metric": {"name": "val/acc", "direction": "maximize"}, "runs_dir": "runs", "min_free_disk_gb": 1e12}))
+    gone = subprocess.Popen([PY, "-c", "pass"])
+    gone.wait()
+
+    def run(rid, **files):  # a run folder with these files, a second newer than the one made before it
+        d = root / "runs" / rid
+        d.mkdir(parents=True)
+        for name, obj in files.items():
+            (d / f"{name}.json").write_text(json.dumps(obj))
+        at = t0 - 1000 + len(list((root / "runs").iterdir()))
+        os.utime(d, (at, at))
+
+    for i in range(14):  # ended long ago, and status has something to say of each
+        run(f"old{i:02d}", manifest={"run_id": f"old{i:02d}", "name": "old", "seed": i % 2, "created_ts": 1.0 + i},
+            result={"state": "completed", "nonfinite": ["train/loss"], "duration_s": 60,
+                    "best": {"metric": "val/acc", "value": 0.8 + 0.01 * i, "step": 100}})
+    run("lost0", pid={"pid": gone.pid, "proc_start": 1.0})
+    run("live0", manifest={"run_id": "live0", "gpus": ["0"]}, heartbeat={"ts": t0, "nonfinite": ["val/acc"]})
+    run("live1", manifest={"run_id": "live1", "gpus": ["0"], "deadline": 1.0}, heartbeat={"ts": t0})
+    run("odd0", manifest=[1])
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import expctl\n"
+            "expctl.RUNS_READ = int(sys.argv[2])\n"
+            "sys.exit(expctl.main(['--root', sys.argv[3], *sys.argv[4:]]))\n")
+
+    def ex(read, *a):  # expctl in that project, with a scan that reads so many run folders
+        return sh([PY, "-c", code, str(proj / ".claude/skills/nn-training/scripts"), str(read), str(root), *a], cwd=root)
+
+    def said(r):
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            return {}
+
+    st = said(ex(2000, "status", "--no-gpu"))
+    al, first = st.get("alerts") or [], [
+        "live1: still running", "live0 (running): non-finite values in val/acc", "odd0: unreadable run files",
+        "lost0: process gone without result/exit record", "GPU 0 shared by 2 active runs: live0, live1", "low disk:"]
+    brief = [x for x in ex(2000, "status", "--no-gpu", "--brief").stdout.splitlines() if x.startswith("  ALERT: ")]
+    check(sorted(next((i for i, w in enumerate(first) if w in a), -1) for a in al[:6]) == list(range(6))
+          and al[0].startswith(first[0]) and [a[:5] for a in al[6:12]] == [f"old{i:02d}" for i in range(13, 7, -1)]
+          and al[12:] == ["(+8 more alerts)"] and len(brief) == 6 and not any(re.search(r"\bold\d\d", x) for x in brief[:5])
+          and brief[5] == "  ALERT: (+15 more alerts: `status` without --brief shows them, up to limits.alerts)",
+          "status says first what needs a look now, and after it what it says of runs that have ended: a run past its "
+          "deadline, a live run's non-finite values, a run whose files cannot be read, a lost run, a GPU that two runs "
+          "share and a disk that is nearly full stand before the non-finite values of fourteen ended runs, which the "
+          "cap then cuts, and the brief form says how many alerts it left out (was: in the order of the code, where a "
+          "dozen old runs pushed the lost run, the shared GPU and the disk off the list, and the brief form left out "
+          f"all after its fifth without a word) ({[a[:28] for a in al]}, {brief[5:]})")
+    cut, one, part = said(ex(3, "status", "--no-gpu")), said(ex(3, "status", "--run", "old00")), ex(3, "status", "--run", "old0")
+    seen = [said(subprocess.CompletedProcess([], 0, x)) for x in
+            ex(3, "watch", "old00", "--interval", "1s", "--max-time", "20s").stdout.splitlines()]
+    cmp = said(ex(3, "compare", "--a", "old00,old01", "--b", "old02,old03"))
+    check(st.get("total_runs") == 18 and st.get("notes") == [] and cut.get("total_runs") == 3
+          and (cut.get("notes") or [""])[0].startswith("15 older run folders under runs/ were not read")
+          and "  note: 15 older run folders" in ex(3, "status", "--no-gpu", "--brief").stdout
+          and (one.get("run_id"), one.get("state")) == ("old00", "completed")
+          and part.returncode == 1 and "ambiguous run 'old0': old09, old08, " in part.stderr
+          and any((e.get("event"), e.get("run"), e.get("state")) == ("watching", "old00", "completed") for e in seen)
+          and ((cmp.get("a") or {}).get("n"), (cmp.get("b") or {}).get("n")) == (2, 2)
+          and any(w.startswith("15 older run folders") for w in cmp.get("warnings") or []),
+          "a run that is named is found among all run folders, by status, watch and compare, where a scan reads the "
+          "newest only (here three of eighteen), and status and compare say how many folders were not read (was: 'no "
+          "run matches' for a run older than the newest 2,000, and no word that the counts and the ranking were not "
+          f"those of all runs) ({cut.get('total_runs')}, {(cut.get('notes') or [''])[0][:40]}, {one.get('run_id')}, "
+          f"{part.stderr.strip()[:60]}, {seen[:1]}, {cmp.get('a')}, {(cmp.get('warnings') or [''])[0][:30]})")
+    # A run that is named beyond the scan is not put among the scan's runs: a selection by name takes the same runs
+    # whichever group comes first. (With six folders read, name=old is old13 and old12. Was, for the hours in which
+    # a named run was read at all: put among them, so the group behind it took it by its name too, "in both groups")
+    order = [said(ex(6, "compare", "--a", a, "--b", b)) for a, b in (("old00,old01", "name=old"), ("name=old", "old00,old01"))]
+    order = [sorted(x["run"] for x in (c.get(g) or {}).get("runs") or []) for c in order for g in "ab"]
+    check(order == [["old00", "old01"], ["old12", "old13"], ["old12", "old13"], ["old00", "old01"]],
+          f"compare: runs named beyond the scan and a selection by name give the same groups in either order ({order})")
 
 
 def env_tests(tmp):
@@ -1874,24 +1974,13 @@ def main():
         # interpreter that runs the supervisor, which is another process where a virtual environment's python.exe is
         # the program. (Was: no console. Windows gives a console program that such a process starts a new console with
         # a window: the interpreter under an environment, for the run's whole life, and taskkill at each kill.)
-        # AttachConsole fails with error 6 for a process that has no console. A window is one that Windows reports as
-        # visible. (Was, for one commit: any window of the console's. The console had none where this was run, on
-        # Windows 11; whether another Windows gives such a console a window that is not shown was not tried.)
-        code = ("import ctypes, json, sys\nfrom ctypes import wintypes\n"
-                "k, u, out = ctypes.WinDLL('kernel32', use_last_error=True), ctypes.WinDLL('user32'), []\n"
-                "k.GetConsoleWindow.restype, u.IsWindowVisible.argtypes = wintypes.HWND, [wintypes.HWND]\n"
-                "for pid in map(int, sys.argv[1:]):\n"
-                "    k.FreeConsole()\n"
-                "    ok = k.AttachConsole(pid)\n"
-                "    err, h = ctypes.get_last_error(), k.GetConsoleWindow() if ok else None\n"
-                "    out.append([True, bool(h and u.IsWindowVisible(h))] if ok else [False, err])\n"
-                "k.FreeConsole()\nprint(json.dumps(out))\n")
+        # consoles() says how each is asked
         con = sh([PY, str(proj / ".claude/skills/nn-training/scripts/expctl.py"), "--root", str(sup_root), "launch", "--name",
                   "console", "--snapshot", "none", "--", PY, "-c", "import time; time.sleep(8)"], cwd=proj)
         try:
             la = json.loads(con.stdout)
             pids = [la["supervisor_pid"], json.loads((sup_root / la["run_dir"] / "pid.json").read_text())["supervisor_pid"]]
-            seen = json.loads(sh([PY, "-c", code] + [str(p) for p in pids], cwd=proj).stdout.strip() or "null")
+            seen = consoles(pids, proj)
         except (ValueError, KeyError, OSError) as e:
             seen = f"{type(e).__name__}: {e} {(con.stdout + con.stderr)[-200:]}"
         check(seen == [[True, False]] * 2,
@@ -4993,8 +5082,99 @@ def main():
     check(sorted(p.returncode for p in ps) == [0, 2] and len(ran) == 1 and "single-use" in "".join(said),
           f"final-eval: of two started at the same moment one runs and the other gives way ({[p.returncode for p in ps]}, "
           f"{sum(x['event'] == 'start' for x in rr)} start rows, {len(ran)} ran)")
+    # Launches at the same moment: four of the same command, then four commands for the same GPU. One of each four
+    # starts and the others give way, as they do one after the other (was: each looked at the runs before another had
+    # left the record of its process, found nothing, and all four started)
+    code = ("import sys, time; sys.path.insert(0, sys.argv[1]); import expctl\n"
+            "while time.time() < float(sys.argv[2]): pass\n"
+            "sys.exit(expctl.main(['--root', sys.argv[3], 'launch', '--snapshot', 'none', *sys.argv[4:]]))\n")
+
+    def at_once(*each):  # one launch per list of arguments, all at the same moment -> their exit codes, the runs started
+        go = str(time.time() + 3)
+        ps = [subprocess.Popen([PY, "-c", code, str(race / ".claude/skills/nn-training/scripts"), go, str(race), *a],
+                               cwd=race, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for a in each]
+        said = [p.communicate(timeout=300)[0] for p in ps]
+        return (sorted(p.returncode for p in ps),
+                [rid for p, x in zip(ps, said) if p.returncode == 0 for rid in re.findall(r'"run_id": "([^"]+)"', x)[:1]])
+    nap = "import time; time.sleep(120)"
+    same, same_runs = at_once(*[["--name", "same", "--", PY, "-c", nap]] * 4)
+    gpu, gpu_runs = at_once(*[["--name", f"gpu{i}", "--gpus", "7", "--", PY, "-c", nap + f"  # {i}"] for i in range(4)])
+    for rid in same_runs + gpu_runs:
+        expctl(race, "stop", rid, "--kill-after", "0s", "--wait", "30s")
+    check(same == [0, 4, 4, 4] and gpu == [0, 5, 5, 5],
+          f"of four launches of the same command at the same moment one starts and three give way as duplicates, and of "
+          f"four commands for the same GPU one starts (was: all four started, each having looked at the runs before "
+          f"another had left its record) (exit codes {same}; {gpu})")
+    # A run that a launch has made and whose supervisor has left no record yet counts for the next launch during
+    # its first minute, as an active run does: the launch's own look for that record ends after five seconds, and
+    # a supervisor that was slower let the next launch pass. Made by hand here: a manifest and nothing else
+    slow = race / rcfg.get("runs_dir", "runs") / "20261203-000000-slow-0000"
+    slow.mkdir(parents=True)
+    held = []
+    for age in (0, 61):
+        (slow / "manifest.json").write_text(json.dumps({"run_id": slow.name, "launched_by": "expctl", "gpus": ["6"],
+                                                        "cmd": ["x"], "created_ts": time.time() - age}))
+        r = expctl(race, "launch", "--snapshot", "none", "--name", "after", "--gpus", "6", "--", PY, "-c", nap)
+        held.append((r.returncode, slow.name in r.stdout))
+        if r.returncode == 0:
+            expctl(race, "stop", jout(r)["run_id"], "--kill-after", "0s", "--wait", "30s")
+    check(held == [(5, True), (0, False)],
+          f"a run that was launched within the last minute and has no record of a process yet holds its GPU against "
+          f"the next launch, and one that is older does not (exit code, whether the answer names it: {held})")
+    # The wait for the launches' lock has an end: a launch that finds it held for longer goes on without it, so one
+    # that hangs holds up no other for good. Asked of the lock itself with a wait of half a second, held by another
+    # handle of the same process, in a process of its own: a wait without end would hang there and not here
+    code = ("import sys, time; sys.path.insert(0, sys.argv[1]); import expctl\n"
+            "from pathlib import Path\n"
+            "with expctl.locked(Path(sys.argv[2])):\n"
+            "    t = time.monotonic()\n"
+            "    with expctl.locked(Path(sys.argv[2]), wait=0.5):\n"
+            "        print(round(time.monotonic() - t, 2))\n")
+    try:
+        took = float(sh([PY, "-c", code, str(race / ".claude/skills/nn-training/scripts"), str(tmp / "held.lock")],
+                        cwd=race, timeout=90).stdout.strip() or -1)
+    except subprocess.TimeoutExpired:
+        took = None
+    check(took is not None and 0.5 <= took < 30,
+          f"a wait for a lock that was given seconds ends after them and the caller goes on without the lock, as a "
+          f"launch does after two minutes (waited {took} s for a lock held elsewhere, with 0.5 s given; None: no end)")
+    # A launch whose supervisor cannot be started, or whose supervisor's log cannot be opened, leaves the run's exit
+    # record: the run reads as failed with that reason, and the same command on the same GPU can be launched at
+    # once. Without the record the folder would count as a run that is being launched, and would hold both for a
+    # minute with nothing running: the second of these launches would be refused for the first one's folder
+    code = ("import builtins, sys; sys.path.insert(0, sys.argv[1]); import expctl\n"
+            "real = expctl.subprocess.Popen\n"
+            "def popen(cmd, *a, **kw):\n"
+            "    if '_supervise' in cmd:\n"
+            "        raise OSError(12, 'a stand-in: no supervisor can be started')\n"
+            "    return real(cmd, *a, **kw)\n"
+            "def opened(path, *a, **kw):\n"
+            "    if str(path).endswith('supervisor.log'):\n"
+            "        raise OSError(13, 'a stand-in: the log cannot be opened')\n"
+            "    return builtins.open(path, *a, **kw)\n"
+            "if sys.argv[3] == 'log':\n    expctl.open = opened\n"
+            "else:\n    expctl.subprocess.Popen = popen\n"
+            "sys.exit(expctl.main(['--root', sys.argv[2], 'launch', '--snapshot', 'none', *sys.argv[4:]]))\n")
+    args, left = ["--name", "nosup", "--gpus", "5", "--", PY, "-c", nap], []
+    for how in ("supervisor", "log"):
+        r1 = sh([PY, "-c", code, str(race / ".claude/skills/nn-training/scripts"), str(race), how, *args], cwd=race)
+        try:  # an answer that is no JSON, or one that names no run, is a row that fails below
+            made = json.loads(r1.stdout).get("run_dir")
+        except ValueError:
+            made = None
+        run = jout(expctl(race, "status", "--run", Path(made).name)) if made else {}
+        left.append((r1.returncode, run.get("state"), str(run.get("reason"))[:60]))
+    r2 = expctl(race, "launch", "--snapshot", "none", *args)
+    if r2.returncode == 0:
+        expctl(race, "stop", jout(r2)["run_id"], "--kill-after", "0s", "--wait", "30s")
+    check([x[:2] for x in left] == [(7, "failed")] * 2 and r2.returncode == 0
+          and "could not start supervisor" in left[0][2] and "could not open the supervisor's log" in left[1][2],
+          f"a launch whose supervisor cannot be started, or whose supervisor's log cannot be opened, leaves a run that "
+          f"reads as failed with that reason, and the same command can be launched again at once (exit code, state "
+          f"and reason of each: {left}; the next launch's exit code: {r2.returncode})")
 
     compare_tests(tmp, proj)
+    status_tests(tmp, proj)
 
     # cleanup live runs
     for x in (active, live):

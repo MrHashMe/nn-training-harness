@@ -4492,6 +4492,116 @@ def main():
     check(got == [(2, True), (2, True)] and r.returncode == 2 and "internal error" in r.stderr and not r.stdout.strip(),
           "guard: input nested too deeply to read is refused like other unreadable input, and an error that nothing "
           f"inside the guard caught is a refusal (exit code 2), not a crash ({got}, {r.returncode})")
+    # The read-only agents' hook comes through the same net (since 3 December 2026). It called main() itself, so
+    # such an error ended it with a traceback and exit code 1
+    code = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); import nn_guard\n"
+            "def broken(*a):\n    raise RuntimeError('made by the test')\n"
+            "nn_guard.main = broken\n"
+            "sys.argv = [sys.argv[1] + '/nn_readonly.py']\n"
+            "runpy.run_path(sys.argv[0], run_name='__main__')")
+    r = sh([PY, "-c", code, str(proj / ".claude/hooks")], cwd=proj, env={"CLAUDE_PROJECT_DIR": str(proj)}, inp="{}")
+    check(r.returncode == 2 and "internal error" in r.stderr and "Traceback" not in r.stderr and not r.stdout.strip(),
+          "guard: in the read-only agents' hook too, an error that nothing inside the guard caught is a refusal "
+          f"(exit code 2), not a crash ({r.returncode}, {r.stderr[-120:]!r})")
+    # So is a guard file beside that hook that is not there, or that a cut-off write left as no Python (3 December
+    # 2026; was a traceback and exit code 1 as well)
+    ro = []
+    for name, text in (("alone", None), ("cut", "def main(argv=None):\n    return (\n")):
+        d = tmp / f"readonly-{name}"
+        d.mkdir()
+        shutil.copy(proj / ".claude/hooks/nn_readonly.py", d)
+        if text is not None:
+            (d / "nn_guard.py").write_text(text)
+        r = sh([PY, str(d / "nn_readonly.py")], cwd=proj, env={"CLAUDE_PROJECT_DIR": str(proj)}, inp="{}")
+        ro.append((r.returncode, "could not be loaded" in r.stderr, "Traceback" in r.stderr, r.stdout.strip()))
+    check(ro == [(2, True, False, "")] * 2,
+          "guard: the read-only agents' hook refuses by its own exit code where the guard's file beside it is missing "
+          f"or is no Python (was: exit code 1, a refusal only where the hook's `onFailure` setting made it one) ({ro})")
+    # Where a stream takes no line, the exit code alone refuses (3 December 2026). For the reason of an error that
+    # nothing inside the guard caught: stderr that is not there, as where the hook is started with that descriptor
+    # closed, and stderr that is a pipe whose reader is gone; so in the read-only agents' hook where the guard's
+    # file is missing. And for an answer: a refusal whose stream is such a pipe, also where stderr holds its lines
+    # in blocks, as it does under Python 3.8; and a refusal or a question that stands on stdout alone, where stdout
+    # is not there. (Was: exit code 1 where the stream is not there, and 120 for such a pipe, which the interpreter
+    # gives at its end where a stream still holds a line that it cannot write. An agent program takes both for a
+    # hook that failed. And without stdout: exit code 0 and no answer, so the call went on.)
+    def deaf(cmd, stream, inp=None):  # the exit code of a hook whose `stream` is a pipe without a reader
+        rd, wr = os.pipe()
+        os.close(rd)  # before the hook starts
+        try:
+            p = subprocess.Popen(cmd, cwd=proj, stdin=subprocess.PIPE, env=dict(os.environ, CLAUDE_PROJECT_DIR=str(proj)),
+                                 **dict({"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}, **{stream: wr}))
+        finally:
+            os.close(wr)
+        try:
+            p.communicate(inp, timeout=60)
+            return p.returncode
+        except subprocess.TimeoutExpired:
+            p.kill()
+            return f"no end ({p.wait()})"
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import nn_guard\n"
+            "def broken(*a):\n    raise RuntimeError('made by the test')\n"
+            "nn_guard.main = broken\n"
+            "if len(sys.argv) > 2:\n    sys.stderr = None\n"
+            "sys.exit(nn_guard.run())")
+    code_ro = "import runpy, sys\nsys.stderr = None\nrunpy.run_path(sys.argv[1], run_name='__main__')"
+    code_out = ("import sys; sys.path.insert(0, sys.argv[1]); import nn_guard\n"
+                "sys.stdout = None\n"
+                "sys.exit(nn_guard.run([]))")
+    code_38 = ("import sys; sys.path.insert(0, sys.argv[1]); import nn_guard\n"
+               "sys.stderr = open(2, 'w', buffering=8192, closefd=False)\n"
+               "sys.exit(nn_guard.run([]))")
+    sealed_read = json.dumps({"tool_name": "Read", "tool_input": {"file_path": "data/test/labels.csv"},
+                              "cwd": str(proj), "session_id": "t"}).encode()
+    asked = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git reset --hard HEAD~1"}, "cwd": str(proj),
+                        "session_id": "t"})
+    mute = [sh([PY, "-c", code_out, str(proj / ".claude/hooks")], cwd=proj, env={"CLAUDE_PROJECT_DIR": str(proj)}, inp=x)
+            for x in (sealed_read.decode(), asked)]
+    got = [sh([PY, "-c", code, str(proj / ".claude/hooks"), "no stream"], cwd=proj, inp="{}").returncode,
+           deaf([PY, "-c", code, str(proj / ".claude/hooks")], "stderr"),
+           sh([PY, "-c", code_ro, str(tmp / "readonly-alone" / "nn_readonly.py")], cwd=proj, inp="{}").returncode,
+           deaf([PY, str(proj / ".claude/hooks/nn_guard.py")], "stdout", sealed_read),
+           deaf([PY, "-c", code_38, str(proj / ".claude/hooks")], "stderr", b"no JSON")] + [r.returncode for r in mute]
+    check(got == [2] * 7 and all("nn-training guard" in r.stderr and not r.stdout for r in mute),
+          "guard: where stderr takes no line for the reason, an error that nothing inside the guard caught is refused by "
+          "the exit code alone, in the read-only agents' hook too, and so is a call whose answer its stream does not "
+          "take (exit codes: no stderr; stderr a pipe whose reader is gone; the read-only hook without the guard's "
+          "file and without stderr; a sealed read with stdout such a pipe; unreadable input with stderr such a pipe "
+          "that holds its lines in blocks, as under Python 3.8; a sealed read and a question with no stdout, whose "
+          f"reason is on stderr: {got})")
+    # The input is read as UTF-8, which is what the agents write, whatever encoding the system gives the hook's
+    # streams (3 December 2026). Read in a code page, as on Windows, a name outside ASCII reached the rules as other
+    # characters, so a sealed pattern with such a name did not match its own files; and a byte that the code page
+    # does not have (the second of a capital A with an acute accent, in code page 1252) made the input unreadable.
+    # The other rows of these tests cannot show either: json.dumps() writes ASCII alone
+    up = tmp / "utf8"
+    (up / ".claude").mkdir(parents=True)
+    (up / ".claude/nn-training.json").write_text(json.dumps({"sealed_paths": ["données/**"]}))
+
+    def raw(tool, ti, **env):  # -> exit code, decision, whether the input was refused as unreadable
+        for again in (False, True):
+            r = subprocess.run([PY, str(proj / ".claude/hooks/nn_guard.py")], cwd=up, capture_output=True,
+                               env=dict(os.environ, CLAUDE_PROJECT_DIR=str(up), **env), input=json.dumps(
+                                   {"tool_name": tool, "tool_input": ti, "cwd": str(up), "session_id": "t"},
+                                   ensure_ascii=False).encode("utf-8"))
+            out = r.stdout.decode("utf-8", "replace")
+            if again or "could not finish checking this call" not in out:
+                break
+            print("NOTE the guard's timer answered this row, which is asked once more: " + str(ti)[:160])
+        return r.returncode, "deny" if '"deny"' in out else "ask" if '"ask"' in out else None, b"cannot be read" in r.stderr
+    sealed, plain_row = {"file_path": "données/labels.csv"}, {"command": "echo Á > notes.md"}
+    got = [raw("Read", sealed), raw("Read", sealed, PYTHONIOENCODING="cp1252"), raw("Read", {"file_path": "donnees/labels.csv"}),
+           raw("Bash", plain_row, PYTHONIOENCODING="cp1252"), raw("Bash", plain_row, PYTHONIOENCODING="ascii")]
+    check(got == [(0, "deny", False)] * 2 + [(0, None, False)] * 3,
+          "guard: a sealed pattern with a name outside ASCII matches its files in the agents' UTF-8 input, also where "
+          "the system gives the hook's streams a code page (was: read as other characters there, and allowed), and "
+          f"a call with a character whose bytes the code page does not have is checked, not refused as unreadable ({got})")
+    r = subprocess.run([PY, str(proj / ".claude/hooks/nn_guard.py")], cwd=up, capture_output=True,
+                       env=dict(os.environ, CLAUDE_PROJECT_DIR=str(up)),
+                       input=b'{"tool_name": "Read", "tool_input": {"file_path": "\xff\xfe.py"}}')
+    check(r.returncode == 2 and b"its bytes are not text in UTF-8" in r.stderr and b"Traceback" not in r.stderr,
+          "guard: input whose bytes are no UTF-8 is refused, and the refusal says that (it said: not a JSON object) "
+          f"({r.returncode}, {r.stderr[:160]!r})")
     # A repository's settings can make git start a program by itself: core.fsmonitor on every status, a hook on
     # every change of the index. The kit's own git calls run outside the session and its guard, so they must not
     # run what a session planted there. `plain` shows that this git does run both when nothing switches them off
@@ -4708,6 +4818,89 @@ def main():
     check('"ask"' in r.stdout and "could not finish" in r.stdout and time.monotonic() - t0 < 30,  # was: no answer at all
           f"guard: a check that takes longer than the guard allows itself ends as a question, instead of running "
           f"into the hook's time limit ({r.stdout[:80]!r} after {time.monotonic() - t0:.0f} s)")
+    log = proj / ".claude/state/guard.log"
+    logged = log.read_text(encoding="utf-8").splitlines()[-1] if log.exists() else ""
+    check("could not finish checking" in logged,
+          f"guard: that question is in the project's guard log, as every answer that is no allow ({logged[-100:]!r})")
+    # The guard's seconds begin before its input is read (3 December 2026): input that does not end is refused when
+    # they are over. There is nothing to ask about, and it is the input that says whether a question would reach a
+    # person. (Was: the timer started when the input had been read, so such a hook gave no answer.)
+    # That refusal comes before the project's folder is found and leaves no line in a log: the hook stands in a
+    # folder of its own here, which stays empty
+    quiet = tmp / "no-input"
+    quiet.mkdir()
+    p = subprocess.Popen([PY, "-c", code, str(proj / ".claude/hooks")], cwd=quiet,
+                         env=dict(os.environ, CLAUDE_PROJECT_DIR=str(quiet)),
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    t0 = time.monotonic()
+    try:
+        p.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+    out, said, took = p.stdout.read(), p.stderr.read(), time.monotonic() - t0
+    for f in (p.stdin, p.stdout, p.stderr):
+        f.close()
+    left = sorted(x.name for x in quiet.iterdir())
+    check(p.returncode == 2 and '"deny"' in out and "had not ended" in said and took < 30 and not left,
+          f"guard: input that does not end is refused when the guard's seconds are over, by the exit code and with "
+          f"the reason (was: no answer, to the hook's own time limit), and that refusal, given before the project's "
+          f"folder is found, writes no log into the folder the hook stands in ({p.returncode}, {out[:80]!r} after "
+          f"{took:.0f} s, {left})")
+    # Where the input is read and the project's folder is not found when the seconds are over (a folder on a server
+    # that does not answer), the timer asks, as it does for a check that takes too long, and leaves no line in a
+    # log either: the hook stands in a folder of its own again
+    code_far = ("import sys, time; sys.path.insert(0, sys.argv[1]); import nn_guard\n"
+                "nn_guard.LIMIT = 0.5\n"
+                "nn_guard.find_root = lambda payload: time.sleep(40)\n"
+                "sys.exit(nn_guard.main([]))")
+    far = tmp / "far-root"
+    far.mkdir()
+    t0 = time.monotonic()
+    r = sh([PY, "-c", code_far, str(proj / ".claude/hooks")], cwd=far, env={"CLAUDE_PROJECT_DIR": str(far)}, inp=json.dumps(
+        {"tool_name": "Read", "tool_input": {"file_path": "train.py"}, "cwd": str(far), "session_id": "t"}))
+    left = sorted(x.name for x in far.iterdir())
+    check(r.returncode == 0 and '"ask"' in r.stdout and "could not finish" in r.stdout and not left
+          and time.monotonic() - t0 < 30,
+          f"guard: a project folder that is not found in the guard's seconds ends as a question (was: no answer, to "
+          f"the hook's own time limit), and that question writes no log into the folder the hook stands in "
+          f"({r.returncode}, {r.stdout[:80]!r} after {time.monotonic() - t0:.0f} s, {left})")
+    # Where the timer's answer cannot be given, the call is refused by the exit code, and the check gives no answer
+    # after it (3 December 2026). Was: the timer's thread ended there with the answer taken, and the check gave its
+    # own when it ended: here an allow, three seconds on
+    code_late = ("import sys, threading, time; sys.path.insert(0, sys.argv[1]); import nn_guard\n"
+                 "nn_guard.LIMIT, respond = 0.5, nn_guard.respond\n"
+                 "def broken(*a, **k):\n"
+                 "    if threading.current_thread() is not threading.main_thread():\n"
+                 "        raise RuntimeError('made by the test')\n"
+                 "    return respond(*a, **k)\n"
+                 "nn_guard.respond = broken\n"
+                 "nn_guard.check_path_tool = lambda *a: time.sleep(3) or []\n"
+                 "sys.exit(nn_guard.run([]))")
+    t0 = time.monotonic()
+    r = sh([PY, "-c", code_late, str(proj / ".claude/hooks")], cwd=proj, env={"CLAUDE_PROJECT_DIR": str(proj)},
+           inp=json.dumps({"tool_name": "Read", "tool_input": {"file_path": "train.py"}, "cwd": str(proj), "session_id": "t"}))
+    check(r.returncode == 2 and not r.stdout.strip() and "internal error" in r.stderr and time.monotonic() - t0 < 30,
+          f"guard: where the timer's answer cannot be given, the call is refused by the exit code, with the error's "
+          f"name as the reason, and no answer follows from the check ({r.returncode}, {r.stdout[:80]!r}, "
+          f"{r.stderr[:60]!r} after {time.monotonic() - t0:.0f} s)")
+    # An error while the input is read or the project's folder looked for is a refusal alone: the answer is taken
+    # before the error goes on, so the timer gives no question beside it (3 December 2026). The refusal's line is
+    # written slowly here, so that the timer's moment falls into it
+    code_err = ("import sys, time; sys.path.insert(0, sys.argv[1]); import nn_guard\n"
+                "nn_guard.LIMIT = 0.5\n"
+                "def lost(payload):\n    raise OSError('made by the test')\n"
+                "nn_guard.find_root = lost\n"
+                "class Slow:\n"
+                "    def write(self, s):\n        time.sleep(2)\n        return sys.__stderr__.write(s)\n"
+                "    def flush(self):\n        sys.__stderr__.flush()\n"
+                "sys.stderr = Slow()\n"
+                "sys.exit(nn_guard.run([]))")
+    r = sh([PY, "-c", code_err, str(proj / ".claude/hooks")], cwd=proj, env={"CLAUDE_PROJECT_DIR": str(proj)},
+           inp=json.dumps({"tool_name": "Read", "tool_input": {"file_path": "train.py"}, "cwd": str(proj), "session_id": "t"}))
+    check(r.returncode == 2 and not r.stdout.strip() and "internal error" in r.stderr,
+          f"guard: an error before the check begins is a refusal by the exit code, and the timer gives no question "
+          f"beside it ({r.returncode}, {r.stdout[:80]!r}, {r.stderr[:80]!r})")
     # A row of these tests that got that question from a machine that stood still for a moment is asked once more
     # (guard_sh(), 2 December 2026). A guard that is slow on a row gives the question both times and fails as before
     slow_row = ("import os, sys\n"

@@ -3174,7 +3174,9 @@ def append_line(path, entry):
         f.write(json.dumps(entry) + "\n")
 
 
-def audit(root: Path, entry):
+def audit(root, entry):
+    if root is None:  # the timer's answer before the project's folder is found: see main()
+        return
     try:
         d = root / ".claude" / "state"
         d.mkdir(parents=True, exist_ok=True)
@@ -3353,6 +3355,16 @@ def respond(root, payload, fmt, agent, calls, results, unreadable=False):
         if fmt != "codex":  # Codex reads the reason from stderr; its docs define no stdout for a blocking exit
             print(json.dumps(out))
         return 2
+    if sys.stdout is None:
+        # This answer, a question or the main session's refusal, stands on stdout alone, under exit code 0. Where
+        # that stream is not there (a hook that was started with the descriptor closed), print() writes nothing and
+        # the call would pass: so it is refused by the exit code, with the reason on stderr where that takes a line
+        # (since 3 December 2026). An allow is not touched: exit code 0 lets the call go on with or without a line
+        try:
+            sys.stderr.write(reason + " | (This hook has no stdout for its answer, so the call is refused.)\n")
+        except Exception:  # noqa: BLE001 - no stream for the reason either: the exit code alone refuses
+            pass
+        return 2
     print(json.dumps(out))
     return 0
 
@@ -3361,29 +3373,18 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     fmt = argv[argv.index("--agent") + 1] if "--agent" in argv[:-1] else "claude"
     only_readonly = "--readonly" in argv
-    payload, agent, root = {}, fmt, Path.cwd()
-    try:
-        try:
-            payload = json.loads(sys.stdin.read())
-        except (ValueError, RecursionError):  # the second: brackets nested a thousand deep
-            payload = None
-        if not isinstance(payload, dict):
-            payload = {}
-            raise Unreadable("it is not a JSON object")
-        if "cursor_version" in payload:  # also when Cursor runs the hook it imported from .claude/settings.json
-            agent = "cursor"
-        try:
-            root = find_root(payload)
-            calls = calls_from(payload)
-        except RecursionError:
-            raise Unreadable("its values are nested too deeply") from None
-    except Unreadable as e:
-        return respond(root, payload, fmt, agent, [], [(DENY, (
-            f"this hook input cannot be read ({e}), so the call is refused instead of passing unchecked. Run "
-            f"`expctl.py selftest`; if the agent was updated, the kit needs an update too.")[:400])], unreadable=True)
+    payload, agent, root, calls, found, seen = {}, fmt, Path.cwd(), [], False, False
     # The hook has 15 to 20 seconds, and not every agent program blocks a call whose hook did not answer in time. So a
     # check that takes too long (a path on a server that does not answer, a line with very many different searches)
     # is answered by a timer. Whoever takes `mine` first gives the answer.
+    # Its seconds begin before the input is read (since 3 December 2026). They began when the input had been read
+    # and the project's folder found: input that did not end, or a project folder on a server that does not answer,
+    # ran into the hook's own time limit with no answer from the guard. Where the input has not been read when the
+    # seconds are over, the timer refuses the call, as input that cannot be read is refused: there is nothing to ask
+    # about, and it is the input that says whether a question would reach a person (nobody_to_ask). An answer that
+    # the timer gives before the project's folder is found leaves no line in the guard's log: the folder the hook was
+    # started in may be that server's too, where the write would wait as the search for the folder does, and it may
+    # be no project at all.
     # The timer gives, with its question, what the sets of rules that have ended by then have found (since 29
     # November 2026): the read-only agent's rules and the main rules each give theirs when they have read a call to
     # its end, one call after the other, and what a set has found while it is still reading is not among them. A
@@ -3394,18 +3395,69 @@ def main(argv=None):
 
     def late():
         if mine.acquire(False):
-            code = respond(root, payload, fmt, agent, calls, results + [(ASK, (
-                f"the guard could not finish checking this call in {LIMIT:g} seconds (a path on a server that does "
-                f"not answer, or a line with very many searches?). Approve only if the action is safe."))])
-            sys.stdout.flush()
-            sys.stderr.flush()
-            os._exit(code)
+            # Where this answer cannot be given (an error in respond(), a stream that is closed), the call is refused
+            # by the exit code (since 3 December 2026), with the error's name on stderr where that takes a line. Until
+            # then this thread ended there with the answer taken, and the check, when it ended, gave its own: a second
+            # one where this one had been written in part
+            code = 2
+            try:
+                if seen:
+                    done = respond(root if found else None, payload, fmt, agent, calls, results + [(ASK, (
+                        f"the guard could not finish checking this call in {LIMIT:g} seconds (a path on a server that "
+                        f"does not answer, or a line with very many searches?). Approve only if the action is safe."))])
+                else:
+                    done = respond(None, payload, fmt, agent, [], [(DENY, (
+                        f"this hook input had not ended after {LIMIT:g} seconds, so the call is refused instead of "
+                        f"passing unchecked. Run `expctl.py selftest`; if the agent was updated, the kit needs an "
+                        f"update too."))], unreadable=True)
+                sys.stdout.flush()
+                sys.stderr.flush()
+                code = done
+            except BaseException as e:  # noqa: BLE001
+                try:
+                    sys.stderr.write(f"nn-training guard: internal error ({type(e).__name__}: {str(e)[:200]}) when its "
+                                     f"time was up, so the call is refused instead of passing unchecked.\n")
+                    sys.stderr.flush()
+                except Exception:  # noqa: BLE001 - a stream that takes no line: the exit code alone refuses
+                    pass
+            finally:
+                os._exit(code)
     # A thread that sleeps, not threading.Timer. A Timer waits on a lock, and before Python 3.11 (and since, where the
     # C library has no sem_clockwait(): bpo-41710) that wait goes by the system's clock: one that was set forward ended
     # these seconds at once, and one that was set back made them longer than the hook's own. In WSL on 19 November
     # 2026 a Timer of 12 s took 3.2 s and 15.0 s under Python 3.8 (12.0 s under 3.12); a sleep took 12.0 s under both
     timer = threading.Thread(target=lambda: (time.sleep(LIMIT), late()), daemon=True)
     timer.start()
+    try:
+        # The input's bytes, which the agent programs write as UTF-8. (Was until 3 December 2026: read as text in the
+        # system's encoding, a code page on Windows. A name outside ASCII then reached the rules as other characters,
+        # so a sealed pattern with such a name did not match its own files, and input with a byte that the code page
+        # does not have was refused as unreadable.) json.loads() tells UTF-8, with or without its mark, from UTF-16
+        try:
+            data = json.loads(getattr(sys.stdin, "buffer", sys.stdin).read())
+        except UnicodeDecodeError:  # a ValueError too, so before the next line
+            raise Unreadable("its bytes are not text in UTF-8") from None
+        except (ValueError, RecursionError):  # the second: brackets nested a thousand deep
+            data = None
+        if not isinstance(data, dict):
+            raise Unreadable("it is not a JSON object")
+        if "cursor_version" in data:  # also when Cursor runs the hook it imported from .claude/settings.json
+            agent = "cursor"
+        payload, seen = data, True  # the agent first: the timer's answer may come between any two of these lines
+        try:
+            root = find_root(payload)
+            found = True
+            calls = calls_from(payload)
+        except RecursionError:
+            raise Unreadable("its values are nested too deeply") from None
+    except Exception as e:  # noqa: BLE001
+        if not mine.acquire(False):
+            timer.join()  # the timer is giving the answer and ends the process
+        if not isinstance(e, Unreadable):
+            raise  # to run(), which refuses; the answer is taken first, so the timer gives none beside that refusal
+        return respond(root, payload, fmt, agent, [], [(DENY, (
+            f"this hook input cannot be read ({e}), so the call is refused instead of passing unchecked. Run "
+            f"`expctl.py selftest`; if the agent was updated, the kit needs an update too.")[:400])], unreadable=True)
     try:
         ctx = Ctx(payload, root)
         # Codex and Cursor run PowerShell on Windows, and Claude Code has a PowerShell tool of its own
@@ -3437,15 +3489,32 @@ def main(argv=None):
     return respond(root, payload, fmt, agent, calls, results)
 
 
-def run():
+def run(argv=None):
     """The last net. An agent program takes a hook that crashed (exit code 1) for a hook that failed and lets the
-    call go on, so whatever main() did not catch becomes a refusal: exit code 2 with the reason on stderr."""
+    call go on, so whatever main() did not catch becomes a refusal: exit code 2 with the reason on stderr. The
+    read-only agents' hook comes through here too (since 3 December 2026; it called main() itself).
+    The answer's streams are handed their lines here, where an error of that is still a refusal, and after a
+    refusal of this net the process ends at once: at its own end the interpreter hands a stream what it still
+    holds once more, and makes a failure of that the exit code. Where stderr takes no line (a stream that is not
+    there, a pipe whose reader is gone), the exit code alone refuses; where stdout is not there, respond() refuses
+    what would stand on it alone. (Since 3 December 2026; until then an answer or a reason that its stream did not
+    take ended the hook with exit code 1 or 120, which an agent program takes for a hook that failed, and a hook
+    without stdout with exit code 0 and no answer. Measured under Python 3.11, 3.12 and 3.14 on Windows and 3.12 on
+    Linux.)"""
     try:
-        return main()
+        code = main(argv)
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None:
+                stream.flush()
+        return code
     except Exception as e:  # noqa: BLE001
-        sys.stderr.write(f"nn-training guard: internal error ({type(e).__name__}: {str(e)[:200]}), so the call is "
-                         f"refused instead of passing unchecked. Run `expctl.py selftest`.\n")
-        return 2
+        try:
+            sys.stderr.write(f"nn-training guard: internal error ({type(e).__name__}: {str(e)[:200]}), so the call is "
+                             f"refused instead of passing unchecked. Run `expctl.py selftest`.\n")
+            sys.stderr.flush()
+        except Exception:  # noqa: BLE001 - a stream that takes no line
+            pass
+        os._exit(2)
 
 
 if __name__ == "__main__":

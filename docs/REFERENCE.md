@@ -902,7 +902,24 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   failed); an unreadable config or an internal error turns every
   action, reads included, into a question (a refusal where nobody can be asked). So does a check that takes the
   guard longer than 12 seconds (a path on a server that does not answer, a line with very many different
-  searches): its hooks give it 15 to 20, and not every agent blocks a call whose hook ran out of time. With
+  searches): its hooks give it 15 to 20, and not every agent blocks a call whose hook ran out of time. The
+  12 seconds begin before the guard reads its input (since 3 December 2026; before, when the input had been
+  read and the project's folder found, so input that did not end, or a project folder on a server that does
+  not answer, got no answer from the guard). Input that has not ended when they are over is refused, as
+  unreadable input is: there is nothing to ask about, and it is the input that says whether a question would
+  reach a person. An answer that the timer gives before the project's folder is
+  found leaves no line in the guard's log, which lies in that folder; and where the timer's answer cannot be
+  written at all, the call is refused by the exit code. So is an error that nothing inside the guard caught
+  where stderr takes no line for its reason (a stream that is not there, a pipe whose reader is gone), and an
+  answer that its own stream does not take: a question or a refusal where stdout is not there, and whatever
+  the guard writes to a pipe whose reader is gone. Since the same day: before, the hook ended there with exit
+  code 1 or 120, which an agent program takes for a hook that failed, and, where stdout was not there, with
+  exit code 0 and no answer. Not covered: where the hook's own file lies on the
+  server that does not answer, the guard does not start, and the hook's own time limit applies as before.
+  The input is read as UTF-8, which is what the agent programs
+  write (since 3 December 2026; before, in the system's encoding, so on Windows a sealed or frozen pattern
+  with a name outside ASCII did not match its own files, and a character whose bytes the code page lacks made
+  the input unreadable); input whose bytes are no UTF-8 is refused as unreadable, and the refusal says so. With
   that question the guard gives what the sets of rules that had read the call to its end by then have found
   (since 29 November 2026): a read-only subagent's call is read by that subagent's rules and then by the main
   rules, and each set gives what it found when it has read the call to its end. A refusal that is given so
@@ -914,7 +931,10 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   the rules had found before it in the same way. Claude Code
   older than 2.1.295 lacks the `onFailure` setting that blocks tool calls when the hook cannot run at all. Run
   `expctl selftest` after changes.
-  The two subagents' own hook carries the same setting. Claude Code runs a project subagent's own hooks only in a
+  The two subagents' own hook carries the same setting, and an error that nothing inside it caught is a refusal
+  there too (exit code 2, since 3 December 2026; before, it ended with exit code 1, which only that setting
+  turned into a refusal), and so is a guard file beside it that is missing or that a cut-off write left as no
+  Python. Claude Code runs a project subagent's own hooks only in a
   folder whose trust dialog was accepted, and never in a `-p` session; the project-wide guard applies the
   read-only rule to their calls either way. That rule refuses the write verbs, redirects, formatters and code
   that writes; it does not read output options, so `sort -o notes.txt notes.txt` passes it (a frozen or harness

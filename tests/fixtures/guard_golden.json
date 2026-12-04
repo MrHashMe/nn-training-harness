@@ -1,5 +1,5 @@
 {
-  "case_count": 234,
+  "case_count": 246,
   "decisions": {
     "bash_cat_env": "ask:0",
     "bash_cat_ssh": "ask:0",
@@ -234,8 +234,20 @@
     "v5_ro_nn_init_deny": "deny:0",
     "v5_ro_nnharness_export_rl_deny": "deny:0",
     "v5_ro_nnharness_grader_check_deny": "deny:0",
+    "v6_agy_camel_toolcall_sealed_read_deny": "deny:2",
+    "v6_gemini_before_tool_sealed_read_deny": "deny:2",
+    "v6_py_from_nnharness_clear_tamper_deny": "ask:0",
+    "v6_py_from_nnharness_freeze_state_deny": "ask:0",
+    "v6_py_from_nnharness_signing_deny": "deny:0",
+    "v6_py_from_nnharness_webui_deny": "deny:0",
+    "v6_write_agents_hooks_ask": "ask:0",
+    "v6_write_allowed_signers_ask": "ask:0",
+    "v6_write_experiments_loop_state_ask": "ask:0",
+    "v6_write_experiments_traces_ask": "ask:0",
+    "v6_write_gemini_settings_ask": "ask:0",
+    "v6_write_runs_fake_score_json_ask": "ask:0",
     "write_ended_run": "ask:0"
   },
-  "in_process_p50_ms": 4.83,
-  "in_process_p95_ms": 6.93
+  "in_process_p50_ms": 4.94,
+  "in_process_p95_ms": 7.3
 }

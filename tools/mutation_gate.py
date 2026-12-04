@@ -104,6 +104,13 @@ MUTANTS = [
         "replace": "if False:  # MUTANT: allow RL export when tamper.json is active",
         "probe": "test_rl_export_tamper_refusal",
     },
+    {
+        "id": "M13_score_skips_svg_allowlist",
+        "rel_path": "src/nnharness/score.py",
+        "find": "svg_err = _validate_svg_safety(text)",
+        "replace": "svg_err = None  # MUTANT: skip XML ElementTree SVG safety allowlist",
+        "probe": "test_score_svg_ncname_xss",
+    },
 ]
 
 
@@ -267,6 +274,18 @@ def _run_probe(copy_root: Path, probe: str) -> bool:
             "    res = export_rl_dataset(p, p/'out', require_verified=True)\n"
             "    assert not res['ok'] and res.get('status') == 'refused_tampered', f'LEAKED: {res}'\n"
         )
+    elif probe == "test_score_svg_ncname_xss":
+        code = (
+            "import sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.score import validate_visual_artifact\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); rdir = p / 'runs' / 'r1'; rdir.mkdir(parents=True)\n"
+            "    svg = rdir / 'evil.svg'\n"
+            "    svg.write_text('<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:x.y=\"http://www.w3.org/2000/svg\"><x.y:script>alert(1)</x.y:script></svg>', encoding='utf-8')\n"
+            "    _, meta, err = validate_visual_artifact(rdir, p, 'evil.svg', cfg={})\n"
+            "    assert meta is None and err, f'LEAKED: {meta} {err}'\n"
+        )
     else:
         raise ValueError(probe)
 
@@ -280,7 +299,7 @@ def run_mutation_gate() -> Dict[str, Any]:
         tmp = Path(tempfile.mkdtemp(prefix="nn-mutant-"))
         try:
             shutil.copytree(KIT / ".claude", tmp / ".claude", ignore=shutil.ignore_patterns("worktrees", "state", "backups", "__pycache__"))
-            shutil.copytree(KIT / "src", tmp / "src", ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(KIT / "src", tmp / "src", ignore=shutil.ignore_patterns("__pycache__", "_kit_data"))
             # First verify probe PASSES on unmutated copy!
             clean_failed = _run_probe(tmp, m["probe"])
             target = tmp / m["rel_path"]

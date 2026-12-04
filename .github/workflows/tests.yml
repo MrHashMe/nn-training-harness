@@ -27,19 +27,52 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.11"
-      - name: Python 3.8 AST compatibility check (all core scripts & v3/v4/v5 packs)
+      - name: Python 3.8 AST compatibility check (all core scripts & v3/v4/v5/v6 packs)
         run: |
           python -c "
           import ast, pathlib
           roots = ['src', '.claude/hooks', '.claude/skills/nn-training/scripts', 'tools', 'recipes/harbor']
-          files = [pathlib.Path('install.py'), pathlib.Path('benchmarks/run_v3_gpu_bench.py'), pathlib.Path('benchmarks/run_live_pilot.py'), pathlib.Path('recipes/gepa/export_traces.py')]
+          files = [pathlib.Path('install.py'), pathlib.Path('benchmarks/run_v3_gpu_bench.py'), pathlib.Path('benchmarks/run_live_pilot.py'), pathlib.Path('benchmarks/demo_cpu.py'), pathlib.Path('recipes/gepa/export_traces.py')]
           for r in roots:
               files.extend(pathlib.Path(r).rglob('*.py'))
           for f in sorted(set(p for p in files if p.is_file())):
               ast.parse(f.read_text(encoding='utf-8'), filename=str(f), feature_version=(3, 8))
           print(f'Py 3.8 AST OK: {len(files)} files')
           "
-      - name: Guard golden master & latency budget (234 cases)
+      - name: Verify vendored wheel _kit_data mirror is in sync
+        run: python tools/sync_kit_data.py --check
+      - name: Standalone wheel-layout cold-start smoke (empty temp dir, zero repo fallback)
+        run: |
+          python -c "
+          import os, pathlib, shutil, subprocess, sys, tempfile
+          with tempfile.TemporaryDirectory(prefix='nn-wheel-ci-') as td:
+              td_p = pathlib.Path(td)
+              site = td_p / 'site'
+              empty = td_p / 'empty'
+              proj = td_p / 'proj'
+              site.mkdir(); empty.mkdir()
+              shutil.copytree('src/nnharness', site / 'nnharness')
+              env = dict(os.environ, PYTHONPATH=str(site))
+              def run_nn(*args):
+                  r = subprocess.run([sys.executable, '-m', 'nnharness.cli', *args], cwd=str(empty), env=env, capture_output=True, text=True, timeout=60)
+                  assert r.returncode == 0, (args, r.returncode, r.stdout, r.stderr)
+                  assert 'Could not locate' not in (r.stdout + r.stderr), (args, r.stdout, r.stderr)
+                  return r
+              assert '6.0.0' in run_nn('--version').stdout
+              run_nn('init', '--template', 'ml', '--target', str(proj))
+              run_nn('install', '--target', str(proj), '--python-cmd', sys.executable)
+              run_nn('status', '--root', str(proj))
+              run_nn('freeze', '--root', str(proj), '--note', 'ci wheel smoke')
+              run_nn('doctor', '--root', str(proj))
+              run_nn('demo')
+              run_nn('loop', '--help')
+              run_nn('remote', '--help')
+              run_nn('sync', '--help')
+              run_nn('ui', '--root', str(proj), '--export', str(td_p / 'ui.html'))
+              assert (td_p / 'ui.html').is_file()
+              print('Standalone wheel-layout cold-start smoke PASS')
+          "
+      - name: Guard golden master & latency budget (246 cases)
         run: python tools/guard_golden.py --verify
       - name: Protection benchmark (15 scenarios)
         run: python benchmarks/protection_bench.py
@@ -47,34 +80,58 @@ jobs:
         run: python tools/replay_scheduler.py --verify-safe-halving
       - name: Reliability & stateful recovery drills
         run: python tools/reliability_drills.py
-      - name: Mutation testing gate (12 mutants)
+      - name: Mutation testing gate (13 mutants)
         run: python tools/mutation_gate.py
       - name: Prepare fixture for verify-ml-pr composite action self-test
+        id: prep_verify
         run: |
           python -c "
-          import json, pathlib, sys
+          import json, os, pathlib, shutil, subprocess, sys
           sys.path.insert(0, 'src')
-          from nnharness.integrity import freeze_state
-          from nnharness.signing import generate_keypair, sign_file
+          from nnharness.integrity import freeze_state, verify_trajectory
+          from nnharness.signing import DEFAULT_NAMESPACE, generate_keypair, sign_file
           p = pathlib.Path('/tmp/nn-action-selftest')
+          if p.exists():
+              shutil.rmtree(p)
           (p / '.claude').mkdir(parents=True, exist_ok=True)
           (p / 'eval').mkdir(exist_ok=True)
           (p / 'eval/metrics.py').write_text('print(1)\n', encoding='utf-8')
           cfg = {'runs_dir': 'runs', 'frozen_paths': ['eval/metrics.py']}
           (p / '.claude/nn-training.json').write_text(json.dumps(cfg), encoding='utf-8')
+          subprocess.run(['git', 'init'], cwd=str(p), check=True, capture_output=True)
+          subprocess.run(['git', 'config', 'user.name', 'ci'], cwd=str(p), check=True)
+          subprocess.run(['git', 'config', 'user.email', 'ci@localhost'], cwd=str(p), check=True)
+          subprocess.run(['git', 'add', 'eval/metrics.py', '.claude/nn-training.json'], cwd=str(p), check=True)
+          subprocess.run(['git', 'commit', '-m', 'init'], cwd=str(p), check=True, capture_output=True)
+          head_sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=str(p), text=True).strip()
           freeze_state(p, cfg, note='ci action self-test')
+          traj = verify_trajectory(p)
+          assert traj.get('ok'), traj
           kp = generate_keypair(p / 'keys', identity='ci@nnharness', overwrite=True)
           att = p / 'attestation.json'
-          att.write_text(json.dumps({'ok': True}), encoding='utf-8')
-          sr = sign_file(att, pathlib.Path(kp['private_key']), identity='ci@nnharness')
+          att_payload = {
+              'schema': DEFAULT_NAMESPACE,
+              'candidate_commit': head_sha,
+              'integrity': {
+                  'chain_tip': traj.get('chain_tip', ''),
+                  'freeze_hash': traj.get('freeze_hash', ''),
+              },
+          }
+          att.write_text(json.dumps(att_payload, indent=2), encoding='utf-8')
+          sr = sign_file(att, pathlib.Path(kp['private_key']), identity='ci@nnharness', namespace=DEFAULT_NAMESPACE)
           assert kp['ok'] and sr['ok'], (kp, sr)
-          print('Action fixture ready:', att, sr['signature'])
+          as_text = pathlib.Path(kp['allowed_signers']).read_text(encoding='utf-8').strip()
+          gh_out = os.environ.get('GITHUB_OUTPUT')
+          if gh_out:
+              with open(gh_out, 'a', encoding='utf-8') as f:
+                  f.write('allowed_signers<<NN_EOF\n' + as_text + '\nNN_EOF\n')
+          print('Action fixture ready:', att, sr['signature'], 'head=', head_sha[:12])
           "
       - name: Self-test verify-ml-pr composite action
         uses: ./.github/actions/verify-ml-pr
         with:
           root: /tmp/nn-action-selftest
-          allowed-signers: /tmp/nn-action-selftest/keys/allowed_signers
+          allowed-signers-content: ${{ steps.prep_verify.outputs.allowed_signers }}
           signer-identity: ci@nnharness
           signature-file: /tmp/nn-action-selftest/attestation.json.sig
           fail-on-tamper: "true"
@@ -127,7 +184,7 @@ jobs:
               assert blocked.returncode != 0, 'Seatbelt failed to block sealed file read!'
               print('macOS Seatbelt live smoke PASS')
           "
-      - name: Run full test runner (23 suites incl. v3/v4/v5 tier6-tier14)
+      - name: Run full test runner (23 suites incl. v3/v4/v5/v6 tier6-tier14)
         shell: bash
         run: |
           py=python

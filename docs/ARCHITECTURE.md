@@ -1,7 +1,7 @@
-# How the kit works (`v5.0.0`)
+# How the kit works (`v6.0.0`)
 
 For an AI or a person who will read, change, or extend `nn-training-harness`. It describes the live
-`v5.0.0` architecture (`feat/v5-sota`, December 2026). Where this page and the code disagree, the
+`v6.0.0` architecture (`feat/v6-sota`, December 2026). Where this page and the code disagree, the
 code is right: correct the page in the same commit.
 
 To use the kit, read the [front page](../README.md) and the [guide](GUIDE.md). For threat-model
@@ -75,15 +75,15 @@ gives coding agents (Claude Code, Codex, Cursor, or Gemini):
 
 | In this repository | In an installed target |
 |---|---|
-| `src/nnharness/` (27 pure-stdlib modules, incl. v4/v5 engines) | `.claude/nnharness/` (vendored with `owned=True` in manifest) |
-| `.claude/hooks/` (5 files, incl. `nn_posttool.py`) | same paths, registered in agent hook settings (`.claude/`, `.codex/`, `.cursor/`, `.agent/hooks.json`) |
+| `src/nnharness/` (29 pure-stdlib modules + `static/` UI assets + `_kit_data/` wheel mirror) | `.claude/nnharness/` (vendored top-level modules + `static/` with `owned=True` in manifest) |
+| `.claude/hooks/` (5 files, incl. `nn_posttool.py`) | same paths, registered in agent hook settings (`.claude/`, `.codex/`, `.cursor/`, `.gemini/settings.json`, `.agents/hooks.json`) |
 | `.claude/agents/` (2 read-only subagents) | same paths, ported to Codex/Cursor/Gemini/Antigravity formats as selected |
-| `.claude/skills/nn-training/` (`SKILL.md`, 15 references, 4 scripts, journal template) | same paths; `.md` files receive configured Python command; `.agents/skills/nn-training/` for Codex/Gemini/Antigravity (`--agents agy` also writes `.agent/rules/nn-training.md`) |
+| `.claude/skills/nn-training/` (`SKILL.md`, 15 references, 4 scripts, journal template) | same paths; `.md` files receive configured Python command; `.agents/skills/nn-training/` for Codex/Gemini/Antigravity (`--agents agy` also writes `.agents/rules/nn-training.md`) |
 | `.claude/nn-training.json` | merged: missing keys added, user values preserved, new `harness_paths` appended |
 | `settings.fragment.json` | merged into `.claude/settings.json` (`PreToolUse`, `PostToolUse`, `SessionStart`, `statusLine`, permissions, optional `sandbox`) |
 | `instructions-block.md` | marked block in `CLAUDE.md`, `AGENTS.md`, and/or `GEMINI.md` |
 | `.claude/skills/nn-training/templates/JOURNAL.md` | `experiments/JOURNAL.md` (if absent) |
-| `--mcp` local stdio entry (`nn-training`) | registered into `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`, and `.agent/mcp.json` (`--agents agy`) with `--mcp` only; symmetrically removed by `--uninstall` |
+| `--mcp` local stdio entry (`nn-training`) | registered into `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`, `.gemini/settings.json`, and `.agents/mcp_config.json` (`--agents agy`) with `--mcp` only; symmetrically removed by `--uninstall` |
 | `tools/`, `recipes/`, `benchmarks/`, `tests/` | repository-only verification tools, opt-in packs, benchmarks, and test suites |
 
 The installer records hashes of every owned file in `.claude/nn-training.manifest.json`, backs up
@@ -91,13 +91,15 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 
 ## 3. Module Map
 
-### 3.1 Core Stdlib Package (`src/nnharness/` — 27 modules)
+### 3.1 Core Stdlib Package (`src/nnharness/` — 29 modules + `static/` + `_kit_data/`)
 
 | Module | Responsibility | Key symbols |
 |---|---|---|
 | `__init__.py` | Package facade and version exports | `VERSION`, `SCHEMA_VERSION`, `check_schema` |
-| `version.py` | Versioning, schema checks, script path discovery | `VERSION`, `kit_commit`, `ensure_scripts_on_path` |
-| `cli.py` | Single-word `nn` CLI router | `main` (`nn <cmd>`, `nn init`, `nn grader-check`, `nn export-rl`, `nn loop`, `nn remote`, `nn install`, `nn demo`) |
+| `_common.py` | Shared pure-stdlib primitives (git, JSON, SHA-256, config, sealed matching) | `safe_git`, `read_json`, `sha256_file`, `load_config`, `match_sealed` |
+| `_scrub.py` | Canonical recursive secret & sealed-path scrubber for traces, diffs & MCP | `redact_text`, `scrub_diff_text`, `scrub_value` |
+| `version.py` | Versioning, schema checks, kit & `_kit_data` wheel discovery | `VERSION`, `kit_commit`, `find_kit_root`, `ensure_scripts_on_path` |
+| `cli.py` | Single-word `nn` CLI router (global `--root` before/after subcommand) | `main` (`nn <cmd>`, `nn init`, `nn grader-check`, `nn export-rl`, `nn sync`, `nn loop`, `nn remote`, `nn install`, `nn demo`) |
 | `_entrypoints.py` | Console-script entrypoints (`pyproject.toml`) | `expctl_main`, `nnloop_main`, `nnremote_main`, `init_main`, `grader_check_main`, `export_rl_main` |
 | `guard_rules.py` | Canonical guard rule ID classification | `classify_reason`, `classify_reasons`, `RULE_CATALOG`, `ROUTINE_RULE_IDS` |
 | `integrity.py` | Non-text tripwire, tamper lock, hash chain & claims | `freeze_state`, `tripwire_check`, `read_tamper`, `write_claim`, `verify_integrity` |
@@ -113,9 +115,9 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 | `alerts.py` | Structured health, val-budget, cache-TTL & tamper alert scanner | `scan_alerts`, `main` (`nn alerts`) |
 | `finalize.py` | Verified clean branch, attestation & draft PR builder | `finalize_campaign`, `main` (`nn finalize`) |
 | `mcp_server.py` | Strictly read-only strict-schema JSON-RPC 2.0 stdio MCP server (9 tools) | `TOOLS` (incl. `nn_search_traces`), `handle_request`, `serve_stdio`, `main` (`nn mcp`) |
-| `webui.py` | Zero-dep `127.0.0.1` SSE UI, cache gauges, visual compare & HITL controls | `collect_dashboard_state`, `export_static_html`, `create_server`, `main` (`nn ui`) |
-| `signing.py` | Zero-dep OpenSSH Ed25519 attestation signing & verification | `generate_keypair`, `sign_file`, `verify_signature`, `main` (`nn sign`) |
-| `vaccine.py` | 6-probe ephemeral-worktree Grader Vaccine (`nn grader-check`) | `run_grader_vaccine`, `check_vaccine_gate`, `main` |
+| `webui.py` + `static/` | Zero-dep `127.0.0.1` SSE UI (`static/{index.html,app.css,app.js}`), cache gauges, visual compare, search/Log-Y/Pareto & HITL controls | `collect_dashboard_state`, `export_static_html`, `create_server`, `main` (`nn ui`) |
+| `signing.py` | Zero-dep OpenSSH Ed25519 attestation & vaccine signing/verification | `generate_keypair`, `sign_file`, `verify_signature`, `VACCINE_NAMESPACE`, `main` (`nn sign`) |
+| `vaccine.py` | 7-probe ephemeral-worktree Grader Vaccine (`nn grader-check`) | `run_grader_vaccine`, `check_vaccine_gate`, `main` |
 | `parsimony.py` | Language-aware AST/LOC complexity & Karpathy Occam ratchet | `measure_complexity`, `compare_complexity`, `parsimony_decision` |
 | `fencing.py` | 128-bit CSPRNG nonce prompt fencing & Trojan-Source bidi stripping | `new_fence_nonce`, `strip_dangerous_unicode`, `wrap_untrusted`, `fence_prompt_section` |
 | `cache_pacing.py` | 5-min prompt-cache TTL pacing & context-rot rotation monitor | `CachePacingTracker`, `load_pacing_state`, `save_pacing_state` |

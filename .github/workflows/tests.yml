@@ -58,7 +58,9 @@ jobs:
                   assert r.returncode == 0, (args, r.returncode, r.stdout, r.stderr)
                   assert 'Could not locate' not in (r.stdout + r.stderr), (args, r.stdout, r.stderr)
                   return r
-              assert '6.0.0' in run_nn('--version').stdout
+              sys.path.insert(0, str(site))
+              from nnharness.version import VERSION
+              assert VERSION in run_nn('--version').stdout
               run_nn('init', '--template', 'ml', '--target', str(proj))
               run_nn('install', '--target', str(proj), '--python-cmd', sys.executable)
               run_nn('status', '--root', str(proj))

@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import sys
 import tempfile
@@ -1035,6 +1036,39 @@ def test_macos_seatbelt(s: kitlib.Suite) -> None:
             and "--cpus 2" in RUN_VERIFIER_SH,
             "v6 protection hardens Seatbelt creds/cache_dir, detects .agents & .gemini hooks, exposes bwrap probe, and pins Docker verifier limits",
             "t6.prot.v6_hardening",
+        )
+        # v6.0.1 regression: validate every generated SBPL (regex #"...") against Apple libsandbox quirks
+        sb_regexes = []
+        for sb_txt in (profile, prof_ephem):
+            for m in re.finditer(r'\(regex #"((?:[^"\\]|\\.)*)"\)', sb_txt):
+                sb_regexes.append(m.group(1))
+        sb_bad_regexes = []
+        for pat in sb_regexes:
+            try:
+                re.compile(pat)
+            except re.error as exc:
+                sb_bad_regexes.append((pat, f"compile:{exc}"))
+                continue
+            # Apple libsandbox rejects `-]` (e.g. `[_-]`), PCRE extensions, and shorthand classes inside SBPL ERE
+            if any(bad in pat for bad in ("-]", "(?:", "(?=", "(?!", r"\d", r"\w", r"\s", r"\b")):
+                sb_bad_regexes.append((pat, "apple_sbpl_incompatible"))
+            # Verify no unescaped `-` inside bracket expressions `[...]`
+            for bm in re.finditer(r"(?<!\\)\[(.*?)(?<!\\)\]", pat):
+                if "-" in bm.group(1):
+                    sb_bad_regexes.append((pat, f"dash_in_bracket:{bm.group(0)}"))
+        signing_pats = [re.compile(p) for p in sb_regexes if "signing" in p]
+        signing_match_ok = (
+            bool(signing_pats)
+            and all(
+                any(rx.search(sample) for rx in signing_pats)
+                for sample in ("/u/signing_key", "/u/signing-key", "/u/signingkey", "/u/my_signing_key.pem", "/u/my_signing-key.key")
+            )
+            and not any(rx.search("/u/signing_key.pub") or rx.search("/u/train.py") for rx in signing_pats)
+        )
+        s.check(
+            len(sb_regexes) >= 14 and not sb_bad_regexes and signing_match_ok,
+            f"All {len(sb_regexes)} Seatbelt SBPL regexes are Apple libsandbox ERE-safe (bad={sb_bad_regexes}, signing_ok={signing_match_ok})",
+            "t6.sb.apple_sbpl_regex_valid",
         )
 
 

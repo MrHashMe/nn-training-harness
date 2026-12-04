@@ -3,6 +3,13 @@
 All notable changes to `nn-training-harness` are documented here.
 Historical per-round upgrade diaries prior to v2.0.0 are frozen under `docs/upgrade/REPORT.md` and `docs/upgrade/PROGRESS.md`.
 
+## [6.0.1] — 2026-12-05 (`main`)
+
+### macOS Apple Seatbelt (`sandbox-exec`) SBPL Regex Hotfix
+- **`src/nnharness/protection.py`:** Replaced `signing[_-]?key` with `signing(_|-)?key` inside the Seatbelt `(deny file-read* ...)` SBPL regex literal (`generate_seatbelt_profile`), resolving an Apple `libsandbox` POSIX ERE quirk caught by live `macos-latest` CI (`sandbox-exec: unterminated bracket expression in "_-]?key(\.key|\.pem)?$"` where `_-]` inside `[...]` is parsed as a character range consuming the closing `]`).
+- **`tests/test_tier6_v3_integrity.py` (`t6.sb.apple_sbpl_regex_valid`):** Added a regression test auditing every generated Seatbelt `(regex #"...")` literal (with and without `cache_dir`) to forbid `-]`, dash-in-bracket ranges, and PCRE extensions while confirming signing-key match semantics.
+- **`.github/workflows/tests.yml`:** Derived expected `VERSION` dynamically from `nnharness.version` inside the standalone wheel cold-start smoke step.
+
 ## [6.0.0] — 2026-12-05 (`feat/v6-sota`)
 
 ### Self-Contained Zero-Install Wheel & Universal Agent Parity

@@ -679,7 +679,7 @@ def generate_seatbelt_profile(
         r'    (regex #".*/\.netrc$")',
         r'    (regex #".*/\.cache/huggingface/token$")',
         r'    (regex #".*/[^/]*_ed25519(\.key|\.pem)?$")',
-        r'    (regex #".*/[^/]*signing[_-]?key(\.key|\.pem)?$")',
+        r'    (regex #".*/[^/]*signing(_|-)?key(\.key|\.pem)?$")',
     ):
         _add_read_deny(cred_regex)
 

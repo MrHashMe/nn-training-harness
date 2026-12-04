@@ -70,6 +70,18 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _rel_posix(path: Path, root: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def _resolve_recorded_path(rel: str, root: Path) -> Path:
+    p = Path(rel)
+    return (p if p.is_absolute() else (root / p)).resolve()
+
+
 def _atomic_write_json(path: Path, obj: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(3).hex()}.tmp")
@@ -390,6 +402,9 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
         })
         if anchored_bh and (snap_bh != anchored_bh or recomputed_snap_bh != anchored_bh):
             changed.append(FREEZE_REL)
+    if latest_fz is None and snap.get("schema") == SCHEMA_FREEZE:
+        # A v1 freeze snapshot exists without any anchored freeze event in integrity.jsonl (chain wiped/truncated)
+        changed.append(INTEGRITY_REL)
     for rel, meta in files_map.items():
         if not isinstance(meta, dict) or not meta.get("sha256"):
             continue
@@ -497,7 +512,7 @@ def write_claim(root: Path, cfg: Dict[str, Any], compare_out: Dict[str, Any],
         "claim",
         {
             "claim_id": cid,
-            "path": claim_path.relative_to(root).as_posix(),
+            "path": _rel_posix(claim_path, root),
             "sha256": claim_sha,
             "better": compare_out.get("better"),
             "runs": sorted(run_digests.keys()),
@@ -564,6 +579,9 @@ def verify_integrity(root: Path, cfg: Dict[str, Any], target: Optional[str] = No
             prev_hash = want_hash
             expected_seq += 1
             events.append(row)
+        if chain_ok and not events:
+            chain_ok = False
+            chain_detail = f"{INTEGRITY_REL} is empty (0 events; possible truncation — run `expctl freeze`)"
         rec_check("integrity_chain_valid", chain_ok, chain_detail)
 
     # 2. Verify no active tamper & live frozen files match snapshot + anchored freeze bundle_hash (full SHA-256)
@@ -605,30 +623,31 @@ def verify_integrity(root: Path, cfg: Dict[str, Any], target: Optional[str] = No
             except (OSError, ValueError) as e:
                 rec_check("freeze_bundle_hash_matches_chain", False, f"unreadable {FREEZE_REL}: {e}")
     if tw["frozen"]:
+        if latest_freeze is None:
+            rec_check("freeze_anchored_in_chain", False,
+                      f"{FREEZE_REL} exists without an anchored freeze event in {INTEGRITY_REL}")
         rec_check("frozen_files_match_snapshot", tw["ok"],
                   f"changed={tw['changed']} missing={tw['missing']}" if not tw["ok"] else f"{tw['checked']} files verified")
 
     # 3. Verify score events still match on-disk score.json digests AND every on-disk score.json is anchored
     score_mismatches: List[str] = []
-    anchored_scores: Dict[str, str] = {}
+    anchored_scores: Dict[Path, tuple] = {}
     for ev in events:
         if ev.get("event") == "score":
             d = ev.get("data") or {}
             rel = d.get("score_file")
             want = d.get("score_sha256")
             if rel and want:
-                anchored_scores[rel] = want
-    for rel, want in sorted(anchored_scores.items()):
-        fp = root / rel
+                anchored_scores[_resolve_recorded_path(rel, root)] = (rel, want)
+    for fp, (rel, want) in sorted(anchored_scores.items(), key=lambda kv: kv[1][0]):
         if not fp.is_file():
             score_mismatches.append(f"{rel} missing")
         elif sha256_file(fp) != want:
             score_mismatches.append(f"{rel} modified after scoring")
-    if runs_dir.is_dir() and events:
+    if runs_dir.is_dir():
         for sp in sorted(runs_dir.glob("*/score.json")):
-            rel = sp.relative_to(root).as_posix()
-            if rel not in anchored_scores:
-                score_mismatches.append(f"{rel} not anchored in integrity.jsonl")
+            if sp.resolve() not in anchored_scores:
+                score_mismatches.append(f"{_rel_posix(sp, root)} not anchored in integrity.jsonl")
     if anchored_scores or score_mismatches:
         rec_check("recorded_scores_intact", not score_mismatches,
                   "; ".join(score_mismatches[:5]) if score_mismatches else "all recorded score.json digests match")
@@ -666,7 +685,7 @@ def verify_integrity(root: Path, cfg: Dict[str, Any], target: Optional[str] = No
             want_csha = (claim_events[cid] or {}).get("sha256")
             if want_csha and sha256_file(cp) != want_csha:
                 c_issues.append("claim file modified after chain recording")
-        elif events:
+        else:
             c_issues.append("claim not anchored in integrity.jsonl")
 
         rdigests = cobj.get("run_digests") or {}

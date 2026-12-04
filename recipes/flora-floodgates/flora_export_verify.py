@@ -25,10 +25,14 @@ def verify_flora_artifact(art_path: Path) -> dict:
     max_diff = max(abs(float(a) - float(b)) for a, b in zip(ref_logits, exp_logits))
     ref_toks = data.get("reference_tokens") or []
     exp_toks = data.get("exported_tokens") or []
-    fidelity = (
-        sum(1 for a, b in zip(ref_toks, exp_toks) if a == b) / float(len(ref_toks))
-        if ref_toks and len(ref_toks) == len(exp_toks) else 1.0
-    )
+    if ref_toks or exp_toks:
+        if len(ref_toks) != len(exp_toks):
+            raise ValueError(
+                f"reference_tokens (len={len(ref_toks)}) and exported_tokens (len={len(exp_toks)}) must have equal length"
+            )
+        fidelity = sum(1 for a, b in zip(ref_toks, exp_toks) if a == b) / float(len(ref_toks))
+    else:
+        fidelity = 1.0
     base_tps = float(data.get("baseline_tps") or 1.0)
     looped_tps = float(data.get("looped_tps") or base_tps)
     return {

@@ -130,6 +130,7 @@ class PostStallBrancher:
                 "commits": [],
                 "best_score": None,
                 "best_commit": None,
+                "best_qualified": None,
                 "status": "open",
             }
             ids.append(bid)
@@ -149,23 +150,43 @@ class PostStallBrancher:
     def all_complete(self) -> bool:
         return bool(self.branches) and all(b["runs_used"] >= self.branch_budget_runs for b in self.branches.values())
 
-    def record_branch_run(self, branch_id: str, score: float, commit: Optional[str] = None) -> Dict[str, Any]:
+    def record_branch_run(
+        self,
+        branch_id: str,
+        score: float,
+        commit: Optional[str] = None,
+        *,
+        qualified: bool = True,
+        panel_scores: Optional[Dict[str, float]] = None,
+        last_run: Optional[str] = None,
+    ) -> Dict[str, Any]:
         b = self.branches[branch_id]
         if b["runs_used"] >= self.branch_budget_runs:
             raise RuntimeError(f"{branch_id} exceeded capped exploration budget ({self.branch_budget_runs} runs)")
         b["runs_used"] += 1
         val = float(score)
-        b["scores"].append(val)
+        if qualified:
+            b["scores"].append(val)
+        else:
+            b.setdefault("unqualified_scores", []).append(val)
         if commit:
             b.setdefault("commits", []).append(commit)
-            cur_best = b.get("best_score")
-            better = (
-                cur_best is None
-                or (val > cur_best if self.direction == "maximize" else val < cur_best)
-            )
-            if better:
-                b["best_score"] = val
-                b["best_commit"] = commit
+            if qualified:
+                cur_best = b.get("best_score")
+                better = (
+                    cur_best is None
+                    or (val > cur_best if self.direction == "maximize" else val < cur_best)
+                )
+                if better:
+                    b["best_score"] = val
+                    b["best_commit"] = commit
+                    if panel_scores is not None:
+                        b["best_qualified"] = {
+                            "score": val,
+                            "commit": commit,
+                            "scores": dict(panel_scores),
+                            "run": last_run,
+                        }
         if b["runs_used"] >= self.branch_budget_runs:
             b["status"] = "budget_complete"
         return b
@@ -187,21 +208,31 @@ class PostStallBrancher:
         sign = 1.0 if self.direction == "maximize" else -1.0
         best_id, best_gain, best_mean = None, float("-inf"), None
         for bid, b in self.branches.items():
-            if not b["scores"]:
+            bq = b.get("best_qualified")
+            if isinstance(bq, dict) and bq.get("score") is not None:
+                m = float(bq["score"])
+            elif b["scores"]:
+                m = sum(b["scores"]) / float(len(b["scores"]))
+            else:
                 continue
-            m = sum(b["scores"]) / float(len(b["scores"]))
             gain = sign * (m - baseline_mean)
             if gain > best_gain:
                 best_id, best_gain, best_mean = bid, gain, m
         self.active = False
         if best_id is not None and best_gain > margin:
-            return {
+            wb = self.branches[best_id]
+            bq = wb.get("best_qualified") if isinstance(wb.get("best_qualified"), dict) else None
+            out: Dict[str, Any] = {
                 "decision": "keep_branch",
                 "winner": best_id,
-                "winner_commit": self.branches[best_id].get("best_commit"),
+                "winner_commit": (bq or {}).get("commit") or wb.get("best_commit"),
                 "mean": best_mean,
                 "gain": round(best_gain, 6),
             }
+            if bq is not None:
+                out["winner_scores"] = dict(bq.get("scores") or {})
+                out["winner_run"] = bq.get("run")
+            return out
         return {"decision": "revert_all", "winner": None, "best_gain": round(best_gain, 6) if best_id else 0.0}
 
     def to_dict(self) -> Dict[str, Any]:
@@ -223,7 +254,7 @@ class PostStallBrancher:
             direction=str(data.get("direction", "minimize")),
         )
         obj.active = bool(data.get("active", False))
-        obj.branches = dict(data.get("branches") or {})
+        obj.branches = {k: dict(v) for k, v in (data.get("branches") or {}).items()}
         return obj
 
 

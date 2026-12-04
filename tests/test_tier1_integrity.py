@@ -186,7 +186,39 @@ def test_independent_score_and_discrepancy(s: kitlib.Suite) -> None:
             vr_mid = kitlib.expctl(proj, "verify")
             s.check(vr_mid.returncode != 0 and not kitlib.jout(vr_mid)["ok"],
                     "expctl verify catches deleted line in integrity.jsonl", "t1.verify.deleted_line")
+        # Truncating integrity.jsonl to 0 bytes must fail BOTH expctl verify and tripwire_check!
+        from nnharness.integrity import tripwire_check as _tw_chk
+        chain_p.write_text("", encoding="utf-8")
+        vr_empty = kitlib.expctl(proj, "verify")
+        tw_empty = _tw_chk(proj, record_tamper=False, full_hash=True)
+        s.check(vr_empty.returncode != 0 and not kitlib.jout(vr_empty)["ok"] and tw_empty["tampered"],
+                "0-byte truncated integrity.jsonl is caught by both expctl verify and tripwire_check",
+                "t1.verify.empty_chain_bypass")
         chain_p.write_text("\n".join(orig_chain) + "\n", encoding="utf-8")
+
+        # External runs_dir outside project root works cleanly in score_run, write_claim & verify_integrity
+        from nnharness.integrity import freeze_state as _fz_st, verify_integrity as _ver_int, write_claim as _wr_cl
+        from nnharness.score import score_run as _sc_run
+        with tempfile.TemporaryDirectory(prefix="nn-ext-root-") as td_r, tempfile.TemporaryDirectory(prefix="nn-ext-runs-") as td_runs:
+            eroot = Path(td_r)
+            eruns = Path(td_runs) / "outside_runs"
+            (eroot / ".claude").mkdir()
+            (eroot / "eval.py").write_text("print(0.75)\n", encoding="utf-8")
+            ecfg = {"frozen_paths": ["eval.py"], "runs_dir": str(eruns),
+                    "evaluator": {"command": [PY, "eval.py"]}}
+            _fz_st(eroot, ecfg)
+            erd = eruns / "r1"
+            erd.mkdir(parents=True)
+            (erd / "manifest.json").write_text(json.dumps({"run_id": "r1"}), encoding="utf-8")
+            sc_out = _sc_run(eroot, ecfg, erd)
+            cl_p = _wr_cl(eroot, ecfg, {"metric": "m", "direction": "maximize", "better": "b",
+                                        "a": {"runs": [{"run": "r1"}]}, "b": {"runs": []}})
+            v_ext_ok = _ver_int(eroot, ecfg)
+            (erd / "score.json").write_text(json.dumps({"value": 0.99}), encoding="utf-8")
+            v_ext_bad = _ver_int(eroot, ecfg)
+            s.check(sc_out["ok"] and cl_p.is_file() and v_ext_ok["ok"] and not v_ext_bad["ok"],
+                    "external runs_dir outside root works in score/claim/verify and catches tampered score",
+                    "t1.verify.external_runs_dir")
 
         # Claim without its runs -> verify MUST FAIL!
         orphan = proj / "runs/_claims/claim-orphan.json"

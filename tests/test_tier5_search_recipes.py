@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kitlib  # noqa: E402
-from nnharness.decide import decide_comparison  # noqa: E402
+from nnharness.decide import compare_stats, decide_comparison  # noqa: E402
 from nnharness.search import (  # noqa: E402
     FailureMemory,
     GpuSlotPool,
@@ -193,6 +193,26 @@ def test_seven_optin_sota_recipe_packs(s: kitlib.Suite) -> None:
                 "recipes/flora-floodgates smoke_flora.py (--backend stdlib) + fresh-process export parity pass",
                 "t5.recipe.flora_stdlib")
 
+        # Strict fidelity check: non-empty reference_tokens with empty exported_tokens MUST fail (no fail-open 1.0!)
+        flora_scripts = str(KIT / "recipes/flora-floodgates")
+        if flora_scripts not in sys.path:
+            sys.path.insert(0, flora_scripts)
+        from flora_export_verify import verify_flora_artifact
+        bad_art = Path(td) / "bad_flora_artifact.json"
+        bad_art.write_text(json.dumps({
+            "reference_logits": [1.0, 2.0], "exported_logits": [1.0, 2.0],
+            "reference_tokens": [10, 20, 30], "exported_tokens": [],
+            "baseline_tps": 100.0, "looped_tps": 200.0,
+        }), encoding="utf-8")
+        fidelity_rejected = False
+        try:
+            verify_flora_artifact(bad_art)
+        except ValueError:
+            fidelity_rejected = True
+        s.check(fidelity_rejected,
+                "flora_export_verify refuses mismatched/empty exported_tokens instead of failing open to fidelity=1.0",
+                "t5.recipe.flora_fidelity_strict")
+
         # When PyTorch is installed locally, exercise real PyTorch (CUDA or CPU) smoke runs!
         try:
             import torch  # noqa: F401
@@ -333,6 +353,32 @@ def test_nnloop_cli_topologies_and_gpus(s: kitlib.Suite) -> None:
             "t5.loop.map_elites_gpus",
         )
 
+        # 1b. Resume MAP-Elites campaign and verify archive persistence + ledger hash chain across stop/resume!
+        me_ins_before = (st_me.get("map_elites") or {}).get("insertions", 0)
+        me_res_plan = [
+            {"do": [["sub", "train.py", "QUALITY = 1.6", "QUALITY = 1.75"]],
+             "proposal": {"title": "resumed island elite", "hypothesis": "higher score after resume"}},
+        ]
+        r_me_res = _run_nn_loop(
+            me_res_plan,
+            ["resume", "--campaign", "me-camp", "--agent", "claude", "--agent-exe", str(exe),
+             "--no-scout", "--max-runs", "8"],
+        )
+        st_me2_r = subprocess.run(
+            [PY, "-m", "nnharness.cli", "loop", "--root", str(proj), "status", "--campaign", "me-camp"],
+            cwd=str(proj), env=dict(os.environ, PYTHONPATH=str(KIT / "src")), capture_output=True, text=True, timeout=30,
+        )
+        st_me2 = json.loads(st_me2_r.stdout) if st_me2_r.returncode == 0 and st_me2_r.stdout.strip() else {}
+        _, me_chain_ok = nnloop.ledger_rows(proj / "experiments/loop/me-camp/ledger.jsonl")
+        s.check(
+            r_me_res.returncode == 0
+            and me_chain_ok
+            and st_me2.get("topology") == "map-elites"
+            and (st_me2.get("map_elites") or {}).get("insertions", 0) > me_ins_before,
+            f"nn loop resume preserves MAP-Elites archive & ledger chain ({me_ins_before} -> {(st_me2.get('map_elites') or {}).get('insertions')})",
+            "t5.loop.map_elites_resume",
+        )
+
         # 2. Opt-in --branch-on-stall triggers PostStallBrancher open -> bounded branches -> select!
         br_plan = [
             {"do": [["sub", "train.py", "QUALITY = 1.0", "QUALITY = 0.85"]],
@@ -356,6 +402,8 @@ def test_nnloop_cli_topologies_and_gpus(s: kitlib.Suite) -> None:
         p4 = (proj / "experiments/loop/br-camp/iter-004/prompt-worker.md").read_text(encoding="utf-8") if (
             proj / "experiments/loop/br-camp/iter-004/prompt-worker.md").is_file() else ""
         br_sel = next((r for r in led_rows if r.get("type") == "branch_select"), {})
+        br_st = json.loads((proj / "experiments/loop/br-camp/state.json").read_text(encoding="utf-8"))
+        br_ref = kitlib.sh(["git", "rev-parse", "refs/heads/nnloop/br-camp"], cwd=proj).stdout.strip()
         s.check(
             r_br.returncode == 0
             and chain_ok
@@ -364,16 +412,135 @@ def test_nnloop_cli_topologies_and_gpus(s: kitlib.Suite) -> None:
             and "branch-1" in p3
             and "branch-2" in p4
             and br_sel.get("decision") == "keep_branch"
-            and br_sel.get("winner") == "branch-1",
-            f"nnloop --branch-on-stall opens bounded branches after stall, injects prompts & selects winner ({br_sel})",
+            and br_sel.get("winner") == "branch-1"
+            and br_sel.get("applied") is True
+            and br_sel.get("winner_commit") == br_st.get("kept_commit") == br_ref,
+            f"nnloop --branch-on-stall opens bounded branches, injects prompts, selects & adopts winner ({br_sel})",
             "t5.loop.branch_on_stall",
         )
+
+        # 2b. Branch isolation & resume mid-branching episode:
+        # branch-1 (QUALITY=1.90) MUST NOT overwrite st['baseline'] before branch-2 (QUALITY=1.70) is tested!
+        # Pause mid-episode via --max-runs 5, resume with --max-runs 10, verify both qualify vs 1.01 and branch-1 is applied!
+        br_iso_plan = [
+            {"do": [["sub", "train.py", "QUALITY = 1.0", "QUALITY = 0.85"]],
+             "proposal": {"title": "stall a", "hypothesis": "reg a"}},
+            {"do": [["sub", "train.py", "QUALITY = 1.0", "QUALITY = 0.80"]],
+             "proposal": {"title": "stall b", "hypothesis": "reg b"}},
+            {"do": [["sub", "train.py", "QUALITY = 1.0", "QUALITY = 1.90"]],
+             "proposal": {"title": "branch 1 strong", "hypothesis": "h1"}},
+            {"do": [["sub", "train.py", "QUALITY = 1.0", "QUALITY = 1.70"]],
+             "proposal": {"title": "branch 2 also strong", "hypothesis": "h2"}},
+        ]
+        plan_iso = proj.parent / "t5_plan_iso.json"
+        plan_iso.write_text(json.dumps(br_iso_plan), encoding="utf-8")
+        for ext in (".n", ".log"):
+            Path(str(plan_iso) + ext).unlink(missing_ok=True)
+        env_iso = dict(os.environ, FAKE_PLAN=str(plan_iso), FAKE_AGENT="",
+                       PYTHONPATH=str(KIT / "src") + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""))
+        # Stop after iter 3 (baseline=2 + stall1=1 + stall2=1 + branch1=2 => 6 runs), BEFORE branch-2 runs!
+        r_p1 = subprocess.run(
+            [PY, "-m", "nnharness.cli", "loop", "--root", str(proj), "start",
+             "--campaign", "br-resume", "--agent", "claude", "--agent-exe", str(exe),
+             "--no-scout", "--branch-on-stall", "--max-runs", "6"],
+            cwd=str(proj), env=env_iso, capture_output=True, text=True, timeout=180,
+        )
+        st_mid = json.loads((proj / "experiments/loop/br-resume/state.json").read_text(encoding="utf-8"))
+        mid_active = bool((st_mid.get("brancher") or {}).get("active"))
+        mid_kept_unchanged = st_mid["kept_commit"] == st_mid["base_commit"]
+        # Resume campaign to finish branch-2 and execute branch_select!
+        r_p2 = subprocess.run(
+            [PY, "-m", "nnharness.cli", "loop", "--root", str(proj), "resume",
+             "--campaign", "br-resume", "--agent", "claude", "--agent-exe", str(exe),
+             "--no-scout", "--max-runs", "8"],
+            cwd=str(proj), env=env_iso, capture_output=True, text=True, timeout=180,
+        )
+        iso_rows, iso_chain_ok = nnloop.ledger_rows(proj / "experiments/loop/br-resume/ledger.jsonl")
+        iter_by_num = {r["iter"]: r for r in iso_rows if r.get("type") == "iteration"}
+        iso_sel = next((r for r in iso_rows if r.get("type") == "branch_select"), {})
+        st_end = json.loads((proj / "experiments/loop/br-resume/state.json").read_text(encoding="utf-8"))
+        end_ref = kitlib.sh(["git", "rev-parse", "refs/heads/nnloop/br-resume"], cwd=proj).stdout.strip()
+        s.check(
+            r_p1.returncode == 0
+            and r_p2.returncode == 0
+            and iso_chain_ok
+            and mid_active
+            and mid_kept_unchanged
+            and (iter_by_num.get(3) or {}).get("status") == "branch_candidate"
+            and (iter_by_num.get(4) or {}).get("status") == "branch_candidate"
+            and iso_sel.get("winner") == "branch-1"
+            and iso_sel.get("applied") is True
+            and st_end["kept_commit"] == iso_sel.get("winner_commit") == end_ref
+            and abs(st_end["baseline"]["mean"] - 1.91) < 1e-6,
+            f"branch-on-stall isolates competing branches across stop/resume and adopts verified winner (mid_active={mid_active}, sel={iso_sel})",
+            "t5.loop.branch_isolation_and_resume",
+        )
+
+        # 2c. Parallel --gpus 0,1 sibling Stop cancellation (seed 1 hits external stop.json while seed 2 sleeps 25s)
+        with kitlib.temp_project(prefix="nn-t5-gpustop-") as gproj:
+            (gproj / "train.py").write_text(
+                "import json, os, sys, time\n"
+                "seed = int(sys.argv[sys.argv.index('--seed') + 1])\n"
+                "out = os.environ['EXP_RUN_DIR']\n"
+                "if seed == 1:\n"
+                "    with open(os.path.join(out, 'stop.json'), 'w') as f: json.dump({'reason': 'ext'}, f)\n"
+                "    sys.exit(0)\n"
+                "time.sleep(25.0)\n"
+                "with open(os.path.join(out, 'model.json'), 'w') as f: json.dump({'value': 1.0}, f)\n",
+                encoding="utf-8",
+            )
+            (gproj / "evaluate.py").write_text(eval_src, encoding="utf-8")
+            gcfg_p = gproj / ".claude/nn-training.json"
+            gcfg = json.loads(gcfg_p.read_text(encoding="utf-8"))
+            gcfg.update({
+                "min_free_disk_gb": 0,
+                "metric": {"name": "val/score", "direction": "maximize", "select": "best"},
+                "frozen_paths": ["evaluate.py"],
+                "loop": {
+                    "task": "gpu cancel test",
+                    "train_command": ["{python}", "train.py", "--seed", "{seed}"],
+                    "eval_command": ["{python}", "evaluate.py", "{run_dir}"],
+                    "direction": "maximize",
+                    "seeds": [1, 2],
+                    "run_budget_s": 40,
+                    "editable_paths": ["train.py"],
+                    "confirm": False,
+                },
+            })
+            gcfg_p.write_text(json.dumps(gcfg, indent=2) + "\n", encoding="utf-8")
+            kitlib.sh(["git", "add", "-A"], cwd=gproj)
+            kitlib.sh(["git", "commit", "-q", "-m", "setup cancel"], cwd=gproj)
+            r_cancel = subprocess.run(
+                [PY, "-m", "nnharness.cli", "loop", "--root", str(gproj), "start",
+                 "--campaign", "gcancel", "--agent", "claude", "--agent-exe", str(exe),
+                 "--no-scout", "--gpus", "0,1", "--max-runs", "4"],
+                cwd=str(gproj),
+                env=dict(os.environ, FAKE_PLAN=str(plan_iso), FAKE_AGENT="", PYTHONPATH=str(KIT / "src")),
+                capture_output=True, text=True, timeout=60,
+            )
+            gst = json.loads((gproj / "experiments/loop/gcancel/state.json").read_text(encoding="utf-8"))
+            s2_dirs = [d for d in (gproj / "runs").glob("*-s2-*") if d.is_dir()]
+            s2_exit = json.loads((s2_dirs[0] / "exit.json").read_text(encoding="utf-8")) if s2_dirs and (s2_dirs[0] / "exit.json").is_file() else {}
+            s2_dur = float(s2_exit.get("duration_s", 99.0))
+            s2_stopped = bool(s2_dirs and (s2_dirs[0] / "stop.json").is_file())
+            s.check(
+                r_cancel.returncode == 0
+                and "stop requested" in str(gst.get("stop_reason") or "").lower()
+                and (not s2_dirs or (s2_stopped and s2_dur < 10.0)),
+                f"parallel --gpus 0,1 cancels uncooperative 25s sibling promptly on Stop (s2_dur={s2_dur:.2f}s, stopped={s2_stopped})",
+                "t5.loop.parallel_stop_cancel",
+            )
 
         # 3. Invalid --gpus refused cleanly; default linear keeps exact backwards compatibility
         r_bad_gpu = _run_nn_loop(
             [],
             ["start", "--campaign", "bad-gpu", "--agent", "claude", "--agent-exe", str(exe),
              "--no-scout", "--gpus", "notanint", "--max-runs", "2"],
+        )
+        r_comma_gpu = _run_nn_loop(
+            [],
+            ["start", "--campaign", "comma-gpu", "--agent", "claude", "--agent-exe", str(exe),
+             "--no-scout", "--gpus", ",", "--max-runs", "2"],
         )
         r_lin = _run_nn_loop(
             [],
@@ -387,11 +554,12 @@ def test_nnloop_cli_topologies_and_gpus(s: kitlib.Suite) -> None:
         st_lin = json.loads(st_lin_r.stdout) if st_lin_r.returncode == 0 and st_lin_r.stdout.strip() else {}
         s.check(
             r_bad_gpu.returncode == 2
+            and r_comma_gpu.returncode == 2
             and r_lin.returncode == 0
             and st_lin.get("topology") == "linear"
             and not (proj / "experiments/loop/lin-camp/map_elites.json").exists()
             and "brancher" not in st_lin,
-            "nnloop refuses malformed --gpus and keeps default linear topology 100% backwards-compatible",
+            "nnloop refuses malformed --gpus (incl. ',') and keeps default linear topology 100% backwards-compatible",
             "t5.loop.linear_default_and_validation",
         )
 
@@ -485,6 +653,24 @@ def test_compare_decide_numerical_parity(s: kitlib.Suite) -> None:
             f"expctl compare and nnharness.decide match identically across all {len(cases)} paired/Welch/edge cases"
             + (f" (mismatches: {mismatches[:2]})" if mismatches else ""),
             "t5.parity.compare_decide",
+        )
+
+        # Edge validation on compare_stats & decide_comparison (large na overflow, degenerate n=1, NaN/Inf)
+        big_st = compare_stats([1.0] * 1100, [2.0] * 1100, paired=True)
+        bad_n1 = False
+        try:
+            compare_stats([1.0], [2.0], paired=False)
+        except ValueError:
+            bad_n1 = True
+        bad_nan = False
+        try:
+            decide_comparison([1.0, float("nan"), 1.2], [2.0, 2.1, 2.2])
+        except ValueError:
+            bad_nan = True
+        s.check(
+            big_st["p"] == 1e-15 and big_st["better"] == "b" and bad_n1 and bad_nan,
+            "compare_stats handles na=1100 without OverflowError and validates degenerate/NaN inputs cleanly",
+            "t5.decide.edge_validation",
         )
 
 

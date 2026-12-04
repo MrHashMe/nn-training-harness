@@ -122,6 +122,13 @@ def staged_alpha_spending(alpha: float, stage: int, total_stages: int = 2,
     return min(alpha, 2.0 * (1.0 - z.cdf(za / math.sqrt(t))))
 
 
+def _check_finite(xs: Sequence[float], label: str) -> List[float]:
+    out = [float(x) for x in xs]
+    if any(not math.isfinite(x) for x in out):
+        raise ValueError(f"{label} must contain only finite numbers (got NaN/Inf)")
+    return out
+
+
 def compare_stats(
     a: Sequence[float],
     b: Sequence[float],
@@ -143,9 +150,19 @@ def compare_stats(
     permutation p-values, confidence half-width, verdict (`better`), and sample-size
     estimate without intermediate rounding drift.
     """
-    xa = [float(x) for x in a]
-    xb = [float(x) for x in b]
+    xa = _check_finite(a, "a")
+    xb = _check_finite(b, "b")
     na, nb = len(xa), len(xb)
+    if na == 0 or nb == 0 or (na < 2 and nb < 2):
+        raise ValueError("compare_stats requires non-empty groups with at least one group having >= 2 observations")
+    if direction not in ("maximize", "minimize"):
+        raise ValueError("direction must be 'maximize' or 'minimize'")
+    if not (0.0 < alpha < 1.0) or tried < 1:
+        raise ValueError("alpha must lie in (0, 1) and tried >= 1")
+    if total_stages < 1 or not (1 <= stage <= total_stages):
+        raise ValueError("stage must satisfy 1 <= stage <= total_stages")
+    if effect is not None and not math.isfinite(float(effect)):
+        raise ValueError("effect must be finite")
     sign = 1.0 if direction == "maximize" else -1.0
     scale_mag = max(max(abs(x) for x in xa + xb), 1e-12)
 
@@ -200,7 +217,7 @@ def compare_stats(
     if same:
         se = 0.0
         half = 0.0
-        p = (2.0 / (1 << na)) if abs(diff) > 1e-9 * scale_mag else 1.0
+        p = max(math.ldexp(2.0, -na), 1e-15) if abs(diff) > 1e-9 * scale_mag else 1.0
     else:
         p = max(2.0 * t_tail(abs(diff) / se, df), 1e-15)
         half = t_quant(eff_alpha / 2.0, df) * se
@@ -265,9 +282,13 @@ def decide_comparison(
     Returns structured verdict, interval, p-value, exact p-value, MDE, seed correlation,
     and constraint/time-to-quality gating.
     """
-    xa = [float(x) for x in a]
-    xb = [float(x) for x in b]
+    xa = _check_finite(a, "a")
+    xb = _check_finite(b, "b")
     na, nb = len(xa), len(xb)
+    if a_times is not None:
+        a_times = _check_finite(a_times, "a_times")
+    if b_times is not None:
+        b_times = _check_finite(b_times, "b_times")
     if direction not in ("maximize", "minimize"):
         raise ValueError("direction must be 'maximize' or 'minimize'")
     if not (0.0 < alpha < 1.0) or tried < 1:

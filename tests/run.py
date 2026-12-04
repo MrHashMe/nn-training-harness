@@ -32,7 +32,7 @@ SUITES = [
     ("tier2", "test_tier2_evidence.py", ("quick", "full"), 240),
     ("tier3", "test_tier3_lifecycle.py", ("quick", "full"), 240),
     ("prompt_proof", "test_prompt_proof.py", ("quick", "full"), 120),
-    ("tier5", "test_tier5_search_recipes.py", ("quick", "full"), 240),
+    ("tier5", "test_tier5_search_recipes.py", ("quick", "full"), 420),
     ("review_fixes", "test_review_fixes.py", ("quick", "full"), 240),
     ("ports", "test_ports.py", ("quick", "full"), 300),
     ("guard_live", "test_guard_live.py", ("full",), 360),

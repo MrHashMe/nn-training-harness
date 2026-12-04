@@ -84,7 +84,7 @@ check(seen.get("argv", [])[:2] == ["--seed", "7"] and seen.get("here") and seen.
 r = run(c / "controls.py", "nosuchcontrol")
 check(r.returncode == 1 and "controls.py constant" in r.stderr, "controls.py names its two controls when it is given another")
 try:
-    import torch  # noqa: F401
+    import torch
 except ImportError:
     print("SKIP the constant control under the evaluator (PyTorch is not installed)")
 else:
@@ -96,7 +96,6 @@ else:
 
     # the evaluator's contract, with one model that keeps it, three that each break it in one way, and two that keep
     # something between calls, which the evaluator does not let reach a later call
-    import torch
     from torch.nn.functional import one_hot
 
     class Fair(torch.nn.Module):  # the token itself as the answer: causal, row by row, nothing kept

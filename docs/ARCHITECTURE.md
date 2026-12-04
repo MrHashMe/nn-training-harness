@@ -80,10 +80,10 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 | `version.py` | Versioning, schema checks, script path discovery | `VERSION`, `kit_commit`, `ensure_scripts_on_path` |
 | `cli.py` | Single-word `nn` CLI router | `main` (`nn <cmd>`, `nn loop`, `nn remote`, `nn install`, `nn demo`) |
 | `_entrypoints.py` | Console-script entrypoints (`pyproject.toml`) | `expctl_main`, `nnloop_main`, `nnremote_main` |
-| `guard_rules.py` | Canonical guard rule ID classification | `classify_reason`, `RULE_DESCRIPTIONS` |
-| `integrity.py` | Non-text tripwire, tamper lock, hash chain & claims | `freeze_state`, `posttool_check`, `read_tamper`, `write_claim`, `verify_integrity` |
+| `guard_rules.py` | Canonical guard rule ID classification | `classify_reason`, `classify_reasons`, `RULE_CATALOG`, `ROUTINE_RULE_IDS` |
+| `integrity.py` | Non-text tripwire, tamper lock, hash chain & claims | `freeze_state`, `tripwire_check`, `read_tamper`, `write_claim`, `verify_integrity` |
 | `score.py` | Independent frozen evaluator & Harbor artifact handoff | `score_run`, `check_constraints` |
-| `protection.py` | Protection Levels 1–4 detection & sandbox templates | `detect_protection_level`, `protection_banner`, `write_container_sandbox` |
+| `protection.py` | Protection Levels 1–4 detection & sandbox templates | `detect_protection_level`, `protection_banner`, `claude_sandbox_settings`, `generate_airgap_files` |
 | `winjob.py` | Native Windows Job Objects (orphan grandchild kill) | `JobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) |
 | `decide.py` | Unified pure-function statistical decision engine | `compare_stats`, `decide_comparison`, `loop_keep_decision`, `mde_power`, `staged_alpha_spending` |
 | `lifecycle.py` | 4-stage `Plan -> Train -> Eval -> Export` & ergonomics | `create_plan`, `run_profile`, `export_check`, `wrap_run`, `list_runs_filtered`, `generate_report`, `run_doctor` |
@@ -96,7 +96,7 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 | File | Role | Where to start reading |
 |---|---|---|
 | `.claude/hooks/nn_guard.py` | Layer 1 `PreToolUse` guard (Claude/Codex/Cursor) | `run`, `main`, `calls_from`, `Ctx`, `check_bash`, `check_path_tool`, `check_readonly`, `respond` |
-| `.claude/hooks/nn_posttool.py` | Layer 2 `PostToolUse` non-text integrity tripwire | `main`, delegates to `nnharness.integrity.posttool_check` |
+| `.claude/hooks/nn_posttool.py` | Layer 2 `PostToolUse` non-text integrity tripwire | `main`, delegates to `nnharness.integrity.tripwire_check` |
 | `.claude/hooks/nn_readonly.py` | Read-only subagent hook | invokes `nn_guard.run(argv + ["--readonly"])` |
 | `.claude/hooks/nn_session_status.py` | `SessionStart` briefing + Protection Level banner | `expctl.build_status`, `protection_banner` |
 | `.claude/hooks/nn_statusline.py` | Claude Code live status line | active run metric, progress, stall alerts, protection level |
@@ -104,7 +104,7 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 | `.claude/skills/nn-training/scripts/runlog.py` | Standalone zero-import training script logger | `RunLog`, `hf_callback`, `lightning_callback`, `preflight_check`, `stateful_resume_check` |
 | `.claude/skills/nn-training/scripts/nnloop.py` | Unattended campaign loop (`linear` / `map-elites` / branching / multi-GPU) | `Campaign.run`, `iteration`, `train`, `_train_seeds_parallel`, `margin`, `confirm` |
 | `.claude/skills/nn-training/scripts/nnremote.py` | Remote SSH & HF Jobs controller + spending cap | `cmd_launch`, `cmd_dry_run`, `reserve`, `settle_run`, `op_control` |
-| `install.py` | Installer, upgrader, sandbox setup & uninstaller | `install`, `uninstall`, `Plan`, `merge_settings`, `configure_sandbox` |
+| `install.py` | Installer, upgrader, sandbox setup & uninstaller | `install`, `uninstall`, `Plan`, `merge_settings`, `port_agents` |
 
 Note: `runlog.py` intentionally imports **nothing** from `nnharness` so users can copy it as a
 single standalone file into any ML repo.

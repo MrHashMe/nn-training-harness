@@ -105,7 +105,12 @@ def parse_gpu_ids(raw):
     """Parse comma-separated GPU indices (e.g. '0,1') or list of ints into unique non-negative ints."""
     if raw is None or raw == "":
         return []
-    items = raw if isinstance(raw, (list, tuple)) else [x.strip() for x in str(raw).split(",") if x.strip()]
+    if isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        items = [x.strip() for x in str(raw).split(",")]
+        if not items or any(x == "" for x in items):
+            fail(f"--gpus expects non-negative comma-separated GPU indices (e.g. 0,1); got {raw!r}")
     out = []
     for item in items:
         if isinstance(item, bool) or not re.fullmatch(r"\d+", str(item)):
@@ -668,6 +673,7 @@ class Campaign:
         self.halt = None  # set by a signal to end the loop (listen): the stop reason, and the campaign stops on it
         self.tip = self.ledger_tip()
         self._state_lock = threading.RLock()
+        self._inflight_runs = 0
         self.topology = "linear"
         self.branch_on_stall = False
         self.gpu_ids = []
@@ -713,6 +719,44 @@ class Campaign:
             return
         expctl.write_json_atomic(self.dir / "map_elites.json", self.map_elites.to_dict())
         self.st["map_elites"] = self.map_elites.summary()
+
+    def _apply_branch_selection(self, iter_n):
+        """Finalize a completed post-stall branching episode, applying a verified winner or keeping pre-branch state."""
+        st, L = self.st, self.L
+        sel = self.brancher.select_winner(
+            baseline_mean=float(st.get("branch_base_mean", st["baseline"]["mean"])),
+            margin=float(st.get("margin") or 0.0),
+        )
+        applied = False
+        win_commit = sel.get("winner_commit")
+        win_scores = sel.get("winner_scores")
+        if (sel.get("decision") == "keep_branch"
+                and win_commit
+                and isinstance(win_scores, dict)
+                and all(str(s) in win_scores for s in L["seeds"])
+                and git(self.root, "rev-parse", "--verify", "-q", win_commit, check=False).strip()):
+            self.verify(again=True)
+            sign = -1 if L["direction"] == "minimize" else 1
+            top = st.get("best") or st
+            panel = lambda sc: sign * statistics.mean(sc[str(s)] for s in L["seeds"])
+            if top is st or panel(win_scores) > panel(top["baseline"]["scores"]):
+                git(self.root, "update-ref", f"refs/heads/{st['branch']}", win_commit, top["kept_commit"])
+                st.pop("best", None)
+            st.setdefault("line", []).append({"kept_commit": st["kept_commit"], "baseline": st["baseline"]})
+            st["baseline"] = {
+                "scores": dict(win_scores),
+                "mean": statistics.mean(win_scores.values()),
+                "run": sel.get("winner_run"),
+            }
+            st["kept_commit"] = win_commit
+            st["hold"] = self.pending() and (bool(st.get("hold")) or not self.short())
+            applied = True
+        sel_rec = {k: v for k, v in sel.items() if k not in ("winner_scores", "winner_run")}
+        sel_rec["applied"] = applied
+        self.record(type="branch_select", iter=iter_n, **sel_rec)
+        st["brancher"] = self.brancher.to_dict()
+        st["stall"] = 0
+        return sel_rec
 
     # ---- state, ledger, limits
     def ledger_tip(self):
@@ -781,9 +825,10 @@ class Campaign:
         """What the campaign has used. The time since the last save is what the wall clock or the monotonic clock
         says, whichever is more: a wall clock that is set back (WSL's is, on some machines) does not stretch the
         wall-clock limit, and time that the monotonic clock may leave out (a machine asleep) still counts."""
-        c, since = self.st["counters"], max(time.time() - self.mark, time.monotonic() - self.tick)
-        return {"runs": c["runs"], "hours": (c["elapsed_s"] + since) / 3600,
-                "gpu_hours": c["gpu_s"] / 3600, "usd": c["usd"], "tokens": c["tokens"]}
+        with self._state_lock:
+            c, since = self.st["counters"], max(time.time() - self.mark, time.monotonic() - self.tick)
+            return {"runs": c["runs"] + self._inflight_runs, "hours": (c["elapsed_s"] + since) / 3600,
+                    "gpu_hours": c["gpu_s"] / 3600, "usd": c["usd"], "tokens": c["tokens"]}
 
     def stopping(self):
         """Whether the campaign was asked to stop: by `nnloop stop`, which leaves a file, or by a signal (listen)."""
@@ -1135,18 +1180,25 @@ class Campaign:
         self.verify(scored=True)
         self.record(type="selftest", status="ok", first=first, again=again)
 
-    def train(self, seed, tag, values="", command=None, gpu_slot=None):
+    def train(self, seed, tag, values="", command=None, gpu_slot=None, abort_event=None):
         """-> (status, score or message, run id). The score comes from the evaluator run here, never from the run.
         values: what a search trial wrote into the worktree, which the commit alone does not show. command: a
         control's training command in the place of loop.train_command. gpu_slot: optional pre-acquired GPU index."""
+        if abort_event is not None and abort_event.is_set():
+            return "cancelled", "sibling seed stopped or failed", None
         acquired_slot = None
         if gpu_slot is None and self.gpu_pool is not None:
             acquired_slot = self.gpu_pool.acquire()
             gpu_slot = acquired_slot
+        reserved_run = False
         try:
+            if abort_event is not None and abort_event.is_set():
+                return "cancelled", "sibling seed stopped or failed", None
             with self._state_lock:
                 self.check(runs=1)
                 self.verify()
+                self._inflight_runs += 1
+                reserved_run = True
             gpus = self.st["conditions"]["gpus"]
             if gpu_names() != gpus and gpu_names() != gpus:  # asked twice: one slow nvidia-smi answer is not a change
                 raise Stop("safeguard: the GPUs that nvidia-smi reports changed since the campaign started")
@@ -1169,8 +1221,11 @@ class Campaign:
             except ValueError:
                 out = last_json(r.stdout) or {}
             rid = out.get("run_id")
-            if rid:
-                with self._state_lock:
+            with self._state_lock:
+                if reserved_run:
+                    self._inflight_runs -= 1
+                    reserved_run = False
+                if rid:
                     c["runs"] += 1
             failed = None if out.get("ok") else "launch failed: " + (
                 both_ends(out["error"]) if out.get("error") else str(r.stderr or r.stdout)[-285:])
@@ -1198,12 +1253,17 @@ class Campaign:
                     late = time.monotonic() > end
                     lim = self.cap("hours")
                     up = lim is not None and self.used()["hours"] >= lim
-                    if late or self.stopping() or up:
-                        # the harness stops its own run, so no approval is involved: a request first, a kill after 20 s
-                        self.expctl("stop", rid, "--kill-after", "20s", "--wait", "30s")
+                    aborted = abort_event is not None and abort_event.is_set()
+                    if late or self.stopping() or up or aborted:
+                        # the harness stops its own run, so no approval is involved: a request first, then kill
+                        kill_after = "2s" if (aborted and not (self.stopping() or up)) else "20s"
+                        self.expctl("stop", rid, "--kill-after", kill_after, "--wait", "30s")
                         if late:
                             return "crash", failed or "the run did not end", rid
-                        self.check(hours_up=up)
+                        if aborted and not (self.stopping() or up):
+                            return "cancelled", "stopped because a sibling seed failed or stopped", rid
+                        with self._state_lock:
+                            self.check(hours_up=up)
                     time.sleep(0.25)
             except Stop:
                 raise
@@ -1214,6 +1274,8 @@ class Campaign:
                 with self._state_lock:
                     c["gpu_s"] += (time.monotonic() - t0) * (1 if gpu_slot is not None else max(1, len(self.gpus)))
                     self.save()
+            if abort_event is not None and abort_event.is_set():
+                return "cancelled", "stopped because a sibling seed failed or stopped", rid
             ex = expctl.read_json(run_dir / "exit.json") or {}
             if "deadline" in str(ex.get("stopped_for") or ""):
                 return "invalid", f"the run exceeded its {budget:g} s budget and was cut off", rid
@@ -1238,6 +1300,9 @@ class Campaign:
             said = e.stderr or e.stdout
             return "crash", f"the evaluator failed (exit {e.returncode}): {said[-300:]}{self.ro_hint(said[-2000:])}", rid
         finally:
+            if reserved_run:
+                with self._state_lock:
+                    self._inflight_runs -= 1
             if acquired_slot is not None and self.gpu_pool is not None:
                 self.gpu_pool.release(acquired_slot)
 
@@ -1255,11 +1320,26 @@ class Campaign:
                     break
             return out
 
+        abort = threading.Event()
+        err_lock = threading.Lock()
+        errors = []
+
         def _worker(seed):
+            if abort.is_set():
+                return seed, "cancelled", "sibling seed stopped or failed", None
             slot = self.gpu_pool.acquire()
             try:
-                s, val, rid = self.train(seed, tag, values=values, command=command, gpu_slot=slot)
+                if abort.is_set():
+                    return seed, "cancelled", "sibling seed stopped or failed", None
+                s, val, rid = self.train(seed, tag, values=values, command=command, gpu_slot=slot, abort_event=abort)
+                if s != "ok":
+                    abort.set()
                 return seed, s, val, rid
+            except BaseException as exc:
+                abort.set()
+                with err_lock:
+                    errors.append(exc)
+                return seed, "error", str(exc), None
             finally:
                 if slot is not None:
                     self.gpu_pool.release(slot)
@@ -1271,7 +1351,12 @@ class Campaign:
             for fut in concurrent.futures.as_completed(fut_map):
                 seed, s, val, rid = fut.result()
                 results[seed] = (seed, s, val, rid)
-        return [results[seed] for seed in seed_list]
+        if errors:
+            for exc in errors:
+                if isinstance(exc, Stop):
+                    raise exc
+            raise errors[0]
+        return [results[seed] for seed in seed_list if results[seed][1] != "cancelled" or results[seed][3] is not None]
 
     # ---- one agent session
     def session(self, role, prompt, idir: Path):
@@ -1681,12 +1766,13 @@ class Campaign:
         except OSError:
             return False
 
-    def search(self, n, k, space, entry, runs, commit, idir):
+    def search(self, n, k, space, entry, runs, commit, idir, base=None):
         """The harness's own search (loop.search_trials): k versions of the change that differ only in the settings it
         left open, each trained once on a seed that no seed panel uses, so that the runs the keep rule decides on had
         no part in the choice. The best version is committed and goes on to the keep rule like any other change.
         -> (status, why, commit), status None where there is a version to go on with."""
         st, L, sign = self.st, self.L, (-1 if self.L["direction"] == "minimize" else 1)
+        base_commit = base or st["kept_commit"]
         entry["search"] = space
         files = {}
         for p in git(self.wt, "ls-files", "-z").split("\0"):
@@ -1739,7 +1825,7 @@ class Campaign:
         if git(self.wt, "status", "--porcelain", "--", *paths).strip():  # these files only: a run may leave others
             commit = entry["commit"] = self.commit(paths, f"nnloop {self.name} iteration {n}: "
                                                    f"values from the harness's search ({shown(best[1])})")
-            write_text(idir / "diff.patch", git(self.wt, "diff", st["kept_commit"], commit))
+            write_text(idir / "diff.patch", git(self.wt, "diff", base_commit, commit))
         if commit is None:
             return "discard", "the best of the searched versions has the values the code has now", None
         return None, "", commit
@@ -1776,16 +1862,17 @@ class Campaign:
                 error = error or why
         return json.dumps(ident), same, error
 
-    def vet(self, entry, res, space, idir):
+    def vet(self, entry, res, space, idir, base=None):
         """The committed change before any run: its diff is saved, its identity recorded and looked up, and the
         change and the session are scanned. -> (status, why, fix): a status where the change is not trained as it
         is; fix: what a repair turn is told where it could correct that (the change does not compile)."""
         st = self.st
-        diff = git(self.wt, "diff", st["kept_commit"], "HEAD")
+        base_commit = base or st["kept_commit"]
+        diff = git(self.wt, "diff", base_commit, "HEAD")
         write_text(idir / "diff.patch", diff)
-        ident, same, error = self.code(st["kept_commit"])
+        ident, same, error = self.code(base_commit)
         # the same search from the same commit is the same change, whatever values its trials would draw
-        entry["diff_sha"] = hashlib.sha256((ident + (json.dumps(space, sort_keys=True) + st["kept_commit"]
+        entry["diff_sha"] = hashlib.sha256((ident + (json.dumps(space, sort_keys=True) + base_commit
                                                      if space else "")).encode("utf-8")).hexdigest()
         hits = self.scan(diff, res["transcript"], res["guard"])
         status, why = None, ""
@@ -1817,12 +1904,13 @@ class Campaign:
             return ""
         return f"Its first training run failed after {d:g} s. The end of the run's output:\n{tail}"
 
-    def repair(self, n, entry, idir, fix, failed):
+    def repair(self, n, entry, idir, fix, failed, base=None):
         """One more session for a change that does not compile or whose first run failed early: it is shown the
         failure and may correct the change, which then meets the keep rule like any other. -> (status, why,
         commit): the status None where the corrected change may be trained, and the failure as it was (`failed`)
         where the limits leave no room for the turn or the session corrected nothing."""
         st, L, first = self.st, self.L, entry["commit"]
+        base_commit = base or st["kept_commit"]
         try:
             self.check(runs=len(L["seeds"]))
         except Stop:
@@ -1833,7 +1921,7 @@ class Campaign:
                 raise
             return "crash", failed, first
         self.fresh_worktree(first)  # without what a failed run left there: what differs afterwards is the session's
-        files = [x for x in git(self.wt, "diff", "--name-only", st["kept_commit"], "HEAD").splitlines() if x]
+        files = [x for x in git(self.wt, "diff", "--name-only", base_commit, "HEAD").splitlines() if x]
         res = self.session("worker", REPAIR.format(
             title=entry.get("title") or "untitled", hypothesis=entry.get("hypothesis") or "not stated",
             files=", ".join(files), train=" ".join(L["train_command"]), failure=fix,
@@ -1856,7 +1944,7 @@ class Campaign:
             return "crash", failed, first
         before = entry["diff_sha"]
         commit = entry["commit"] = self.commit(changed, f"nnloop {self.name} iteration {n}: repair")
-        status, why, _ = self.vet(entry, res, None, idir)
+        status, why, _ = self.vet(entry, res, None, idir, base=base_commit)
         if entry["diff_sha"] == before:  # other comments, the same code: nothing was corrected
             return "crash", failed, commit
         entry["repaired"] = True
@@ -1873,16 +1961,15 @@ class Campaign:
         if self.brancher is not None and self.brancher.active:
             active_branch = self.brancher.next_open_branch()
             if active_branch is None:
-                sel = self.brancher.select_winner(
-                    baseline_mean=float(st.get("branch_base_mean", st["baseline"]["mean"])),
-                    margin=float(st.get("margin") or 0.0),
-                )
-                self.record(type="branch_select", iter=n - 1, **sel)
-                st["brancher"] = self.brancher.to_dict()
-                st["stall"] = 0
+                self._apply_branch_selection(n - 1)
                 self.save()
+                parent_commit = st["kept_commit"]
             else:
-                parent_commit = active_branch["base_commit"]
+                cand_br = active_branch.get("best_commit") or active_branch["base_commit"]
+                if git(self.root, "rev-parse", "--verify", "-q", cand_br, check=False).strip():
+                    parent_commit = cand_br
+                else:
+                    parent_commit = active_branch["base_commit"]
         elif self.map_elites is not None:
             island_ctx = (n - 1) % self.map_elites.num_islands
             elite = self.map_elites.select_parent(island_ctx)
@@ -1928,9 +2015,9 @@ class Campaign:
                 if changed:  # a search alone changes no file: its values are committed once they are found
                     commit = entry["commit"] = self.commit(changed, f"nnloop {self.name} iteration {n}: "
                                                            f"{entry.get('title') or 'change'}")
-                status, why, fix = self.vet(entry, res, space, idir)
+                status, why, fix = self.vet(entry, res, space, idir, base=parent_commit)
                 if status is None and space:
-                    status, why, commit = self.search(n, k, space, entry, runs, commit, idir)
+                    status, why, commit = self.search(n, k, space, entry, runs, commit, idir, base=parent_commit)
             base, sign = st["baseline"], (-1 if L["direction"] == "minimize" else 1)
             for last in (bool(space), True):  # at most one repair turn, and none for a change that comes with a search
                 if status is None:
@@ -1952,15 +2039,17 @@ class Campaign:
                                                       f"{base['scores'][str(seed0)]:.5g} for the best so far (seed {seed0})")
                         else:
                             for seed, s, val, rid in self._train_seeds_parallel(ordered_seeds[1:], f"i{n}"):
-                                runs.append(rid)
+                                if rid is not None:
+                                    runs.append(rid)
                                 if s != "ok":
-                                    status, why = s, val
-                                    break
-                                scores[str(seed)] = val
+                                    if status is None:
+                                        status, why = s, val
+                                else:
+                                    scores[str(seed)] = val
                 if last or not fix:
                     break
                 failed, status = why, None  # not decided during the turn: a stop that arrives in it leaves the change open
-                status, why, commit = self.repair(n, entry, idir, fix, failed)
+                status, why, commit = self.repair(n, entry, idir, fix, failed, base=parent_commit)
             if status is None and len(set(scores.values())) == 1 and st["noise"]["ss"] > 0:
                 # such a panel is one run repeated: its mean is as noisy as a single run, and pooled it would shrink
                 # the margin for this change and for every later one
@@ -1980,17 +2069,22 @@ class Campaign:
                     on = f" on {len(scores)} seeds" if again else ""
                     if delta > m:
                         self.verify(again=True)  # before a keep the files over BIG are read in full
-                        status, why = "keep", on.strip()
-                        # the branch is the campaign's best commit: this line's tip, unless a restart set a better
-                        # one aside. Lines are compared on the seed panel, the runs every commit of them has
-                        top, panel = st.get("best") or st, lambda sc: sign * statistics.mean(sc[str(s)] for s in L["seeds"])
-                        if top is st or panel(scores) > panel(top["baseline"]["scores"]):
-                            git(self.root, "update-ref", f"refs/heads/{st['branch']}", commit, top["kept_commit"])
-                            st.pop("best", None)
-                        st.setdefault("line", []).append({"kept_commit": st["kept_commit"], "baseline": base})
-                        st["baseline"], st["kept_commit"] = {"scores": scores, "mean": mean, "run": runs[-1]}, commit
-                        # from here on the iterations leave room for the confirmation, if the limits still have it
-                        st["hold"] = self.pending() and (bool(st.get("hold")) or not self.short())
+                        if active_branch is not None:
+                            # Hold adoption until all competing post-stall branches complete so branches compare fairly
+                            # against the same pre-branch baseline and only the verified winner advances the ref.
+                            status, why = "branch_candidate", (f"{active_branch['id']} qualified" + on).strip()
+                        else:
+                            status, why = "keep", on.strip()
+                            # the branch is the campaign's best commit: this line's tip, unless a restart set a better
+                            # one aside. Lines are compared on the seed panel, the runs every commit of them has
+                            top, panel = st.get("best") or st, lambda sc: sign * statistics.mean(sc[str(s)] for s in L["seeds"])
+                            if top is st or panel(scores) > panel(top["baseline"]["scores"]):
+                                git(self.root, "update-ref", f"refs/heads/{st['branch']}", commit, top["kept_commit"])
+                                st.pop("best", None)
+                            st.setdefault("line", []).append({"kept_commit": st["kept_commit"], "baseline": base})
+                            st["baseline"], st["kept_commit"] = {"scores": scores, "mean": mean, "run": runs[-1]}, commit
+                            # from here on the iterations leave room for the confirmation, if the limits still have it
+                            st["hold"] = self.pending() and (bool(st.get("hold")) or not self.short())
                     elif delta > NEAR * m and not again:
                         status, why = self.second(n, entry, scores, runs, rest)
                         again = True
@@ -1998,7 +2092,7 @@ class Campaign:
                         status, why = "inconclusive", f"better by {delta:.4g}{on}, which is within the noise margin {m:.4g}"
                     else:
                         status, why = "discard", f"not better{on or ' on the seed panel'}"
-                if status != "keep" and self.unpool(scores, rest):
+                if status not in ("keep", "branch_candidate") and self.unpool(scores, rest):
                     entry["unpooled"] = True
                 st["margin"] = self.margin(len(L["seeds"]) - 1)
         except Stop as e:
@@ -2009,7 +2103,7 @@ class Campaign:
             self.record(**dict(entry, status="unfinished", why=str(e), scores=scores, runs=runs))
             raise
         # Update MAP-Elites archive if opt-in topology is active
-        if self.map_elites is not None and scores and commit and status in ("keep", "inconclusive", "discard"):
+        if self.map_elites is not None and scores and commit and status in ("keep", "branch_candidate", "inconclusive", "discard"):
             from nnharness.search import code_fingerprint
             diff_file = idir / "diff.patch"
             diff_bytes = len(diff_file.read_bytes()) if diff_file.is_file() else 0
@@ -2041,22 +2135,33 @@ class Campaign:
                 pass
         st["failures"] = st["failures"] + 1 if status in FAILED else 0
         st["declines"] = st.get("declines", 0) + 1 if status == "declined" else 0
-        st["stall"] = 0 if status == "keep" else st.get("stall", 0) + 1
+        if active_branch is None:
+            st["stall"] = 0 if status == "keep" else st.get("stall", 0) + 1
         # Update PostStallBrancher if opt-in post-stall branching is active
         if self.brancher is not None:
             if active_branch is not None:
-                if scores:
-                    self.brancher.record_branch_run(active_branch["id"], statistics.mean(scores.values()), commit=commit)
+                if status == "branch_candidate" and scores and commit:
+                    self.brancher.record_branch_run(
+                        active_branch["id"],
+                        statistics.mean(scores.values()),
+                        commit=commit,
+                        qualified=True,
+                        panel_scores=scores,
+                        last_run=runs[-1] if runs else None,
+                    )
+                elif scores:
+                    self.brancher.record_branch_run(
+                        active_branch["id"],
+                        statistics.mean(scores.values()),
+                        commit=commit,
+                        qualified=False,
+                    )
                 else:
                     self.brancher.record_branch_failure(active_branch["id"], why or status)
                 if self.brancher.all_complete():
-                    sel = self.brancher.select_winner(
-                        baseline_mean=float(st.get("branch_base_mean", st["baseline"]["mean"])),
-                        margin=float(st.get("margin") or 0.0),
-                    )
-                    self.record(type="branch_select", iter=n, **sel)
-                    st["stall"] = 0
-                st["brancher"] = self.brancher.to_dict()
+                    self._apply_branch_selection(n)
+                else:
+                    st["brancher"] = self.brancher.to_dict()
             elif self.brancher.should_branch(st["stall"]):
                 tried_h = {str(e.get("source") or "").strip().upper()
                            for e in ledger_rows(self.dir / "ledger.jsonl")[0]

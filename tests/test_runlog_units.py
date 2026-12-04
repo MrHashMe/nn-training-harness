@@ -5,7 +5,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import types
 from pathlib import Path
 
 from pathlib import Path as _P

@@ -237,11 +237,11 @@ def run_torch_smoke(steps: int, seed: int, run_dir: Path, force_device: Optional
             a_mat = x @ x.t()
             b_mat = b * a_mat + c * (a_mat @ a_mat)
             x = a * x + b_mat @ x
-        # NorMuon row-wise RMS variance normalization
-        row_rms = x.pow(2).mean(dim=-1, keepdim=True).add(1e-8).sqrt()
-        x = x / row_rms
         if transposed:
             x = x.t()
+        # NorMuon per-neuron (row-wise) RMS variance normalization on (out_features, in_features)
+        row_rms = x.pow(2).mean(dim=-1, keepdim=True).add(1e-8).sqrt()
+        x = x / row_rms
         return x.to(g.dtype)
 
     class NorMuonCWD(torch.optim.Optimizer):

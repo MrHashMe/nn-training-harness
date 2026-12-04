@@ -2,7 +2,6 @@
 """Regression tests for the issues found in the independent review (seeds, robustness, stop signalling,
 snapshots, guard coverage, read-only subagents, selftest). Linux/macOS, CPU only, ~1 minute."""
 import json
-import os
 import shutil
 import subprocess
 import sys

@@ -275,9 +275,17 @@ def run_torch_flora(run_dir: Path, steps: int, lora_steps: int, seed: int,
     for name, p in model.named_parameters():
         p.requires_grad = "lora_" not in name
     base_opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=3e-3, weight_decay=0.01)
+
+    class _BaseView:
+        def named_parameters(self):
+            return [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+
+        def __call__(self, x):
+            return model(x, loops=k_verify, use_lora=False)
+
     sx, sy = _batch()
     pf_base = preflight_check(
-        model,
+        _BaseView(),
         base_opt,
         lambda logits, _b: F.cross_entropy(logits.reshape(-1, logits.size(-1)), sy.reshape(-1)),
         sx,
@@ -423,14 +431,13 @@ def run_torch_flora(run_dir: Path, steps: int, lora_steps: int, seed: int,
                         for w in windows
                     ]
                 # Exact greedy speculative acceptance: accept matching prefix + exact target token on first mismatch
-                accepted = 0
+                prev_len = len(spec_generated)
                 for j in range(gamma):
                     if len(spec_generated) >= decode_tokens:
                         break
                     if drafts[j] == v_preds[j]:
                         spec_generated.append(drafts[j])
                         seq_spec.append(drafts[j])
-                        accepted += 1
                     else:
                         spec_generated.append(v_preds[j])
                         seq_spec.append(v_preds[j])
@@ -439,7 +446,7 @@ def run_torch_flora(run_dir: Path, steps: int, lora_steps: int, seed: int,
                     if len(spec_generated) < decode_tokens:
                         spec_generated.append(v_preds[gamma])
                         seq_spec.append(v_preds[gamma])
-                total_accepted += accepted + 1  # tokens emitted per verification round
+                total_accepted += len(spec_generated) - prev_len  # exact tokens emitted per verification round
             if device.type == "cuda":
                 torch.cuda.synchronize()
             spec_dt = max(time.perf_counter() - t_s0, 1e-6)

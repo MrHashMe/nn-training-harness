@@ -3693,7 +3693,7 @@ def cmd_compare(args):
             same = se <= 1e-9 * max(map(abs, xa + xb))  # the same seeds, and each of them moved by exactly as much
             if same:  # no spread for a t test: the count of seeds alone speaks, as in the exact test, where only all seeds
                 # one way and all the other way reach this far. It needs 6 seeds to say anything at 0.05
-                se, half, p = 0.0, 0.0, 2 / (1 << na) if abs(diff) > 1e-9 * max(map(abs, xa + xb)) else 1.0
+                se, half, p = 0.0, 0.0, max(math.ldexp(2.0, -na), 1e-15) if abs(diff) > 1e-9 * max(map(abs, xa + xb)) else 1.0
             else:  # the series tells no tail below some 1e-16 from 0: a p that small is given as 1e-15, which it is below
                 p, half = max(2 * t_tail(abs(diff) / se, df), 1e-15), t_quant(alpha / 2, df) * se
             better = None if p >= alpha else "b" if (diff > 0) == (direction == "maximize") else "a"

@@ -38,7 +38,7 @@ _MAX_REGEX_TOTAL_QUANTS = 5
 _MAX_REGEX_WILDCARD_UNBOUNDED = 2
 
 _TRACE_DOC_CACHE_LOCK = threading.Lock()
-_TRACE_DOC_CACHE: Dict[Tuple[str, int, int, str], Dict[str, Any]] = {}
+_TRACE_DOC_CACHE: Dict[Tuple[str, int, int, int, str], Dict[str, Any]] = {}
 _MAX_TRACE_CACHE_ENTRIES = 4096
 
 __all__ = [
@@ -402,7 +402,8 @@ def _load_trace_doc(tf: Path, root_p: Path, cfg_eff: Dict[str, Any], cur_fp: str
     except OSError:
         return None
     mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
-    cache_key = (str(tf), int(st.st_size), mtime_ns, cur_fp)
+    ino = int(getattr(st, "st_ino", 0))
+    cache_key = (str(tf), ino, int(st.st_size), mtime_ns, cur_fp)
     with _TRACE_DOC_CACHE_LOCK:
         hit = _TRACE_DOC_CACHE.get(cache_key)
         if hit is not None:
@@ -418,24 +419,14 @@ def _load_trace_doc(tf: Path, root_p: Path, cfg_eff: Dict[str, Any], cur_fp: str
     v_str = str(raw.get("verdict") or "unknown").strip().lower()
     fc_str = str(raw.get("failure_class") or "clean").strip().lower()
 
-    already_clean = (
-        raw.get("sealed_scrubbed") is True
-        and isinstance(raw.get("scrub_fingerprint"), str)
-        and raw.get("scrub_fingerprint") == cur_fp
-    )
-    if already_clean:
-        clean_diff = str(raw.get("diff") or "")
-        clean_hyp = str(raw.get("hypothesis") or "")
-        clean_out = str(raw.get("stdout_tail") or "")
-        clean_err = str(raw.get("stderr_tail") or "")
-        clean_prof_s = json.dumps(raw.get("profiler"), sort_keys=True) if raw.get("profiler") else ""
-    else:
-        # Defense-in-depth re-scrubbing on read when un-fingerprinted or config changed
-        clean_diff, _ = scrub_diff_text(str(raw.get("diff") or ""), cfg_eff, redact_paths=True)
-        clean_hyp = scrub_trace_text(str(raw.get("hypothesis") or ""), cfg_eff, redact_paths=True)
-        clean_out = scrub_trace_text(str(raw.get("stdout_tail") or ""), cfg_eff, redact_paths=True)
-        clean_err = scrub_trace_text(str(raw.get("stderr_tail") or ""), cfg_eff, redact_paths=True)
-        clean_prof_s = json.dumps(_scrub_obj(raw.get("profiler"), cfg_eff, redact_paths=True), sort_keys=True) if raw.get("profiler") else ""
+    # Always run defense-in-depth read-time scrubbing on every disk read (never trust on-disk
+    # `sealed_scrubbed: true` or a forged public `scrub_fingerprint`); repeat queries stay fast
+    # via the in-process RAM `_TRACE_DOC_CACHE` keyed by `(path, ino, size, mtime_ns, cur_fp)`.
+    clean_diff, _ = scrub_diff_text(str(raw.get("diff") or ""), cfg_eff, redact_paths=True)
+    clean_hyp = scrub_trace_text(str(raw.get("hypothesis") or ""), cfg_eff, redact_paths=True)
+    clean_out = scrub_trace_text(str(raw.get("stdout_tail") or ""), cfg_eff, redact_paths=True)
+    clean_err = scrub_trace_text(str(raw.get("stderr_tail") or ""), cfg_eff, redact_paths=True)
+    clean_prof_s = json.dumps(_scrub_obj(raw.get("profiler"), cfg_eff, redact_paths=True), sort_keys=True) if raw.get("profiler") else ""
 
     searchable = "\n".join(
         part for part in (

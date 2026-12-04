@@ -34,11 +34,13 @@ TESTS_DIR = Path(__file__).resolve().parent
 KIT = TESTS_DIR.parent
 PY = sys.executable
 SRC_DIR = KIT / "src"
+HARBOR_DIR = KIT / "recipes" / "harbor"
 
-for _p in (TESTS_DIR, SRC_DIR):
+for _p in (TESTS_DIR, SRC_DIR, HARBOR_DIR):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+import cloud_sandboxes  # noqa: E402
 import kitlib  # noqa: E402
 from nnharness.evolve_blocks import diff_touches_outside_blocks, parse_evolve_blocks  # noqa: E402
 from nnharness.rl_export import _git_diff_between, export_rl_dataset, scrub_unified_diff  # noqa: E402
@@ -745,10 +747,58 @@ def test_rl_export_attested(s: kitlib.Suite) -> None:
         )
 
 
+def test_harbor_sandbox_macos_private_mounts(s: kitlib.Suite) -> None:
+    print("== 3. Harbor Cloud Sandbox macOS /private/* & Sensitive Host Mount Guards ==")
+    blocked_paths = (
+        "/private/etc",
+        "/private/etc/passwd",
+        "/private/var/run",
+        "/private/var/run/docker.sock",
+        "/private/var/run/com.apple.system",
+        "/private/var/db",
+        "/private/var/db/dslocal/nodes/Default",
+        "/private/var/./run",
+        "/private/tmp/../etc",
+        "//private/etc",
+        "/var/run/docker.sock",
+        "/run/systemd",
+    )
+    unblocked: List[str] = []
+    for hp in blocked_paths:
+        spec = cloud_sandboxes.SandboxSpec(
+            backend="docker",
+            image="python:3.11-slim",
+            command=["python3", "-c", "print('ok')"],
+            mounts=[cloud_sandboxes.SandboxMount(host_path=hp, container_path="/mnt/bad", read_only=True)],
+        )
+        errs = cloud_sandboxes.validate_spec(spec)
+        if not any("sensitive host mount" in e or "root/empty host mount" in e for e in errs):
+            unblocked.append(hp)
+
+    with tempfile.TemporaryDirectory(prefix="nn-t14-sbx-") as td:
+        ok_spec = cloud_sandboxes.SandboxSpec(
+            backend="docker",
+            image="python:3.11-slim",
+            command=["python3", "-c", "print('ok')"],
+            mounts=[
+                cloud_sandboxes.SandboxMount(host_path=td, container_path="/work", read_only=True),
+                cloud_sandboxes.SandboxMount(host_path="/private/tmp/nn-safe-work", container_path="/tmpwork", read_only=True),
+            ],
+        )
+        ok_errs = cloud_sandboxes.validate_spec(ok_spec)
+
+    s.check(
+        len(unblocked) == 0 and len(ok_errs) == 0,
+        f"cloud_sandboxes.validate_spec blocks macOS /private/etc, /private/var/run, /private/var/db & subpaths while allowing safe temp mounts (unblocked={unblocked}, ok_errs={ok_errs})",
+        "t14.harbor.macos_private_mounts",
+    )
+
+
 def main() -> int:
     s = kitlib.Suite("tier14")
     test_universal_templates(s)
     test_rl_export_attested(s)
+    test_harbor_sandbox_macos_private_mounts(s)
     return s.summary()
 
 

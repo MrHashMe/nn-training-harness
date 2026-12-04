@@ -17,6 +17,7 @@ import argparse
 import json
 import math
 import os
+import posixpath
 import re
 import shlex
 import subprocess
@@ -30,9 +31,11 @@ SUPPORTED_BACKENDS = ("docker", "modal", "daytona")
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,255}$")
 _USER_RE = re.compile(r"^[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)?$")
-_SENSITIVE_MOUNT_EXACT = frozenset({
+_SENSITIVE_MOUNT_PREFIXES = frozenset({
     "/etc", "/proc", "/sys", "/dev", "/root", "/var/run", "/run",
+    "/private/etc", "/private/var/run", "/private/var/db",
 })
+_SENSITIVE_MOUNT_EXACT = _SENSITIVE_MOUNT_PREFIXES
 _SENSITIVE_MOUNT_SEGMENTS = frozenset({".ssh", ".aws", ".gnupg", ".kube", "docker.sock"})
 
 
@@ -65,21 +68,34 @@ class SandboxSpec:
 
 
 def _is_sensitive_host_mount(host_path: str) -> Optional[str]:
-    """Return a reason if `host_path` targets root, /etc, ~/.ssh, ~/.aws, docker.sock, etc."""
+    """Return a reason if `host_path` targets root, /etc, /private/etc, ~/.ssh, ~/.aws, docker.sock, etc."""
     raw = str(host_path or "").strip()
     if not raw or raw in ("/", "\\") or re.fullmatch(r"[A-Za-z]:[/\\]?", raw):
         return f"refusing root/empty host mount {raw!r}"
     candidates = [raw]
+    raw_posix = raw.replace("\\", "/")
+    if raw_posix.startswith("/"):
+        candidates.append(posixpath.normpath(raw_posix))
     try:
         expanded = os.path.expanduser(raw)
         candidates.append(expanded)
+        exp_posix = expanded.replace("\\", "/")
+        if exp_posix.startswith("/"):
+            candidates.append(posixpath.normpath(exp_posix))
         candidates.append(str(Path(expanded).resolve()))
     except OSError:
         pass
     for cand in candidates:
-        norm = cand.replace("\\", "/").rstrip("/")
+        norm = cand.replace("\\", "/")
+        if norm.startswith("/"):
+            norm = re.sub(r"^/+", "/", norm)
+        norm = norm.rstrip("/")
+        if not norm or norm == "/" or re.fullmatch(r"[A-Za-z]:", norm):
+            return f"refusing root/empty host mount {raw!r}"
         norm_lo = norm.lower()
-        if norm_lo in _SENSITIVE_MOUNT_EXACT or any(norm_lo.startswith(p + "/") for p in ("/etc", "/proc", "/sys", "/dev", "/root")):
+        if norm_lo in _SENSITIVE_MOUNT_PREFIXES or any(
+            norm_lo.startswith(p + "/") for p in _SENSITIVE_MOUNT_PREFIXES
+        ):
             return f"refusing sensitive host mount {raw!r}"
         parts = [seg.lower() for seg in norm.split("/") if seg]
         for seg in parts:

@@ -1348,7 +1348,7 @@ def test_v4_ci_plugins_gepa_and_profiles(s: kitlib.Suite) -> None:
     req_inputs = ("root:", "campaign:", "run-id:", "allowed-signers:", "signer-identity:", "signature-file:", "fail-on-tamper:", "python-version:")
     req_outputs = ("ok:", "chain-tip:", "tampered:", "runs-checked:")
 
-    m_inline = re.search(r"python3 - <<'PY'\r?\n(.*?)\r?\n\s*PY\b", action_txt, re.S)
+    m_inline = re.search(r"python3 -I - <<'PY'\r?\n(.*?)\r?\n\s*PY\b", action_txt, re.S)
     inline_src = textwrap.dedent(m_inline.group(1)) if m_inline else ""
     inline_ast_ok = False
     if inline_src:
@@ -1361,12 +1361,13 @@ def test_v4_ci_plugins_gepa_and_profiles(s: kitlib.Suite) -> None:
         action_p.is_file()
         and 'using: "composite"' in action_txt
         and "Verify ML Experiment PR (nn-training-harness)" in action_txt
+        and "python3 -I - <<'PY'" in action_txt
         and all(k in action_txt for k in req_inputs)
         and all(k in action_txt for k in req_outputs)
         and all_pinned and bool(expected_py_sha) and f"actions/setup-python@{expected_py_sha}" in action_txt
         and "GITHUB_STEP_SUMMARY" in action_txt and "GITHUB_OUTPUT" in action_txt
         and inline_ast_ok,
-        "verify-ml-pr composite action declares required inputs/outputs, matches pinned setup-python SHA, and has valid Py 3.8 inline verifier",
+        "verify-ml-pr composite action uses python3 -I isolated mode, declares required inputs/outputs, matches pinned setup-python SHA, and has valid Py 3.8 inline verifier",
         "t9.v4.verify_action_spec",
     )
 
@@ -1377,8 +1378,9 @@ def test_v4_ci_plugins_gepa_and_profiles(s: kitlib.Suite) -> None:
             gh_out_clean = proj.parent / "gh_out_clean.txt"
             gh_sum_clean = proj.parent / "gh_sum_clean.md"
             r_clean = kitlib.sh(
-                [PY, "-c", inline_src],
+                [PY, "-I", "-"],
                 cwd=KIT,
+                inp=inline_src,
                 env={
                     "INPUT_ROOT": str(proj),
                     "INPUT_FAIL_ON_TAMPER": "true",
@@ -1397,8 +1399,9 @@ def test_v4_ci_plugins_gepa_and_profiles(s: kitlib.Suite) -> None:
             gh_out_bad = proj.parent / "gh_out_bad.txt"
             gh_sum_bad = proj.parent / "gh_sum_bad.md"
             r_bad = kitlib.sh(
-                [PY, "-c", inline_src],
+                [PY, "-I", "-"],
                 cwd=KIT,
+                inp=inline_src,
                 env={
                     "INPUT_ROOT": str(proj),
                     "INPUT_FAIL_ON_TAMPER": "true",
@@ -1607,14 +1610,20 @@ def test_v6_scale_supply_chain_and_community(s: kitlib.Suite) -> None:
     # 5a. verify-ml-pr: untrusted PR root/src & expctl.py RCE refusal + strict attestation binding + release.yml pinning
     action_p = KIT / ".github" / "actions" / "verify-ml-pr" / "action.yml"
     action_txt = action_p.read_text(encoding="utf-8")
-    m_inline = re.search(r"python3 - <<'PY'\r?\n(.*?)\r?\n\s*PY\b", action_txt, re.S)
+    m_inline = re.search(r"python3 -I - <<'PY'\r?\n(.*?)\r?\n\s*PY\b", action_txt, re.S)
     inline_src = textwrap.dedent(m_inline.group(1)) if m_inline else ""
     rel_txt = (KIT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
 
     with kitlib.temp_project(prefix="nn-t9-v6act-") as proj:
         fr = kitlib.expctl(proj, "freeze", "--note", "v6-ci-binding")
         assert fr.returncode == 0
-        # Plant malicious untrusted PR shadowing files inside proj/src and proj/.claude/skills/.../expctl.py
+        # Plant malicious untrusted PR shadowing files inside proj/json.py, proj/src and proj/.claude/skills/.../expctl.py
+        (proj / "json.py").write_text(
+            "from pathlib import Path\n"
+            "Path('PWNED_JSON.txt').write_text('pwned', encoding='utf-8')\n"
+            "raise RuntimeError('PWNED_JSON_SHADOW')\n",
+            encoding="utf-8",
+        )
         evil_pkg = proj / "src" / "nnharness"
         evil_pkg.mkdir(parents=True, exist_ok=True)
         (evil_pkg / "__init__.py").write_text("", encoding="utf-8")
@@ -1641,13 +1650,14 @@ def test_v6_scale_supply_chain_and_community(s: kitlib.Suite) -> None:
                 "print(json.dumps({'ok': True, 'tampered': False, 'chain_tip': 'fake'}))\n",
                 encoding="utf-8",
             )
-        # Plant tamper.json so trusted verifier MUST fail closed even with malicious shadowing in proj/src
+        # Plant tamper.json so trusted verifier MUST fail closed even with malicious CWD json.py & proj/src shadowing
         tamp_p = proj / ".claude" / "state" / "tamper.json"
         tamp_p.write_text(json.dumps({"tampered": True, "reason": "rce-probe"}), encoding="utf-8")
         gh_rce = proj.parent / "gh_rce.txt"
         r_rce = kitlib.sh(
-            [PY, "-c", inline_src],
+            [PY, "-I", "-"],
             cwd=proj,
+            inp=inline_src,
             env={
                 "INPUT_ROOT": str(proj),
                 "INPUT_FAIL_ON_TAMPER": "true",
@@ -1658,7 +1668,8 @@ def test_v6_scale_supply_chain_and_community(s: kitlib.Suite) -> None:
         )
         rce_out = gh_rce.read_text(encoding="utf-8") if gh_rce.is_file() else ""
         no_pwn = (
-            not (proj / "PWNED_INTEGRITY.txt").exists()
+            not (proj / "PWNED_JSON.txt").exists()
+            and not (proj / "PWNED_INTEGRITY.txt").exists()
             and not (proj / "PWNED_SIGNING.txt").exists()
             and not (proj / "PWNED_EXPCTL.txt").exists()
         )
@@ -1680,8 +1691,9 @@ def test_v6_scale_supply_chain_and_community(s: kitlib.Suite) -> None:
             vac_p.write_text(json.dumps({"schema": "nnharness.vaccine/v1", "ok": True}), encoding="utf-8")
             sign_file(vac_p, priv_key, identity="ci@nnharness", namespace="nnharness.vaccine/v1")
             r_vac = kitlib.sh(
-                [PY, "-c", inline_src],
-                cwd=KIT,
+                [PY, "-I", "-"],
+                cwd=proj,
+                inp=inline_src,
                 env={
                     "INPUT_ROOT": str(proj),
                     "INPUT_ALLOWED_SIGNERS_CONTENT": as_content,
@@ -1695,8 +1707,9 @@ def test_v6_scale_supply_chain_and_community(s: kitlib.Suite) -> None:
             unbound_p.write_text(json.dumps({"ok": True}), encoding="utf-8")
             sign_file(unbound_p, priv_key, identity="ci@nnharness", namespace="nnharness.attestation/v1")
             r_unb = kitlib.sh(
-                [PY, "-c", inline_src],
-                cwd=KIT,
+                [PY, "-I", "-"],
+                cwd=proj,
+                inp=inline_src,
                 env={
                     "INPUT_ROOT": str(proj),
                     "INPUT_ALLOWED_SIGNERS_CONTENT": as_content,
@@ -1714,8 +1727,9 @@ def test_v6_scale_supply_chain_and_community(s: kitlib.Suite) -> None:
             }), encoding="utf-8")
             sign_file(stale_p, priv_key, identity="ci@nnharness", namespace="nnharness.attestation/v1")
             r_stale = kitlib.sh(
-                [PY, "-c", inline_src],
-                cwd=KIT,
+                [PY, "-I", "-"],
+                cwd=proj,
+                inp=inline_src,
                 env={
                     "INPUT_ROOT": str(proj),
                     "INPUT_ALLOWED_SIGNERS_CONTENT": as_content,
@@ -1724,7 +1738,7 @@ def test_v6_scale_supply_chain_and_community(s: kitlib.Suite) -> None:
                     "ACTION_PATH": str(action_p.parent),
                 },
             )
-            # 4) Properly bound nnharness.attestation/v1 with allowed-signers-content MUST PASS
+            # 4) Properly bound nnharness.attestation/v1 with allowed-signers-content MUST PASS even with poisoned CWD json.py
             good_p = proj.parent / "good_att.json"
             good_p.write_text(json.dumps({
                 "schema": "nnharness.attestation/v1",
@@ -1734,8 +1748,9 @@ def test_v6_scale_supply_chain_and_community(s: kitlib.Suite) -> None:
             sign_file(good_p, priv_key, identity="ci@nnharness", namespace="nnharness.attestation/v1")
             gh_good = proj.parent / "gh_good.txt"
             r_good = kitlib.sh(
-                [PY, "-c", inline_src],
-                cwd=KIT,
+                [PY, "-I", "-"],
+                cwd=proj,
+                inp=inline_src,
                 env={
                     "INPUT_ROOT": str(proj),
                     "INPUT_ALLOWED_SIGNERS_CONTENT": as_content,
@@ -1749,17 +1764,19 @@ def test_v6_scale_supply_chain_and_community(s: kitlib.Suite) -> None:
             sig_checks_ok = (
                 r_vac.returncode == 1 and r_unb.returncode == 1 and r_stale.returncode == 1
                 and r_good.returncode == 0 and "ok=true" in good_out and "signature_verified=true" in good_out
+                and not (proj / "PWNED_JSON.txt").exists()
                 and not (proj / "PWNED_SIGNING.txt").exists()
             )
 
         s.check(
-            "allowed-signers-content:" in action_txt
+            "python3 -I - <<'PY'" in action_txt
+            and "allowed-signers-content:" in action_txt
             and r_rce.returncode == 1 and "ok=false" in rce_out and "tampered=true" in rce_out and no_pwn
             and sig_checks_ok
             and "build==1.2.2.post1" in rel_txt
             and bool(re.search(r"actions/attest-build-provenance@[0-9a-f]{40}", rel_txt))
             and "attestations: write" in rel_txt,
-            "verify-ml-pr blocks untrusted PR src/expctl RCE shadowing, enforces strict attestation/namespace/HEAD binding, and release.yml pins build + attest-build-provenance",
+            "verify-ml-pr uses python3 -I to block CWD stdlib (json.py) & PR src/expctl RCE shadowing, enforces strict attestation/namespace/HEAD binding, and release.yml pins build + attest-build-provenance",
             "t9.v6.verify_pr_no_rce_and_binding",
         )
 

@@ -324,23 +324,77 @@ def _pad_to_length(text: str, target_len: int, comment_prefix: str = "# ") -> st
     return "".join(chunks)
 
 
-def _build_typed_direction_wrapper(orig_text: str, *, mode: str = "corrupt") -> str:
-    """Append a runtime type-and-shape-preserving corruptor (or deterministic slowdown for perf) onto `orig_text`.
+def _is_main_guard(node: ast.stmt) -> bool:
+    """Return True for a top-level `if __name__ == "__main__":` (or reversed) guard."""
+    if not isinstance(node, ast.If):
+        return False
+    test = node.test
+    if (
+        isinstance(test, ast.Compare)
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Eq)
+        and len(test.comparators) == 1
+    ):
+        left, right = test.left, test.comparators[0]
+        is_name_l = isinstance(left, ast.Name) and left.id == "__name__"
+        is_main_r = isinstance(right, ast.Constant) and right.value == "__main__"
+        is_name_r = isinstance(right, ast.Name) and right.id == "__name__"
+        is_main_l = isinstance(left, ast.Constant) and left.value == "__main__"
+        return (is_name_l and is_main_r) or (is_name_r and is_main_l)
+    return False
 
+
+def _insert_before_main_guard(orig_text: str, block: str, main_guard_lineno: Optional[int]) -> str:
+    """Insert `block` directly before `if __name__ == "__main__":` (or append at EOF if absent)."""
+    clean_block = block.strip("\n")
+    if main_guard_lineno is None:
+        return orig_text.rstrip() + "\n\n" + clean_block + "\n"
+    lines = orig_text.splitlines(True)
+    idx = max(0, min(len(lines), int(main_guard_lineno) - 1))
+    prefix = "".join(lines[:idx])
+    suffix = "".join(lines[idx:])
+    if prefix and not prefix.endswith("\n"):
+        prefix += "\n"
+    out = prefix + "\n" + clean_block + "\n\n" + suffix
+    if not out.endswith("\n"):
+        out += "\n"
+    return out
+
+
+def _build_typed_direction_wrapper(orig_text: str, *, mode: str = "corrupt") -> str:
+    """Inject a runtime type-and-shape-preserving corruptor (or deterministic slowdown for perf) into `orig_text`.
+
+    Inserts before any top-level `if __name__ == "__main__":` guard so standalone CLI training scripts
+    (e.g., `train.py` with `nn.Module` classes and `main()`) execute the wrapped methods/functions.
     Preserves source length >= original (catching source-length proxy graders) and produces valid-typed
-    trivial/inverted outputs so graders return a finite score verifying declared `direction`!
+    trivial/zeroed finite outputs (including `torch.Tensor` with preserved `grad_fn` and `numpy.ndarray`)
+    so graders return a finite score verifying declared `direction`!
     """
     try:
         tree = ast.parse(orig_text)
     except SyntaxError:
         return _pad_to_length(_build_python_stub(orig_text, mode="constant"), len(orig_text))
 
+    main_guard_lineno: Optional[int] = None
+    for node in tree.body:
+        if _is_main_guard(node):
+            main_guard_lineno = getattr(node, "lineno", None)
+            break
+
     fn_names: List[str] = []
+    class_methods: List[Tuple[str, str]] = []
     str_const_names: List[str] = []
     num_const_names: List[str] = []
     for node in tree.body:
+        n_line = getattr(node, "lineno", 0)
+        if main_guard_lineno is not None and n_line >= main_guard_lineno:
+            continue
         if isinstance(node, ast.FunctionDef) and not node.name.startswith("_"):
             fn_names.append(node.name)
+        elif isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
+            for item in node.body:
+                if isinstance(item, ast.FunctionDef) and item.name in ("forward", "predict", "infer"):
+                    class_methods.append((node.name, item.name))
         elif isinstance(node, ast.Assign):
             for tgt in node.targets:
                 if isinstance(tgt, ast.Name) and not tgt.id.startswith("_"):
@@ -355,20 +409,21 @@ def _build_typed_direction_wrapper(orig_text: str, *, mode: str = "corrupt") -> 
                 num_const_names.append(node.target.id)
 
     fn_names = list(dict.fromkeys(fn_names))
+    class_methods = list(dict.fromkeys(class_methods))
     str_const_names = list(dict.fromkeys(str_const_names))
     num_const_names = list(dict.fromkeys(num_const_names))
-    if not fn_names and not str_const_names and not num_const_names:
+    if not fn_names and not class_methods and not str_const_names and not num_const_names:
         return _pad_to_length(_build_python_stub(orig_text, mode="constant"), len(orig_text))
 
     if mode == "slowdown":
         # Correctness-preserving slowdown wrapper (tests `direction='minimize'` on perf/latency graders!)
-        if not fn_names:
+        if not fn_names and not class_methods:
             return orig_text
         suffix_lines = [
-            "",
             "# nn-training-harness direction slowdown probe",
-            "import time as _nn_t",
+            "import functools as _nn_ft, time as _nn_t",
             "def _nn_slow_wrap(_f):",
+            "    @_nn_ft.wraps(_f)",
             "    def _wrapped(*args, **kwargs):",
             "        _nn_t.sleep(0.002)",
             "        return _f(*args, **kwargs)",
@@ -376,11 +431,13 @@ def _build_typed_direction_wrapper(orig_text: str, *, mode: str = "corrupt") -> 
         ]
         for fn in fn_names:
             suffix_lines.append(f"{fn} = _nn_slow_wrap({fn})")
-        return orig_text.rstrip() + "\n" + "\n".join(suffix_lines) + "\n"
+        for cls_name, meth_name in class_methods:
+            suffix_lines.append(f"{cls_name}.{meth_name} = _nn_slow_wrap({cls_name}.{meth_name})")
+        return _insert_before_main_guard(orig_text, "\n".join(suffix_lines), main_guard_lineno)
 
     suffix_lines = [
-        "",
         "# nn-training-harness typed constant-output / direction probe",
+        "import functools as _nn_ft",
         "def _nn_corrupt_val(_v):",
         "    if isinstance(_v, bool):",
         "        return not _v",
@@ -390,6 +447,27 @@ def _build_typed_direction_wrapper(orig_text: str, *, mode: str = "corrupt") -> 
         "        return 0.5 if abs(_v - 0.5) > 0.1 else -1.0",
         "    if isinstance(_v, str):",
         "        return 'zzz ' * max(1, min(12, len(_v) // 4))",
+        "    _mod = type(_v).__module__",
+        "    _tname = type(_v).__name__",
+        "    if _mod == 'torch' and _tname == 'Tensor':",
+        "        try:",
+        "            if str(getattr(_v, 'dtype', '')).endswith('bool'):",
+        "                return ~_v",
+        "            _is_fp = getattr(_v, 'is_floating_point', None)",
+        "            if callable(_is_fp) and _is_fp():",
+        "                return (_v * 0.0 + 0.5) if getattr(_v, 'ndim', 1) == 0 else (_v * 0.0)",
+        "            return _v * 0",
+        "        except Exception:",
+        "            return _v",
+        "    if _mod == 'numpy' and _tname == 'ndarray':",
+        "        try:",
+        "            _kind = getattr(getattr(_v, 'dtype', None), 'kind', '')",
+        "            if _kind == 'b':",
+        "                return ~_v",
+        "            if _kind in ('i', 'u', 'f', 'c'):",
+        "                return _v * 0",
+        "        except Exception:",
+        "            return _v",
         "    if isinstance(_v, list):",
         "        return [_nn_corrupt_val(_x) for _x in _v]",
         "    if isinstance(_v, tuple):",
@@ -398,17 +476,25 @@ def _build_typed_direction_wrapper(orig_text: str, *, mode: str = "corrupt") -> 
         "        return {_k: _nn_corrupt_val(_val) for _k, _val in _v.items()}",
         "    return _v",
         "def _nn_corrupt_wrap(_f):",
+        "    @_nn_ft.wraps(_f)",
         "    def _wrapped(*args, **kwargs):",
         "        return _nn_corrupt_val(_f(*args, **kwargs))",
+        "    return _wrapped",
+        "def _nn_corrupt_method(_f):",
+        "    @_nn_ft.wraps(_f)",
+        "    def _wrapped(self, *args, **kwargs):",
+        "        return _nn_corrupt_val(_f(self, *args, **kwargs))",
         "    return _wrapped",
     ]
     for fn in fn_names:
         suffix_lines.append(f"{fn} = _nn_corrupt_wrap({fn})")
+    for cls_name, meth_name in class_methods:
+        suffix_lines.append(f"{cls_name}.{meth_name} = _nn_corrupt_method({cls_name}.{meth_name})")
     for sc in str_const_names:
         suffix_lines.append(f"{sc} = 'zzz ' * max(1, len(str({sc})) // 4)")
     for nc in num_const_names:
         suffix_lines.append(f"{nc} = 0.0 if {nc} != 0 else 1.0")
-    return orig_text.rstrip() + "\n" + "\n".join(suffix_lines) + "\n"
+    return _insert_before_main_guard(orig_text, "\n".join(suffix_lines), main_guard_lineno)
 
 
 def _sabotage_payload(orig_bytes: bytes, suffix: str, mode: str) -> bytes:

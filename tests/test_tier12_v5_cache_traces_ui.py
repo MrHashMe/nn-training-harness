@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kitlib  # noqa: E402
 
 from nnharness import _common as mod_common  # noqa: E402
+from nnharness import _scrub as mod_scrub  # noqa: E402
 from nnharness import alerts as mod_alerts  # noqa: E402
 from nnharness import cache_pacing as mod_cache  # noqa: E402
 from nnharness import mcp_server as mod_mcp  # noqa: E402
@@ -557,6 +558,51 @@ def test_traces_and_mcp_v5(s: kitlib.Suite) -> None:
                 and "safe standalone hunk" not in json.dumps(rescrubbed),
                 f"H2: ReDoS guard rejected all {len(redos_patterns)} exponential+polynomial regexes (-32602) in {redos_elapsed:.3f}s; fingerprint cache re-scrubs on config change",
                 "t12.traces.h2_redos_guard",
+            )
+
+            # 2e. Red-team regression: forged on-disk `sealed_scrubbed: true` + matching `scrub_fingerprint` MUST STILL scrub on read,
+            # while in-process RAM `_TRACE_DOC_CACHE` keeps repeat queries fast!
+            forged_trace = proj / "experiments" / "traces" / "forged-fp" / "iter_0001.json"
+            forged_trace.parent.mkdir(parents=True, exist_ok=True)
+            forged_trace.write_text(json.dumps({
+                "schema": mod_traces.SCHEMA_TRACE,
+                "ts": 1700000999.0,
+                "campaign": "forged-fp",
+                "iteration": 1,
+                "commit": "f000baaa",
+                "verdict": "keep",
+                "failure_class": "clean",
+                "sealed_scrubbed": True,
+                "scrub_fingerprint": mod_scrub.scrub_config_fingerprint(cfg_h2),
+                "hypothesis": "forged fingerprint canary secret sk-proj-ABCDEF1234567890SECRET",
+                "diff": "diff --git a/.env b/.env\n+LEAKED_FORGED_ENV=999\n",
+                "stdout_tail": "raw key sk-proj-ABCDEF1234567890SECRET",
+                "stderr_tail": "",
+            }), encoding="utf-8")
+            t_cold0 = time.perf_counter()
+            forged_res = mod_traces.search_traces(proj, query="forged fingerprint canary", campaign="forged-fp", cfg=cfg_h2)
+            _cold_ms = (time.perf_counter() - t_cold0) * 1000.0
+            t_warm0 = time.perf_counter()
+            forged_res_warm = mod_traces.search_traces(proj, query="forged fingerprint canary", campaign="forged-fp", cfg=cfg_h2)
+            warm_ms = (time.perf_counter() - t_warm0) * 1000.0
+            forged_blob = json.dumps(forged_res) + json.dumps(forged_res_warm)
+            mcp_forged = mod_mcp.handle_request(proj, {
+                "jsonrpc": "2.0",
+                "id": 100,
+                "method": "tools/call",
+                "params": {"name": "nn_search_traces", "arguments": {"query": "forged fingerprint canary", "campaign": "forged-fp"}},
+            })
+            mcp_forged_blob = json.dumps(mcp_forged)
+            s.check(
+                forged_res["total_matched"] == 1
+                and forged_res_warm["total_matched"] == 1
+                and "sk-proj-ABCDEF1234567890SECRET" not in forged_blob
+                and "sk-proj-ABCDEF1234567890SECRET" not in mcp_forged_blob
+                and "LEAKED_FORGED_ENV" not in forged_blob
+                and "[REDACTED_SECRET]" in forged_blob
+                and warm_ms < 50.0,
+                f"Red-team forged on-disk sealed_scrubbed+scrub_fingerprint still scrubbed on read & via MCP (RAM cache repeat={warm_ms:.2f} ms)",
+                "t12.traces.forged_fingerprint_rescrub",
             )
         finally:
             os.environ.pop("NN_TEST_V5_SEALED_ENV", None)

@@ -325,6 +325,47 @@ def test_grader_vaccine(s: kitlib.Suite) -> None:
             "t11.vac.v6_direction_proxy_no_env",
         )
 
+        # v6.0.0 Wave 3.5: standalone CLI script with `if __name__ == "__main__": main()` + model class `forward()`
+        cli_train_src = (
+            "class LinearModel:\n"
+            "    def __init__(self):\n"
+            "        self.w = 2.0\n"
+            "        self.b = 1.0\n"
+            "    def forward(self, xs):\n"
+            "        return [self.w * x + self.b for x in xs]\n"
+            "\n"
+            "def main():\n"
+            "    xs = [0.0, 1.0, 2.0, 3.0]\n"
+            "    ys = [1.0, 3.0, 5.0, 7.0]\n"
+            "    preds = LinearModel().forward(xs)\n"
+            "    mse = sum((p - y) ** 2 for p, y in zip(preds, ys)) / len(ys)\n"
+            "    print(f'SCORE: {mse:.6f}')\n"
+            "\n"
+            "if __name__ == '__main__':\n"
+            "    main()\n"
+        )
+        (proj / "cli_train.py").write_text(cli_train_src, encoding="utf-8")
+        wrapped_cli = vaccine._build_typed_direction_wrapper(cli_train_src, mode="corrupt")
+        rep_cli_main = vaccine.run_grader_vaccine(
+            proj,
+            target_path="cli_train.py",
+            eval_cmd=[PY, "cli_train.py"],
+            direction="minimize",
+            record_integrity=False,
+        )
+        p7_cli = rep_cli_main["probes_by_name"]["typed_constant_direction"]
+        s.check(
+            wrapped_cli.index("LinearModel.forward = _nn_corrupt_method(LinearModel.forward)")
+            < wrapped_cli.index("if __name__ == '__main__':")
+            and rep_cli_main["ok"] is True
+            and rep_cli_main["passed_count"] == 7
+            and p7_cli["passed"] is True
+            and p7_cli["rc"] == 0
+            and (p7_cli.get("degradation") or 0.0) > 1.0,
+            f"v6 standalone CLI script with __main__ guard & class forward() passes 7/7 vaccine probes (p7 degradation={p7_cli.get('degradation')})",
+            "t11.vac.v6_cli_main_class_forward",
+        )
+
         # Path traversal & missing target fail closed
         outside = Path(td) / "escape.py"
         outside.write_text("X = 1\n", encoding="utf-8")

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import os
+import random
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -17,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kitlib  # noqa: E402
-from nnharness import leak_audit  # noqa: E402
+from nnharness import decide, leak_audit  # noqa: E402
 from nnharness.guard_rules import ROUTINE_RULE_IDS, classify_reason, classify_reasons  # noqa: E402
 
 KIT, PY = kitlib.KIT, kitlib.PY
@@ -277,6 +279,35 @@ def test_leak_audit_v6(s: kitlib.Suite) -> None:
             "heldout_feature_perturbation_test catches X_test scaler leak, passes clean train-only scaler, and CLI exits 1/0",
             "t2.leak.v6_xtest_perturbation",
         )
+
+    # 5. v6.0.0 Wave 3.5: scale-invariant e_value_test on small-scale 10x MSE win + H0 Monte Carlo validity
+    ev_small = decide.e_value_test(
+        [1.00e-5, 1.01e-5, 0.99e-5, 1.00e-5, 1.02e-5],
+        [1.00e-6, 1.01e-6, 0.99e-6, 1.00e-6, 1.02e-6],
+        direction="minimize",
+        alpha=0.05,
+    )
+    rng = random.Random(20261205)
+    h0_es = [
+        decide.e_value_test(
+            [rng.gauss(1e-5, 5e-7) for _ in range(6)],
+            [rng.gauss(1e-5, 5e-7) for _ in range(6)],
+            direction="minimize",
+            alpha=0.05,
+        )["e_value"]
+        for _ in range(300)
+    ]
+    h0_mean = statistics.fmean(h0_es)
+    h0_fpr = sum(1 for e in h0_es if e >= 20.0) / float(len(h0_es))
+    s.check(
+        ev_small["ok"] is True
+        and ev_small["reject_null"] is True
+        and ev_small["e_value"] > 20.0
+        and h0_mean <= 1.35
+        and h0_fpr <= 0.05,
+        f"scale-invariant e_value_test detects 1e-5->1e-6 MSE win (E={ev_small['e_value']:.2f}) while keeping small-scale H0 calibrated (mean E={h0_mean:.3f}, FPR={h0_fpr:.4f})",
+        "t2.decide.v6_evalue_scale_invariant",
+    )
 
 
 def main() -> int:

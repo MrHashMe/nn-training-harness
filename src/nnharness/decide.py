@@ -688,7 +688,9 @@ def e_value_test(
     sign = 1.0 if direction == "maximize" else -1.0
     scale_mag = max(max(abs(x) for x in xa + xb), 1e-12)
     paired = (na == nb and na >= 2)
-    var_floor = 1e-9  # guards against discrete/quantized metric zero-variance blowup
+    # Scale-invariant variance floor guarding against discrete/quantized metric zero-variance blowup
+    # without crushing small-scale metrics (e.g. 1e-5 -> 1e-6 MSE losses).
+    var_floor = max(1e-30, (1e-6 * scale_mag) ** 2)
     se = 0.0
     df = 0
     sigma_hat = 0.0

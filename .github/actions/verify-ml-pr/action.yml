@@ -78,7 +78,7 @@ runs:
         INPUT_FAIL_ON_TAMPER: ${{ inputs.fail-on-tamper }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
-        python3 - <<'PY'
+        python3 -I - <<'PY'
         import json
         import os
         import subprocess

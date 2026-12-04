@@ -16,6 +16,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import stat
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -357,6 +358,7 @@ def freeze_state(root: Path, cfg: Dict[str, Any], note: str = "", lock_fn=None) 
             "sha256": dig,
             "size": st.st_size,
             "mtime_ns": getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)),
+            "ctime_ns": getattr(st, "st_ctime_ns", int(st.st_ctime * 1e9)),
         }
         file_shas[rel] = dig
 
@@ -375,6 +377,7 @@ def freeze_state(root: Path, cfg: Dict[str, Any], note: str = "", lock_fn=None) 
             "blocks": info["blocks"],
             "size": st.st_size,
             "mtime_ns": getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)),
+            "ctime_ns": getattr(st, "st_ctime_ns", int(st.st_ctime * 1e9)),
         }
         region_shas[rel] = info["outer_sha256"]
 
@@ -517,20 +520,27 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
         if not isinstance(meta, dict) or not meta.get("sha256"):
             continue
         p = root / rel
-        if not p.is_file():
-            missing.append(rel)
-            continue
         try:
-            st = p.stat()
+            st = os.stat(p)
         except OSError:
             missing.append(rel)
             continue
-        if (not full_hash
-                and st.st_size > SMALL_FILE_HASH_LIMIT
+        if not stat.S_ISREG(st.st_mode):
+            missing.append(rel)
+            continue
+        # Always direct-hash high-value small files (frozen evaluators, hooks, configs) on every
+        # PostToolUse call (catches same-size os.utime() attacks); use stat fast-path on vendored
+        # kit modules/scripts (`.claude/nnharness/**`, `.claude/skills/**`) and >1 MiB blobs when
+        # full_hash=False so p95 stays well <10 ms even on cold Windows CPython 3.8 VMs
+        # (full_hash=True on verify/finalize still hashes every tracked file unconditionally).
+        is_vendored_kit = rel.startswith((".claude/nnharness/", ".claude/skills/"))
+        allow_stat_fast = (not full_hash) and (is_vendored_kit or st.st_size > SMALL_FILE_HASH_LIMIT)
+        if (allow_stat_fast
                 and meta.get("size") is not None
                 and meta.get("mtime_ns") is not None
                 and st.st_size == meta["size"]
-                and getattr(st, "st_mtime_ns", None) == meta["mtime_ns"]):
+                and getattr(st, "st_mtime_ns", None) == meta["mtime_ns"]
+                and (meta.get("ctime_ns") is None or getattr(st, "st_ctime_ns", None) == meta["ctime_ns"])):
             continue
         try:
             dig = sha256_file(p)

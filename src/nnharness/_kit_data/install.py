@@ -966,7 +966,9 @@ def main():
     ap = argparse.ArgumentParser(description="Install, upgrade or remove the nn-training harness.")
     ap.add_argument("--version", action="store_true", help="print harness version and kit commit, then exit")
     ap.add_argument("--target", help="project repository root")
-    ap.add_argument("--agents", help="claude, codex, cursor, gemini, agy (comma separated) or all")
+    ap.add_argument("--agents",
+                    help="comma-separated: claude, codex, cursor, gemini, agy; 'all' expands to "
+                         "claude,codex,cursor (add gemini,agy explicitly, e.g. --agents all,gemini,agy)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--uninstall", action="store_true")
     ap.add_argument("--statusline", action="store_true")

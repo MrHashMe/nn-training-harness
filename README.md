@@ -58,7 +58,7 @@ nn plan --task my-model --metric val/loss --direction minimize --seeds 1,2,3
 
 ## 4-Stage SOTA Lifecycle, v3 Control Plane & 8 Opt-In `uv` Recipe Packs
 
-The harness follows a strict **Plan → Train → Eval → Export → Finalize** lifecycle (`nn plan` → `nn profile` + `runlog.preflight_check()` + `nn launch`/`nn wrap` → `nn score --isolate` + `nn compare --claim` + `nn verify --trajectory` + `nn alerts` → `nn export-check` + `nn report` + `nn finalize --dry-run`), paired with strictly read-only `nn mcp`, zero-dep live SSE `nn ui`, no-daemon Slurm HPC (`nn remote`), and opt-in v3 search intelligence (`nn loop start --topology tree --debug-budget 2 --novelty-threshold 0.88 --model-pool fast,strong --async-plan`).
+The harness follows a strict **Plan → Train → Eval → Export → Finalize** lifecycle (`nn plan` → `nn profile` + `runlog.preflight_check()` + `nn launch`/`nn wrap` → `nn score --isolate` + `nn compare --claim` + `nn verify --trajectory` + `nn alerts` → `nn export-check` + `nn report` + `nn finalize --dry-run`), paired with strictly read-only `nn mcp`, zero-dep live SSE `nn ui`, no-daemon Slurm HPC (`nn remote`), and opt-in v3 search intelligence (`nn loop start --topology tree --tree-debug-budget 2 --novelty-threshold 0.88 --model-pool fast,strong --async-plan`).
 
 Eight isolated, opt-in `uv` SOTA ML & interop packs live under `recipes/` (leaving the stdlib core dependency-free):
 `pretrain` · `rlvr` · `flora-floodgates` · `autoresearch` · `tabular-ts` · `gepa` · `autokernel` · `harbor` — see [docs/RECIPES.md](docs/RECIPES.md).
@@ -67,10 +67,10 @@ Eight isolated, opt-in `uv` SOTA ML & interop packs live under `recipes/` (leavi
 
 | Read | For |
 |---|---|
-| [CHANGELOG.md](CHANGELOG.md) | SemVer v2.0.0 release notes & Guard behaviour log |
+| [CHANGELOG.md](CHANGELOG.md) | SemVer v3.0.0 release notes & Guard behaviour log |
 | [docs/EVIDENCE.md](docs/EVIDENCE.md) | Measured evidence ledger, platform qualification matrix & offline repro commands |
 | [docs/SECURITY.md](docs/SECURITY.md) | One-page threat model, 5 layers, Protection Levels 1–4 & platform limits |
-| [docs/RECIPES.md](docs/RECIPES.md) | Zero-edit HF/Lightning/regex wrappers, PyTorch integration & 7 opt-in `uv` SOTA packs |
+| [docs/RECIPES.md](docs/RECIPES.md) | Zero-edit HF/Lightning/regex wrappers, PyTorch integration & 8 opt-in `uv` SOTA packs |
 | [docs/PROMPT_PROOF_AUDIT.md](docs/PROMPT_PROOF_AUDIT.md) | Hardened prompt engineering audit, token budgets, criteria & GEPA optimizer handoff |
 | [docs/GUIDE.md](docs/GUIDE.md) | Step-by-step usage guide & scenarios (`nnloop`, `nnremote`, worktrees) |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Internal architecture & module map (`src/nnharness/`, `.claude/`) |

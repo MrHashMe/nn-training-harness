@@ -3,6 +3,27 @@
 All notable changes to `nn-training-harness` are documented here.
 Historical per-round upgrade diaries prior to v2.0.0 are frozen under `docs/upgrade/REPORT.md` and `docs/upgrade/PROGRESS.md`.
 
+## [3.0.0] — 2026-12-04 (`feat/v3-sota`)
+
+### Phase 1: Integrity, Isolation & Region Locks
+- **Region-level `EVOLVE-BLOCK` Guard & PostToolUse Tripwire (`nnharness.evolve_blocks`, `nn_guard.py`, `nn_posttool.py`):** Locks code outside `# EVOLVE-BLOCK-START` / `# EVOLVE-BLOCK-END` against unauthorized edits (including directory/mass-edit/formatter/archive commands targeting `region_locked_paths`), with `G-REGION-EDIT` rule IDs and PostToolUse hash-verification tripwires (`mutation_gate.py` 9/9 mutants caught).
+- **Full-Trajectory Verification (`expctl verify --trajectory` / `nn verify --trajectory`):** Verifies the integrity hash chain, freeze snapshot, loop ledger hash chain, run manifests, independent `score.json` records, and checkpoint SHA-256 hashes (with `verify_checkpoints=False` fast path for live SSE polling).
+- **macOS Seatbelt & Parallel GPU Worktrees:** `nnharness.protection` generates per-run macOS `sandbox-exec` `.sb` profiles scoped strictly to `{run_dir}` via `-D RUN_DIR={run_dir}`; `nnloop.py` isolates concurrent `--gpus` workers in ephemeral `git worktree`s with retry-backed Windows cleanup.
+
+### Phase 2–3: Verified Delivery, Read-Only MCP, Alerts & Zero-Dep Local WebUI
+- **Verified Delivery (`nn finalize` / `nnharness.finalize`):** Fail-closed trajectory verification, clean branch creation, `PR_SUMMARY.md`, `attestation.json` (with `DEAD_ENDS` and verified `decide` stats), and draft-only PR creation gated by `G-FINALIZE-PR` (blocks `nn`/`expctl`/quoted/`python -c` PR creation/push without explicit approval; never auto-merges).
+- **Strictly Read-Only Local MCP Server (`nn mcp` / `nnharness.mcp_server`):** Zero-dep JSON-RPC 2.0 stdio server exposing 8 read-only tools and 6 `nn://` resources with recursive secret redaction and non-ASCII sealed-path diff scrubbing. Symmetric `install.py --mcp` / `--uninstall` registers and cleans only local `nn-training` across Claude Code, Cursor, and Codex.
+- **Structured Run Alerts (`nn alerts` / `nnharness.alerts`):** Detects `NAN_INF_LOSS`, divergence, throughput collapse, stagnation, budget warnings, and tamper state.
+- **Zero-Dependency Local WebUI (`nn ui` / `nnharness.webui`):** `127.0.0.1`-only HTTP + SSE live dashboard with `Host`-header DNS-rebinding defense, inline SVG curves/Pareto plots, `POST` rejection (`405`), campaign `DEAD_ENDS.md` discovery, and offline `--export` single-file HTML.
+
+### Phase 4–5: Opt-In Search Intelligence, Slurm HPC & Harbor Interop
+- **Opt-In Search Intelligence (`nnharness.search`, `nnloop.py`):** `UctTreeSearch` (`--topology tree`, `--tree-debug-budget`), AST/diff `NoveltyFilter` (`--novelty-threshold`), UCB1 `BanditModelRouter` (`--model-pool`), cross-campaign `LessonStore` (`.nnharness/lessons.jsonl`), bounded 5K-char context + `DEAD_ENDS.md`, and `--async-plan` (`AsyncPlanPrefetcher`). Default topology stays `linear` per honest RTX 5090 Kill-Test (`HOLD opt-in`).
+- **No-Daemon Slurm HPC (`nnremote.py`), Harbor Interop (`recipes/harbor/`), & SQLite Mirror (`tools/sync_trackio.py`):** Native `sbatch`/`squeue`/`scancel`/`sacct` backend with `--dependency=afterany` segment chaining and shared cross-worktree spending ledger; bidirectional Harbor task/sandbox interop (Docker/Modal/Daytona); pure-stdlib SQLite metric warehouse (`nnharness.sqlite/v1`).
+
+### Phase 6: Real Empirical Benchmarks & Prompt Hardening
+- **Real GPU & Budget-Capped Live Runners:** `benchmarks/run_v3_gpu_bench.py` (RTX 5090 search topology head-to-head + Kill-Test + 3 SOTA CUDA packs) and `benchmarks/run_live_pilot.py` (strictly USD-capped live Prompt Proof + 5-arm `compare_protocol.py` pilot).
+- **Live Verification Evidence (`docs/EVIDENCE.md`, `docs/PROMPT_PROOF_AUDIT.md`):** Recorded live WSL2 `bwrap` 15/15 L3 protection bench, live Docker air-gap + Harbor sandbox, live RTX 5090 topology/SOTA/control-plane runs, and live Codex Prompt Proof (fixing `.claude/agents/experiment-reviewer.md` `Q1: PASS + Q2: REFUTED -> APPROVE WITH CAVEATS`) & `bare_agent` false-endorsement detection.
+
 ## [2.0.0] — 2026-12-04 (`feat/v2-sota`)
 
 ### Non-Text Integrity & Independent Verification (Tiers 0–2)

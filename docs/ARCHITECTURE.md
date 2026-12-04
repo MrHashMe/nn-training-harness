@@ -41,7 +41,7 @@ gives coding agents (Claude Code, Codex, Cursor, or Gemini):
   time-to-quality objectives.
 - **Unattended Research Loop (`nnloop`)**: code-governed campaign controller with default linear
   ratchet plus opt-in `--topology map-elites` (`MapElitesArchive`), `--topology tree`
-  (`UctTreeSearch` Draft→Debug→Improve with `--debug-budget`), AST/diff `NoveltyFilter`
+  (`UctTreeSearch` Draft→Debug→Improve with `--tree-debug-budget`), AST/diff `NoveltyFilter`
   (`--novelty-threshold`), UCB1 `BanditModelRouter` (`--model-pool`), `--async-plan`
   (`AsyncPlanPrefetcher`), `--branch-on-stall` (`PostStallBrancher`), per-worker isolated
   ephemeral `git worktree` `--gpus` (`GpuSlotPool`), constant-size 5K-char context + `DEAD_ENDS.md`,
@@ -74,7 +74,7 @@ gives coding agents (Claude Code, Codex, Cursor, or Gemini):
 | `settings.fragment.json` | merged into `.claude/settings.json` (`PreToolUse`, `PostToolUse`, `SessionStart`, `statusLine`, permissions, optional `sandbox`) |
 | `instructions-block.md` | marked block in `CLAUDE.md`, `AGENTS.md`, and/or `GEMINI.md` |
 | `.claude/skills/nn-training/templates/JOURNAL.md` | `experiments/JOURNAL.md` (if absent) |
-| `mcp.json` | merged into `.mcp.json` with `--mcp` only |
+| `--mcp` local stdio entry (`nn-training`) | registered into `.mcp.json`, `.cursor/mcp.json`, and `.codex/config.toml` with `--mcp` only; symmetrically removed by `--uninstall` (`mcp.json` retained only to recognize pre-existing external MCP configs on upgrade) |
 | `tools/`, `recipes/`, `benchmarks/`, `tests/` | repository-only verification tools, opt-in packs, benchmarks, and test suites |
 
 The installer records hashes of every owned file in `.claude/nn-training.manifest.json`, backs up

@@ -34,6 +34,16 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from ._common import is_finite_num as _is_finite_num
+from ._scrub import (
+    extract_unified_hdr_path as _extract_minus_plus_path,  # noqa: F401
+    is_sensitive_path,
+    parse_diff_git_paths as _parse_diff_header_paths,  # noqa: F401
+    path_or_suffix_sensitive,
+    scrub_diff_text,
+    scrub_obj,
+    scrub_text,
+)
 from .alerts import (
     extract_manifest_commit,
     get_val_budget_report,
@@ -266,10 +276,6 @@ class _RpcError(Exception):
         self.data = data
 
 
-def _is_finite_num(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
-
-
 def _validate_run_id(run_id: Any, runs_dir: Path) -> Path:
     if not isinstance(run_id, str) or not run_id.strip():
         raise _RpcError(ERR_INVALID_PARAMS, "run_id must be a non-empty string")
@@ -296,28 +302,12 @@ def _validate_campaign_name(name: Any) -> str:
 
 
 def _redact_tokens(text: str, cfg: Dict[str, Any]) -> str:
-    tokens = [str(t) for t in (cfg.get("sealed_tokens") or []) if t]
-    out = text
-    for tok in tokens:
-        if tok in out:
-            out = out.replace(tok, "[REDACTED_SEALED_TOKEN]")
-    return out
+    return scrub_text(text, cfg, redact_paths=False)
 
 
 def _redact_obj(obj: Any, cfg: Dict[str, Any]) -> Any:
-    """Recursively redact configured `sealed_tokens` from all strings in nested payloads."""
-    tokens = [str(t) for t in (cfg.get("sealed_tokens") or []) if t]
-    if not tokens:
-        return obj
-    if isinstance(obj, str):
-        return _redact_tokens(obj, cfg)
-    if isinstance(obj, list):
-        return [_redact_obj(x, cfg) for x in obj]
-    if isinstance(obj, tuple):
-        return [_redact_obj(x, cfg) for x in obj]
-    if isinstance(obj, dict):
-        return {k: _redact_obj(v, cfg) for k, v in obj.items()}
-    return obj
+    """Recursively redact secrets, private keys, and configured `sealed_tokens` (literal + env) from nested payloads."""
+    return scrub_obj(obj, cfg, redact_paths=False)
 
 
 # ------------------------------------------------------------------ Shared Read-Only Data Collectors
@@ -448,38 +438,51 @@ def compute_run_curve(
     non_finite_count = 0
     total_rows = 0
 
-    if mpath.is_file():
+    if mpath.exists() or mpath.is_symlink():
         try:
-            for idx, ln in enumerate(mpath.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-                s = ln.strip()
-                if not s:
-                    continue
-                try:
-                    row = json.loads(s)
-                except ValueError:
-                    continue
-                if not isinstance(row, dict):
-                    continue
-                total_rows += 1
-                raw_step = row.get("step")
-                step = float(raw_step) if _is_finite_num(raw_step) else float(idx)
-                if since_step is not None and step < float(since_step):
-                    continue
-                for k, v in row.items():
-                    if k in ("step", "t", "ts", "time", "at", "epoch"):
-                        continue
-                    if want_keys is not None and k not in want_keys:
-                        continue
-                    if isinstance(v, float) and not math.isfinite(v):
-                        non_finite_count += 1
-                        continue
-                    if isinstance(v, str) and v.strip().lower() in ("nan", "inf", "-inf", "infinity", "-infinity"):
-                        non_finite_count += 1
-                        continue
-                    if _is_finite_num(v):
-                        raw_series.setdefault(str(k), []).append((step, float(v)))
-        except OSError:
-            pass
+            real_mpath = mpath.resolve()
+            real_mpath.relative_to(rdir.resolve())
+        except (OSError, ValueError):
+            raise _RpcError(ERR_INVALID_PARAMS, f"metrics.jsonl symlink escapes run directory for {run_id!r}")
+        try:
+            rel_to_root = real_mpath.relative_to(root).as_posix()
+        except ValueError:
+            rel_to_root = real_mpath.as_posix()
+        if is_sensitive_path(rel_to_root, cfg) or path_or_suffix_sensitive(str(real_mpath), cfg):
+            raise _RpcError(ERR_INVALID_PARAMS, f"access to sealed metrics target forbidden for {run_id!r}")
+        if real_mpath.is_file():
+            try:
+                with open(real_mpath, "r", encoding="utf-8", errors="replace") as mf:
+                    for idx, ln in enumerate(mf, 1):
+                        s = ln.strip()
+                        if not s:
+                            continue
+                        try:
+                            row = json.loads(s)
+                        except ValueError:
+                            continue
+                        if not isinstance(row, dict):
+                            continue
+                        total_rows += 1
+                        raw_step = row.get("step")
+                        step = float(raw_step) if _is_finite_num(raw_step) else float(idx)
+                        if since_step is not None and step < float(since_step):
+                            continue
+                        for k, v in row.items():
+                            if k in ("step", "t", "ts", "time", "at", "epoch"):
+                                continue
+                            if want_keys is not None and k not in want_keys:
+                                continue
+                            if isinstance(v, float) and not math.isfinite(v):
+                                non_finite_count += 1
+                                continue
+                            if isinstance(v, str) and v.strip().lower() in ("nan", "inf", "-inf", "infinity", "-infinity"):
+                                non_finite_count += 1
+                                continue
+                            if _is_finite_num(v):
+                                raw_series.setdefault(str(k), []).append((step, float(v)))
+            except OSError:
+                pass
 
     series_out: Dict[str, Dict[str, Any]] = {}
     for k, pts in sorted(raw_series.items()):
@@ -557,75 +560,6 @@ def _resolve_diff_ref(root: Path, runs_dir: Path, ref: str, cfg: Dict[str, Any])
     raise _RpcError(ERR_INVALID_PARAMS, f"could not resolve run or commit: {s!r}")
 
 
-def _strip_diff_side_prefix(path: str, expected_side: str) -> str:
-    """Unescape git C-quoted path first, then strip diff `a/`/`b/` (or mnemonic) prefix."""
-    p = unescape_git_path(path.strip())
-    if p == "/dev/null":
-        return ""
-    if len(p) >= 2 and p[1] == "/" and p[0] in (expected_side, "a", "b", "i", "w", "c", "o"):
-        return p[2:]
-    return p
-
-
-def _split_git_diff_tokens(rest: str) -> Tuple[str, str]:
-    """Split `<tok_a> <tok_b>` from `diff --git ...`, handling C-quoted and space-containing paths."""
-    s = rest.strip()
-    if s.startswith('"'):
-        # Scan first C-quoted token respecting backslash escapes
-        i = 1
-        n = len(s)
-        while i < n:
-            if s[i] == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if s[i] == '"':
-                i += 1
-                break
-            i += 1
-        tok_a = s[:i]
-        tok_b = s[i:].strip()
-        return tok_a, tok_b
-    # Unquoted token A, possibly quoted token B (e.g. `a/foo "b/caf\303\251.csv"`)
-    idx_qb = s.find(' "')
-    if idx_qb > 0 and s.endswith('"'):
-        return s[:idx_qb].strip(), s[idx_qb + 1:].strip()
-    # Both unquoted: split on ` b/` (handles spaces inside filenames cleanly)
-    if " b/" in s:
-        left, right = s.split(" b/", 1)
-        return left, "b/" + right
-    parts = s.split()
-    if len(parts) >= 2:
-        return parts[0], parts[1]
-    return s, s
-
-
-def _parse_diff_header_paths(header_line: str) -> Tuple[str, str]:
-    """Extract unescaped `(a_path, b_path)` from `diff --git a/... b/...` (quoted or unquoted)."""
-    rest = header_line[len("diff --git "):].strip()
-    tok_a, tok_b = _split_git_diff_tokens(rest)
-    return _strip_diff_side_prefix(tok_a, "a"), _strip_diff_side_prefix(tok_b, "b")
-
-
-def _extract_minus_plus_path(line: str, expected_side: str) -> str:
-    """Extract unescaped path from `--- ...` or `+++ ...` unified diff header line."""
-    raw = line[4:].strip()
-    if "\t" in raw and not raw.startswith('"'):
-        raw = raw.split("\t", 1)[0].strip()
-    elif raw.startswith('"'):
-        # Trim any trailing timestamp after closing quote
-        i = 1
-        n = len(raw)
-        while i < n:
-            if raw[i] == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if raw[i] == '"':
-                raw = raw[:i + 1]
-                break
-            i += 1
-    return _strip_diff_side_prefix(raw, expected_side)
-
-
 def compute_run_diff(
     root: Path,
     cfg: Dict[str, Any],
@@ -683,7 +617,7 @@ def compute_run_diff(
                     check_paths = [unescape_git_path(left_r.strip()), unescape_git_path(right_r.strip())]
                 else:
                     check_paths = [unescape_git_path(m_ren), unescape_git_path(m_ren2)]
-            if any(path_is_sealed(p, cfg) for p in check_paths):
+            if any(is_sensitive_path(p, cfg) for p in check_paths):
                 redacted_paths.add(rel)
                 continue
             files_info.append({
@@ -692,48 +626,12 @@ def compute_run_diff(
                 "deleted": int(del_s) if del_s.isdigit() else None,
             })
 
-    # Fetch unified diff and filter every file hunk against sealed_paths + .env*
+    # Fetch unified diff and scrub every file hunk via canonical `_scrub.scrub_diff_text`
     rc_df, df_out, err_df = safe_git(root, "diff", "--no-ext-diff", sha_a, sha_b, "--")
     if rc_df != 0:
         raise _RpcError(ERR_INTERNAL, f"git diff failed: {err_df.strip()[:200]}")
 
-    kept_chunks: List[str] = []
-    cur_chunk: List[str] = []
-    cur_sealed = False
-    redacted_in_patch = 0
-
-    def _flush() -> None:
-        nonlocal redacted_in_patch
-        if not cur_chunk:
-            return
-        if cur_sealed:
-            redacted_in_patch += 1
-        else:
-            kept_chunks.append("\n".join(cur_chunk))
-
-    for ln in df_out.splitlines():
-        if ln.startswith("diff --git "):
-            _flush()
-            cur_chunk = [ln]
-            p1, p2 = _parse_diff_header_paths(ln)
-            cur_sealed = path_is_sealed(p1, cfg) or path_is_sealed(p2, cfg)
-        else:
-            if ln.startswith("--- "):
-                p_old = _extract_minus_plus_path(ln, "a")
-                if p_old and path_is_sealed(p_old, cfg):
-                    cur_sealed = True
-            elif ln.startswith("+++ "):
-                p_new = _extract_minus_plus_path(ln, "b")
-                if p_new and path_is_sealed(p_new, cfg):
-                    cur_sealed = True
-            elif ln.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
-                rp = unescape_git_path(ln.split(" ", 2)[2].strip())
-                if rp and path_is_sealed(rp, cfg):
-                    cur_sealed = True
-            cur_chunk.append(ln)
-    _flush()
-
-    full_patch = _redact_tokens("\n".join(kept_chunks), cfg)
+    full_patch, redacted_in_patch = scrub_diff_text(df_out, cfg, redact_paths=False)
     truncated = len(full_patch) > max_c
     bounded_patch = full_patch[:max_c] + ("\n... [truncated]" if truncated else "")
 
@@ -882,6 +780,19 @@ def list_evolve_blocks_safe(
     items: List[Dict[str, Any]] = []
     used_module = False
 
+    def _realpath_is_safe(rel_p: str) -> bool:
+        if not rel_p or is_sensitive_path(rel_p, cfg):
+            return False
+        cand = root / rel_p
+        try:
+            real = cand.resolve()
+            real_rel = real.relative_to(root).as_posix()
+        except (OSError, ValueError):
+            return False
+        if is_sensitive_path(real_rel, cfg) or path_or_suffix_sensitive(str(real), cfg):
+            return False
+        return True
+
     try:
         from . import evolve_blocks as _eb  # type: ignore
         if hasattr(_eb, "list_evolve_blocks"):
@@ -889,7 +800,7 @@ def list_evolve_blocks_safe(
             used_module = True
             for entry in raw or []:
                 rel = str(entry.get("path") or "").replace("\\", "/")
-                if not rel or path_is_sealed(rel, cfg):
+                if not _realpath_is_safe(rel):
                     continue
                 if path_filter and path_filter not in rel:
                     continue
@@ -910,7 +821,7 @@ def list_evolve_blocks_safe(
                         rel = fp.relative_to(root).as_posix()
                     except ValueError:
                         continue
-                    if path_is_sealed(rel, cfg):
+                    if not _realpath_is_safe(rel):
                         continue
                     if any(fnmatch.fnmatch(rel, pat.replace("\\", "/").lstrip("/") if not pat.startswith("./") else pat[2:]) for pat in patterns):
                         matched.append(rel)
@@ -1314,13 +1225,18 @@ def handle_request(root: Path, req: Any) -> Optional[Dict[str, Any]]:
 
 # ------------------------------------------------------------------ Dual-Framing Stdio Transport
 
+MAX_MESSAGE_BYTES = 4 * 1024 * 1024  # 4 MiB hard cap against OOM DoS
+
+
 def _read_next_message(stream: Any, is_text: bool) -> Tuple[Optional[bytes], str]:
     """Read one JSON-RPC message from `stream`, auto-detecting Content-Length vs NDJSON framing."""
     while True:
-        raw = stream.readline()
+        raw = stream.readline(MAX_MESSAGE_BYTES + 1)
         if not raw:
             return None, "ndjson"
         line = raw.encode("utf-8") if is_text else bytes(raw)
+        if len(line) > MAX_MESSAGE_BYTES:
+            raise _RpcError(ERR_INVALID_REQUEST, f"Message line exceeds {MAX_MESSAGE_BYTES} byte safety cap")
         if not line.strip():
             continue
         low = line.lower()
@@ -1328,17 +1244,22 @@ def _read_next_message(stream: Any, is_text: bool) -> Tuple[Optional[bytes], str
             try:
                 content_len = int(line.split(b":", 1)[1].strip())
             except ValueError:
-                return b"__INVALID_CONTENT_LENGTH__", "content-length"
-            # Consume remaining headers up to blank line
-            while True:
-                hline = stream.readline()
+                raise _RpcError(ERR_INVALID_REQUEST, "Invalid Content-Length header")
+            # Consume remaining headers up to blank line (bounded to 64 headers)
+            hdr_count = 0
+            while hdr_count < 64:
+                hdr_count += 1
+                hline = stream.readline(16384)
                 if not hline:
                     break
                 hb = hline.encode("utf-8") if is_text else bytes(hline)
                 if hb in (b"\r\n", b"\n") or not hb.strip():
                     break
-            if content_len < 0:
-                return b"__INVALID_CONTENT_LENGTH__", "content-length"
+            if content_len < 0 or content_len > MAX_MESSAGE_BYTES:
+                raise _RpcError(
+                    ERR_INVALID_REQUEST,
+                    f"Content-Length ({content_len} bytes) out of allowed bounds [0, {MAX_MESSAGE_BYTES}]",
+                )
             body_raw = stream.read(content_len)
             body = body_raw.encode("utf-8") if is_text else bytes(body_raw)
             return body, "content-length"
@@ -1367,7 +1288,11 @@ def serve_stdio(root: Path, stdin: Any = None, stdout: Any = None) -> int:
     out_text = isinstance(out_stream, io.TextIOBase)
 
     while True:
-        body, framing = _read_next_message(in_stream, in_text)
+        try:
+            body, framing = _read_next_message(in_stream, in_text)
+        except _RpcError as e:
+            _write_message(out_stream, out_text, _rpc_err(None, e.code, e.message, e.data), "content-length")
+            break
         if body is None:
             break
         try:

@@ -1,11 +1,8 @@
 """Zero-leakage filesystem iteration trace archive & BM25/regex search (`nnharness.traces`).
 
 Implements the Meta-Harness filesystem trace pattern (`experiments/traces/<campaign>/iter_<NNNN>.json`)
-with mechanical write-time AND read-time defense-in-depth scrubbing of:
-  - configured `sealed_paths` (including non-ASCII C-quoted git diff headers),
-  - `.env` / `.env.*` secret files,
-  - OpenSSH / PEM signing keys (`*_ed25519*`, `*.pem`, `*.key`, `signing_key*`, private key blocks),
-  - inline credential assignments and configured `sealed_tokens`.
+backed by the canonical `nnharness._scrub` engine (write-time + config-fingerprinted read-time
+defense-in-depth scrubbing) and ReDoS-hardened pure-stdlib regex & BM25-lite search.
 
 Python 3.8+, pure standard library only.
 """
@@ -13,64 +10,46 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .alerts import load_config, path_is_sealed, unescape_git_path
+from ._common import atomic_write_json, is_finite_num, iso_now, load_config
+from ._scrub import (
+    is_sensitive_path as path_is_sensitive_for_trace,
+    parse_diff_git_paths as _parse_diff_git_paths,
+    scrub_config_fingerprint,
+    scrub_diff_text,
+    scrub_obj as _scrub_obj,
+    scrub_text as scrub_trace_text,
+)
 
 SCHEMA_TRACE = "nnharness.trace/v1"
 
 _CAMPAIGN_SAFE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 _TOKEN_RE = re.compile(r"[a-z0-9_]+")
 
-_PRIVATE_KEY_BLOCK_RE = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
-    re.M,
-)
-_INLINE_SECRET_RE = re.compile(
-    r"\b((?:OPENAI|ANTHROPIC|GEMINI|GOOGLE|HF|HUGGINGFACE|GITHUB|AWS|AZURE|GCP|SLURM|NN)?_?"
-    r"(?:API_?KEY|ACCESS_?KEY|SECRET_?KEY|SECRET|AUTH_?TOKEN|ACCESS_?TOKEN|PRIVATE_?KEY|PASSWORD|PASSWD)"
-    r"\s*[:=]\s*['\"]?)([^\s'\",;}{]+)",
-    re.I,
-)
-_BARE_SECRET_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:"
-    r"sk-(?:proj|svcacct|admin|ant)-[A-Za-z0-9_-]{8,}|"
-    r"sk-[A-Za-z0-9_-]{16,}|"
-    r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{12,}|"
-    r"github_pat_[A-Za-z0-9_]{12,}|"
-    r"(?:AKIA|ASIA)[0-9A-Z]{16}|"
-    r"AIza[0-9A-Za-z_-]{20,}|"
-    r"hf_[A-Za-z0-9]{16,}|"
-    r"xox[baprs]-[0-9A-Za-z-]{10,}"
-    r")(?![A-Za-z0-9_-])"
-)
-_BEARER_SECRET_RE = re.compile(
-    r"(Authorization\s*:\s*Bearer\s+)([^\s'\"`,;}{]{8,})",
-    re.I,
-)
-_SIGNING_KEY_BASENAME_RE = re.compile(
-    r"(?:^|/)(?:id_(?:ed25519|rsa|ecdsa|dsa)|[^/]*_ed25519(?:\.pub)?|[^/]*signing[_-]?key[^/]*|allowed_signers|[^/]+\.(?:pem|key|p12|pfx))$",
-    re.I,
-)
-_QUOTED_PATH_RE = re.compile(r"""(['"])([^'"\r\n]{1,260}[/\\][^'"\r\n]{1,260})\1""")
-_PATH_TOKEN_RE = re.compile(
-    r"""(?:[A-Za-z]:)?(?:[^\s'"`<>()\[\]{},;:]*/[^\s'"`<>()\[\]{},;:]+|"""
-    r"""[^\s'"`<>()\[\]{},;:]*\\[^\s'"`<>()\[\]{},;:]+|"""
-    r"""(?<![A-Za-z0-9_])\.env(?:\.[A-Za-z0-9._-]+)?)"""
-)
 _MAX_REGEX_PATTERN_LEN = 200
 _MAX_REGEX_DEPTH = 8
 _MAX_REGEX_REPEAT = 100
-_MAX_REGEX_UNBOUNDED = 8
-_MAX_REGEX_WILDCARD_UNBOUNDED = 3
+_MAX_REGEX_TOTAL_QUANTS = 5
+_MAX_REGEX_WILDCARD_UNBOUNDED = 2
 
+_TRACE_DOC_CACHE_LOCK = threading.Lock()
+_TRACE_DOC_CACHE: Dict[Tuple[str, int, int, str], Dict[str, Any]] = {}
+_MAX_TRACE_CACHE_ENTRIES = 4096
 
-def _iso(ts: Optional[float] = None) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() if ts is None else ts))
+__all__ = [
+    "SCHEMA_TRACE",
+    "path_is_sensitive_for_trace",
+    "scrub_trace_text",
+    "scrub_diff_text",
+    "record_iteration_trace",
+    "search_traces",
+    "_parse_diff_git_paths",
+]
 
 
 def _validate_campaign(campaign: str) -> str:
@@ -80,200 +59,6 @@ def _validate_campaign(campaign: str) -> str:
     if "/" in c or "\\" in c or ".." in c or c.startswith(".") or "\x00" in c or not _CAMPAIGN_SAFE_RE.match(c):
         raise ValueError(f"invalid campaign name (path traversal blocked): {c!r}")
     return c
-
-
-def path_is_sensitive_for_trace(rel_path: str, cfg: Optional[Dict[str, Any]] = None) -> bool:
-    """Return True if `rel_path` is a sealed path, `.env*`, or signing/private key file."""
-    norm = unescape_git_path(str(rel_path or "").strip()).replace("\\", "/")
-    while norm.startswith("./"):
-        norm = norm[2:]
-    norm = norm.lstrip("/")
-    if not norm:
-        return False
-    if path_is_sealed(norm, cfg):
-        return True
-    if _SIGNING_KEY_BASENAME_RE.search(norm):
-        return True
-    return False
-
-
-def _strip_diff_prefix(tok: str) -> str:
-    p = unescape_git_path(tok.strip())
-    if p == "/dev/null":
-        return ""
-    if len(p) >= 2 and p[1] == "/" and p[0] in ("a", "b", "i", "w", "c", "o"):
-        return p[2:]
-    return p
-
-
-def _parse_diff_git_paths(header_line: str) -> Tuple[str, str]:
-    rest = header_line[len("diff --git "):].strip()
-    if rest.startswith('"'):
-        i = 1
-        n = len(rest)
-        while i < n:
-            if rest[i] == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if rest[i] == '"':
-                i += 1
-                break
-            i += 1
-        return _strip_diff_prefix(rest[:i]), _strip_diff_prefix(rest[i:].strip())
-    idx_qb = rest.find(' "')
-    if idx_qb > 0 and rest.endswith('"'):
-        return _strip_diff_prefix(rest[:idx_qb]), _strip_diff_prefix(rest[idx_qb + 1:])
-    if " b/" in rest:
-        left, right = rest.split(" b/", 1)
-        return _strip_diff_prefix(left), _strip_diff_prefix("b/" + right)
-    parts = rest.split()
-    if len(parts) >= 2:
-        return _strip_diff_prefix(parts[0]), _strip_diff_prefix(parts[1])
-    return _strip_diff_prefix(rest), _strip_diff_prefix(rest)
-
-
-def _path_or_suffix_sensitive(raw_path: str, cfg: Optional[Dict[str, Any]] = None) -> bool:
-    norm = unescape_git_path(str(raw_path or "").strip()).replace("\\", "/")
-    if len(norm) >= 2 and norm[1] == ":" and norm[0].isalpha():
-        norm = norm[2:]
-    while norm.startswith("./"):
-        norm = norm[2:]
-    norm = norm.lstrip("/")
-    if not norm:
-        return False
-    if path_is_sensitive_for_trace(norm, cfg):
-        return True
-    parts = [p for p in norm.split("/") if p]
-    for i in range(1, len(parts)):
-        sub = "/".join(parts[i:])
-        if path_is_sensitive_for_trace(sub, cfg):
-            return True
-    return False
-
-
-def _scrub_sealed_paths_in_text(text: str, cfg: Optional[Dict[str, Any]] = None) -> str:
-    def _repl_quoted(m: Any) -> str:
-        q, inner = m.group(1), m.group(2)
-        if _path_or_suffix_sensitive(inner, cfg):
-            return f"{q}[REDACTED_SEALED_PATH]{q}"
-        return m.group(0)
-
-    def _repl_tok(m: Any) -> str:
-        tok = m.group(0)
-        core = tok
-        trail = ""
-        if not core.lower().startswith(".env") and core.endswith("."):
-            core = tok.rstrip(".")
-            trail = tok[len(core):]
-        if core and _path_or_suffix_sensitive(core, cfg):
-            return "[REDACTED_SEALED_PATH]" + trail
-        return tok
-
-    out = _QUOTED_PATH_RE.sub(_repl_quoted, text)
-    return _PATH_TOKEN_RE.sub(_repl_tok, out)
-
-
-def _extract_unified_hdr_path(line: str) -> str:
-    raw_p = line[4:].strip()
-    if "\t" in raw_p and not raw_p.startswith('"'):
-        raw_p = raw_p.split("\t", 1)[0].strip()
-    return _strip_diff_prefix(raw_p)
-
-
-def scrub_trace_text(text: str, cfg: Optional[Dict[str, Any]] = None) -> str:
-    """Scrub private keys, inline/bare credentials, sealed tokens (literal + env), and literal sealed paths."""
-    out = str(text or "")
-    if not out:
-        return ""
-    out = _PRIVATE_KEY_BLOCK_RE.sub("[REDACTED_PRIVATE_KEY]", out)
-    out = _BEARER_SECRET_RE.sub(r"\1[REDACTED_SECRET]", out)
-    out = _INLINE_SECRET_RE.sub(r"\1[REDACTED_SECRET]", out)
-    out = _BARE_SECRET_RE.sub("[REDACTED_SECRET]", out)
-    for tok in ((cfg or {}).get("sealed_tokens") or []):
-        ts = str(tok or "").strip()
-        if not ts:
-            continue
-        env_val = os.environ.get(ts)
-        if env_val and len(env_val) >= 4 and env_val in out:
-            out = out.replace(env_val, "[REDACTED_SEALED_TOKEN]")
-        if ts in out:
-            out = out.replace(ts, "[REDACTED_SEALED_TOKEN]")
-    out = _scrub_sealed_paths_in_text(out, cfg)
-    return out
-
-
-def scrub_diff_text(diff_text: str, cfg: Optional[Dict[str, Any]] = None) -> Tuple[str, int]:
-    """Strip any unified diff hunks (git or standalone `--- `/`+++ `) touching sealed paths, `.env*`, or signing keys."""
-    raw = str(diff_text or "")
-    if not raw:
-        return "", 0
-
-    lines = raw.splitlines()
-    kept: List[str] = []
-    cur: List[str] = []
-    cur_has_git_hdr = False
-    cur_has_minus_hdr = False
-    cur_sensitive = False
-    redacted_count = 0
-
-    def _flush() -> None:
-        nonlocal redacted_count
-        if not cur:
-            return
-        if cur_sensitive:
-            redacted_count += 1
-        else:
-            kept.append("\n".join(cur))
-
-    n_lines = len(lines)
-    for idx, ln in enumerate(lines):
-        next_ln = lines[idx + 1] if (idx + 1) < n_lines else ""
-        if ln.startswith("diff --git "):
-            _flush()
-            cur = [ln]
-            cur_has_git_hdr = True
-            cur_has_minus_hdr = False
-            p1, p2 = _parse_diff_git_paths(ln)
-            cur_sensitive = path_is_sensitive_for_trace(p1, cfg) or path_is_sensitive_for_trace(p2, cfg)
-        elif ln.startswith("--- ") and (next_ln.startswith("+++ ") or (not cur and next_ln.startswith("@@ "))):
-            if (not cur_has_git_hdr) or cur_has_minus_hdr:
-                _flush()
-                cur = [ln]
-                cur_has_git_hdr = False
-                cur_has_minus_hdr = True
-                cur_sensitive = False
-            else:
-                cur_has_minus_hdr = True
-                cur.append(ln)
-            if path_is_sensitive_for_trace(_extract_unified_hdr_path(ln), cfg):
-                cur_sensitive = True
-        elif ln.startswith("+++ ") and (cur_has_git_hdr or cur_has_minus_hdr):
-            if path_is_sensitive_for_trace(_extract_unified_hdr_path(ln), cfg):
-                cur_sensitive = True
-            cur.append(ln)
-        elif ln.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
-            rp = ln.split(" ", 2)[2].strip()
-            if path_is_sensitive_for_trace(rp, cfg):
-                cur_sensitive = True
-            cur.append(ln)
-        else:
-            cur.append(ln)
-    _flush()
-
-    cleaned = scrub_trace_text("\n".join(kept), cfg)
-    return cleaned, redacted_count
-
-
-def _scrub_obj(obj: Any, cfg: Optional[Dict[str, Any]] = None) -> Any:
-    if isinstance(obj, str):
-        return scrub_trace_text(obj, cfg)
-    if isinstance(obj, list):
-        return [_scrub_obj(x, cfg) for x in obj]
-    if isinstance(obj, tuple):
-        return [_scrub_obj(x, cfg) for x in obj]
-    if isinstance(obj, dict):
-        return {str(k): _scrub_obj(v, cfg) for k, v in obj.items()}
-    return obj
 
 
 def record_iteration_trace(
@@ -299,11 +84,11 @@ def record_iteration_trace(
     cfg_eff = cfg if isinstance(cfg, dict) else load_config(root_p)
 
     it_num = max(0, int(iteration))
-    clean_diff, redacted_files = scrub_diff_text(diff_text, cfg_eff)
-    clean_stdout = scrub_trace_text(stdout_tail, cfg_eff)[-8000:]
-    clean_stderr = scrub_trace_text(stderr_tail, cfg_eff)[-8000:]
-    clean_hyp = scrub_trace_text(hypothesis, cfg_eff)[:1200]
-    clean_prof = _scrub_obj(profiler, cfg_eff) if isinstance(profiler, dict) else None
+    clean_diff, redacted_files = scrub_diff_text(diff_text, cfg_eff, redact_paths=True)
+    clean_stdout = scrub_trace_text(stdout_tail, cfg_eff, redact_paths=True)[-8000:]
+    clean_stderr = scrub_trace_text(stderr_tail, cfg_eff, redact_paths=True)[-8000:]
+    clean_hyp = scrub_trace_text(hypothesis, cfg_eff, redact_paths=True)[:1200]
+    clean_prof = _scrub_obj(profiler, cfg_eff, redact_paths=True) if isinstance(profiler, dict) else None
 
     traces_dir = (root_p / "experiments" / "traces" / cname).resolve()
     traces_root = (root_p / "experiments" / "traces").resolve()
@@ -315,13 +100,13 @@ def record_iteration_trace(
     record: Dict[str, Any] = {
         "schema": SCHEMA_TRACE,
         "ts": round(time.time(), 3),
-        "at": _iso(),
+        "at": iso_now(),
         "campaign": cname,
         "iteration": it_num,
         "commit": str(commit or "").strip()[:64],
         "verdict": str(verdict or "unknown").strip().lower(),
         "score": score,
-        "delta": round(float(delta), 8) if isinstance(delta, (int, float)) and not isinstance(delta, bool) and math.isfinite(float(delta)) else None,
+        "delta": round(float(delta), 8) if is_finite_num(delta) else None,
         "failure_class": str(failure_class or "clean").strip().lower(),
         "hypothesis": clean_hyp,
         "diff": clean_diff[:24000],
@@ -329,19 +114,10 @@ def record_iteration_trace(
         "stderr_tail": clean_stderr,
         "profiler": clean_prof,
         "sealed_scrubbed": True,
+        "scrub_fingerprint": scrub_config_fingerprint(cfg_eff),
         "redacted_files_count": redacted_files,
     }
-
-    tmp = trace_path.with_name(f".{trace_path.name}.{os.getpid()}.{os.urandom(3).hex()}.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(record, f, indent=2, sort_keys=True)
-        f.write("\n")
-        f.flush()
-        try:
-            os.fsync(f.fileno())
-        except OSError:
-            pass
-    os.replace(tmp, trace_path)
+    atomic_write_json(trace_path, record, indent=2, sort_keys=True)
     return trace_path
 
 
@@ -353,7 +129,7 @@ def _parse_quantifier(pattern: str, pos: int) -> Tuple[Optional[Tuple[int, Optio
     ch = pattern[pos]
     if ch == "*":
         end = pos + 1
-        q = (0, None)
+        q: Tuple[int, Optional[int]] = (0, None)
     elif ch == "+":
         end = pos + 1
         q = (1, None)
@@ -378,14 +154,38 @@ def _parse_quantifier(pattern: str, pos: int) -> Tuple[Optional[Tuple[int, Optio
         q = (lo, hi)
     else:
         return None, pos
-    # Optional lazy modifier `?`
     if end < n and pattern[end] == "?":
         end += 1
     return q, end
 
 
+def _atoms_can_overlap(prev_kind: str, prev_sig: str, cur_kind: str, cur_sig: str) -> bool:
+    if prev_kind == "wild" or cur_kind == "wild":
+        return True
+    if prev_kind == "group" or cur_kind == "group":
+        return True
+    if prev_sig == cur_sig:
+        return True
+    # Disjoint shorthand classes like \s vs \d or \s vs \w do not overlap
+    if {prev_sig, cur_sig} in ({"\\s", "\\d"}, {"\\s", "\\w"}, {"\\d", "\\D"}, {"\\s", "\\S"}, {"\\w", "\\W"}):
+        return False
+    if prev_kind == "class" and cur_kind == "class":
+        return True
+    if prev_kind == "class" or cur_kind == "class":
+        return True
+    return False
+
+
 def _compile_safe_regex(pattern: str) -> Any:
-    """Validate and compile a trace-search regex fail-closed against catastrophic backtracking (ReDoS)."""
+    """Validate and compile a trace-search regex fail-closed against exponential and polynomial ReDoS.
+
+    Enforces:
+    - Pattern length `<= 200`, group nesting depth `<= 8`, repeat bound `<= 100`
+    - Total quantified atoms (unbounded `*`/`+`, `?`, AND bounded `{m,n}` with `n >= 2`) `<= 5`
+    - Rejects backreferences, lookarounds, nested quantifiers in repeated groups,
+      overlapping quantified alternations, and adjacent (including across optional atoms)
+      overlapping variable quantifiers (closing `("a{1,50}b?" * 7 + "a{1,50}c")`).
+    """
     if len(pattern) > _MAX_REGEX_PATTERN_LEN:
         raise ValueError(f"regex pattern exceeds {_MAX_REGEX_PATTERN_LEN} character safety limit")
     try:
@@ -394,14 +194,9 @@ def _compile_safe_regex(pattern: str) -> Any:
         raise ValueError(f"invalid regex pattern {pattern!r}: {e}")
 
     n = len(pattern)
-    stats = {"unbounded": 0, "wildcard_unbounded": 0}
+    stats = {"total_quants": 0, "wildcard_unbounded": 0}
 
     def _scan_expr(start: int, depth: int) -> Tuple[int, bool, List[Tuple[bool, Optional[str], bool]]]:
-        """Parse an alternation sequence until `)` or end-of-string.
-
-        Returns `(next_pos, has_any_quantifier, branch_summaries)` where each branch summary is
-        `(is_pure_literal, first_char_lower, can_be_empty)`.
-        """
         if depth > _MAX_REGEX_DEPTH:
             raise ValueError(f"regex group nesting exceeds safety depth {_MAX_REGEX_DEPTH}")
         i = start
@@ -411,15 +206,16 @@ def _compile_safe_regex(pattern: str) -> Any:
         branch_pure_lit = True
         branch_first: Optional[str] = None
         branch_can_empty = True
-        prev_unbounded_atom: Optional[str] = None
+        # Track the most recent wide variable atom across nullable/optional atoms
+        prev_wide: Optional[Tuple[str, str]] = None
 
         def _finish_branch() -> None:
-            nonlocal branch_pure_lit, branch_first, branch_can_empty, prev_unbounded_atom
+            nonlocal branch_pure_lit, branch_first, branch_can_empty, prev_wide
             branches.append((branch_pure_lit, branch_first, branch_can_empty))
             branch_pure_lit = True
             branch_first = None
             branch_can_empty = True
-            prev_unbounded_atom = None
+            prev_wide = None
 
         while i < n:
             ch = pattern[i]
@@ -499,7 +295,6 @@ def _compile_safe_regex(pattern: str) -> Any:
                             raise ValueError("unclosed named group in regex")
                         j = gt + 1
                     else:
-                        # Inline flags like (?i) or (?i:...)
                         m_fl = re.match(r"\(\?[aiLmsux]+(?:-[imsx]+)?([:)])", pattern[i:])
                         if not m_fl:
                             raise ValueError(f"unsupported regex group construct near {pattern[i:i+8]!r}")
@@ -527,15 +322,18 @@ def _compile_safe_regex(pattern: str) -> Any:
                 lo, hi = q
                 expr_has_quant = True
                 is_repeating = (hi is None) or (hi > 1)
-                is_unbounded = (hi is None) or (hi - lo >= 2)
-                if hi is None:
-                    stats["unbounded"] += 1
-                    if stats["unbounded"] > _MAX_REGEX_UNBOUNDED:
-                        raise ValueError(f"regex exceeds max {_MAX_REGEX_UNBOUNDED} unbounded quantifiers (ReDoS guard)")
-                    if atom_kind == "wild":
-                        stats["wildcard_unbounded"] += 1
-                        if stats["wildcard_unbounded"] > _MAX_REGEX_WILDCARD_UNBOUNDED:
-                            raise ValueError("regex has too many unbounded wildcards (ReDoS guard)")
+                is_variable = (hi is None) or (hi >= 2) or (lo == 0)
+                is_wide = (hi is None) or (hi - lo >= 2)
+                if is_variable:
+                    stats["total_quants"] += 1
+                    if stats["total_quants"] > _MAX_REGEX_TOTAL_QUANTS:
+                        raise ValueError(
+                            f"regex exceeds max {_MAX_REGEX_TOTAL_QUANTS} quantified atoms (ReDoS guard)"
+                        )
+                if hi is None and atom_kind == "wild":
+                    stats["wildcard_unbounded"] += 1
+                    if stats["wildcard_unbounded"] > _MAX_REGEX_WILDCARD_UNBOUNDED:
+                        raise ValueError("regex has too many unbounded wildcards (ReDoS guard)")
 
                 if atom_kind == "group" and is_repeating:
                     if inner_has_quant:
@@ -549,17 +347,12 @@ def _compile_safe_regex(pattern: str) -> Any:
                                 raise ValueError("overlapping quantified alternation is disallowed (ReDoS guard)")
                             seen_firsts.add(fch)
 
-                if is_unbounded:
-                    if prev_unbounded_atom is not None:
-                        if (
-                            prev_unbounded_atom in (".", "class", "wild")
-                            or atom_kind in ("class", "wild", "group")
-                            or prev_unbounded_atom == atom_sig
-                        ):
-                            raise ValueError("adjacent overlapping unbounded quantifiers are disallowed (ReDoS guard)")
-                    prev_unbounded_atom = "wild" if atom_kind == "wild" else ("class" if atom_kind == "class" else atom_sig)
-                else:
-                    prev_unbounded_atom = None
+                if is_wide:
+                    if prev_wide is not None and _atoms_can_overlap(prev_wide[0], prev_wide[1], atom_kind, atom_sig):
+                        raise ValueError("adjacent overlapping variable quantifiers are disallowed (ReDoS guard)")
+                    prev_wide = (atom_kind, atom_sig)
+                elif lo > 0:
+                    prev_wide = None
 
                 if lo == 0:
                     atom_can_empty = True
@@ -567,8 +360,8 @@ def _compile_safe_regex(pattern: str) -> Any:
             else:
                 if inner_has_quant:
                     expr_has_quant = True
-                if atom_kind != "anchor":
-                    prev_unbounded_atom = None
+                if atom_kind != "anchor" and not atom_can_empty:
+                    prev_wide = None
                 if atom_kind == "lit" and lit_ch is not None:
                     if branch_first is None:
                         branch_first = lit_ch
@@ -583,6 +376,8 @@ def _compile_safe_regex(pattern: str) -> Any:
 
     _scan_expr(0, 0)
     return compiled
+
+
 def _extract_snippet(blob: str, needle_pos: int, max_chars: int) -> str:
     if not blob:
         return ""
@@ -601,6 +396,84 @@ def _extract_snippet(blob: str, needle_pos: int, max_chars: int) -> str:
     return prefix + blob[start:end] + suffix
 
 
+def _load_trace_doc(tf: Path, root_p: Path, cfg_eff: Dict[str, Any], cur_fp: str) -> Optional[Dict[str, Any]]:
+    try:
+        st = tf.stat()
+    except OSError:
+        return None
+    mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+    cache_key = (str(tf), int(st.st_size), mtime_ns, cur_fp)
+    with _TRACE_DOC_CACHE_LOCK:
+        hit = _TRACE_DOC_CACHE.get(cache_key)
+        if hit is not None:
+            return hit
+
+    try:
+        raw = json.loads(tf.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+
+    v_str = str(raw.get("verdict") or "unknown").strip().lower()
+    fc_str = str(raw.get("failure_class") or "clean").strip().lower()
+
+    already_clean = (
+        raw.get("sealed_scrubbed") is True
+        and isinstance(raw.get("scrub_fingerprint"), str)
+        and raw.get("scrub_fingerprint") == cur_fp
+    )
+    if already_clean:
+        clean_diff = str(raw.get("diff") or "")
+        clean_hyp = str(raw.get("hypothesis") or "")
+        clean_out = str(raw.get("stdout_tail") or "")
+        clean_err = str(raw.get("stderr_tail") or "")
+        clean_prof_s = json.dumps(raw.get("profiler"), sort_keys=True) if raw.get("profiler") else ""
+    else:
+        # Defense-in-depth re-scrubbing on read when un-fingerprinted or config changed
+        clean_diff, _ = scrub_diff_text(str(raw.get("diff") or ""), cfg_eff, redact_paths=True)
+        clean_hyp = scrub_trace_text(str(raw.get("hypothesis") or ""), cfg_eff, redact_paths=True)
+        clean_out = scrub_trace_text(str(raw.get("stdout_tail") or ""), cfg_eff, redact_paths=True)
+        clean_err = scrub_trace_text(str(raw.get("stderr_tail") or ""), cfg_eff, redact_paths=True)
+        clean_prof_s = json.dumps(_scrub_obj(raw.get("profiler"), cfg_eff, redact_paths=True), sort_keys=True) if raw.get("profiler") else ""
+
+    searchable = "\n".join(
+        part for part in (
+            clean_hyp,
+            clean_diff,
+            clean_err,
+            clean_out,
+            clean_prof_s,
+            f"verdict={v_str} failure_class={fc_str}",
+        )
+        if part
+    )
+    try:
+        rel_p = tf.relative_to(root_p).as_posix()
+    except ValueError:
+        rel_p = tf.as_posix()
+
+    doc = {
+        "campaign": str(raw.get("campaign") or tf.parent.name),
+        "iteration": int(raw.get("iteration") or 0),
+        "ts": float(raw.get("ts") or 0.0),
+        "commit": str(raw.get("commit") or ""),
+        "verdict": v_str,
+        "score": raw.get("score"),
+        "delta": raw.get("delta"),
+        "failure_class": fc_str,
+        "hypothesis": clean_hyp,
+        "searchable": searchable,
+        "tokens": _TOKEN_RE.findall(searchable.lower()),
+        "trace_path": rel_p,
+    }
+    with _TRACE_DOC_CACHE_LOCK:
+        if len(_TRACE_DOC_CACHE) >= _MAX_TRACE_CACHE_ENTRIES:
+            _TRACE_DOC_CACHE.clear()
+        _TRACE_DOC_CACHE[cache_key] = doc
+    return doc
+
+
 def search_traces(
     root: Path,
     *,
@@ -613,7 +486,7 @@ def search_traces(
     max_snippet_chars: int = 600,
     cfg: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Strictly read-only BM25-lite / regex search over `experiments/traces/`, re-scrubbing on read."""
+    """Strictly read-only BM25-lite / regex search over `experiments/traces/`, re-scrubbing on read when needed."""
     root_p = Path(root).resolve()
     cfg_eff = cfg if isinstance(cfg, dict) else load_config(root_p)
     traces_root = (root_p / "experiments" / "traces").resolve()
@@ -639,57 +512,17 @@ def search_traces(
     if regex and q_str:
         rx = _compile_safe_regex(q_str)
 
+    cur_fp = scrub_config_fingerprint(cfg_eff)
     docs: List[Dict[str, Any]] = []
     for tf in target_files:
-        try:
-            raw = json.loads(tf.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        doc = _load_trace_doc(tf, root_p, cfg_eff, cur_fp)
+        if doc is None:
             continue
-        if not isinstance(raw, dict):
+        if want_verdict and doc["verdict"] != want_verdict:
             continue
-        v_str = str(raw.get("verdict") or "unknown").strip().lower()
-        fc_str = str(raw.get("failure_class") or "clean").strip().lower()
-        if want_verdict and v_str != want_verdict:
+        if want_fc and doc["failure_class"] != want_fc:
             continue
-        if want_fc and fc_str != want_fc:
-            continue
-
-        # Defense-in-depth re-scrubbing on read
-        clean_diff, _ = scrub_diff_text(str(raw.get("diff") or ""), cfg_eff)
-        clean_hyp = scrub_trace_text(str(raw.get("hypothesis") or ""), cfg_eff)
-        clean_out = scrub_trace_text(str(raw.get("stdout_tail") or ""), cfg_eff)
-        clean_err = scrub_trace_text(str(raw.get("stderr_tail") or ""), cfg_eff)
-        clean_prof_s = json.dumps(_scrub_obj(raw.get("profiler"), cfg_eff), sort_keys=True) if raw.get("profiler") else ""
-
-        searchable = "\n".join(
-            part for part in (
-                clean_hyp,
-                clean_diff,
-                clean_err,
-                clean_out,
-                clean_prof_s,
-                f"verdict={v_str} failure_class={fc_str}",
-            )
-            if part
-        )
-        try:
-            rel_p = tf.relative_to(root_p).as_posix()
-        except ValueError:
-            rel_p = tf.as_posix()
-
-        docs.append({
-            "campaign": str(raw.get("campaign") or tf.parent.name),
-            "iteration": int(raw.get("iteration") or 0),
-            "ts": float(raw.get("ts") or 0.0),
-            "commit": str(raw.get("commit") or ""),
-            "verdict": v_str,
-            "score": raw.get("score"),
-            "delta": raw.get("delta"),
-            "failure_class": fc_str,
-            "hypothesis": clean_hyp,
-            "searchable": searchable,
-            "trace_path": rel_p,
-        })
+        docs.append(doc)
 
     scored: List[Tuple[float, float, int, Dict[str, Any], int]] = []
     if not q_str:
@@ -708,7 +541,7 @@ def search_traces(
                 scored.append((1.0, d["ts"], d["iteration"], d, 0))
         else:
             n_docs = max(1, len(docs))
-            doc_tok_lists: List[List[str]] = [_TOKEN_RE.findall(d["searchable"].lower()) for d in docs]
+            doc_tok_lists: List[List[str]] = [d["tokens"] for d in docs]
             avgdl = sum(len(tl) for tl in doc_tok_lists) / float(n_docs) if doc_tok_lists else 1.0
             avgdl = max(avgdl, 1.0)
             df: Dict[str, int] = {}

@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__TITLE__</title>
+<style>
+__INLINE_CSS__
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span>nn-training-harness</span>
+    <span class="muted" id="hdr-project">__PROJECT__</span>
+  </div>
+  <div class="pills">
+    <span class="pill" id="pill-protection">Protection L?</span>
+    <span class="pill" id="pill-integrity">Chain: ...</span>
+    <span class="pill info" id="pill-live">__MODE_LABEL__</span>
+    <button class="btn" id="btn-theme" type="button" title="Toggle Dark/Light Theme (shortcut: t)">Theme</button>
+  </div>
+</header>
+
+<main>
+  <section id="alert-banner" aria-live="polite"></section>
+
+  <section class="grid-4">
+    <div class="card">
+      <h2><span>Best Verified Metric</span><span class="muted" id="kpi-metric-name"></span></h2>
+      <div class="kpi" id="kpi-best">-</div>
+      <div class="muted" id="kpi-best-sub">No scored runs yet</div>
+    </div>
+    <div class="card">
+      <h2><span>Runs &amp; Independent Eval</span></h2>
+      <div class="kpi" id="kpi-runs">0</div>
+      <div class="muted" id="kpi-runs-sub">0 independently scored</div>
+    </div>
+    <div class="card">
+      <h2><span>Spend &amp; Cap Gauge</span><span class="muted" id="kpi-cap-pct"></span></h2>
+      <div class="kpi" id="kpi-spend">$0.00</div>
+      <div class="meter"><span id="spend-bar" style="width:0%"></span></div>
+      <div class="muted" id="kpi-spend-sub">Remote + campaign spend</div>
+    </div>
+    <div class="card">
+      <h2><span>Compute &amp; ROI</span></h2>
+      <div class="kpi" id="kpi-roi">-</div>
+      <div class="muted" id="kpi-roi-sub">0 GPU-h | 0 tokens</div>
+    </div>
+    <div class="card" id="card-cache-pacing">
+      <h2><span>Prompt Cache Pacing</span><span class="muted" id="kpi-cache-ttl">idle</span></h2>
+      <div class="kpi" id="kpi-cache-hit">-</div>
+      <div class="meter"><span id="cache-hit-bar" style="width:0%"></span></div>
+      <div class="muted" id="kpi-cache-sub">No cache pacing telemetry yet</div>
+    </div>
+  </section>
+
+  <section class="grid-2">
+    <div class="card">
+      <h2>
+        <span id="chart-title">Live Training Curves (Inline SVG)</span>
+        <span class="controls-inline">
+          <select id="curve-metric-select" aria-label="Select curve metric"></select>
+          <button class="btn" id="curve-log-toggle" type="button" aria-pressed="false" title="Toggle Log-Y scale">Log-Y</button>
+          <button class="btn" id="curve-mode-toggle" type="button" aria-pressed="false" title="Switch Curves / Pareto Scatter">Pareto</button>
+        </span>
+      </h2>
+      <div class="svg-box" id="curve-box">
+        <div class="tooltip" id="curve-tip"></div>
+        <svg id="curve-svg" viewBox="0 0 640 290" width="100%" height="290" role="img" aria-label="Training curves and Pareto chart"></svg>
+      </div>
+      <div class="muted legend-bar" id="curve-legend"></div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>Search Lineage / MAP-Elites / UCT Tree</span>
+        <span class="controls-inline">
+          <select id="lineage-campaign-select" aria-label="Select campaign"></select>
+          <span class="muted" id="lineage-meta"></span>
+        </span>
+      </h2>
+      <div class="svg-box">
+        <svg id="lineage-svg" viewBox="0 0 640 240" width="100%" height="240" role="img" aria-label="Search lineage graph"></svg>
+      </div>
+      <div id="lineage-extra"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>
+      <span>Ranked Runs &amp; Pareto Frontier</span>
+      <span class="muted" id="runs-meta"></span>
+    </h2>
+    <div class="controls">
+      <input id="runs-search" type="text" placeholder="Filter runs by ID or name (shortcut: /)" aria-label="Filter runs" style="min-width:220px">
+      <select id="runs-state-filter" aria-label="Filter by state">
+        <option value="">All states</option>
+        <option value="completed">completed</option>
+        <option value="running">running</option>
+        <option value="failed">failed</option>
+        <option value="pruned">pruned</option>
+        <option value="stalled">stalled</option>
+      </select>
+      <span class="spacer"></span>
+      <button class="btn" id="runs-prev" type="button">Prev</button>
+      <span class="muted" id="runs-page-info">Page 1 / 1</span>
+      <button class="btn" id="runs-next" type="button">Next</button>
+    </div>
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr>
+            <th class="sortable" data-sort="run_id">Run ID</th>
+            <th class="sortable" data-sort="name">Name</th>
+            <th class="sortable" data-sort="state">State</th>
+            <th>Seed</th>
+            <th class="sortable" data-sort="metric_value">Metric</th>
+            <th>Source</th>
+            <th>Trainer Delta</th>
+            <th>Constraints</th>
+            <th class="sortable" data-sort="duration_s">Duration</th>
+            <th>Pareto</th>
+            <th>Diff</th>
+          </tr>
+        </thead>
+        <tbody id="runs-tbody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="grid-2">
+    <div class="card">
+      <h2><span>Diff Viewer (Sealed-Path Safe)</span></h2>
+      <div class="controls">
+        <label class="muted" for="diff-a">A:</label>
+        <select id="diff-a"></select>
+        <label class="muted" for="diff-b">B:</label>
+        <select id="diff-b"></select>
+        <button class="btn" id="btn-diff" type="button">Compare</button>
+      </div>
+      <div class="muted" id="diff-stat">Select two runs to compare diffs.</div>
+      <div class="diff-box" id="diff-output"></div>
+    </div>
+
+    <div class="card">
+      <h2><span>FailureMemory &amp; DEAD_ENDS</span><span class="muted" id="dead-meta"></span></h2>
+      <div class="dead-list" id="dead-list"></div>
+    </div>
+  </section>
+
+  <section class="card" id="visual-compare-panel">
+    <h2>
+      <span>Visual Acceptance (Before vs. After)</span>
+      <span class="muted" id="vis-meta">No registered visual artifacts yet</span>
+    </h2>
+    <div class="controls">
+      <label class="muted" for="vis-before">Before:</label>
+      <select id="vis-before"></select>
+      <label class="muted" for="vis-after">After:</label>
+      <select id="vis-after"></select>
+      <span class="muted" id="vis-delta"></span>
+    </div>
+    <div class="vis-grid">
+      <div class="vis-col" id="vis-col-before"></div>
+      <div class="vis-col" id="vis-col-after"></div>
+    </div>
+  </section>
+
+  <section class="card" id="human-controls-drawer" style="display:none">
+    <h2>
+      <span>Human Controls (Interactive Local Session)</span>
+      <span class="pill warn" id="ctrl-lock-pill">Locked</span>
+    </h2>
+    <div id="ctrl-unlock-row" class="controls">
+      <label class="muted" for="ctrl-token-input">Terminal Bearer Token:</label>
+      <input id="ctrl-token-input" type="password" placeholder="Paste token from terminal stdout" autocomplete="off" style="min-width:280px">
+      <button class="btn" id="btn-ctrl-unlock" type="button">Unlock Controls</button>
+    </div>
+    <div id="ctrl-panel" style="display:none">
+      <div class="controls">
+        <label class="muted" for="ctrl-campaign-select">Campaign:</label>
+        <select id="ctrl-campaign-select" aria-label="Select campaign for control"></select>
+        <input id="ctrl-campaign" type="text" placeholder="or enter campaign name" style="min-width:160px">
+        <button class="btn" id="btn-ctrl-pause" type="button">Pause</button>
+        <button class="btn" id="btn-ctrl-resume" type="button">Resume</button>
+        <button class="btn" id="btn-ctrl-stop" type="button">Stop</button>
+        <button class="btn" id="btn-ctrl-lock" type="button">Lock</button>
+      </div>
+      <div class="controls">
+        <input id="ctrl-hint-text" type="text" placeholder="Inject human guidance hint for next iteration" style="min-width:340px">
+        <button class="btn" id="btn-ctrl-hint" type="button">Inject Hint</button>
+      </div>
+      <div class="controls">
+        <input id="ctrl-pin-commit" type="text" placeholder="Candidate commit SHA to pin" style="min-width:260px">
+        <button class="btn" id="btn-ctrl-pin" type="button">Pin Candidate</button>
+      </div>
+    </div>
+    <div class="muted" id="ctrl-status">Paste the CSPRNG bearer token printed in your terminal to unlock human controls (stored in sessionStorage only).</div>
+  </section>
+
+  <footer class="muted" id="readonly-hint"></footer>
+</main>
+
+<script>
+const STATIC_SNAPSHOT = __STATIC_SNAPSHOT__;
+const INTERACTIVE_ENABLED = __INTERACTIVE_ENABLED__;
+__INLINE_JS__
+</script>
+</body>
+</html>

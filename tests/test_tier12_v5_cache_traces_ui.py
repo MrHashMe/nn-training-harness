@@ -31,6 +31,7 @@ from typing import Dict, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kitlib  # noqa: E402
 
+from nnharness import _common as mod_common  # noqa: E402
 from nnharness import alerts as mod_alerts  # noqa: E402
 from nnharness import cache_pacing as mod_cache  # noqa: E402
 from nnharness import mcp_server as mod_mcp  # noqa: E402
@@ -512,7 +513,7 @@ def test_traces_and_mcp_v5(s: kitlib.Suite) -> None:
                 "t12.traces.h2_standalone_diff_and_secrets",
             )
 
-            # 2d. H2 Regression: ReDoS guard rejects catastrophic regexes fail-closed in <0.1s (direct & via MCP)
+            # 2d. H2 Regression: ReDoS guard rejects exponential AND bounded polynomial regexes fail-closed in <0.1s
             redos_patterns = [
                 "(a+)+b",
                 "(a*)*b",
@@ -521,6 +522,8 @@ def test_traces_and_mcp_v5(s: kitlib.Suite) -> None:
                 "(?:[a-z]+)+$",
                 "(a)\\1+",
                 ".*.*.*.*!$",
+                "a{1,50}b?" * 7 + "a{1,50}c",
+                "a{1,50}b?a{1,50}c",
                 "a" * 201,
             ]
             t0 = time.monotonic()
@@ -542,12 +545,17 @@ def test_traces_and_mcp_v5(s: kitlib.Suite) -> None:
                     all_blocked_mcp = False
             redos_elapsed = time.monotonic() - t0
             safe_rx = mod_traces.search_traces(proj, query=r"safe\s+standalone\s+hunk", regex=True, campaign="h2-camp", cfg=cfg_h2)
+            # Also verify scrub_fingerprint caching & invalidation when sealed_tokens changes
+            cfg_h2_extra = dict(cfg_h2, sealed_tokens=list(cfg_h2["sealed_tokens"]) + ["safe standalone hunk"])
+            rescrubbed = mod_traces.search_traces(proj, query="LR", campaign="h2-camp", cfg=cfg_h2_extra)
             s.check(
                 all_blocked_direct
                 and all_blocked_mcp
                 and redos_elapsed < 0.5
-                and safe_rx["total_matched"] == 1,
-                f"H2: ReDoS guard rejected all {len(redos_patterns)} catastrophic regexes fail-closed (-32602) in {redos_elapsed:.3f}s while keeping safe regex working",
+                and safe_rx["total_matched"] == 1
+                and bool(obj3.get("scrub_fingerprint"))
+                and "safe standalone hunk" not in json.dumps(rescrubbed),
+                f"H2: ReDoS guard rejected all {len(redos_patterns)} exponential+polynomial regexes (-32602) in {redos_elapsed:.3f}s; fingerprint cache re-scrubs on config change",
                 "t12.traces.h2_redos_guard",
             )
         finally:
@@ -818,6 +826,8 @@ def test_visual_artifacts_and_webui(s: kitlib.Suite) -> None:
             "c2_image_ext.svg": '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.com/px.png"/></svg>',
             "c2_xml_stylesheet.svg": '<?xml-stylesheet href="https://evil.com/x.xsl"?><svg xmlns="http://www.w3.org/2000/svg"/>',
             "c2_inline_style_url.svg": '<svg xmlns="http://www.w3.org/2000/svg"><rect style="background:url(https://evil.com/leak)"/></svg>',
+            "c2_dotted_ns_script.svg": '<svg xmlns="http://www.w3.org/2000/svg" xmlns:x.y="http://www.w3.org/2000/svg"><x.y:script>alert(1)</x.y:script></svg>',
+            "c2_malformed_xml.svg": '<svg xmlns="http://www.w3.org/2000/svg"><rect',
         }
         rejected_all = True
         for fname, content in c2_bypasses.items():
@@ -857,8 +867,99 @@ def test_visual_artifacts_and_webui(s: kitlib.Suite) -> None:
 
         s.check(
             rejected_all and accepted_legit,
-            f"C2: rejected all {len(c2_bypasses)} SVG XSS/XXE/entity/style/external-URI bypasses while passing {len(legit_svgs)} clean geometric SVGs",
+            f"C2: rejected all {len(c2_bypasses)} SVG XSS/XXE/entity/dotted-NS/malformed-XML bypasses while passing {len(legit_svgs)} clean geometric SVGs",
             "t12.visual.c2_svg_hardening",
+        )
+
+        # 3f. v6.0.0: _common.match_glob prefix preservation, static assets, SSE runs_rev/lineage_rev, multi-campaign, SSE 503 cap & non-loopback warning
+        s.check(
+            mod_common.match_glob("a/x/y/b.py", "a/**/b.py")
+            and mod_common.match_glob("a/b.py", "a/**/b.py")
+            and not mod_common.match_glob("z/b.py", "a/**/b.py")
+            and not mod_common.match_glob("other/a/b.py", "a/**/b.py")
+            and mod_common.match_glob("data/test/labels.csv", "data/test")
+            and mod_common.strip_rel_prefix("/etc/passwd") == "/etc/passwd"
+            and mod_common.strip_rel_prefix("./.env") == ".env",
+            "_common.match_glob preserves prefix before **/ and _common.strip_rel_prefix preserves leading / and .",
+            "t12.v6.common_glob_and_strip",
+        )
+
+        # Static assets extracted cleanly & inlined with UX controls and theme CSS vars (zero hardcoded #e6edf3 in SVG JS)
+        static_dir = Path(mod_webui.__file__).resolve().parent / "static"
+        app_js_txt = (static_dir / "app.js").read_text(encoding="utf-8")
+        app_css_txt = (static_dir / "app.css").read_text(encoding="utf-8")
+        rendered_v6 = mod_webui.render_dashboard_html(proj, static_snapshot=None, interactive=False)
+        s.check(
+            (static_dir / "index.html").is_file()
+            and (static_dir / "app.css").is_file()
+            and (static_dir / "app.js").is_file()
+            and "#e6edf3" not in app_js_txt
+            and "minmax(min(100%, 420px), 1fr)" in app_css_txt
+            and 'id="lineage-campaign-select"' in rendered_v6
+            and 'id="runs-search"' in rendered_v6
+            and 'id="curve-log-toggle"' in rendered_v6
+            and 'id="curve-mode-toggle"' in rendered_v6
+            and 'id="ctrl-campaign-select"' in rendered_v6
+            and "runs_rev" in app_js_txt
+            and "lineage_rev" in app_js_txt,
+            "WebUI loads static/{index.html,app.css,app.js} with theme-safe SVG vars, mobile grid, multi-campaign select, search/pagination, log-Y & Pareto view",
+            "t12.v6.ui_static_assets_and_ux",
+        )
+
+        # SSE runs_rev / lineage_rev change detection + multi-campaign lineage + SSE concurrency cap + non-loopback stderr warning
+        (proj / "experiments" / "loop" / "camp-alpha").mkdir(parents=True, exist_ok=True)
+        (proj / "experiments" / "loop" / "camp-alpha" / "state.json").write_text(json.dumps({"status": "running", "topology": "linear"}), encoding="utf-8")
+        (proj / "experiments" / "loop" / "camp-beta").mkdir(parents=True, exist_ok=True)
+        (proj / "experiments" / "loop" / "camp-beta" / "state.json").write_text(json.dumps({"status": "stopped", "topology": "ada-evolve"}), encoding="utf-8")
+        st_a = mod_webui.collect_dashboard_state(proj)
+        lin_multi = mod_webui.collect_lineage_payload(proj)
+        r4 = proj / "runs" / "r4-new"
+        r4.mkdir(parents=True, exist_ok=True)
+        (r4 / "manifest.json").write_text(json.dumps({"run_id": "r4-new", "name": "new"}), encoding="utf-8")
+        st_b = mod_webui.collect_dashboard_state(proj)
+        (proj / "experiments" / "loop" / "camp-beta" / "DEAD_ENDS.md").write_text("- avoid lr=99\n", encoding="utf-8")
+        st_c = mod_webui.collect_dashboard_state(proj)
+
+        # SSE concurrency cap (max_sse_clients=1): occupy slot -> 503 Retry-After: 5
+        srv_cap = mod_webui.create_server(proj, host="127.0.0.1", port=0, max_sse_clients=1)
+        th_cap = threading.Thread(target=srv_cap.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        th_cap.start()
+        try:
+            assert srv_cap.acquire_sse_slot() is True
+            c_503, h_503, _ = _http_get_raw(f"http://127.0.0.1:{srv_cap.server_address[1]}/api/events?once=1")
+            srv_cap.release_sse_slot()
+            c_200, _, b_sse = _http_get_raw(f"http://127.0.0.1:{srv_cap.server_address[1]}/api/events?once=1")
+        finally:
+            srv_cap.shutdown()
+            srv_cap.server_close()
+            th_cap.join(timeout=5.0)
+
+        # Non-loopback --interactive warning on stderr
+        orig_err = sys.stderr
+        buf_err = io.StringIO()
+        sys.stderr = buf_err
+        srv_warn = None
+        try:
+            srv_warn = mod_webui.create_server(proj, host="0.0.0.0", port=0, interactive=True)
+        finally:
+            sys.stderr = orig_err
+            if srv_warn is not None:
+                srv_warn.server_close()
+
+        s.check(
+            bool(st_a.get("runs_rev"))
+            and bool(st_a.get("lineage_rev"))
+            and st_b["runs_rev"] != st_a["runs_rev"]
+            and st_c["lineage_rev"] != st_b["lineage_rev"]
+            and len(lin_multi["campaigns"]) >= 2
+            and c_503 == 503
+            and h_503.get("retry-after") == "5"
+            and c_200 == 200
+            and b"runs_rev" in b_sse
+            and "WARNING" in buf_err.getvalue()
+            and "non-loopback" in buf_err.getvalue(),
+            "WebUI emits dynamic runs_rev/lineage_rev, serves multi-campaign lineage, enforces SSE 503 cap, and warns on non-loopback --interactive",
+            "t12.v6.ui_sse_rev_cap_and_warn",
         )
 
 

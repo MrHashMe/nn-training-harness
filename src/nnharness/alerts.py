@@ -14,18 +14,26 @@ Python 3.8+, pure standard library only. Strictly read-only.
 from __future__ import annotations
 
 import argparse
-import fnmatch
+import collections
 import json
 import math
-import os
 import re
 import statistics
-import subprocess
 import sys
-import time
+import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
 
+from ._common import (
+    is_finite_num as _is_finite_num,
+    iso_now as _iso,
+    load_config,
+    path_is_sealed,  # noqa: F401
+    read_json_dict as read_json_safe,
+    safe_git,
+    strip_rel_prefix as _strip_rel_prefix,  # noqa: F401
+    unescape_git_path,  # noqa: F401
+)
 from .integrity import FREEZE_REL, INTEGRITY_REL, read_tamper, tripwire_check, verify_integrity
 
 SEVERITIES = ("info", "warning", "critical")
@@ -41,36 +49,6 @@ STEP_TIME_KEY_RE = re.compile(r"(ms[_/\-]?per[_/\-]?step|step[_/\-]?time[_/\-]?m
 NON_FINITE_STRINGS = frozenset({"nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"})
 
 
-def _iso(ts: Optional[float] = None) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() if ts is None else ts))
-
-
-def load_config(root: Path) -> Dict[str, Any]:
-    """Read `.claude/nn-training.json` cleanly, returning `{}` if absent or unreadable."""
-    p = Path(root).resolve() / ".claude" / "nn-training.json"
-    if not p.is_file():
-        return {}
-    try:
-        data = json.loads(p.read_text(encoding="utf-8") or "{}")
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def read_json_safe(path: Path) -> Optional[Dict[str, Any]]:
-    if not path.is_file():
-        return None
-    try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
-        return obj if isinstance(obj, dict) else None
-    except (OSError, ValueError):
-        return None
-
-
-def _is_finite_num(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
-
-
 def _is_non_finite(v: Any) -> bool:
     if isinstance(v, float):
         return not math.isfinite(v)
@@ -79,65 +57,27 @@ def _is_non_finite(v: Any) -> bool:
     return False
 
 
-def safe_git(cwd: Path, *args: str, timeout: float = 10.0) -> Tuple[int, str, str]:
-    """Run a read-only git command with hooks, fsmonitor, quotepath, and custom diff prefixes disabled."""
-    cmd = [
-        "git",
-        "-c", "core.fsmonitor=",
-        "-c", "core.hooksPath=" + os.devnull,
-        "-c", "core.quotepath=false",
-        "-c", "diff.noprefix=false",
-        "-c", "diff.mnemonicPrefix=false",
-        "-C", str(cwd),
-        *args,
-    ]
+_GIT_COMMON_CACHE_LOCK = threading.Lock()
+_GIT_COMMON_CACHE: Dict[Tuple[str, bool, int], Optional[Path]] = {}
+
+
+def _find_git_common_dir(root: Path) -> Optional[Path]:
+    dot_git = root / ".git"
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
-        return r.returncode, r.stdout, r.stderr
-    except (OSError, subprocess.SubprocessError) as e:
-        return 127, "", str(e)
-
-
-_GIT_SIMPLE_ESCAPES = {
-    "a": 0x07,
-    "b": 0x08,
-    "t": 0x09,
-    "n": 0x0A,
-    "v": 0x0B,
-    "f": 0x0C,
-    "r": 0x0D,
-    '"': 0x22,
-    "\\": 0x5C,
-}
-
-
-def unescape_git_path(raw: str) -> str:
-    """Unquote and unescape a git C-quoted path (including octal UTF-8 sequences like `\\303\\251`)."""
-    s = str(raw or "")
-    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
-        inner = s[1:-1]
-        buf = bytearray()
-        i = 0
-        n = len(inner)
-        while i < n:
-            ch = inner[i]
-            if ch == "\\" and i + 1 < n:
-                nxt = inner[i + 1]
-                if nxt in "01234567" and i + 3 < n and all(c in "01234567" for c in inner[i + 1:i + 4]):
-                    buf.append(int(inner[i + 1:i + 4], 8) & 0xFF)
-                    i += 4
-                    continue
-                if nxt in _GIT_SIMPLE_ESCAPES:
-                    buf.append(_GIT_SIMPLE_ESCAPES[nxt])
-                    i += 2
-                    continue
-                buf.extend(nxt.encode("utf-8"))
-                i += 2
-                continue
-            buf.extend(ch.encode("utf-8"))
-            i += 1
-        return buf.decode("utf-8", errors="replace")
-    return s
+        st = dot_git.stat()
+        sig = (str(root), True, int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))))
+    except OSError:
+        return None
+    with _GIT_COMMON_CACHE_LOCK:
+        if sig in _GIT_COMMON_CACHE:
+            return _GIT_COMMON_CACHE[sig]
+    rc, common, _ = safe_git(root, "rev-parse", "--git-common-dir")
+    res = (root / common.strip()).resolve() if (rc == 0 and common.strip()) else None
+    with _GIT_COMMON_CACHE_LOCK:
+        if len(_GIT_COMMON_CACHE) > 256:
+            _GIT_COMMON_CACHE.clear()
+        _GIT_COMMON_CACHE[sig] = res
+    return res
 
 
 def extract_manifest_commit(man: Optional[Dict[str, Any]]) -> Optional[str]:
@@ -262,58 +202,6 @@ def verify_chain_readonly(
     }
 
 
-def _strip_rel_prefix(path_str: str) -> str:
-    """Normalize slashes and strip leading `./` or `/` WITHOUT stripping dotfiles like `.env`."""
-    s = str(path_str or "").replace("\\", "/")
-    while s.startswith("./"):
-        s = s[2:]
-    return s.lstrip("/")
-
-
-def path_is_sealed(
-    rel_path: str,
-    cfg: Optional[Dict[str, Any]] = None,
-    *,
-    case_insensitive: Optional[bool] = None,
-) -> bool:
-    """Return True if `rel_path` matches configured `sealed_paths` or any `.env*` secret file.
-
-    Uses case-insensitive matching on Windows and macOS (case-insensitive filesystems by default).
-    """
-    norm = _strip_rel_prefix(unescape_git_path(rel_path))
-    if not norm:
-        return False
-    parts = [p.lower() for p in norm.split("/") if p]
-    # Always treat .env and .env.* anywhere in tree as sealed
-    for part in parts:
-        if part == ".env" or part.startswith(".env.") or part.endswith(".env"):
-            return True
-    ci = (sys.platform in ("win32", "darwin")) if case_insensitive is None else bool(case_insensitive)
-    norm_cmp = norm.lower() if ci else norm
-    patterns = list((cfg or {}).get("sealed_paths") or [])
-    for raw_pat in patterns:
-        pat = _strip_rel_prefix(raw_pat)
-        if not pat:
-            continue
-        pat_cmp = pat.lower() if ci else pat
-        if pat_cmp.endswith("/**"):
-            base = pat_cmp[:-3].rstrip("/")
-            if norm_cmp == base or norm_cmp.startswith(base + "/"):
-                return True
-        if "**/" in pat_cmp:
-            tail = pat_cmp.split("**/", 1)[1]
-            if fnmatch.fnmatchcase(norm_cmp, tail) or fnmatch.fnmatchcase(norm_cmp, pat_cmp):
-                return True
-        if fnmatch.fnmatchcase(norm_cmp, pat_cmp):
-            return True
-        # Literal directory prefix match (e.g. sealed_paths: ["data/test"])
-        lit = pat_cmp.rstrip("/")
-        if "*" not in lit and "?" not in lit and "[" not in lit:
-            if norm_cmp == lit or norm_cmp.startswith(lit + "/"):
-                return True
-    return False
-
-
 def read_remote_spend(root: Path, cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Read remote spending ledger (git common dir or `.claude/state/remote-ledger.jsonl`)."""
     root = Path(root).resolve()
@@ -322,9 +210,9 @@ def read_remote_spend(root: Path, cfg: Dict[str, Any]) -> Dict[str, Any]:
     cap_usd = float(cap_raw) if _is_finite_num(cap_raw) and float(cap_raw) > 0 else None
 
     candidates: List[Path] = []
-    rc, common, _ = safe_git(root, "rev-parse", "--git-common-dir")
-    if rc == 0 and common.strip():
-        p_shared = (root / common.strip() / "nn-training-remote-ledger.jsonl").resolve()
+    common_dir = _find_git_common_dir(root)
+    if common_dir is not None:
+        p_shared = (common_dir / "nn-training-remote-ledger.jsonl").resolve()
         if p_shared.is_file():
             candidates.append(p_shared)
     p_legacy = root / ".claude" / "state" / "remote-ledger.jsonl"
@@ -369,35 +257,247 @@ def read_remote_spend(root: Path, cfg: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _read_metrics_jsonl(path: Path) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Read `metrics.jsonl`, returning `(rows, non_finite_hits)` without raising."""
-    rows: List[Dict[str, Any]] = []
-    non_finite: List[Dict[str, Any]] = []
-    if not path.is_file():
-        return rows, non_finite
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return rows, non_finite
+_STREAM_HEAD_ROWS = 256
+_STREAM_TAIL_ROWS = 2048
+_STREAM_THRESHOLD_BYTES = 512 * 1024
 
-    for idx, ln in enumerate(text.splitlines(), 1):
-        s = ln.strip()
-        if not s:
-            continue
-        try:
-            obj = json.loads(s)
-        except ValueError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        step = obj.get("step", idx)
-        for k, v in obj.items():
-            if k in ("step", "t", "ts", "time", "at", "epoch"):
-                continue
-            if _is_non_finite(v):
-                non_finite.append({"metric": str(k), "step": step, "value": str(v), "line": idx})
-        rows.append(obj)
-    return rows, non_finite
+
+def _read_metrics_jsonl(path: Path) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Stream `metrics.jsonl` line-by-line with bounded memory for huge logs, returning `(rows, non_finite_hits)`."""
+    non_finite: List[Dict[str, Any]] = []
+    try:
+        st = path.stat()
+    except OSError:
+        return [], non_finite
+    large = st.st_size > _STREAM_THRESHOLD_BYTES
+    head_rows: List[Dict[str, Any]] = []
+    tail_rows: Deque[Dict[str, Any]] = collections.deque(maxlen=_STREAM_TAIL_ROWS)
+    all_rows: List[Dict[str, Any]] = []
+    # Track earliest best finite value per key on large logs so global-best spike checks stay exact
+    min_row_by_key: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for idx, ln in enumerate(f, 1):
+                s = ln.strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                step = obj.get("step", idx)
+                for k, v in obj.items():
+                    if k in ("step", "t", "ts", "time", "at", "epoch"):
+                        continue
+                    if _is_non_finite(v):
+                        if len(non_finite) < 50:
+                            non_finite.append({"metric": str(k), "step": step, "value": str(v), "line": idx})
+                    elif large and _is_finite_num(v) and LOSS_KEY_RE.search(str(k)):
+                        fv = float(v)
+                        prev_m = min_row_by_key.get(str(k))
+                        if prev_m is None or fv < prev_m[0]:
+                            min_row_by_key[str(k)] = (fv, obj)
+                if not large:
+                    all_rows.append(obj)
+                elif len(head_rows) < _STREAM_HEAD_ROWS:
+                    head_rows.append(obj)
+                else:
+                    tail_rows.append(obj)
+    except OSError:
+        return [], non_finite
+
+    if not large:
+        return all_rows, non_finite
+
+    # Combine head + global min loss rows + bounded tail in monotonic step order
+    combined: List[Dict[str, Any]] = list(head_rows)
+    seen_ids = {id(r) for r in combined}
+    for _fv, mrow in min_row_by_key.values():
+        if id(mrow) not in seen_ids:
+            seen_ids.add(id(mrow))
+            combined.append(mrow)
+    for r in tail_rows:
+        if id(r) not in seen_ids:
+            seen_ids.add(id(r))
+            combined.append(r)
+    return combined, non_finite
+
+
+_RUN_ALERT_CACHE_LOCK = threading.Lock()
+_RUN_ALERT_CACHE: Dict[Tuple[Any, ...], Tuple[Tuple[Any, ...], Dict[str, Any]]] = {}
+_MAX_RUN_ALERT_CACHE = 4096
+
+
+def _file_stat_sig(path: Path) -> Tuple[bool, int, int, int]:
+    try:
+        st = path.stat()
+        return (
+            True,
+            int(getattr(st, "st_ino", 0)),
+            int(st.st_size),
+            int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))),
+        )
+    except OSError:
+        return (False, 0, 0, 0)
+
+
+def _run_stat_sig(rdir: Path) -> Tuple[Any, ...]:
+    return (
+        _file_stat_sig(rdir / "metrics.jsonl"),
+        _file_stat_sig(rdir / "result.json"),
+        _file_stat_sig(rdir / "heartbeat.json"),
+        _file_stat_sig(rdir / "score.json"),
+    )
+
+
+def _analyze_single_run(
+    rdir: Path,
+    cfg: Dict[str, Any],
+    *,
+    m_name: Optional[str],
+    m_dir: str,
+    cfg_base_tp: Any,
+    div_ratio: float,
+    rise_window: int,
+    tp_drop_frac: float,
+    stag_min_pts: int,
+) -> Dict[str, Any]:
+    """Compute per-run alerts, median throughput, and score with `(ino, size, mtime_ns)` caching."""
+    cache_key = (
+        str(rdir),
+        m_name,
+        m_dir,
+        float(cfg_base_tp) if _is_finite_num(cfg_base_tp) else None,
+        div_ratio,
+        rise_window,
+        tp_drop_frac,
+        stag_min_pts,
+    )
+    sig = _run_stat_sig(rdir)
+    with _RUN_ALERT_CACHE_LOCK:
+        hit = _RUN_ALERT_CACHE.get(cache_key)
+        if hit is not None and hit[0] == sig:
+            return hit[1]
+
+    rid = rdir.name
+    run_alerts: List[Dict[str, Any]] = []
+    rows, non_finite = _read_metrics_jsonl(rdir / "metrics.jsonl")
+    res_obj = read_json_safe(rdir / "result.json") or {}
+    hb_obj = read_json_safe(rdir / "heartbeat.json") or {}
+    sc_obj = read_json_safe(rdir / "score.json") or {}
+
+    for src_name, src_obj in (("result.json", res_obj), ("heartbeat.json", hb_obj), ("score.json", sc_obj)):
+        for container_key in ("metrics", "latest"):
+            sub = src_obj.get(container_key)
+            if isinstance(sub, dict):
+                for k, v in sub.items():
+                    if _is_non_finite(v):
+                        non_finite.append({"metric": str(k), "step": src_obj.get("final_step"), "value": str(v), "source": src_name})
+        best = src_obj.get("best")
+        if isinstance(best, dict) and _is_non_finite(best.get("value")):
+            non_finite.append({"metric": str(best.get("metric") or "best"), "step": best.get("step"), "value": str(best.get("value")), "source": src_name})
+        if _is_non_finite(src_obj.get("value")):
+            non_finite.append({"metric": str(src_obj.get("metric") or "score"), "step": None, "value": str(src_obj.get("value")), "source": src_name})
+
+    if non_finite:
+        first = non_finite[0]
+        run_alerts.append(_make_alert(
+            "NAN_INF_LOSS",
+            "critical",
+            rid,
+            f"Run {rid} logged non-finite value for '{first['metric']}' ({first['value']}) at step {first.get('step')}",
+            {"first": first, "non_finite_count": len(non_finite), "samples": non_finite[:5]},
+        ))
+
+    series = _extract_series(rows)
+
+    div = _check_divergence(series, cfg, ratio_thresh=div_ratio, rise_window=rise_window)
+    if div is not None:
+        if div["reason"] == "spike_ratio":
+            msg = (
+                f"Run {rid} loss '{div['metric']}' diverged to {div['observed']} "
+                f"({div['ratio']}x best {div['best']}, threshold {div['threshold_ratio']}x)"
+            )
+        else:
+            msg = (
+                f"Run {rid} loss '{div['metric']}' rose monotonically over {div['consecutive_increases']} steps "
+                f"({div['start_value']} -> {div['end_value']}, +{round(div['relative_rise'] * 100.0, 1)}%)"
+            )
+        run_alerts.append(_make_alert("LOSS_DIVERGENCE", div["severity"], rid, msg, div))
+
+    tp_info = _extract_run_throughput(series)
+    within_drop_emitted = False
+    run_tp: Optional[Tuple[str, str, float]] = None
+    if tp_info is not None:
+        tp_name, tp_pts = tp_info
+        drop = _check_within_run_throughput_drop(tp_name, tp_pts, drop_frac=tp_drop_frac)
+        if drop is not None:
+            within_drop_emitted = True
+            run_alerts.append(_make_alert(
+                "THROUGHPUT_DROP",
+                "warning",
+                rid,
+                f"Run {rid} throughput '{tp_name}' dropped {drop['drop_pct']}% "
+                f"({drop['baseline']} -> {drop['recent']})",
+                drop,
+            ))
+        med_tp = statistics.median([v for _, v in tp_pts])
+        run_tp = (rid, tp_name, med_tp)
+    else:
+        for src in (res_obj.get("metrics"), hb_obj.get("metrics"), hb_obj.get("latest")):
+            if isinstance(src, dict):
+                for k, v in src.items():
+                    if THROUGHPUT_KEY_RE.search(str(k)) and _is_finite_num(v) and float(v) > 0:
+                        run_tp = (rid, str(k), float(v))
+                        break
+                else:
+                    continue
+                break
+
+    if not within_drop_emitted and _is_finite_num(cfg_base_tp) and float(cfg_base_tp) > 0 and run_tp is not None:
+        _, tname, tval = run_tp
+        base_v = float(cfg_base_tp)
+        if tval < base_v * (1.0 - tp_drop_frac):
+            pct = round((1.0 - tval / base_v) * 100.0, 2)
+            run_alerts.append(_make_alert(
+                "THROUGHPUT_DROP",
+                "warning",
+                rid,
+                f"Run {rid} throughput '{tname}' ({tval:.4g}) is {pct}% below configured baseline ({base_v:.4g})",
+                {"metric": tname, "mode": "configured_baseline", "baseline": base_v, "observed": round(tval, 4), "drop_pct": pct},
+            ))
+
+    stag = _check_run_stagnation(series, cfg, min_points=stag_min_pts)
+    if stag is not None:
+        run_alerts.append(_make_alert(
+            "STAGNATION",
+            "warning",
+            rid,
+            f"Run {rid} metric '{stag['metric']}' stagnated ({stag['mode']}: stale for {stag.get('stale_points')} points)",
+            stag,
+        ))
+
+    score_val: Optional[float] = None
+    if _is_finite_num(sc_obj.get("value")):
+        score_val = float(sc_obj["value"])
+    elif isinstance(res_obj.get("best"), dict) and _is_finite_num(res_obj["best"].get("value")):
+        score_val = float(res_obj["best"]["value"])
+    elif m_name and isinstance(res_obj.get("metrics"), dict) and _is_finite_num(res_obj["metrics"].get(m_name)):
+        score_val = float(res_obj["metrics"][m_name])
+
+    result = {
+        "alerts": run_alerts,
+        "tp": run_tp,
+        "score": (rid, score_val) if score_val is not None else None,
+    }
+    with _RUN_ALERT_CACHE_LOCK:
+        if len(_RUN_ALERT_CACHE) >= _MAX_RUN_ALERT_CACHE:
+            _RUN_ALERT_CACHE.clear()
+        _RUN_ALERT_CACHE[cache_key] = (sig, result)
+    return result
 
 
 def _extract_series(rows: Sequence[Dict[str, Any]]) -> Dict[str, List[Tuple[float, float]]]:
@@ -773,123 +873,25 @@ def scan_alerts(
     m_name = mcfg.get("name")
     m_dir = mcfg.get("direction") or "minimize"
 
+    cfg_base_tp = acfg.get("baseline_throughput")
     for rdir in target_dirs:
-        rid = rdir.name
-        rows, non_finite = _read_metrics_jsonl(rdir / "metrics.jsonl")
-        res_obj = read_json_safe(rdir / "result.json") or {}
-        hb_obj = read_json_safe(rdir / "heartbeat.json") or {}
-        sc_obj = read_json_safe(rdir / "score.json") or {}
-
-        # Also inspect result.json / heartbeat.json / score.json for non-finite values
-        for src_name, src_obj in (("result.json", res_obj), ("heartbeat.json", hb_obj), ("score.json", sc_obj)):
-            for container_key in ("metrics", "latest"):
-                sub = src_obj.get(container_key)
-                if isinstance(sub, dict):
-                    for k, v in sub.items():
-                        if _is_non_finite(v):
-                            non_finite.append({"metric": str(k), "step": src_obj.get("final_step"), "value": str(v), "source": src_name})
-            best = src_obj.get("best")
-            if isinstance(best, dict) and _is_non_finite(best.get("value")):
-                non_finite.append({"metric": str(best.get("metric") or "best"), "step": best.get("step"), "value": str(best.get("value")), "source": src_name})
-            if _is_non_finite(src_obj.get("value")):
-                non_finite.append({"metric": str(src_obj.get("metric") or "score"), "step": None, "value": str(src_obj.get("value")), "source": src_name})
-
-        # 2a. NAN_INF_LOSS
-        if non_finite:
-            first = non_finite[0]
-            alerts.append(_make_alert(
-                "NAN_INF_LOSS",
-                "critical",
-                rid,
-                f"Run {rid} logged non-finite value for '{first['metric']}' ({first['value']}) at step {first.get('step')}",
-                {"first": first, "non_finite_count": len(non_finite), "samples": non_finite[:5]},
-            ))
-
-        series = _extract_series(rows)
-
-        # 2b. LOSS_DIVERGENCE
-        div = _check_divergence(series, cfg, ratio_thresh=div_ratio, rise_window=rise_window)
-        if div is not None:
-            if div["reason"] == "spike_ratio":
-                msg = (
-                    f"Run {rid} loss '{div['metric']}' diverged to {div['observed']} "
-                    f"({div['ratio']}x best {div['best']}, threshold {div['threshold_ratio']}x)"
-                )
-            else:
-                msg = (
-                    f"Run {rid} loss '{div['metric']}' rose monotonically over {div['consecutive_increases']} steps "
-                    f"({div['start_value']} -> {div['end_value']}, +{round(div['relative_rise'] * 100.0, 1)}%)"
-                )
-            alerts.append(_make_alert("LOSS_DIVERGENCE", div["severity"], rid, msg, div))
-
-        # 2c. THROUGHPUT_DROP (within-run)
-        tp_info = _extract_run_throughput(series)
-        within_drop_emitted = False
-        if tp_info is not None:
-            tp_name, tp_pts = tp_info
-            drop = _check_within_run_throughput_drop(tp_name, tp_pts, drop_frac=tp_drop_frac)
-            if drop is not None:
-                within_drop_emitted = True
-                alerts.append(_make_alert(
-                    "THROUGHPUT_DROP",
-                    "warning",
-                    rid,
-                    f"Run {rid} throughput '{tp_name}' dropped {drop['drop_pct']}% "
-                    f"({drop['baseline']} -> {drop['recent']})",
-                    drop,
-                ))
-            med_tp = statistics.median([v for _, v in tp_pts])
-            run_throughputs.append((rid, tp_name, med_tp))
-        else:
-            # Check summary metrics in result.json / heartbeat.json for cross-run throughput comparison
-            for src in (res_obj.get("metrics"), hb_obj.get("metrics"), hb_obj.get("latest")):
-                if isinstance(src, dict):
-                    for k, v in src.items():
-                        if THROUGHPUT_KEY_RE.search(str(k)) and _is_finite_num(v) and float(v) > 0:
-                            run_throughputs.append((rid, str(k), float(v)))
-                            break
-                    else:
-                        continue
-                    break
-
-        # Also check explicit configured baseline throughput if provided
-        cfg_base_tp = acfg.get("baseline_throughput")
-        if not within_drop_emitted and _is_finite_num(cfg_base_tp) and float(cfg_base_tp) > 0:
-            matching_tp = [t for t in run_throughputs if t[0] == rid]
-            if matching_tp:
-                _, tname, tval = matching_tp[-1]
-                base_v = float(cfg_base_tp)
-                if tval < base_v * (1.0 - tp_drop_frac):
-                    pct = round((1.0 - tval / base_v) * 100.0, 2)
-                    alerts.append(_make_alert(
-                        "THROUGHPUT_DROP",
-                        "warning",
-                        rid,
-                        f"Run {rid} throughput '{tname}' ({tval:.4g}) is {pct}% below configured baseline ({base_v:.4g})",
-                        {"metric": tname, "mode": "configured_baseline", "baseline": base_v, "observed": round(tval, 4), "drop_pct": pct},
-                    ))
-
-        # 2d. Run-level STAGNATION (flat curve / plateau)
-        stag = _check_run_stagnation(series, cfg, min_points=stag_min_pts)
-        if stag is not None:
-            alerts.append(_make_alert(
-                "STAGNATION",
-                "warning",
-                rid,
-                f"Run {rid} metric '{stag['metric']}' stagnated ({stag['mode']}: stale for {stag.get('stale_points')} points)",
-                stag,
-            ))
-
-        # Collect score for cross-run stagnation check
-        score_val = None
-        if _is_finite_num(sc_obj.get("value")):
-            score_val = float(sc_obj["value"])
-        elif isinstance(res_obj.get("best"), dict) and _is_finite_num(res_obj["best"].get("value")):
-            score_val = float(res_obj["best"]["value"])
-        elif m_name and isinstance(res_obj.get("metrics"), dict) and _is_finite_num(res_obj["metrics"].get(m_name)):
-            score_val = float(res_obj["metrics"][m_name])
-        if score_val is not None:
-            run_scores_chronological.append((rid, score_val))
+        rs = _analyze_single_run(
+            rdir,
+            cfg,
+            m_name=m_name,
+            m_dir=m_dir,
+            cfg_base_tp=cfg_base_tp,
+            div_ratio=div_ratio,
+            rise_window=rise_window,
+            tp_drop_frac=tp_drop_frac,
+            stag_min_pts=stag_min_pts,
+        )
+        if rs["alerts"]:
+            alerts.extend(dict(a) for a in rs["alerts"])
+        if rs["tp"] is not None:
+            run_throughputs.append(rs["tp"])
+        if rs["score"] is not None:
+            run_scores_chronological.append(rs["score"])
 
     # 2e. Cross-run THROUGHPUT_DROP (when scanning all runs and later run drops > 35% below earlier baseline)
     already_tp_runs = {a["run_id"] for a in alerts if a["code"] == "THROUGHPUT_DROP"}

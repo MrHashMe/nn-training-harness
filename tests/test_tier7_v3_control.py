@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -336,7 +337,7 @@ def test_finalize(s: kitlib.Suite) -> None:
         cand_rids: List[str] = []
         for grp, sha, items in (
             ("baseline", base_sha, [(1, 1.50, 1.50), (2, 1.52, 1.52), (3, 1.49, 1.49)]),
-            ("cand", cand_sha, [(1, 1.10, 1.20), (2, 1.12, 1.22), (3, 1.09, 1.19)]),  # trainer claims 1.10, eval measures 1.20!
+            ("cand", cand_sha, [(1, 1.10, 1.21), (2, 1.12, 1.20), (3, 1.09, 1.19)]),  # trainer claims 1.10, eval measures 1.21/1.20/1.19!
         ):
             for seed, trainer_v, real_v in items:
                 rid = f"20261204-10000{seed}-{grp}{seed}-aaaa"
@@ -371,11 +372,12 @@ def test_finalize(s: kitlib.Suite) -> None:
         (cdir / "state.json").write_text(json.dumps({
             "schema": 1, "status": "stopped", "base_commit": base_sha, "kept_commit": cand_sha,
             "branch": "exp-opt", "start_mean": 1.5033,
-            "baseline": {"mean": 1.2033, "scores": {"1": 1.20, "2": 1.22, "3": 1.19}},
+            "baseline": {"mean": 1.20, "scores": {"1": 1.21, "2": 1.20, "3": 1.19}},
             "confirm": {
-                "commit": cand_sha, "status": "confirmed", "seeds": [101, 102, 103],
-                "scores": {"start": {"101": 1.51, "102": 1.50, "103": 1.52}, "kept": {"101": 1.20, "102": 1.21, "103": 1.19}},
-                "start_mean": 1.51, "kept_mean": 1.20, "delta": 0.31, "margin": 0.05,
+                "commit": cand_sha, "status": "confirmed", "seeds": [1, 2, 3],
+                "runs": base_rids + cand_rids,
+                "scores": {"start": {"1": 1.50, "2": 1.52, "3": 1.49}, "kept": {"1": 1.21, "2": 1.20, "3": 1.19}},
+                "start_mean": 1.503333, "kept_mean": 1.20, "delta": 0.303333, "margin": 0.05,
             },
         }), encoding="utf-8")
         _write_chained_ledger(cdir / "ledger.jsonl", [
@@ -1507,6 +1509,112 @@ def test_v4_control_features(s: kitlib.Suite) -> None:
             s.check(False, "ssh-keygen not found on host; OpenSSH signing test could not execute", "t7.v4.finalize_openssh_signing")
 
 
+# ------------------------------------------------------------------ 7. v6.0.0 Hardening & Scale Regressions
+
+def test_v6_control_hardening_and_scale(s: kitlib.Suite) -> None:
+    print("== 7. v6.0.0 Hardening & Scale Regressions (MCP 4 MiB + Key Diff Drop + 500-Run Cache) ==")
+    with kitlib.temp_project(prefix="nn-t7-v6-") as proj:
+        cfg_p = proj / ".claude" / "nn-training.json"
+        cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
+        cfg["sealed_paths"] = ["data/test/**"]
+        cfg["sealed_tokens"] = ["V6_MCP_ENV_CANARY"]
+        cfg_p.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+        # 7a. MCP 4 MiB Content-Length hard cap -> immediate JSON-RPC -32600 without OOM
+        huge_hdr = f"Content-Length: {mod_mcp.MAX_MESSAGE_BYTES + 1024}\r\n\r\n".encode("ascii")
+        out_huge = io.BytesIO()
+        mod_mcp.serve_stdio(proj, stdin=io.BytesIO(huge_hdr), stdout=out_huge)
+        huge_resps = _parse_content_length_stream(out_huge.getvalue())
+        s.check(
+            len(huge_resps) == 1
+            and "error" in huge_resps[0]
+            and huge_resps[0]["error"]["code"] == -32600
+            and "Content-Length" in huge_resps[0]["error"]["message"],
+            "MCP stdio enforces 4 MiB Content-Length cap fail-closed (-32600) without reading oversized body",
+            "t7.v6.mcp_4mib_cap",
+        )
+
+        # 7b. MCP nn_run_diff (and WebUI /api/diff) drops signing/private key diffs & scrubs bare/env secrets
+        (proj / "train.py").write_text("LR = 1e-3\n", encoding="utf-8")
+        kitlib.git(proj, "add", "train.py", ".claude/nn-training.json")
+        kitlib.git(proj, "commit", "-q", "-m", "v6 base")
+        sha_a = kitlib.git(proj, "rev-parse", "HEAD")
+
+        os.environ["V6_MCP_ENV_CANARY"] = "V6_LIVE_ENV_SECRET_VALUE_888"
+        try:
+            (proj / "keys").mkdir(exist_ok=True)
+            (proj / "keys" / "id_ed25519").write_text(
+                "-----BEGIN OPENSSH PRIVATE KEY-----\nTOP_SECRET_SSH_KEY_MATERIAL\n-----END OPENSSH PRIVATE KEY-----\n",
+                encoding="utf-8",
+            )
+            (proj / "keys" / "signing.pem").write_text("UNARMORED_PEM_KEY_DATA_999\n", encoding="utf-8")
+            (proj / "train.py").write_text(
+                "LR = 3e-4\n# bare sk-proj-mcpsecret12345678 and V6_LIVE_ENV_SECRET_VALUE_888\n",
+                encoding="utf-8",
+            )
+            kitlib.git(proj, "add", "train.py", "keys/id_ed25519", "keys/signing.pem")
+            kitlib.git(proj, "commit", "-q", "-m", "v6 cand with private keys and bare secret")
+            sha_b = kitlib.git(proj, "rev-parse", "HEAD")
+
+            diff_r = mod_mcp.handle_request(proj, {
+                "jsonrpc": "2.0",
+                "id": 77,
+                "method": "tools/call",
+                "params": {"name": "nn_run_diff", "arguments": {"a": sha_a, "b": sha_b}},
+            })
+            sc = diff_r["result"]["structuredContent"]
+            blob = json.dumps(sc)
+            s.check(
+                sc["ok"]
+                and sc["redacted_files_count"] == 2
+                and "LR = 3e-4" in sc["patch"]
+                and "TOP_SECRET_SSH_KEY_MATERIAL" not in blob
+                and "UNARMORED_PEM_KEY_DATA_999" not in blob
+                and "sk-proj-mcpsecret12345678" not in blob
+                and "V6_LIVE_ENV_SECRET_VALUE_888" not in blob
+                and "[REDACTED_SECRET]" in sc["patch"]
+                and "[REDACTED_SEALED_TOKEN]" in sc["patch"],
+                "MCP nn_run_diff drops id_ed25519 & signing.pem hunks and scrubs bare API keys + live env sealed_tokens",
+                "t7.v6.mcp_key_diff_and_env_scrub",
+            )
+        finally:
+            os.environ.pop("V6_MCP_ENV_CANARY", None)
+
+        # 7c. 500-run cached alerts.scan_alerts latency + instant invalidation on single-run mutation
+        runs_dir = proj / "runs"
+        runs_dir.mkdir(exist_ok=True)
+        metric_lines = "\n".join(
+            json.dumps({"step": st, "val/loss": round(2.5 - 0.005 * st, 4), "train/tok_s": 12000.0})
+            for st in range(1, 201)
+        ) + "\n"
+        for i in range(500):
+            rd = runs_dir / f"r{i:04d}-scale"
+            rd.mkdir()
+            (rd / "heartbeat.json").write_text(json.dumps({"state": "completed", "duration_s": 30.0}), encoding="utf-8")
+            (rd / "score.json").write_text(json.dumps({"schema": "expctl.score/v1", "ok": True, "metric": "val/loss", "value": 1.2}), encoding="utf-8")
+            (rd / "metrics.jsonl").write_text(metric_lines, encoding="utf-8")
+
+        ig_pre = {"ok": True, "issues": []}
+        _ = mod_alerts.scan_alerts(proj, cfg, precomputed_integrity=ig_pre)
+        t0 = time.perf_counter()
+        al_warm = mod_alerts.scan_alerts(proj, cfg, precomputed_integrity=ig_pre)
+        warm_ms = (time.perf_counter() - t0) * 1000.0
+        # Mutate 1 run to inject NaN and confirm instant cache invalidation!
+        (runs_dir / "r0499-scale" / "metrics.jsonl").write_text(
+            metric_lines + json.dumps({"step": 201, "val/loss": "NaN"}) + "\n",
+            encoding="utf-8",
+        )
+        al_mut = mod_alerts.scan_alerts(proj, cfg, precomputed_integrity=ig_pre)
+        nan_hits = [a for a in al_mut["alerts"] if a["code"] == "NAN_INF_LOSS" and a["run_id"] == "r0499-scale"]
+        s.check(
+            warm_ms < 1000.0
+            and not any(a["code"] == "NAN_INF_LOSS" for a in al_warm["alerts"])
+            and len(nan_hits) == 1,
+            f"500-run cached scan_alerts completed in {warm_ms:.1f} ms (<1000 ms) and invalidated immediately on single-run NaN edit",
+            "t7.v6.alerts_500run_cache",
+        )
+
+
 def main() -> int:
     s = kitlib.Suite("tier7_v3_control")
     test_alerts(s)
@@ -1515,6 +1623,7 @@ def main() -> int:
     test_webui(s)
     test_verifier_regressions(s)
     test_v4_control_features(s)
+    test_v6_control_hardening_and_scale(s)
     return s.summary()
 
 

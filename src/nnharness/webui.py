@@ -24,8 +24,8 @@ import base64
 import hashlib
 import hmac
 import html
+import importlib.resources
 import json
-import math
 import os
 import re
 import secrets
@@ -39,6 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from ._common import atomic_write_json as _atomic_write_json, is_finite_num as _is_finite_num
 from .alerts import (
     _iso,
     load_config,
@@ -60,10 +61,6 @@ from .score import validate_visual_artifact
 from .version import VERSION
 
 
-def _is_finite_num(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
-
-
 def _safe_json_for_script(obj: Any) -> str:
     """Serialize JSON safely for embedding inside `<script>` tags (prevents `</script>` XSS)."""
     raw = json.dumps(obj, separators=(",", ":"), default=str)
@@ -76,21 +73,36 @@ def _safe_json_for_script(obj: Any) -> str:
     )
 
 
-def _read_jsonl_safe(path: Path) -> List[Dict[str, Any]]:
+_MAX_JSONL_BYTES = 8 * 1024 * 1024
+_MAX_JSONL_ROWS = 20000
+
+
+def _read_jsonl_safe(
+    path: Path,
+    *,
+    max_bytes: int = _MAX_JSONL_BYTES,
+    max_rows: int = _MAX_JSONL_ROWS,
+) -> List[Dict[str, Any]]:
+    """Stream JSONL up to bounded byte & row limits to avoid OOM on giant logs."""
     if not path.is_file():
         return []
     rows: List[Dict[str, Any]] = []
+    bytes_read = 0
     try:
-        for ln in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            s = ln.strip()
-            if not s:
-                continue
-            try:
-                obj = json.loads(s)
-                if isinstance(obj, dict):
-                    rows.append(obj)
-            except ValueError:
-                pass
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                bytes_read += len(ln.encode("utf-8", errors="replace"))
+                if bytes_read > max_bytes or len(rows) >= max_rows:
+                    break
+                s = ln.strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                    if isinstance(obj, dict):
+                        rows.append(obj)
+                except ValueError:
+                    pass
     except OSError:
         return []
     return rows
@@ -142,6 +154,10 @@ def _compute_pareto_ids(runs: List[Dict[str, Any]], maximize: bool) -> List[Dict
 _INTEGRITY_CACHE_LOCK = threading.Lock()
 _INTEGRITY_CACHE: Dict[Tuple[str, bool], Tuple[Any, Dict[str, Any]]] = {}
 
+_STATE_CACHE_LOCK = threading.Lock()
+_STATE_SNAPSHOT_CACHE: Dict[Tuple[str, bool], Tuple[float, Any, Dict[str, Any]]] = {}
+_STATE_CACHE_TTL_S = 1.0
+
 
 def _stat_sig(path: Path) -> Tuple[bool, int, int]:
     try:
@@ -149,6 +165,48 @@ def _stat_sig(path: Path) -> Tuple[bool, int, int]:
         return (True, int(st.st_size), int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))))
     except OSError:
         return (False, 0, 0)
+
+
+def _compute_runs_rev(root: Path, cfg: Dict[str, Any]) -> str:
+    """Cheap stat-based revision hash over run directories so SSE clients detect run/metric changes."""
+    runs_dir = root / (cfg.get("runs_dir") or "runs")
+    h = hashlib.sha256()
+    if runs_dir.is_dir():
+        try:
+            entries = sorted(d for d in runs_dir.iterdir() if d.is_dir() and not d.name.startswith((".", "_")))
+        except OSError:
+            entries = []
+        for rd in entries:
+            h.update(rd.name.encode("utf-8", errors="replace"))
+            for fn in ("manifest.json", "heartbeat.json", "result.json", "score.json", "metrics.jsonl"):
+                ex, sz, mt = _stat_sig(rd / fn)
+                if ex:
+                    h.update(f":{fn}:{sz}:{mt}".encode("ascii"))
+            h.update(b"\n")
+    return h.hexdigest()[:16]
+
+
+def _compute_lineage_rev(root: Path) -> str:
+    """Cheap stat-based revision hash over campaign state/ledgers/failure-memory/lessons."""
+    h = hashlib.sha256()
+    loop_root = root / "experiments" / "loop"
+    if loop_root.is_dir():
+        try:
+            cdirs = sorted(d for d in loop_root.iterdir() if d.is_dir())
+        except OSError:
+            cdirs = []
+        for cdir in cdirs:
+            h.update(cdir.name.encode("utf-8", errors="replace"))
+            for fn in ("state.json", "ledger.jsonl", "map_elites.json", "uct_tree.json", "DEAD_ENDS.md", "failure-memory.jsonl", "cache-pacing.json"):
+                ex, sz, mt = _stat_sig(cdir / fn)
+                if ex:
+                    h.update(f":{fn}:{sz}:{mt}".encode("ascii"))
+            h.update(b"\n")
+    for p in (root / "DEAD_ENDS.md", root / "experiments" / "DEAD_ENDS.md", root / ".nnharness" / "failure-memory.jsonl", root / ".nnharness" / "lessons.jsonl"):
+        ex, sz, mt = _stat_sig(p)
+        if ex:
+            h.update(f"{p.name}:{sz}:{mt}\n".encode("utf-8", errors="replace"))
+    return h.hexdigest()[:16]
 
 
 def _integrity_cache_sig(root: Path, cfg: Dict[str, Any]) -> Any:
@@ -186,29 +244,49 @@ def _cached_verify_integrity(
     cfg: Dict[str, Any],
     *,
     verify_checkpoints: bool = False,
-) -> Dict[str, Any]:
+) -> Tuple[Dict[str, Any], Any, bool]:
     """Stat-cached read-only integrity check avoiding GB-checkpoint re-hashing on SSE ticks."""
     key = (str(root), bool(verify_checkpoints))
     sig = _integrity_cache_sig(root, cfg)
     with _INTEGRITY_CACHE_LOCK:
         hit = _INTEGRITY_CACHE.get(key)
         if hit is not None and hit[0] == sig:
-            return dict(hit[1])
+            return dict(hit[1]), sig, True
     res = verify_chain_readonly(root, cfg, verify_checkpoints=verify_checkpoints)
     with _INTEGRITY_CACHE_LOCK:
         if len(_INTEGRITY_CACHE) > 64:
             _INTEGRITY_CACHE.clear()
         _INTEGRITY_CACHE[key] = (sig, dict(res))
-    return res
+    return res, sig, False
 
 
 def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> Dict[str, Any]:
-    """Collect the primary live state snapshot for `GET /api/state` and `GET /api/events`."""
+    """Collect the primary live state snapshot for `GET /api/state` and `GET /api/events`.
+
+    Uses a shared 1.0s TTL server-side snapshot cache keyed by `(runs_rev, lineage_rev, integrity_sig)`
+    so concurrent SSE tabs share one computation while any disk/tamper edit invalidates immediately.
+    """
     root = Path(root).resolve()
     cfg = load_config(root)
+    integrity, ig_sig, ig_hit = _cached_verify_integrity(root, cfg, verify_checkpoints=verify_checkpoints)
+    runs_rev = _compute_runs_rev(root, cfg)
+    lineage_rev = _compute_lineage_rev(root)
+    cfg_sig = _stat_sig(root / ".claude" / "nn-training.json")
+    full_sig = (runs_rev, lineage_rev, ig_sig, cfg_sig)
+    skey = (str(root), bool(verify_checkpoints))
+    now_mono = time.monotonic()
+
+    if ig_hit:
+        with _STATE_CACHE_LOCK:
+            cached = _STATE_SNAPSHOT_CACHE.get(skey)
+            if cached is not None and cached[1] == full_sig and (now_mono - cached[0]) < _STATE_CACHE_TTL_S:
+                snap_copy = dict(cached[2])
+                snap_copy["timestamp"] = _iso()
+                snap_copy["ts"] = round(time.time(), 3)
+                return snap_copy
+
     pinfo = detect_protection_level(root, cfg)
     tamper = read_tamper(root)
-    integrity = _cached_verify_integrity(root, cfg, verify_checkpoints=verify_checkpoints)
     alerts_res = scan_alerts(root, cfg, verify_checkpoints=verify_checkpoints, precomputed_integrity=integrity)
     runs = collect_runs(root, cfg)
     spend = read_remote_spend(root, cfg)
@@ -291,12 +369,14 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
         "gain_per_run": round(total_gain / float(len(runs)), 6) if runs and total_gain > 0 else None,
     }
 
-    return {
+    state_obj = {
         "ok": True,
         "harness_version": VERSION,
         "project_name": root.name,
         "timestamp": _iso(),
         "ts": round(time.time(), 3),
+        "runs_rev": runs_rev,
+        "lineage_rev": lineage_rev,
         "metric": {"name": m_name, "direction": m_dir},
         "protection": {
             "level": pinfo.get("level", 0),
@@ -338,6 +418,11 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
             "items": alerts_res["alerts"],
         },
     }
+    with _STATE_CACHE_LOCK:
+        if len(_STATE_SNAPSHOT_CACHE) > 64:
+            _STATE_SNAPSHOT_CACHE.clear()
+        _STATE_SNAPSHOT_CACHE[skey] = (now_mono, full_sig, dict(state_obj))
+    return state_obj
 
 
 def collect_runs_payload(root: Path, *, max_curves: int = 12, curve_points: int = 60) -> Dict[str, Any]:
@@ -517,929 +602,26 @@ def collect_lineage_payload(root: Path) -> Dict[str, Any]:
 
 # ------------------------------------------------------------------ Self-Contained Offline HTML Dashboard
 
-_DASHBOARD_TEMPLATE = r"""<!doctype html>
-<html lang="en" data-theme="dark">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>__TITLE__</title>
-<style>
-  :root {
-    --bg: #0f141c;
-    --surface: #171e29;
-    --surface2: #1f2937;
-    --border: #2e3b4e;
-    --text: #e6edf3;
-    --muted: #93a4b8;
-    --accent: #38bdf8;
-    --ok: #22c55e;
-    --warn: #f59e0b;
-    --crit: #ef4444;
-    --info: #60a5fa;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-  }
-  [data-theme="light"] {
-    --bg: #f4f6f9;
-    --surface: #ffffff;
-    --surface2: #eef2f6;
-    --border: #d0d7de;
-    --text: #111827;
-    --muted: #4b5563;
-    --accent: #0284c7;
-    --ok: #15803d;
-    --warn: #b45309;
-    --crit: #b91c1c;
-    --info: #1d4ed8;
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text); line-height: 1.45; }
-  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.05rem; }
-  .pills { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; border: 1px solid var(--border); background: var(--surface2); }
-  .pill.ok { border-color: var(--ok); color: var(--ok); }
-  .pill.warn { border-color: var(--warn); color: var(--warn); }
-  .pill.crit { border-color: var(--crit); color: var(--crit); }
-  .pill.info { border-color: var(--info); color: var(--info); }
-  button.btn { background: var(--surface2); color: var(--text); border: 1px solid var(--border); padding: 5px 11px; border-radius: 6px; cursor: pointer; font-size: 0.82rem; font-weight: 600; }
-  button.btn:hover { border-color: var(--accent); color: var(--accent); }
-  main { max-width: 1440px; margin: 0 auto; padding: 16px 20px 40px; display: grid; gap: 16px; }
-  #alert-banner { display: none; border-radius: 8px; padding: 12px 14px; border: 1px solid var(--warn); background: rgba(245,158,11,0.12); }
-  #alert-banner.crit { border-color: var(--crit); background: rgba(239,68,68,0.14); }
-  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
-  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 16px; }
-  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
-  .card h2 { margin: 0 0 10px; font-size: 0.96rem; display: flex; justify-content: space-between; align-items: center; color: var(--text); }
-  .kpi { font-size: 1.55rem; font-weight: 700; font-family: var(--mono); }
-  .muted { color: var(--muted); font-size: 0.82rem; }
-  .meter { height: 8px; background: var(--surface2); border-radius: 999px; overflow: hidden; margin-top: 8px; border: 1px solid var(--border); }
-  .meter > span { display: block; height: 100%; background: var(--accent); transition: width 0.25s ease; }
-  .meter > span.warn { background: var(--warn); }
-  .meter > span.crit { background: var(--crit); }
-  table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
-  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
-  th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.03em; }
-  code, pre { font-family: var(--mono); }
-  .svg-box { width: 100%; overflow-x: auto; position: relative; }
-  .tooltip { position: absolute; pointer-events: none; background: var(--surface2); border: 1px solid var(--accent); padding: 6px 8px; border-radius: 6px; font-size: 0.76rem; font-family: var(--mono); display: none; z-index: 20; white-space: pre; }
-  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
-  select, input[type="text"] { background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font-size: 0.82rem; }
-  .diff-box { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; max-height: 360px; overflow: auto; font-family: var(--mono); font-size: 0.78rem; white-space: pre; }
-  .diff-add { color: var(--ok); }
-  .diff-del { color: var(--crit); }
-  .diff-hunk { color: var(--accent); font-weight: 600; }
-  .island-grid { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
-  .island-card { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--surface2); min-width: 170px; }
-  .cell-chip { display: inline-block; margin: 3px; padding: 3px 6px; border-radius: 4px; background: var(--surface); border: 1px solid var(--accent); font-family: var(--mono); font-size: 0.74rem; }
-  .badge { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 0.72rem; font-weight: 600; font-family: var(--mono); border: 1px solid var(--border); }
-  .badge.keep, .badge.ok, .badge.improve { color: var(--ok); border-color: var(--ok); }
-  .badge.debug, .badge.warn { color: var(--warn); border-color: var(--warn); }
-  .badge.crash, .badge.pruned, .badge.crit, .badge.failed { color: var(--crit); border-color: var(--crit); }
-  .badge.draft, .badge.info { color: var(--info); border-color: var(--info); }
-  .dead-list { max-height: 280px; overflow: auto; display: grid; gap: 8px; }
-  .dead-item { background: var(--surface2); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-size: 0.82rem; }
-  .vis-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; margin-top: 8px; }
-  .vis-col { background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: grid; gap: 10px; align-content: start; }
-  .vis-card { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; display: grid; gap: 6px; }
-  .vis-img { max-width: 100%; max-height: 280px; object-fit: contain; border-radius: 4px; background: var(--surface); display: block; margin: 0 auto; }
-  .vis-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; font-size: 0.76rem; font-family: var(--mono); color: var(--muted); }
-</style>
-</head>
-<body>
-<header>
-  <div class="brand">
-    <span>nn-training-harness</span>
-    <span class="muted" id="hdr-project">__PROJECT__</span>
-  </div>
-  <div class="pills">
-    <span class="pill" id="pill-protection">Protection L?</span>
-    <span class="pill" id="pill-integrity">Chain: ...</span>
-    <span class="pill info" id="pill-live">__MODE_LABEL__</span>
-    <button class="btn" id="btn-theme" type="button">Theme</button>
-  </div>
-</header>
+_STATIC_ASSET_CACHE: Dict[str, str] = {}
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-<main>
-  <section id="alert-banner" aria-live="polite"></section>
 
-  <section class="grid-4">
-    <div class="card">
-      <h2><span>Best Verified Metric</span><span class="muted" id="kpi-metric-name"></span></h2>
-      <div class="kpi" id="kpi-best">-</div>
-      <div class="muted" id="kpi-best-sub">No scored runs yet</div>
-    </div>
-    <div class="card">
-      <h2><span>Runs &amp; Independent Eval</span></h2>
-      <div class="kpi" id="kpi-runs">0</div>
-      <div class="muted" id="kpi-runs-sub">0 independently scored</div>
-    </div>
-    <div class="card">
-      <h2><span>Spend &amp; Cap Gauge</span><span class="muted" id="kpi-cap-pct"></span></h2>
-      <div class="kpi" id="kpi-spend">$0.00</div>
-      <div class="meter"><span id="spend-bar" style="width:0%"></span></div>
-      <div class="muted" id="kpi-spend-sub">Remote + campaign spend</div>
-    </div>
-    <div class="card">
-      <h2><span>Compute &amp; ROI</span></h2>
-      <div class="kpi" id="kpi-roi">-</div>
-      <div class="muted" id="kpi-roi-sub">0 GPU-h | 0 tokens</div>
-    </div>
-    <div class="card" id="card-cache-pacing">
-      <h2><span>Prompt Cache Pacing</span><span class="muted" id="kpi-cache-ttl">idle</span></h2>
-      <div class="kpi" id="kpi-cache-hit">-</div>
-      <div class="meter"><span id="cache-hit-bar" style="width:0%"></span></div>
-      <div class="muted" id="kpi-cache-sub">No cache pacing telemetry yet</div>
-    </div>
-  </section>
-
-  <section class="grid-2">
-    <div class="card">
-      <h2>
-        <span>Live Training Curves (Inline SVG)</span>
-        <select id="curve-metric-select" aria-label="Select curve metric"></select>
-      </h2>
-      <div class="svg-box" id="curve-box">
-        <div class="tooltip" id="curve-tip"></div>
-        <svg id="curve-svg" viewBox="0 0 640 280" width="100%" height="280" role="img" aria-label="Training curves chart"></svg>
-      </div>
-      <div class="muted" id="curve-legend"></div>
-    </div>
-
-    <div class="card">
-      <h2>
-        <span>Search Lineage / MAP-Elites / UCT Tree</span>
-        <span class="muted" id="lineage-meta"></span>
-      </h2>
-      <div class="svg-box">
-        <svg id="lineage-svg" viewBox="0 0 640 240" width="100%" height="240" role="img" aria-label="Search lineage graph"></svg>
-      </div>
-      <div id="lineage-extra"></div>
-    </div>
-  </section>
-
-  <section class="card">
-    <h2>
-      <span>Ranked Runs &amp; Pareto Frontier</span>
-      <span class="muted" id="runs-meta"></span>
-    </h2>
-    <div style="overflow-x:auto">
-      <table>
-        <thead>
-          <tr>
-            <th>Run ID</th><th>Name</th><th>State</th><th>Seed</th>
-            <th>Metric</th><th>Source</th><th>Trainer Delta</th>
-            <th>Constraints</th><th>Duration</th><th>Pareto</th><th>Diff</th>
-          </tr>
-        </thead>
-        <tbody id="runs-tbody"></tbody>
-      </table>
-    </div>
-  </section>
-
-  <section class="grid-2">
-    <div class="card">
-      <h2><span>Diff Viewer (Sealed-Path Safe)</span></h2>
-      <div class="controls">
-        <label class="muted" for="diff-a">A:</label>
-        <select id="diff-a"></select>
-        <label class="muted" for="diff-b">B:</label>
-        <select id="diff-b"></select>
-        <button class="btn" id="btn-diff" type="button">Compare</button>
-      </div>
-      <div class="muted" id="diff-stat">Select two runs to compare diffs.</div>
-      <div class="diff-box" id="diff-output"></div>
-    </div>
-
-    <div class="card">
-      <h2><span>FailureMemory &amp; DEAD_ENDS</span><span class="muted" id="dead-meta"></span></h2>
-      <div class="dead-list" id="dead-list"></div>
-    </div>
-  </section>
-
-  <section class="card" id="visual-compare-panel">
-    <h2>
-      <span>Visual Acceptance (Before vs. After)</span>
-      <span class="muted" id="vis-meta">No registered visual artifacts yet</span>
-    </h2>
-    <div class="controls">
-      <label class="muted" for="vis-before">Before:</label>
-      <select id="vis-before"></select>
-      <label class="muted" for="vis-after">After:</label>
-      <select id="vis-after"></select>
-      <span class="muted" id="vis-delta"></span>
-    </div>
-    <div class="vis-grid">
-      <div class="vis-col" id="vis-col-before"></div>
-      <div class="vis-col" id="vis-col-after"></div>
-    </div>
-  </section>
-
-  <section class="card" id="human-controls-drawer" style="display:none">
-    <h2>
-      <span>Human Controls (Interactive Local Session)</span>
-      <span class="pill warn" id="ctrl-lock-pill">Locked</span>
-    </h2>
-    <div id="ctrl-unlock-row" class="controls">
-      <label class="muted" for="ctrl-token-input">Terminal Bearer Token:</label>
-      <input id="ctrl-token-input" type="password" placeholder="Paste token from terminal stdout" autocomplete="off" style="min-width:280px">
-      <button class="btn" id="btn-ctrl-unlock" type="button">Unlock Controls</button>
-    </div>
-    <div id="ctrl-panel" style="display:none">
-      <div class="controls">
-        <label class="muted" for="ctrl-campaign">Campaign:</label>
-        <input id="ctrl-campaign" type="text" placeholder="campaign-name" style="min-width:180px">
-        <button class="btn" id="btn-ctrl-pause" type="button">Pause</button>
-        <button class="btn" id="btn-ctrl-resume" type="button">Resume</button>
-        <button class="btn" id="btn-ctrl-stop" type="button">Stop</button>
-        <button class="btn" id="btn-ctrl-lock" type="button">Lock</button>
-      </div>
-      <div class="controls">
-        <input id="ctrl-hint-text" type="text" placeholder="Inject human guidance hint for next iteration" style="min-width:340px">
-        <button class="btn" id="btn-ctrl-hint" type="button">Inject Hint</button>
-      </div>
-      <div class="controls">
-        <input id="ctrl-pin-commit" type="text" placeholder="Candidate commit SHA to pin" style="min-width:260px">
-        <button class="btn" id="btn-ctrl-pin" type="button">Pin Candidate</button>
-      </div>
-    </div>
-    <div class="muted" id="ctrl-status">Paste the CSPRNG bearer token printed in your terminal to unlock human controls (stored in sessionStorage only).</div>
-  </section>
-</main>
-
-<script>
-(function() {
-  "use strict";
-  const STATIC_SNAPSHOT = __STATIC_SNAPSHOT__;
-  const INTERACTIVE_ENABLED = __INTERACTIVE_ENABLED__;
-  const COLORS = ["#38bdf8", "#22c55e", "#f59e0b", "#a78bfa", "#f472b6", "#2dd4bf", "#fb7185", "#facc15"];
-
-  let curState = STATIC_SNAPSHOT ? STATIC_SNAPSHOT.state : null;
-  let curRuns = STATIC_SNAPSHOT ? STATIC_SNAPSHOT.runs : null;
-  let curLineage = STATIC_SNAPSHOT ? STATIC_SNAPSHOT.lineage : null;
-
-  const $ = (id) => document.getElementById(id);
-
-  // Theme toggle
-  const btnTheme = $("btn-theme");
-  btnTheme.addEventListener("click", () => {
-    const htmlEl = document.documentElement;
-    const next = htmlEl.getAttribute("data-theme") === "dark" ? "light" : "dark";
-    htmlEl.setAttribute("data-theme", next);
-  });
-
-  function clearEl(el) {
-    while (el.firstChild) el.removeChild(el.firstChild);
-  }
-
-  function svgEl(tag, attrs) {
-    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
-    if (attrs) {
-      for (const [k, v] of Object.entries(attrs)) {
-        el.setAttribute(k, String(v));
-      }
-    }
-    return el;
-  }
-
-  function fmtNum(v, digits) {
-    if (typeof v !== "number" || !Number.isFinite(v)) return "-";
-    return Number(v.toPrecision(digits || 5)).toString();
-  }
-
-  function renderState(st) {
-    if (!st) return;
-    curState = st;
-    $("hdr-project").textContent = st.project_name + " (v" + st.harness_version + ")";
-
-    // Protection pill
-    const p = st.protection || {};
-    const pPill = $("pill-protection");
-    pPill.textContent = "Protection L" + (p.level != null ? p.level : 0) + "/4 [" + (p.platform || "") + "]" + (p.tampered ? " TAMPERED" : "");
-    pPill.className = "pill " + (p.tampered ? "crit" : (p.level >= 2 ? "ok" : "warn"));
-
-    // Integrity pill
-    const ig = st.integrity || {};
-    const iPill = $("pill-integrity");
-    const tip = ig.chain_tip ? ig.chain_tip.slice(0, 12) : "none";
-    iPill.textContent = "Chain: " + (ig.ok ? "PASS" : "FAIL") + " (" + tip + ")";
-    iPill.className = "pill " + (ig.ok && !ig.tampered ? "ok" : "crit");
-
-    // Alerts banner
-    const al = (st.alerts && st.alerts.items) ? st.alerts.items : [];
-    const banner = $("alert-banner");
-    clearEl(banner);
-    if (al.length > 0) {
-      banner.style.display = "block";
-      banner.className = st.alerts.has_critical ? "crit" : "";
-      const head = document.createElement("div");
-      head.style.fontWeight = "700";
-      head.style.marginBottom = "6px";
-      head.textContent = "Active Alerts (" + al.length + ")";
-      banner.appendChild(head);
-      for (const item of al.slice(0, 8)) {
-        const row = document.createElement("div");
-        row.style.fontSize = "0.84rem";
-        const b = document.createElement("span");
-        b.className = "badge " + (item.severity === "critical" ? "crit" : (item.severity === "warning" ? "warn" : "info"));
-        b.textContent = "[" + String(item.severity || "warn").toUpperCase() + "] " + String(item.code || "ALERT");
-        row.appendChild(b);
-        const msg = document.createTextNode(" " + String(item.message || ""));
-        row.appendChild(msg);
-        banner.appendChild(row);
-      }
-    } else {
-      banner.style.display = "none";
-    }
-
-    // KPIs
-    const met = st.metric || {};
-    $("kpi-metric-name").textContent = (met.name || "metric") + " (" + (met.direction || "minimize") + ")";
-    const br = st.summary && st.summary.best_run;
-    $("kpi-best").textContent = br ? fmtNum(br.metric_value, 6) : "-";
-    $("kpi-best-sub").textContent = br ? (br.run_id + " [" + (br.metric_source || "?") + "]") : "No scored runs yet";
-
-    const sum = st.summary || {};
-    $("kpi-runs").textContent = String(sum.total_runs || 0);
-    $("kpi-runs-sub").textContent = String(sum.independently_scored || 0) + " independently scored";
-
-    const roi = st.roi || {};
-    $("kpi-spend").textContent = "$" + Number(roi.total_usd || 0).toFixed(2);
-    const bar = $("spend-bar");
-    const cap = roi.remote_cap_usd;
-    if (cap && cap > 0) {
-      const pct = Math.min(100, Math.round(((roi.remote_committed_usd || 0) / cap) * 100));
-      $("kpi-cap-pct").textContent = pct + "% of $" + cap.toFixed(2);
-      bar.style.width = pct + "%";
-      bar.className = pct >= 100 ? "crit" : (pct >= 80 ? "warn" : "");
-      $("kpi-spend-sub").textContent = "Remote $" + Number(roi.remote_committed_usd || 0).toFixed(2) + " / $" + cap.toFixed(2);
-    } else {
-      $("kpi-cap-pct").textContent = "no cap";
-      bar.style.width = "0%";
-      bar.className = "";
-      $("kpi-spend-sub").textContent = "Remote cap not configured";
-    }
-
-    $("kpi-roi").textContent = roi.gain_per_usd != null ? (fmtNum(roi.gain_per_usd, 4) + " / $") : (roi.verified_gain ? ("+" + fmtNum(roi.verified_gain, 4)) : "-");
-    $("kpi-roi-sub").textContent = Number(roi.total_gpu_hours || 0).toFixed(2) + " GPU-h | " + String(roi.total_tokens || 0) + " tokens";
-
-    // Prompt Cache Pacing gauge
-    const cp = st.cache_pacing || null;
-    const cBar = $("cache-hit-bar");
-    if (cp && Number(cp.total_turns || 0) > 0) {
-      const hitPct = Math.round(Number(cp.overall_cache_hit_ratio || 0) * 1000) / 10;
-      const breaches = Number(cp.ttl_breaches || 0);
-      $("kpi-cache-hit").textContent = hitPct.toFixed(1) + "%";
-      $("kpi-cache-ttl").textContent = breaches + " TTL breach(es)";
-      cBar.style.width = Math.min(100, Math.max(0, Math.round(hitPct))) + "%";
-      cBar.className = (breaches > 0 || hitPct < 60) ? "crit" : (hitPct < 80 ? "warn" : "");
-      $("kpi-cache-sub").textContent = "Saved $" + Number(cp.total_saved_usd || 0).toFixed(4) + " | Penalty $" + Number(cp.total_miss_penalty_usd || 0).toFixed(4);
-    } else {
-      $("kpi-cache-hit").textContent = "-";
-      $("kpi-cache-ttl").textContent = "idle";
-      cBar.style.width = "0%";
-      cBar.className = "";
-      $("kpi-cache-sub").textContent = "No cache pacing telemetry yet";
-    }
-  }
-
-  function renderCurves(runsPayload) {
-    const svg = $("curve-svg");
-    const legend = $("curve-legend");
-    const sel = $("curve-metric-select");
-    clearEl(svg);
-    clearEl(legend);
-    if (!runsPayload || !runsPayload.curves) return;
-
-    const curves = runsPayload.curves;
-    const allKeys = new Set();
-    for (const seriesMap of Object.values(curves)) {
-      for (const k of Object.keys(seriesMap || {})) allKeys.add(k);
-    }
-    const keys = Array.from(allKeys).sort();
-    const prevSel = sel.value;
-    clearEl(sel);
-    for (const k of keys) {
-      const opt = document.createElement("option");
-      opt.value = k;
-      opt.textContent = k;
-      sel.appendChild(opt);
-    }
-    if (keys.length === 0) {
-      const txt = svgEl("text", {x: 320, y: 140, "text-anchor": "middle", fill: "#93a4b8", "font-size": 13});
-      txt.textContent = "No metrics.jsonl series recorded yet";
-      svg.appendChild(txt);
-      return;
-    }
-    const preferred = (curState && curState.metric && curState.metric.name) || "";
-    const activeKey = keys.includes(prevSel) ? prevSel : (keys.includes(preferred) ? preferred : keys[0]);
-    sel.value = activeKey;
-
-    const plotted = [];
-    for (const [rid, smap] of Object.entries(curves)) {
-      if (smap && smap[activeKey] && smap[activeKey].points && smap[activeKey].points.length > 0) {
-        plotted.push({run_id: rid, pts: smap[activeKey].points});
-      }
-    }
-    if (plotted.length === 0) return;
-
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const item of plotted) {
-      for (const [x, y] of item.pts) {
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-      }
-    }
-    if (maxX === minX) maxX = minX + 1;
-    if (maxY === minY) { maxY = minY + 1; minY = minY - 1; }
-    const padL = 54, padR = 18, padT = 16, padB = 30, W = 640, H = 280;
-    const sx = (x) => padL + ((x - minX) / (maxX - minX)) * (W - padL - padR);
-    const sy = (y) => H - padB - ((y - minY) / (maxY - minY)) * (H - padT - padB);
-
-    // Axes & gridlines
-    for (let i = 0; i <= 4; i++) {
-      const gy = padT + (i / 4) * (H - padT - padB);
-      const val = maxY - (i / 4) * (maxY - minY);
-      svg.appendChild(svgEl("line", {x1: padL, y1: gy, x2: W - padR, y2: gy, stroke: "#2e3b4e", "stroke-dasharray": "3,3"}));
-      const lbl = svgEl("text", {x: padL - 6, y: gy + 4, "text-anchor": "end", fill: "#93a4b8", "font-size": 10});
-      lbl.textContent = fmtNum(val, 4);
-      svg.appendChild(lbl);
-    }
-    svg.appendChild(svgEl("line", {x1: padL, y1: H - padB, x2: W - padR, y2: H - padB, stroke: "#475569"}));
-    svg.appendChild(svgEl("line", {x1: padL, y1: padT, x2: padL, y2: H - padB, stroke: "#475569"}));
-
-    const tip = $("curve-tip");
-    plotted.forEach((item, idx) => {
-      const col = COLORS[idx % COLORS.length];
-      const polyPts = item.pts.map(([x, y]) => sx(x).toFixed(1) + "," + sy(y).toFixed(1)).join(" ");
-      svg.appendChild(svgEl("polyline", {fill: "none", stroke: col, "stroke-width": 2, points: polyPts}));
-      const last = item.pts[item.pts.length - 1];
-      const dot = svgEl("circle", {cx: sx(last[0]).toFixed(1), cy: sy(last[1]).toFixed(1), r: 4, fill: col});
-      dot.addEventListener("mouseenter", () => {
-        tip.style.display = "block";
-        tip.textContent = item.run_id + "\n" + activeKey + " = " + fmtNum(last[1], 6) + " @ step " + last[0];
-        tip.style.left = Math.min(440, sx(last[0]) + 10) + "px";
-        tip.style.top = Math.max(8, sy(last[1]) - 18) + "px";
-      });
-      dot.addEventListener("mouseleave", () => { tip.style.display = "none"; });
-      svg.appendChild(dot);
-
-      const chip = document.createElement("span");
-      chip.style.marginRight = "12px";
-      chip.style.color = col;
-      chip.textContent = "● " + item.run_id + " (" + fmtNum(last[1], 5) + ")";
-      legend.appendChild(chip);
-    });
-  }
-
-  $("curve-metric-select").addEventListener("change", () => renderCurves(curRuns));
-
-  function renderRunsTable(runsPayload) {
-    if (!runsPayload) return;
-    curRuns = runsPayload;
-    const runs = runsPayload.runs || [];
-    $("runs-meta").textContent = runs.length + " run(s) | " + (runsPayload.pareto_frontier || []).length + " Pareto";
-    const tbody = $("runs-tbody");
-    clearEl(tbody);
-
-    const selA = $("diff-a"), selB = $("diff-b");
-    const prevA = selA.value, prevB = selB.value;
-    clearEl(selA); clearEl(selB);
-
-    for (const r of runs) {
-      const optA = document.createElement("option"); optA.value = r.run_id; optA.textContent = r.run_id;
-      const optB = document.createElement("option"); optB.value = r.run_id; optB.textContent = r.run_id;
-      selA.appendChild(optA); selB.appendChild(optB);
-
-      const tr = document.createElement("tr");
-      const cells = [
-        r.run_id,
-        r.name || "-",
-        r.state || "-",
-        r.seed != null ? String(r.seed) : "-",
-        r.metric_value != null ? fmtNum(r.metric_value, 6) : "-",
-        r.metric_source || "-",
-        r.discrepancy != null ? fmtNum(r.discrepancy, 4) : "-",
-        r.constraints_ok === false ? "FAIL" : (r.constraints_ok === true ? "PASS" : "-"),
-        r.duration_s != null ? (fmtNum(r.duration_s, 4) + "s") : "-",
-        r.pareto ? "YES" : "-",
-      ];
-      cells.forEach((txt, i) => {
-        const td = document.createElement("td");
-        if (i === 0) {
-          const code = document.createElement("code");
-          code.textContent = txt;
-          td.appendChild(code);
-        } else if (i === 7 && txt !== "-") {
-          const b = document.createElement("span");
-          b.className = "badge " + (txt === "PASS" ? "ok" : "crit");
-          b.textContent = txt;
-          td.appendChild(b);
-        } else {
-          td.textContent = txt;
-        }
-        tr.appendChild(td);
-      });
-      const tdAct = document.createElement("td");
-      const bA = document.createElement("button");
-      bA.className = "btn"; bA.type = "button"; bA.textContent = "A";
-      bA.addEventListener("click", () => { selA.value = r.run_id; });
-      const bB = document.createElement("button");
-      bB.className = "btn"; bB.type = "button"; bB.textContent = "B";
-      bB.style.marginLeft = "4px";
-      bB.addEventListener("click", () => { selB.value = r.run_id; loadDiff(); });
-      tdAct.appendChild(bA); tdAct.appendChild(bB);
-      tr.appendChild(tdAct);
-      tbody.appendChild(tr);
-    }
-    if (runs.length >= 2) {
-      selA.value = prevA || runs[runs.length - 1].run_id;
-      selB.value = prevB || runs[0].run_id;
-    }
-    renderCurves(runsPayload);
-    renderVisualCompare(runsPayload);
-  }
-
-  function artifactSrcUrl(runId, filename) {
-    const key = String(runId) + "/" + String(filename);
-    if (STATIC_SNAPSHOT && STATIC_SNAPSHOT.static_artifacts && typeof STATIC_SNAPSHOT.static_artifacts[key] === "string") {
-      const uri = STATIC_SNAPSHOT.static_artifacts[key];
-      if (uri.startsWith("data:image/")) return uri;
-      return "";
-    }
-    if (STATIC_SNAPSHOT) return "";
-    const encodedRel = String(filename).split("/").map(encodeURIComponent).join("/");
-    return "/api/artifact/" + encodeURIComponent(String(runId)) + "/" + encodedRel;
-  }
-
-  function renderVisualColumn(colEl, label, run) {
-    clearEl(colEl);
-    const hdr = document.createElement("div");
-    hdr.style.display = "flex";
-    hdr.style.justifyContent = "space-between";
-    hdr.style.alignItems = "center";
-    const strong = document.createElement("strong");
-    strong.textContent = label + ": " + (run ? run.run_id : "-");
-    hdr.appendChild(strong);
-    const sc = document.createElement("span");
-    sc.className = "badge " + (run && run.independently_scored ? "ok" : "info");
-    sc.textContent = (run && run.metric_value != null) ? ("score " + fmtNum(run.metric_value, 6)) : "unscored";
-    hdr.appendChild(sc);
-    colEl.appendChild(hdr);
-
-    const arts = (run && Array.isArray(run.visual_artifacts)) ? run.visual_artifacts : [];
-    if (arts.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "muted";
-      empty.textContent = "No registered visual artifacts for this run.";
-      colEl.appendChild(empty);
-      return;
-    }
-    for (const art of arts) {
-      const card = document.createElement("div");
-      card.className = "vis-card";
-      const src = artifactSrcUrl(run.run_id, art.filename);
-      if (src) {
-        const img = document.createElement("img");
-        img.className = "vis-img";
-        img.src = src;
-        img.alt = String(run.run_id) + " / " + String(art.filename);
-        img.loading = "lazy";
-        card.appendChild(img);
-      } else {
-        const na = document.createElement("div");
-        na.className = "muted";
-        na.textContent = "Artifact preview unavailable in static export (exceeded inline size cap).";
-        card.appendChild(na);
-      }
-      const meta = document.createElement("div");
-      meta.className = "vis-meta";
-      const fn = document.createElement("span");
-      fn.textContent = String(art.filename || "");
-      const info = document.createElement("span");
-      const shaShort = art.sha256 ? String(art.sha256).slice(0, 12) : "n/a";
-      const bytesTxt = (art.size_bytes != null) ? (String(art.size_bytes) + " B") : "";
-      info.textContent = String(art.mime || "") + " | " + bytesTxt + " | sha256:" + shaShort;
-      meta.appendChild(fn);
-      meta.appendChild(info);
-      card.appendChild(meta);
-      colEl.appendChild(card);
-    }
-  }
-
-  function renderVisualCompare(runsPayload) {
-    const selB = $("vis-before");
-    const selA = $("vis-after");
-    const meta = $("vis-meta");
-    const deltaEl = $("vis-delta");
-    const colB = $("vis-col-before");
-    const colA = $("vis-col-after");
-    if (!selB || !selA) return;
-    const allRuns = (runsPayload && Array.isArray(runsPayload.runs)) ? runsPayload.runs : [];
-    const visRuns = allRuns.filter((r) => Array.isArray(r.visual_artifacts) && r.visual_artifacts.length > 0);
-    const prevB = selB.value, prevA = selA.value;
-    clearEl(selB); clearEl(selA);
-    if (visRuns.length === 0) {
-      meta.textContent = "No registered visual artifacts yet";
-      deltaEl.textContent = "";
-      renderVisualColumn(colB, "Before", null);
-      renderVisualColumn(colA, "After", null);
-      return;
-    }
-    meta.textContent = visRuns.length + " run(s) with verified visual artifacts";
-    for (const r of visRuns) {
-      const o1 = document.createElement("option");
-      o1.value = r.run_id;
-      o1.textContent = r.run_id + " (" + r.visual_artifacts.length + ")";
-      const o2 = document.createElement("option");
-      o2.value = r.run_id;
-      o2.textContent = r.run_id + " (" + r.visual_artifacts.length + ")";
-      selB.appendChild(o1);
-      selA.appendChild(o2);
-    }
-    const ids = visRuns.map((r) => r.run_id);
-    selB.value = ids.includes(prevB) ? prevB : visRuns[visRuns.length - 1].run_id;
-    selA.value = ids.includes(prevA) ? prevA : visRuns[0].run_id;
-
-    const byId = {};
-    for (const r of visRuns) byId[r.run_id] = r;
-    const beforeRun = byId[selB.value] || visRuns[visRuns.length - 1];
-    const afterRun = byId[selA.value] || visRuns[0];
-    renderVisualColumn(colB, "Before", beforeRun);
-    renderVisualColumn(colA, "After", afterRun);
-    if (beforeRun && afterRun && typeof beforeRun.metric_value === "number" && typeof afterRun.metric_value === "number") {
-      const d = afterRun.metric_value - beforeRun.metric_value;
-      deltaEl.textContent = "Verified metric delta (After - Before): " + (d >= 0 ? "+" : "") + fmtNum(d, 5);
-    } else {
-      deltaEl.textContent = "";
-    }
-  }
-  $("vis-before").addEventListener("change", () => renderVisualCompare(curRuns));
-  $("vis-after").addEventListener("change", () => renderVisualCompare(curRuns));
-
-  function renderLineage(lin) {
-    if (!lin) return;
-    curLineage = lin;
-    const svg = $("lineage-svg");
-    const extra = $("lineage-extra");
-    clearEl(svg); clearEl(extra);
-
-    const camps = lin.campaigns || [];
-    if (camps.length === 0) {
-      $("lineage-meta").textContent = "no campaigns yet";
-      const t = svgEl("text", {x: 320, y: 120, "text-anchor": "middle", fill: "#93a4b8", "font-size": 13});
-      t.textContent = "Run an nnloop campaign to view linear / MAP-Elites / UCT lineage";
-      svg.appendChild(t);
-    } else {
-      const c = camps[0];
-      $("lineage-meta").textContent = c.name + " [" + c.topology + "]";
-      // Render UCT tree if present, else linear/branch DAG
-      const uctNodes = (c.uct_tree && Array.isArray(c.uct_tree.nodes)) ? c.uct_tree.nodes : null;
-      const nodes = uctNodes || (c.nodes || []);
-      const pos = {};
-      const cols = Math.max(1, nodes.length);
-      nodes.forEach((n, idx) => {
-        const nid = n.id || ("n" + idx);
-        const x = 40 + (idx / Math.max(1, cols - 1)) * 560;
-        const depth = (n.depth != null) ? n.depth : (n.status === "keep" || n.status === "baseline" ? 0 : 1);
-        const y = 60 + Math.min(3, depth) * 52 + ((idx % 2) * 14);
-        pos[nid] = {x, y, n};
-      });
-      // Edges
-      nodes.forEach((n, idx) => {
-        const nid = n.id || ("n" + idx);
-        const pid = n.parent_id || n.parent;
-        if (pid && pos[pid] && pos[nid]) {
-          svg.appendChild(svgEl("line", {
-            x1: pos[pid].x, y1: pos[pid].y, x2: pos[nid].x, y2: pos[nid].y,
-            stroke: "#475569", "stroke-width": 1.6
-          }));
-        }
-      });
-      // Nodes
-      Object.values(pos).forEach(({x, y, n}) => {
-        const st = String(n.state || n.status || "draft");
-        const fill = (st === "keep" || st === "improve" || st === "baseline") ? "#22c55e"
-          : (st === "debug" ? "#f59e0b" : ((st === "crash" || st === "pruned") ? "#ef4444" : "#38bdf8"));
-        svg.appendChild(svgEl("circle", {cx: x, cy: y, r: 9, fill: fill, stroke: "#0f141c", "stroke-width": 2}));
-        const lbl = svgEl("text", {x: x, y: y - 14, "text-anchor": "middle", fill: "#e6edf3", "font-size": 10});
-        lbl.textContent = String(n.label || n.id || st).slice(0, 14);
-        svg.appendChild(lbl);
-      });
-
-      // Render MAP-Elites islands heatmap if present
-      if (c.map_elites && Array.isArray(c.map_elites.islands)) {
-        const grid = document.createElement("div");
-        grid.className = "island-grid";
-        c.map_elites.islands.forEach((island, idx) => {
-          const ic = document.createElement("div");
-          ic.className = "island-card";
-          const h = document.createElement("div");
-          h.style.fontWeight = "700"; h.style.fontSize = "0.8rem";
-          h.textContent = "Island " + idx + " (" + island.length + " elites)";
-          ic.appendChild(h);
-          island.forEach((el) => {
-            const chip = document.createElement("span");
-            chip.className = "cell-chip";
-            chip.textContent = "[" + (el.cell || []).join(",") + "] " + fmtNum(el.score, 4);
-            ic.appendChild(chip);
-          });
-          grid.appendChild(ic);
-        });
-        extra.appendChild(grid);
-      }
-    }
-
-    // FailureMemory & DEAD_ENDS
-    const fm = lin.failure_memory || [];
-    const ls = lin.lessons || [];
-    $("dead-meta").textContent = fm.length + " dead end(s), " + ls.length + " lesson(s)";
-    const dl = $("dead-list");
-    clearEl(dl);
-    if (fm.length === 0 && ls.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "muted";
-      empty.textContent = "No negative results or lessons recorded yet.";
-      dl.appendChild(empty);
-    } else {
-      fm.forEach((row) => {
-        const div = document.createElement("div");
-        div.className = "dead-item";
-        const b = document.createElement("strong");
-        b.textContent = String(row.failed_change || "dead end");
-        div.appendChild(b);
-        const p = document.createElement("div");
-        p.className = "muted";
-        p.textContent = String(row.evidence || "") + (row.condition ? (" | regime: " + row.condition) : "");
-        div.appendChild(p);
-        dl.appendChild(div);
-      });
-      ls.forEach((row) => {
-        const div = document.createElement("div");
-        div.className = "dead-item";
-        const b = document.createElement("span");
-        b.className = "badge info";
-        b.textContent = "LESSON (" + String(row.failure_class || "rule") + ")";
-        div.appendChild(b);
-        div.appendChild(document.createTextNode(" " + String(row.rule || "")));
-        dl.appendChild(div);
-      });
-    }
-  }
-
-  async function loadDiff() {
-    const out = $("diff-output");
-    const stat = $("diff-stat");
-    clearEl(out);
-    if (STATIC_SNAPSHOT) {
-      stat.textContent = "Diff viewer requires live `nn ui` server (disabled in static offline export).";
-      return;
-    }
-    const a = $("diff-a").value;
-    const b = $("diff-b").value;
-    if (!a || !b) return;
-    try {
-      const resp = await fetch("/api/diff?a=" + encodeURIComponent(a) + "&b=" + encodeURIComponent(b));
-      const data = await resp.json();
-      if (!resp.ok || !data.ok) {
-        stat.textContent = "Error: " + String(data.error || resp.statusText);
-        return;
-      }
-      stat.textContent = String(data.diffstat || "(no changes)");
-      const lines = String(data.patch || "").split("\n");
-      for (const ln of lines) {
-        const div = document.createElement("div");
-        if (ln.startsWith("+") && !ln.startsWith("+++")) div.className = "diff-add";
-        else if (ln.startsWith("-") && !ln.startsWith("---")) div.className = "diff-del";
-        else if (ln.startsWith("@@")) div.className = "diff-hunk";
-        div.textContent = ln;
-        out.appendChild(div);
-      }
-    } catch (err) {
-      stat.textContent = "Diff fetch failed: " + String(err);
-    }
-  }
-  $("btn-diff").addEventListener("click", loadDiff);
-
-  async function refreshAll() {
-    try {
-      const [sR, rR, lR] = await Promise.all([fetch("/api/state"), fetch("/api/runs"), fetch("/api/lineage")]);
-      if (sR.ok) renderState(await sR.json());
-      if (rR.ok) renderRunsTable(await rR.json());
-      if (lR.ok) renderLineage(await lR.json());
-    } catch (_) {}
-  }
-
-  if (STATIC_SNAPSHOT) {
-    renderState(STATIC_SNAPSHOT.state);
-    renderRunsTable(STATIC_SNAPSHOT.runs);
-    renderLineage(STATIC_SNAPSHOT.lineage);
-  } else {
-    refreshAll();
-    if (typeof EventSource !== "undefined") {
-      const es = new EventSource("/api/events");
-      es.addEventListener("state", (ev) => {
-        try {
-          const st = JSON.parse(ev.data);
-          renderState(st);
-          $("pill-live").textContent = "SSE Live";
-          $("pill-live").className = "pill ok";
-        } catch (_) {}
-      });
-      es.onerror = () => {
-        $("pill-live").textContent = "SSE Reconnecting";
-        $("pill-live").className = "pill warn";
-      };
-    }
-    if (INTERACTIVE_ENABLED) {
-      const drawer = $("human-controls-drawer");
-      const lockPill = $("ctrl-lock-pill");
-      const unlockRow = $("ctrl-unlock-row");
-      const panel = $("ctrl-panel");
-      const statusEl = $("ctrl-status");
-      const TOKEN_KEY = "nn_ui_control_token";
-      drawer.style.display = "block";
-
-      function syncLockUi() {
-        const tok = window.sessionStorage.getItem(TOKEN_KEY) || "";
-        const unlocked = tok.length > 0;
-        unlockRow.style.display = unlocked ? "none" : "flex";
-        panel.style.display = unlocked ? "block" : "none";
-        lockPill.textContent = unlocked ? "Unlocked (sessionStorage)" : "Locked";
-        lockPill.className = "pill " + (unlocked ? "ok" : "warn");
-      }
-
-      $("btn-ctrl-unlock").addEventListener("click", () => {
-        const val = ($("ctrl-token-input").value || "").trim();
-        if (!val) {
-          statusEl.textContent = "Enter the terminal bearer token first.";
-          return;
-        }
-        window.sessionStorage.setItem(TOKEN_KEY, val);
-        $("ctrl-token-input").value = "";
-        statusEl.textContent = "Controls unlocked for this browser tab.";
-        syncLockUi();
-      });
-
-      $("btn-ctrl-lock").addEventListener("click", () => {
-        window.sessionStorage.removeItem(TOKEN_KEY);
-        statusEl.textContent = "Controls locked and token cleared from sessionStorage.";
-        syncLockUi();
-      });
-
-      async function sendControl(payload) {
-        const tok = window.sessionStorage.getItem(TOKEN_KEY) || "";
-        if (!tok) {
-          statusEl.textContent = "Unlock controls with your terminal bearer token first.";
-          return;
-        }
-        const camp = ($("ctrl-campaign").value || "").trim() || ((curState && curState.campaigns && curState.campaigns[0] && curState.campaigns[0].name) || "");
-        if (!camp) {
-          statusEl.textContent = "Specify a campaign name first.";
-          return;
-        }
-        try {
-          const resp = await fetch("/api/control", {
-            method: "POST",
-            headers: {"Content-Type": "application/json", "Authorization": "Bearer " + tok},
-            body: JSON.stringify(Object.assign({campaign: camp}, payload)),
-          });
-          const data = await resp.json();
-          if (!resp.ok || !data.ok) {
-            statusEl.textContent = "Control rejected (" + resp.status + "): " + String(data.error || resp.statusText);
-            if (resp.status === 401) {
-              window.sessionStorage.removeItem(TOKEN_KEY);
-              syncLockUi();
-            }
-            return;
-          }
-          statusEl.textContent = "OK: " + String(data.action) + " applied to campaign '" + String(data.campaign) + "'.";
-        } catch (err) {
-          statusEl.textContent = "Control request failed: " + String(err);
-        }
-      }
-
-      $("btn-ctrl-pause").addEventListener("click", () => sendControl({action: "pause"}));
-      $("btn-ctrl-resume").addEventListener("click", () => sendControl({action: "resume"}));
-      $("btn-ctrl-stop").addEventListener("click", () => sendControl({action: "stop"}));
-      $("btn-ctrl-hint").addEventListener("click", () => {
-        const txt = ($("ctrl-hint-text").value || "").trim();
-        sendControl({action: "inject_hint", text: txt});
-      });
-      $("btn-ctrl-pin").addEventListener("click", () => {
-        const sha = ($("ctrl-pin-commit").value || "").trim();
-        sendControl({action: "pin_candidate", commit: sha});
-      });
-      syncLockUi();
-    }
-  }
-})();
-</script>
-</body>
-</html>
-"""
+def _load_static_asset(name: str) -> str:
+    """Load a static dashboard asset (`index.html`, `app.css`, `app.js`) purely via stdlib (Python 3.8+)."""
+    cached = _STATIC_ASSET_CACHE.get(name)
+    if cached is not None:
+        return cached
+    fpath = _STATIC_DIR / name
+    if fpath.is_file():
+        data = fpath.read_text(encoding="utf-8")
+    else:
+        # Wheel/zipimport fallback via stdlib importlib.resources (Python 3.8+)
+        if hasattr(importlib.resources, "files"):
+            data = importlib.resources.files("nnharness.static").joinpath(name).read_text(encoding="utf-8")
+        else:
+            data = importlib.resources.read_text("nnharness.static", name, encoding="utf-8")
+    _STATIC_ASSET_CACHE[name] = data
+    return data
 
 
 def render_dashboard_html(
@@ -1455,13 +637,18 @@ def render_dashboard_html(
     mode_lbl = "Static Export" if static_snapshot is not None else ("Live Interactive" if interactive else "Live Local")
     snap_js = _safe_json_for_script(static_snapshot) if static_snapshot is not None else "null"
     inter_js = "true" if (interactive and static_snapshot is None) else "false"
+    tpl = _load_static_asset("index.html")
+    css = _load_static_asset("app.css")
+    js = _load_static_asset("app.js")
     return (
-        _DASHBOARD_TEMPLATE
+        tpl
         .replace("__TITLE__", title)
         .replace("__PROJECT__", proj_lbl)
         .replace("__MODE_LABEL__", mode_lbl)
+        .replace("__INLINE_CSS__", css)
         .replace("__STATIC_SNAPSHOT__", snap_js)
         .replace("__INTERACTIVE_ENABLED__", inter_js)
+        .replace("__INLINE_JS__", js)
     )
 
 
@@ -1665,20 +852,6 @@ def _is_allowed_origin_header(origin_header: Optional[str], bound_host: str = "1
     return _is_allowed_host_header(parsed.netloc, bound_host=bound_host)
 
 
-def _atomic_write_json(path: Path, obj: Dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(3).hex()}.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, indent=2, sort_keys=True)
-        f.write("\n")
-        f.flush()
-        try:
-            os.fsync(f.fileno())
-        except OSError:
-            pass
-    os.replace(tmp, path)
-
-
 def _resolve_safe_campaign_dir(root: Path, campaign: Any) -> Tuple[Optional[Path], Optional[str]]:
     """Validate `campaign` against path traversal and resolve `<root>/experiments/loop/<campaign>`."""
     if not isinstance(campaign, str) or not campaign.strip():
@@ -1791,6 +964,9 @@ def _apply_control_action(root: Path, body: Dict[str, Any]) -> Tuple[int, Dict[s
     return HTTPStatus.OK, {"ok": True, "action": action, "campaign": cname, "path": str(pin_file), "pinned": rec}
 
 
+_MAX_SSE_CLIENTS = 16
+
+
 class _DashboardServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -1803,12 +979,16 @@ class _DashboardServer(ThreadingHTTPServer):
         verbose: bool = False,
         interactive: bool = False,
         control_token: Optional[str] = None,
+        max_sse_clients: int = _MAX_SSE_CLIENTS,
     ):
         self.project_root = Path(root).resolve()
         self.bound_host = str(server_address[0])
         self.stop_event = threading.Event()
         self.verbose = verbose
         self.interactive = bool(interactive)
+        self.max_sse_clients = max(1, int(max_sse_clients))
+        self._sse_lock = threading.Lock()
+        self._sse_clients = 0
         # In-memory-only 256-bit CSPRNG token when interactive=True (NEVER written to disk/logs/env)
         if self.interactive:
             tok = str(control_token).strip() if isinstance(control_token, str) and control_token.strip() else secrets.token_urlsafe(32)
@@ -1816,6 +996,17 @@ class _DashboardServer(ThreadingHTTPServer):
         else:
             self._control_token = None
         super().__init__(server_address, handler_cls)
+
+    def acquire_sse_slot(self) -> bool:
+        with self._sse_lock:
+            if self._sse_clients >= self.max_sse_clients:
+                return False
+            self._sse_clients += 1
+            return True
+
+    def release_sse_slot(self) -> None:
+        with self._sse_lock:
+            self._sse_clients = max(0, self._sse_clients - 1)
 
     @property
     def control_token(self) -> Optional[str]:
@@ -2017,33 +1208,44 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         once = (qs.get("once") or [""])[0] in ("1", "true", "yes")
         try:
             interval = float((qs.get("interval") or ["1.5"])[0])
-            interval = max(0.2, min(interval, 30.0))
+            interval = max(0.5, min(interval, 30.0))
         except ValueError:
             interval = 1.5
 
-        self.send_response(HTTPStatus.OK)
-        self._security_headers()
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "close" if once else "keep-alive")
-        self.end_headers()
+        if not self.server.acquire_sse_slot():  # type: ignore[attr-defined]
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"ok": False, "error": f"Too many concurrent SSE clients (cap={self.server.max_sse_clients})"},  # type: ignore[attr-defined]
+                extra_headers={"Retry-After": "5"},
+            )
+            return
 
-        stop_ev: threading.Event = self.server.stop_event  # type: ignore[attr-defined]
-        seq = 0
-        while not stop_ev.is_set():
-            seq += 1
-            snap = collect_dashboard_state(root)
-            payload = json.dumps(snap, separators=(",", ":"), default=str)
-            chunk = f"id: {seq}\nevent: state\ndata: {payload}\n\n".encode("utf-8")
-            try:
-                self.wfile.write(chunk)
-                self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
-                break
-            if once:
-                break
-            if stop_ev.wait(interval):
-                break
+        try:
+            self.send_response(HTTPStatus.OK)
+            self._security_headers()
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close" if once else "keep-alive")
+            self.end_headers()
+
+            stop_ev: threading.Event = self.server.stop_event  # type: ignore[attr-defined]
+            seq = 0
+            while not stop_ev.is_set():
+                seq += 1
+                snap = collect_dashboard_state(root)
+                payload = json.dumps(snap, separators=(",", ":"), default=str)
+                chunk = f"id: {seq}\nevent: state\ndata: {payload}\n\n".encode("utf-8")
+                try:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                    break
+                if once:
+                    break
+                if stop_ev.wait(interval):
+                    break
+        finally:
+            self.server.release_sse_slot()  # type: ignore[attr-defined]
 
 
 def create_server(
@@ -2054,12 +1256,20 @@ def create_server(
     verbose: bool = False,
     interactive: bool = False,
     control_token: Optional[str] = None,
+    max_sse_clients: int = _MAX_SSE_CLIENTS,
 ) -> ThreadingHTTPServer:
     """Create a ThreadingHTTPServer bound to `host` (default `127.0.0.1`).
 
     Strictly read-only by default (`interactive=False`). When `interactive=True`, generates an
     in-memory-only 256-bit CSPRNG bearer token guarding `POST /api/control`.
     """
+    norm_host = str(host or "127.0.0.1").strip().lower().strip("[]")
+    if interactive and norm_host not in _LOOPBACK_HOSTS:
+        sys.stderr.write(
+            f"WARNING: nn ui --interactive bound to non-loopback host {host!r} over cleartext HTTP! "
+            f"Use 127.0.0.1 or an SSH tunnel to protect the bearer token in transit.\n"
+        )
+        sys.stderr.flush()
     return _DashboardServer(
         (host, int(port)),
         _DashboardHandler,
@@ -2067,6 +1277,7 @@ def create_server(
         verbose=verbose,
         interactive=interactive,
         control_token=control_token,
+        max_sse_clients=max_sse_clients,
     )
 
 

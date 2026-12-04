@@ -22,10 +22,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .alerts import load_config, path_is_sealed
+from ._common import atomic_write_json, is_finite_num, iso_now, load_config, path_is_sealed, read_json_dict
 from .integrity import append_integrity_event, read_tamper, sha256_file
 from .version import VERSION
 
@@ -37,69 +38,132 @@ SECRET_ENV_RE = re.compile(
 
 _MAX_VISUAL_ARTIFACT_BYTES = 25 * 1024 * 1024
 _MAX_SVG_BYTES = 5 * 1024 * 1024
-_SVG_UNSAFE_TAGS = (
-    r"script|foreignobject|iframe|embed|object|applet|meta|link|base|"
-    r"animate[a-z0-9_-]*|set|use|handler|style|image|feimage|"
-    r"audio|video|canvas|form|input|button|textarea|select|frame|frameset|discard"
-)
-_SVG_RAW_DANGEROUS_RE = re.compile(
-    r"(?:"
-    r"<!(?:DOCTYPE|ENTITY)\b|"
-    r"<\?(?!xml\b)|"
-    r"<\s*(?:[a-z0-9_-]+:)?(?:" + _SVG_UNSAFE_TAGS + r"|a)\b|"
-    r"\bon[a-z0-9_-]+\s*=|"
-    r"(?:javascript|vbscript|livescript|mocha|file)\s*:|"
-    r"data\s*:\s*(?:text/|application/|image/svg|multipart/)|"
-    r"@import\b|"
-    r"(?:xlink:)?(?:href|src|action|formaction|poster|background)\s*=\s*['\"]?\s*(?:https?:|//|data:|javascript:|vbscript:)|"
-    r"\burl\s*\(\s*['\"]?\s*(?:https?:|//|data:|javascript:|vbscript:)|"
-    r"(?:xlink:)?(?:href|src|style|values|from|to|action|formaction)\s*=\s*(?:\"[^\"]*&#[^\"]*\"|'[^']*&#[^']*')|"
-    r"\burl\s*\([^)]*&#[^)]*\)|"
-    r"\bstyle\s*=\s*(?:\"[^\"]*(?:url\s*\(|expression\s*\(|@import|javascript:|behavior\s*:)[^\"]*\"|"
-    r"'[^']*(?:url\s*\(|expression\s*\(|@import|javascript:|behavior\s*:)[^']*')"
-    r")",
+
+_SVG_ALLOWED_TAGS = frozenset({
+    "svg",
+    "g",
+    "rect",
+    "circle",
+    "ellipse",
+    "line",
+    "polyline",
+    "polygon",
+    "path",
+    "text",
+    "tspan",
+    "title",
+    "desc",
+    "defs",
+    "lineargradient",
+    "radialgradient",
+    "stop",
+    "clippath",
+    "mask",
+})
+_SVG_PRE_XML_FORBIDDEN_RE = re.compile(
+    r"(?:<!(?:DOCTYPE|ENTITY|ATTLIST|ELEMENT|NOTATION)\b|<\?(?!xml(?:\s|\?>)))",
     re.I,
 )
-_SVG_UNESCAPED_DANGEROUS_RE = re.compile(
-    r"(?:"
-    r"<!(?:DOCTYPE|ENTITY)\b|"
-    r"<\?(?!xml\b)|"
-    r"<\s*(?:[a-z0-9_-]+:)?(?:" + _SVG_UNSAFE_TAGS + r")\b|"
-    r"<\s*(?:[a-z0-9_-]+:)?a(?:\s|>|/)|"
-    r"\bon[a-z0-9_-]+\s*=|"
-    r"(?:javascript|vbscript|livescript|mocha|file)\s*:|"
-    r"data\s*:\s*(?:text/|application/|image/svg|multipart/)|"
+_SVG_URI_DANGEROUS_RE = re.compile(
+    r"(?:(?:javascript|vbscript|livescript|mocha|file)\s*:|"
+    r"data\s*:|"
+    r"https?\s*:|"
+    r"//|"
     r"@import\b|"
-    r"(?:xlink:)?(?:href|src|action|formaction|poster|background)\s*=\s*['\"]?\s*(?:https?:|//|data:|javascript:|vbscript:)|"
-    r"\burl\s*\(\s*['\"]?\s*(?:https?:|//|data:|javascript:|vbscript:)|"
-    r"\bexpression\s*\("
-    r")",
+    r"\bexpression\s*\()",
     re.I,
 )
-_SVG_DANGEROUS_RE = _SVG_RAW_DANGEROUS_RE
+_SVG_URL_FUNC_RE = re.compile(r"\burl\s*\(([^)]*)\)", re.I)
+_SVG_LOCAL_FRAGMENT_RE = re.compile(r"^#[A-Za-z_][A-Za-z0-9_.-]*$")
+_SVG_ATTR_ENTITY_RE = re.compile(
+    r"(?:(?:xlink:)?(?:href|src|style|values|from|to|action|formaction)\s*=\s*(?:\"[^\"]*&#[^\"]*\"|'[^']*&#[^']*')|"
+    r"\burl\s*\([^)]*&#[^)]*\))",
+    re.I,
+)
+_SVG_RAW_SCHEME_RE = re.compile(
+    r"(?:(?:javascript|vbscript|livescript|mocha)\s*:|data\s*:\s*(?:text/|application/|image/svg|multipart/)|@import\b|\bexpression\s*\()",
+    re.I,
+)
 _ASCII_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 
 
+def _xml_local_name(name: str) -> str:
+    """Extract the bare XML local name after stripping `{namespace-uri}` or `prefix:`."""
+    s = str(name or "")
+    if s.startswith("{"):
+        end = s.find("}")
+        if end >= 0:
+            s = s[end + 1:]
+    if ":" in s:
+        s = s.rsplit(":", 1)[1]
+    return s
+
+
 def _validate_svg_safety(text: str) -> Optional[str]:
-    """Return an error message if SVG text contains any active XSS, XXE, entity-smuggled, or external-URI vector."""
-    if _SVG_RAW_DANGEROUS_RE.search(text):
-        return "SVG rejected: contains active script, animation/use/style/link element, event handler, DTD/entity, or unsafe URI"
+    """Strictly validate SVG via XML ElementTree element allowlist + URI/entity/DTD checks.
+
+    Closes dotted XML 1.0 NCName prefixes (e.g. `<x.y:script>`), HTML-entity URI smuggling,
+    external DTD/XXE, `<animate>`/`<use>`/`<style>`/`<a>`/`<foreignObject>`, and external URLs
+    while allowing clean pure-geometric SVGs and local `url(#id)` gradient references.
+    """
+    if _SVG_PRE_XML_FORBIDDEN_RE.search(text):
+        return "SVG rejected: DTD, entity declaration, or non-XML processing instruction forbidden"
+    if _SVG_ATTR_ENTITY_RE.search(text):
+        return "SVG rejected: character entity reference inside URI/style attribute forbidden"
+
+    # 2-pass html.unescape + control-char strip check across full document for hidden schemes
     cur = text
     for _ in range(2):
         nxt = html.unescape(cur)
-        if _SVG_UNESCAPED_DANGEROUS_RE.search(nxt):
-            return "SVG rejected: contains entity-encoded active script, event handler, DTD/entity, or unsafe URI"
         compact = _ASCII_CTRL_RE.sub("", nxt)
-        if _SVG_UNESCAPED_DANGEROUS_RE.search(compact):
-            return "SVG rejected: contains control-char obfuscated script or unsafe URI"
+        if _SVG_PRE_XML_FORBIDDEN_RE.search(nxt) or _SVG_RAW_SCHEME_RE.search(nxt) or _SVG_RAW_SCHEME_RE.search(compact):
+            return "SVG rejected: contains script/data URI scheme, @import, DTD, or expression()"
         if nxt == cur:
             break
         cur = nxt
+
+    try:
+        root_el = ET.fromstring(text)
+    except ET.ParseError as e:
+        return f"SVG rejected: malformed XML ({e})"
+
+    if _xml_local_name(root_el.tag).lower() != "svg":
+        return f"SVG rejected: root element must be <svg>, got <{_xml_local_name(root_el.tag)}>"
+
+    for el in root_el.iter():
+        lname = _xml_local_name(el.tag).lower()
+        if lname not in _SVG_ALLOWED_TAGS:
+            return f"SVG rejected: disallowed element <{lname}>"
+        for ak, av in el.attrib.items():
+            al = _xml_local_name(ak).lower()
+            if al.startswith("on"):
+                return f"SVG rejected: inline event handler attribute {al!r} forbidden"
+            if al == "style":
+                return "SVG rejected: inline 'style' attribute forbidden"
+            if al in ("src", "action", "formaction", "poster", "background", "from", "to", "values"):
+                return f"SVG rejected: unsafe attribute {al!r} forbidden"
+            val_str = str(av or "")
+            # Decode entities (2 passes) and strip ASCII control chars before URI checks
+            v_cur = val_str
+            for _ in range(2):
+                v_nxt = html.unescape(v_cur)
+                if v_nxt == v_cur:
+                    break
+                v_cur = v_nxt
+            v_compact = _ASCII_CTRL_RE.sub("", v_cur).strip()
+            if al == "href":
+                if not (lname in ("lineargradient", "radialgradient") and _SVG_LOCAL_FRAGMENT_RE.match(v_compact)):
+                    return f"SVG rejected: disallowed href attribute on <{lname}>"
+            if _SVG_URI_DANGEROUS_RE.search(v_cur) or _SVG_URI_DANGEROUS_RE.search(v_compact):
+                return f"SVG rejected: unsafe external/script/data URI in attribute {al!r}"
+            for um in _SVG_URL_FUNC_RE.finditer(v_compact):
+                inner = um.group(1).strip().strip("\"'").strip()
+                if not _SVG_LOCAL_FRAGMENT_RE.match(inner):
+                    return f"SVG rejected: non-local url({inner!r}) in attribute {al!r}"
     return None
 
 
-def _is_real_num(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+_is_real_num = is_finite_num
 
 
 def _split_cmd(text: str) -> List[str]:
@@ -109,16 +173,7 @@ def _split_cmd(text: str) -> List[str]:
 
 
 def _write_json_atomic(path: Path, obj: Dict[str, Any]) -> None:
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(3).hex()}.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, indent=2)
-        f.write("\n")
-        f.flush()
-        try:
-            os.fsync(f.fileno())
-        except OSError:
-            pass
-    os.replace(tmp, path)
+    atomic_write_json(path, obj, indent=2, sort_keys=False)
 
 
 def _rel_posix(path: Path, root: Path) -> str:
@@ -128,18 +183,8 @@ def _rel_posix(path: Path, root: Path) -> str:
         return path.as_posix()
 
 
-def _iso(ts: Optional[float] = None) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() if ts is None else ts))
-
-
-def _read_json(path: Path) -> Optional[Dict[str, Any]]:
-    if not path.is_file():
-        return None
-    try:
-        d = json.loads(path.read_text(encoding="utf-8"))
-        return d if isinstance(d, dict) else None
-    except (OSError, ValueError):
-        return None
+_iso = iso_now
+_read_json = read_json_dict
 
 
 def _hash_path(p: Path) -> Optional[str]:

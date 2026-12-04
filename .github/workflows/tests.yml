@@ -1,16 +1,53 @@
-# The kit's tests on the three systems it supports, with the oldest and the newest Python each one offers.
-# They need no packages, network, accounts or GPU: fake runs in temporary projects (docs/REFERENCE.md, "Testing the kit").
+# CI workflow for nn-training-harness (Python 3.8+, stdlib only, no network/accounts/GPU required).
+# Includes concurrency cancellation, static 3.8 AST & doc gates, per-suite timeouts, guard golden master
+# & latency reporting, saved JSON results, and nightly Python 3.10/3.12 + mutation testing gate.
 name: tests
 
 on:
   push:
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * *"  # nightly extended matrix + mutation gate
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
+  static-gates:
+    name: Static gates (Py 3.8 AST, Guard Golden Master, Replay, Mutation)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Python 3.8 AST compatibility check (all core scripts)
+        run: |
+          python -c "
+          import ast, pathlib
+          roots = ['src', '.claude/hooks', '.claude/skills/nn-training/scripts', 'tools']
+          files = [pathlib.Path('install.py')]
+          for r in roots:
+              files.extend(pathlib.Path(r).rglob('*.py'))
+          for f in sorted(set(files)):
+              ast.parse(f.read_text(encoding='utf-8'), filename=str(f), feature_version=(3, 8))
+          print(f'Py 3.8 AST OK: {len(files)} files')
+          "
+      - name: Guard golden master & latency budget
+        run: python tools/guard_golden.py --verify
+      - name: ComputeWise pkg-halving offline CPU replay
+        run: python tools/replay_scheduler.py
+      - name: Reliability & stateful recovery drills
+        run: python tools/reliability_drills.py
+      - name: Mutation testing gate
+        run: python tools/mutation_gate.py
+
   tests:
     name: ${{ matrix.os }}, Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
@@ -19,24 +56,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-24.04, python: "3.8"}    # the oldest Python the kit supports; newer images have no build of it
+          - {os: ubuntu-24.04, python: "3.8"}    # oldest supported Python
+          - {os: ubuntu-latest, python: "3.10"}
+          - {os: ubuntu-latest, python: "3.12"}
           - {os: ubuntu-latest, python: "3.x"}
           - {os: windows-latest, python: "3.8"}
           - {os: windows-latest, python: "3.x"}
           - {os: macos-latest, python: "3.x"}
-          - {os: macos-latest, python: system}   # /usr/bin/python3: what the hooks get on a Mac with nothing installed
+          - {os: macos-latest, python: system}   # /usr/bin/python3 on macOS
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - if: matrix.python != 'system'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      # The macOS image has no tmux, so the checks of `launch --via tmux` would be skipped on every Mac job. One of the
-      # two gets it; the other stays a Mac with nothing installed. Without it (no network) those checks are skipped
       - if: runner.os == 'macOS' && matrix.python != 'system'
-        name: tmux for the Mac job
+        name: tmux for macOS job
         run: HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install tmux || true
-      - name: Run the tests
+      - name: Run full test runner
         shell: bash
         run: |
           py=python
@@ -44,10 +81,11 @@ jobs:
           git config --global user.name test
           git config --global user.email test@localhost
           "$py" --version
-          rc=0
-          for t in test_runlog_units test_kit test_review_fixes test_ports test_loop test_remote test_benchmarks test_guard_live; do
-            echo "::group::$t"
-            "$py" tests/$t.py || rc=1
-            echo "::endgroup::"
-          done
-          exit $rc
+          "$py" tests/run.py --tier full --python "$py" --json-out test-results.json
+      - name: Upload test summary artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.os }}-py${{ matrix.python }}
+          path: test-results.json
+          if-no-files-found: ignore

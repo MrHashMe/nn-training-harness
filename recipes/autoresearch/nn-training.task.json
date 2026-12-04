@@ -1,0 +1,41 @@
+{
+  "schema": "expctl.task/v2",
+  "name": "autoresearch-compat",
+  "upstream": {
+    "repo": "https://github.com/karpathy/autoresearch",
+    "revision": "228791fb499afffb54b46200aca536f79142f117",
+    "license": "MIT",
+    "notes": "Interoperability adapter preserving upstream val_bpb objective while adding explicit seed propagation, dual clocks, checkpoint export, and independent logit-based verification."
+  },
+  "objective_mode": "quality_at_budget",
+  "metric": {
+    "name": "val_bpb",
+    "direction": "minimize",
+    "select": "evaluator"
+  },
+  "clocks": {
+    "upstream_train_clock": "train_s (advances only when step > 10, matching upstream train.py)",
+    "total_wall_clock": "wall_s (full launch-to-exit wall-clock including warmup, compile, export, eval)"
+  },
+  "artifact_contract": {
+    "format": "trusted_factory_json_or_pt",
+    "schema_version": 1,
+    "architecture_policy": "fixed_architecture_only",
+    "required_files": ["artifact.json"]
+  },
+  "resource_limits": {
+    "max_wall_s": 360,
+    "train_budget_s": 300,
+    "max_vram_gb": 24.0
+  },
+  "constraints": {
+    "max_vram_gb": 24.0
+  },
+  "evaluator": {
+    "command": ["{python}", "recipes/autoresearch/independent_eval.py", "--run-dir", "{run_dir}"],
+    "require_checkpoint": true
+  },
+  "sealed_paths": ["data/test/**"],
+  "frozen_paths": ["recipes/autoresearch/model_factory.py", "recipes/autoresearch/independent_eval.py"],
+  "editable_paths": ["recipes/autoresearch/adapter_train.py"]
+}

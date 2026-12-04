@@ -1,0 +1,101 @@
+"""Centralized Guard Rule IDs and structured decision classification (Python 3.8+, stdlib only).
+
+Every guard decision carries a stable machine-readable `rule_id` (logged in `guard.log` and
+`NN_GUARD_BEACON` so `nnloop.py` and telemetry tools inspect rule IDs instead of parsing prose).
+"""
+from __future__ import annotations
+
+import re
+from typing import Dict, List, Tuple
+
+# Canonical Rule ID catalog: rule_id -> (category, routine_in_loop, description)
+RULE_CATALOG: Dict[str, Tuple[str, bool, str]] = {
+    "G-SEALED-PATH": ("integrity", False, "Access to sealed test split or sealed path pattern"),
+    "G-SEALED-TOKEN": ("integrity", False, "Command references a sealed token or unlock variable"),
+    "G-SEALED-SWEEP": ("integrity", False, "Recursive/wildcard sweep reaching a sealed directory"),
+    "G-FROZEN-EDIT": ("integrity", False, "Write/edit targeting a frozen evaluator or frozen path"),
+    "G-HARNESS-EDIT": ("integrity", False, "Write/edit targeting harness scripts, hooks, config, or audit logs"),
+    "G-ACTIVE-RUN": ("work-protection", False, "Write/edit inside an active training run directory"),
+    "G-ENDED-RUN": ("integrity", False, "Write/edit inside an ended run directory (artifact forgery protection)"),
+    "G-CREDENTIAL": ("security", False, "Read/access targeting credentials (.env, ~/.ssh, ~/.aws, tokens)"),
+    "G-KILL-LIVE": ("work-protection", False, "Signal/kill command targeting processes or live training runs"),
+    "G-DELETE-RUNS": ("work-protection", False, "Deletion targeting runs, checkpoints, or data"),
+    "G-PKG-LIVE": ("work-protection", False, "Package/environment mutation while runs are active"),
+    "G-FINAL-EVAL-DIRECT": ("integrity", False, "Direct execution of final-eval command bypassing receipt"),
+    "G-PAID-COMPUTE": ("cost", False, "Direct launch of paid remote compute or hub upload"),
+    "G-PIPE-SHELL": ("security", False, "Piping remote download directly into a shell"),
+    "G-GIT-DESTRUCTIVE": ("git", True, "Destructive git command (reset --hard, clean -f, branch -D, push)"),
+    "G-GIT-OPAQUE": ("git", False, "Opaque git mutation (merge, rebase, cherry-pick, stash pop/apply, pull, revert)"),
+    "G-GIT-BRANCH-LIVE": ("work-protection", False, "Git branch switch while a working-tree run is active"),
+    "G-FORMATTER": ("routine", True, "Code formatter targeting directory with protected files"),
+    "G-PATCH": ("routine", True, "Patch application targeting working tree"),
+    "G-ARCHIVE": ("routine", True, "Archive extraction into workspace"),
+    "G-RO-EDIT": ("readonly", False, "Read-only subagent attempted Edit/Write"),
+    "G-RO-WRITE": ("readonly", False, "Read-only subagent attempted filesystem write or extraction"),
+    "G-RO-SERVER": ("readonly", False, "Read-only subagent attempted to start a network server"),
+    "G-RO-CREDENTIAL": ("readonly", False, "Read-only subagent attempted credential read"),
+    "G-RO-KILL": ("readonly", False, "Read-only subagent attempted process signal/kill"),
+    "G-RO-MUTATE": ("readonly", False, "Read-only subagent attempted training/repo mutation"),
+    "G-RO-AUDIT": ("readonly", False, "Read-only subagent attempted split audit"),
+    "G-WILDCARD-CUT": ("safety", False, "Wildcard expansion exceeded walk budget (fail-closed)"),
+    "G-CONFIG-BAD": ("safety", False, "Unreadable .claude/nn-training.json config (fail-closed)"),
+    "G-UNREADABLE": ("safety", False, "Unreadable hook stdin payload (fail-closed)"),
+    "G-TIMEOUT": ("safety", False, "Guard evaluation time budget exceeded (fail-closed)"),
+    "G-INTERNAL": ("safety", False, "Guard internal exception (fail-closed)"),
+    "G-OTHER": ("general", False, "General guard policy rule"),
+}
+
+ROUTINE_RULE_IDS = frozenset(rid for rid, (_, is_routine, _) in RULE_CATALOG.items() if is_routine)
+
+_CLASSIFIERS: Tuple[Tuple[str, re.Pattern], ...] = (
+    ("G-RO-EDIT", re.compile(r"Read-only agent:.*may not edit", re.I)),
+    ("G-RO-SERVER", re.compile(r"Read-only agent:.*network server", re.I)),
+    ("G-RO-CREDENTIAL", re.compile(r"Read-only agent:.*credentials or secrets", re.I)),
+    ("G-RO-KILL", re.compile(r"Read-only agent:.*signals processes", re.I)),
+    ("G-RO-AUDIT", re.compile(r"Read-only agent:.*audits the data splits", re.I)),
+    ("G-RO-MUTATE", re.compile(r"Read-only agent:.*launches or stops work", re.I)),
+    ("G-RO-WRITE", re.compile(r"Read-only agent:", re.I)),
+    ("G-UNREADABLE", re.compile(r"hook input (?:cannot be read|had not ended)", re.I)),
+    ("G-CONFIG-BAD", re.compile(r"nn-training\.json is unreadable", re.I)),
+    ("G-TIMEOUT", re.compile(r"could not finish checking this call", re.I)),
+    ("G-INTERNAL", re.compile(r"guard internal error|internal error", re.I)),
+    ("G-WILDCARD-CUT", re.compile(r"wildcard '.*' names more files", re.I)),
+    ("G-FINAL-EVAL-DIRECT", re.compile(r"final[_ -]eval|final evaluation", re.I)),
+    ("G-SEALED-TOKEN", re.compile(r"sealed token", re.I)),
+    ("G-SEALED-SWEEP", re.compile(r"sweep.*sealed|recursive.*sealed|sealed.*folder|searches.*sealed", re.I)),
+    ("G-SEALED-PATH", re.compile(r"sealed (?:test |data|path|file)", re.I)),
+    ("G-FROZEN-EDIT", re.compile(r"frozen (?:file|path|evaluator)", re.I)),
+    ("G-HARNESS-EDIT", re.compile(r"harness (?:file|config|path|guard)|remote ledger|guard\.log|manifest", re.I)),
+    ("G-ENDED-RUN", re.compile(r"ended run|completed run|existing run directory", re.I)),
+    ("G-ACTIVE-RUN", re.compile(r"active run|live run.*directory|run directory", re.I)),
+    ("G-CREDENTIAL", re.compile(r"credential|secret|\.env|\.ssh|\.aws|netrc", re.I)),
+    ("G-GIT-OPAQUE", re.compile(r"Opaque git|git (?:stash pop|stash apply|merge|cherry-pick|rebase|pull|revert)", re.I)),
+    ("G-GIT-DESTRUCTIVE", re.compile(r"^Destructive git operation|git push|git reset|git clean", re.I)),
+    ("G-GIT-BRANCH-LIVE", re.compile(r"branch.*(?:active|live|working tree)", re.I)),
+    ("G-FORMATTER", re.compile(r"^A formatter would rewrite", re.I)),
+    ("G-PATCH", re.compile(r"^Applies a patch", re.I)),
+    ("G-ARCHIVE", re.compile(r"^Unpacks an archive", re.I)),
+    ("G-KILL-LIVE", re.compile(r"kill|terminate|signal|stop.*run|pkill|taskkill", re.I)),
+    ("G-PKG-LIVE", re.compile(r"package|pip |uv |conda |dependencies.*active", re.I)),
+    ("G-PAID-COMPUTE", re.compile(r"paid|hf jobs|hf upload|remote GPU|spending", re.I)),
+    ("G-PIPE-SHELL", re.compile(r"pipe.*shell|download.*shell|curl.*\|", re.I)),
+    ("G-DELETE-RUNS", re.compile(r"delet|remove.*run|checkpoint", re.I)),
+)
+
+
+def classify_reason(reason: str) -> str:
+    """Map a guard reason string to its canonical stable Rule ID."""
+    text = (reason or "").strip()
+    if text.startswith("nn-training guard: "):
+        text = text[len("nn-training guard: "):]
+    for rid, pat in _CLASSIFIERS:
+        if pat.search(text):
+            return rid
+    return "G-OTHER"
+
+
+def classify_reasons(reasons: List[str]) -> Tuple[List[str], bool]:
+    """Return (deduplicated rule_ids, is_routine) for a list of guard reasons."""
+    rids = list(dict.fromkeys(classify_reason(r) for r in reasons))
+    is_routine = bool(rids) and all(rid in ROUTINE_RULE_IDS for rid in rids)
+    return rids, is_routine

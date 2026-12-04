@@ -3447,7 +3447,21 @@ def nobody_to_ask(payload, agent):
 ROUTINE = ("Destructive git operation", "A formatter would rewrite", "Applies a patch", "Unpacks an archive")
 
 
-def beacon(payload, calls, decision, reason="", routine=False):
+def _classify_rule_ids(reasons):
+    """Map guard reasons to stable machine-readable Rule IDs (from nnharness.guard_rules)."""
+    try:
+        here = Path(__file__).resolve()
+        for base in (here.parents[1], here.parents[2] / "src"):
+            if (base / "nnharness").is_dir() and str(base) not in sys.path:
+                sys.path.insert(0, str(base))
+                break
+        from nnharness.guard_rules import classify_reasons
+        return classify_reasons(reasons)
+    except Exception:  # noqa: BLE001
+        return [], False
+
+
+def beacon(payload, calls, decision, reason="", routine=False, rule_ids=None, elapsed_ms=None):
     """For the unattended loop: one line per checked call in the file NN_GUARD_BEACON names, allows included, so
     that the harness can tell that the guard ran in a session and what it refused. routine: every reason of the
     refusal is one of ROUTINE (the reason is cut short here, so the loop could not tell)."""
@@ -3455,35 +3469,44 @@ def beacon(payload, calls, decision, reason="", routine=False):
     if path:
         ti = calls[0][1] if calls else {}
         try:
-            append_line(path, dict({"tool": calls[0][0] if calls else str(payload.get("tool_name") or "")[:80],
-                                    "decision": decision, "reason": reason[:300],
-                                    "input": str(ti.get("command") or ti.get("file_path") or ti.get("path")
-                                                 or ti.get("pattern") or "")[:300]}, **({"routine": True} if routine else {})))
+            row = {"tool": calls[0][0] if calls else str(payload.get("tool_name") or "")[:80],
+                   "decision": decision, "reason": reason[:300],
+                   "input": str(ti.get("command") or ti.get("file_path") or ti.get("path")
+                                or ti.get("pattern") or "")[:300]}
+            if routine:
+                row["routine"] = True
+            if rule_ids:
+                row["rule_ids"] = list(rule_ids)
+            if elapsed_ms is not None:
+                row["elapsed_ms"] = elapsed_ms
+            append_line(path, row)
         except OSError:
             pass
 
 
-def respond(root, payload, fmt, agent, calls, results, unreadable=False):
+def respond(root, payload, fmt, agent, calls, results, unreadable=False, t0=None):
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2) if t0 is not None else None
     if not results:
-        beacon(payload, calls, "allow")
+        beacon(payload, calls, "allow", elapsed_ms=elapsed_ms)
         if fmt == "cursor":
             print(json.dumps({"permission": "allow"}))
         return 0
     decision = DENY if any(k == DENY for k, _ in results) else ASK
     reasons = [r for k, r in results if k == decision]
+    rule_ids, rid_routine = _classify_rule_ids(reasons)
     reason = "nn-training guard: " + " | ".join(dict.fromkeys(reasons))
-    routine = decision == ASK and all(r.startswith(ROUTINE) for r in reasons)
+    routine = decision == ASK and (rid_routine or all(r.startswith(ROUTINE) for r in reasons))
     if decision == ASK:
         why = nobody_to_ask(payload, agent)
         if why:
             decision = DENY
             reason += (f" | ({why}, so nobody can be asked: denied. If the action is intended, the user runs it "
                        f"themselves or approves it in an interactive Claude Code session.)")
-    beacon(payload, calls, decision, reason, routine)
+    beacon(payload, calls, decision, reason, routine, rule_ids=rule_ids, elapsed_ms=elapsed_ms)
     ti = calls[0][1] if calls else {}
     audit(root, {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "via": agent,
                  "tool": str(payload.get("tool_name") or payload.get("hook_event_name") or "")[:80],
-                 "decision": decision, "reason": reason[:600],
+                 "decision": decision, "rule_ids": rule_ids, "elapsed_ms": elapsed_ms, "reason": reason[:600],
                  "input": str(ti.get("command") or ti.get("file_path") or ti.get("path") or ti.get("pattern") or "")[:400],
                  "session": payload.get("session_id") or payload.get("conversation_id"),
                  "agent": payload.get("agent_type")})
@@ -3511,6 +3534,7 @@ def respond(root, payload, fmt, agent, calls, results, unreadable=False):
 
 
 def main(argv=None):
+    t0 = time.perf_counter()
     argv = sys.argv[1:] if argv is None else argv
     fmt = argv[argv.index("--agent") + 1] if "--agent" in argv[:-1] else "claude"
     only_readonly = "--readonly" in argv
@@ -3627,7 +3651,7 @@ def main(argv=None):
                              f"call. Approve only if the action is safe."))
     if not mine.acquire(False):
         timer.join()  # the timer is giving the answer and ends the process
-    return respond(root, payload, fmt, agent, calls, results)
+    return respond(root, payload, fmt, agent, calls, results, t0=t0)
 
 
 def run(argv=None):

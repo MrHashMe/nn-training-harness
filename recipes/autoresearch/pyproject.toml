@@ -1,0 +1,11 @@
+[project]
+name = "nnharness-recipe-autoresearch"
+version = "0.1.0"
+description = "Opt-in pinned Karpathy autoresearch compatibility recipe with explicit seed propagation, dual clocks, and independent logit-based val_bpb scoring."
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.4.0",
+]
+
+[tool.uv]
+managed = true

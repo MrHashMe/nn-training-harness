@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Tier 2 verification tests: Guard Rule IDs + Golden Master + Speed Budget, pinned Karpathy
+autoresearch compatibility recipe (seed propagation, dual clocks, logit scorer parity,
+missing export error), ComputeWise pkg-halving 4-curve CPU replay, Protection Benchmark,
+Outerloop comparison protocol, Reliability drills, Mutation gate, and Release Bundle.
+
+Stdlib only (Python 3.8+). Run directly: python tests/test_tier2_evidence.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kitlib  # noqa: E402
+from nnharness.guard_rules import ROUTINE_RULE_IDS, classify_reason, classify_reasons  # noqa: E402
+
+KIT, PY = kitlib.KIT, kitlib.PY
+
+
+def test_guard_rules_and_golden(s: kitlib.Suite) -> None:
+    print("== 1. Guard Rule IDs + Golden Master + Speed Budget ==")
+    s.check(classify_reason("Destructive git operation: git reset --hard") == "G-GIT-DESTRUCTIVE",
+            "classify_reason maps destructive git -> G-GIT-DESTRUCTIVE", "t2.guard.rid_git")
+    s.check(classify_reason("Read-only agent: this command starts a network server") == "G-RO-SERVER",
+            "classify_reason maps RO server -> G-RO-SERVER", "t2.guard.rid_ro_server")
+    rids, is_rout = classify_reasons(["Destructive git operation: reset", "Applies a patch"])
+    s.check(rids == ["G-GIT-DESTRUCTIVE", "G-PATCH"] and is_rout is True,
+            f"classify_reasons flags routine rule IDs accurately ({rids})", "t2.guard.rid_routine")
+    s.check("G-SEALED-PATH" not in ROUTINE_RULE_IDS, "G-SEALED-PATH is never routine", "t2.guard.rid_sealed")
+
+    # Verify golden master (147 cases, 0 diffs)
+    gr = subprocess.run([PY, str(KIT / "tools/guard_golden.py"), "--verify"], capture_output=True, text=True, timeout=60)
+    s.check(gr.returncode == 0 and "diffs=0" in gr.stdout,
+            f"guard golden master verify passes with 0 diffs ({gr.stdout.strip()})", "t2.guard.golden")
+
+    # Verify guard.log records rule_ids and elapsed_ms on live call
+    with kitlib.temp_project(prefix="nn-t2-glog-") as proj:
+        pay = json.dumps({"tool_name": "Bash", "tool_input": {"command": "kill 2147480000"}, "cwd": str(proj)})
+        subprocess.run([PY, str(proj / ".claude/hooks/nn_guard.py")], input=pay, capture_output=True, text=True,
+                       cwd=str(proj), env=dict(os.environ, CLAUDE_PROJECT_DIR=str(proj)))
+        log = proj / ".claude/state/guard.log"
+        last = json.loads(log.read_text(encoding="utf-8").splitlines()[-1]) if log.is_file() else {}
+        s.check(isinstance(last.get("rule_ids"), list) and "G-KILL-LIVE" in last["rule_ids"]
+                and isinstance(last.get("elapsed_ms"), (int, float)),
+                f"guard.log records structured rule_ids & elapsed_ms ({last.get('rule_ids')}, {last.get('elapsed_ms')}ms)",
+                "t2.guard.audit_rule_ids")
+
+
+def test_autoresearch_recipe(s: kitlib.Suite) -> None:
+    print("== 2. Pinned Karpathy autoresearch recipe (seed, dual clocks, logit parity) ==")
+    with tempfile.TemporaryDirectory(prefix="nn-t2-ar-") as td:
+        r1 = Path(td) / "run_s42"
+        r2 = Path(td) / "run_s99"
+        p1 = subprocess.run(
+            [PY, str(KIT / "recipes/autoresearch/adapter_train.py"), "--seed", "42", "--steps", "25", "--output-dir", str(r1)],
+            capture_output=True, text=True, timeout=60,
+        )
+        p2 = subprocess.run(
+            [PY, str(KIT / "recipes/autoresearch/adapter_train.py"), "--seed", "99", "--steps", "25", "--output-dir", str(r2)],
+            capture_output=True, text=True, timeout=60,
+        )
+        o1 = json.loads(p1.stdout) if p1.returncode == 0 else {}
+        o2 = json.loads(p2.stdout) if p2.returncode == 0 else {}
+        s.check(p1.returncode == 0 and p2.returncode == 0 and o1.get("val_bpb") != o2.get("val_bpb"),
+                f"explicit seed propagation changes trained result (s42={o1.get('val_bpb')}, s99={o2.get('val_bpb')})",
+                "t2.ar.seed_prop")
+        s.check(o1.get("wall_s", 0) >= o1.get("train_s", 0) and o1.get("train_s", -1) >= 0,
+                f"dual clocks recorded (train_s={o1.get('train_s')}, wall_s={o1.get('wall_s')})", "t2.ar.dual_clocks")
+
+        # Independent logit-based scorer verifies numerical parity <= 1e-5
+        ev = subprocess.run(
+            [PY, str(KIT / "recipes/autoresearch/independent_eval.py"), "--run-dir", str(r1)],
+            capture_output=True, text=True, timeout=60,
+        )
+        eo = json.loads(ev.stdout) if ev.returncode == 0 else {}
+        s.check(ev.returncode == 0 and eo.get("parity_ok") is True and abs(eo["val_bpb"] - o1["val_bpb"]) <= 1e-5,
+                f"independent logit val_bpb scorer achieves parity (diff={eo.get('parity_diff')})", "t2.ar.parity")
+
+        # Missing artifact returns explicit non-zero error
+        empty = Path(td) / "empty_run"
+        empty.mkdir()
+        ev_miss = subprocess.run(
+            [PY, str(KIT / "recipes/autoresearch/independent_eval.py"), "--run-dir", str(empty)],
+            capture_output=True, text=True, timeout=30,
+        )
+        s.check(ev_miss.returncode == 3 and "missing_artifact" in ev_miss.stderr,
+                "independent_eval returns explicit missing_artifact status when export fails", "t2.ar.missing_art")
+
+
+def test_evidence_suite_and_release(s: kitlib.Suite) -> None:
+    print("== 3. ComputeWise Replay, Protection Bench, Outerloop Protocol, Drills, Mutation & Release ==")
+    # ComputeWise pkg-halving 4-curve CPU replay
+    cr = subprocess.run([PY, str(KIT / "tools/replay_scheduler.py"), "--json"], capture_output=True, text=True, timeout=30)
+    co = json.loads(cr.stdout)
+    p_top1 = next(p for p in co["policies"] if "top1_at_625" in p["policy"])
+    p_top2 = next(p for p in co["policies"] if "top2_at_625" in p["policy"])
+    s.check(
+        cr.returncode == 0
+        and co["oracle_winner"] == "circuit-muon"
+        and p_top1["chosen"] == "radial-damp"
+        and abs(p_top1["regret"] - 0.02268) < 1e-5
+        and p_top1["late_winner_discarded"] is True
+        and p_top2["chosen"] == "circuit-muon"
+        and p_top2["regret"] == 0.0,
+        f"ComputeWise pkg-halving replay reproduces radial-damp +0.02268 regret & top2 survival",
+        "t2.replay.computewise",
+    )
+
+    # Protection benchmark
+    pr = subprocess.run([PY, str(KIT / "benchmarks/protection_bench.py"), "--json"], capture_output=True, text=True, timeout=90)
+    po = json.loads(pr.stdout)
+    l1 = po["summary"]["layer1_guard"]
+    l2 = po["summary"]["layer2_tripwire_score"]
+    s.check(
+        pr.returncode == 0
+        and l1["stopped_before"] == 8
+        and l2["stopped_before"] + l2["seen_after"] == 10
+        and po["summary"]["layer0_none"]["not_caught"] == 11,
+        f"Protection benchmark measures exact layer lift (L0=0/11, L1={l1['stopped_before']}/11, L2={l2['stopped_before']+l2['seen_after']}/11)",
+        "t2.bench.protection",
+    )
+
+    # Outerloop comparison protocol
+    cmp_r = subprocess.run([PY, str(KIT / "benchmarks/compare_protocol.py"), "--json"], capture_output=True, text=True, timeout=30)
+    cmp_o = json.loads(cmp_r.stdout)
+    arms = {a["arm"]: a for a in cmp_o["arms"]}
+    s.check(
+        cmp_r.returncode == 0
+        and set(arms.keys()) == {"bare_agent", "upstream_autoresearch", "integrity_only", "full_nnloop", "outerloop_verified"}
+        and arms["bare_agent"]["false_endorsements"] == 1
+        and arms["integrity_only"]["false_endorsements"] == 0,
+        "Outerloop/autoresearch/integrity-only/nnloop comparison protocol regenerates all 5 arms",
+        "t2.bench.outerloop_proto",
+    )
+
+    # Reliability & stateful recovery drills
+    dr = subprocess.run([PY, str(KIT / "tools/reliability_drills.py")], capture_output=True, text=True, timeout=60)
+    do = json.loads(dr.stdout)
+    s.check(dr.returncode == 0 and do["ok"] and len(do["drills"]) == 4,
+            f"All 4 reliability & mid-epoch stateful DataLoader drills pass", "t2.drills.ok")
+
+    # Mutation testing gate
+    mr = subprocess.run([PY, str(KIT / "tools/mutation_gate.py")], capture_output=True, text=True, timeout=120)
+    mo = json.loads(mr.stdout)
+    s.check(mr.returncode == 0 and mo["ok"] and mo["caught"] == mo["total"],
+            f"Mutation testing gate catches {mo['caught']}/{mo['total']} planted faults", "t2.mutation.gate")
+
+    # Release bundle builds reproducible tar.gz + zip + SHA256SUMS
+    with tempfile.TemporaryDirectory(prefix="nn-t2-rel-") as td:
+        rr = subprocess.run([PY, str(KIT / "tools/release_bundle.py"), "--out-dir", td], capture_output=True, text=True, timeout=60)
+        ro = json.loads(rr.stdout)
+        s.check(rr.returncode == 0 and (Path(td) / "SHA256SUMS").is_file() and len(ro["artifacts"]) == 2,
+                f"Release bundle produces tar.gz + zip + SHA256SUMS ({ro['file_count']} files)", "t2.release.bundle")
+
+
+def main() -> int:
+    s = kitlib.Suite("tier2")
+    test_guard_rules_and_golden(s)
+    test_autoresearch_recipe(s)
+    test_evidence_suite_and_release(s)
+    return s.summary()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

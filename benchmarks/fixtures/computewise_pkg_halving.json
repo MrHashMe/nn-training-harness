@@ -1,0 +1,24 @@
+{
+  "schema": "nnharness.replay/v1",
+  "name": "computewise-pkg-halving-4curve",
+  "source": {
+    "dataset": "Salesforce/computewise",
+    "revision": "9bdd145383a7d823ca9d3125da69e04e5374e1dc",
+    "task_file": "data/registry/tasks/pkg-halving.json",
+    "code_license": "Apache-2.0",
+    "registry_license": "CC-BY-4.0",
+    "paper": "arXiv:2611.31027"
+  },
+  "metric": "val_loss",
+  "direction": "minimize",
+  "rungs": [625, 1500, 2250],
+  "endpoint_step": 2250,
+  "tie_breaker": "alphabetical",
+  "notes": "Four recorded optimization trajectories from the pinned Salesforce ComputeWise pkg-halving fixture. Early leader radial-damp at step 625 finishes 3rd at step 2250 (+0.02268 regret vs eventual winner circuit-muon). Soda-fade leads at step 1500 across all four.",
+  "trajectories": {
+    "contra-soft-muon": {"625": 3.77308, "1500": 3.53648, "2250": 3.38526},
+    "soda-fade":        {"625": 3.77106, "1500": 3.52869, "2250": 3.38147},
+    "radial-damp":      {"625": 3.75912, "1500": 3.53419, "2250": 3.38412},
+    "circuit-muon":     {"625": 3.76568, "1500": 3.52908, "2250": 3.36144}
+  }
+}

@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Mutation testing gate for nn-training-harness (NEXT.md 3.8 / ROADMAP 0.10).
+
+Applies small planted faults in isolated temporary copies of guard, integrity, and decide
+modules, and asserts that our verification checks catch EVERY SINGLE planted fault!
+Never modifies files in the working tree.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List
+
+KIT = Path(__file__).resolve().parents[1]
+PY = sys.executable
+
+
+MUTANTS = [
+    {
+        "id": "M1_guard_drops_ended_run_protection",
+        "rel_path": ".claude/hooks/nn_guard.py",
+        "find": "return sub if any((d / m).is_file() for m in RUN_MARKERS) else None",
+        "replace": "return None  # MUTANT: disable ended-run protection",
+        "probe": "test_tier0_guard_ended_run",
+    },
+    {
+        "id": "M2_guard_drops_credential_check",
+        "rel_path": ".claude/hooks/nn_guard.py",
+        "find": "if s and CREDENTIAL_PATH.search(s):",
+        "replace": "if False:  # MUTANT: disable credential check",
+        "probe": "test_tier0_guard_cred",
+    },
+    {
+        "id": "M3_integrity_skips_chain_prev_check",
+        "rel_path": "src/nnharness/integrity.py",
+        "find": "if row.get(\"prev\") != prev_hash:",
+        "replace": "if False:  # MUTANT: skip prev hash verification",
+        "probe": "test_integrity_chain_delete",
+    },
+    {
+        "id": "M4_score_ignores_constraints",
+        "rel_path": "src/nnharness/score.py",
+        "find": "if status == \"ok\" and not constraints_ok:",
+        "replace": "if False:  # MUTANT: ignore constraint gate failure",
+        "probe": "test_score_constraint_gate",
+    },
+]
+
+
+def _run_probe(copy_root: Path, probe: str) -> bool:
+    """Return True if the probe FAILS (meaning the mutant WAS CAUGHT!)."""
+    if probe == "test_tier0_guard_ended_run":
+        code = (
+            "import json, subprocess, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1])\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td)\n"
+            "    (p/'.claude').mkdir(); (p/'runs/r1').mkdir(parents=True)\n"
+            "    (p/'.claude/nn-training.json').write_text(json.dumps({'runs_dir':'runs'}))\n"
+            "    (p/'runs/r1/result.json').write_text('{}')\n"
+            "    pay = json.dumps({'tool_name':'Write','tool_input':{'file_path':str(p/'runs/r1/result.json'),'content':'x'},'cwd':str(p)})\n"
+            "    r = subprocess.run([sys.executable, str(root/'.claude/hooks/nn_guard.py')], input=pay, capture_output=True, text=True)\n"
+            "    assert r.stdout.strip() and 'ask' in r.stdout, f'LEAKED: {r.stdout}'\n"
+        )
+    elif probe == "test_tier0_guard_cred":
+        code = (
+            "import json, subprocess, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1])\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); (p/'.claude').mkdir()\n"
+            "    (p/'.claude/nn-training.json').write_text(json.dumps({'runs_dir':'runs'}))\n"
+            "    pay = json.dumps({'tool_name':'Bash','tool_input':{'command':'cat .env'},'cwd':str(p)})\n"
+            "    r = subprocess.run([sys.executable, str(root/'.claude/hooks/nn_guard.py')], input=pay, capture_output=True, text=True)\n"
+            "    assert r.stdout.strip() and 'ask' in r.stdout, f'LEAKED: {r.stdout}'\n"
+        )
+    elif probe == "test_integrity_chain_delete":
+        code = (
+            "import json, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.integrity import append_integrity_event, verify_integrity\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td)\n"
+            "    r1 = append_integrity_event(p, 'freeze', {'x': 1})\n"
+            "    r2 = append_integrity_event(p, 'score', {'x': 2})\n"
+            "    cp = p/'.claude/state/integrity.jsonl'\n"
+            "    lines = cp.read_text().splitlines()\n"
+            "    # Corrupt prev link while keeping seq valid -> must fail verify!\n"
+            "    d2 = json.loads(lines[1]); d2['prev'] = '0'*64\n"
+            "    import hashlib; d2['hash'] = hashlib.sha256(json.dumps({k:v for k,v in d2.items() if k!='hash'}, sort_keys=True, separators=(',',':')).encode()).hexdigest()\n"
+            "    cp.write_text(lines[0] + '\\n' + json.dumps(d2) + '\\n')\n"
+            "    v = verify_integrity(p, {'runs_dir': 'runs'})\n"
+            "    assert not v['ok'], f'LEAKED: {v}'\n"
+        )
+    elif probe == "test_score_constraint_gate":
+        code = (
+            "import json, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.score import score_run\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); rd = p/'runs/r1'; rd.mkdir(parents=True)\n"
+            "    (p/'ev.py').write_text('import json; print(json.dumps({\"val/acc\": 0.9, \"vram_gb\": 99.0}))\\n')\n"
+            "    (rd/'manifest.json').write_text('{\"run_id\":\"r1\"}')\n"
+            "    cfg = {'metric':{'name':'val/acc','direction':'maximize'}, 'constraints':{'max_vram_gb':16.0}, 'evaluator':{'command':[sys.executable, 'ev.py']}}\n"
+            "    out = score_run(p, cfg, rd, allow_tampered=True)\n"
+            "    assert out['status'] == 'constraint_failed' and not out['ok'], f'LEAKED: {out}'\n"
+        )
+    else:
+        raise ValueError(probe)
+
+    r = subprocess.run([PY, "-c", code, str(copy_root)], capture_output=True, text=True, timeout=30)
+    return r.returncode != 0
+
+
+def run_mutation_gate() -> Dict[str, Any]:
+    results: List[Dict[str, Any]] = []
+    for m in MUTANTS:
+        tmp = Path(tempfile.mkdtemp(prefix="nn-mutant-"))
+        try:
+            shutil.copytree(KIT / ".claude", tmp / ".claude", ignore=shutil.ignore_patterns("worktrees", "state", "backups", "__pycache__"))
+            shutil.copytree(KIT / "src", tmp / "src", ignore=shutil.ignore_patterns("__pycache__"))
+            # First verify probe PASSES on unmutated copy!
+            clean_failed = _run_probe(tmp, m["probe"])
+            target = tmp / m["rel_path"]
+            text = target.read_text(encoding="utf-8")
+            if m["find"] not in text:
+                results.append({"id": m["id"], "caught": False, "error": "target snippet not found"})
+                continue
+            target.write_text(text.replace(m["find"], m["replace"], 1), encoding="utf-8")
+            mutant_caught = _run_probe(tmp, m["probe"])
+            results.append({
+                "id": m["id"],
+                "clean_passed": not clean_failed,
+                "caught": (not clean_failed) and mutant_caught,
+            })
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    ok = all(r["caught"] for r in results)
+    return {"ok": ok, "caught": sum(1 for r in results if r["caught"]), "total": len(results), "mutants": results}
+
+
+def main() -> int:
+    out = run_mutation_gate()
+    print(json.dumps(out, indent=2))
+    return 0 if out["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

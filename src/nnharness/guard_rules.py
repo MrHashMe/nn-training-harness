@@ -80,7 +80,7 @@ _CLASSIFIERS: Tuple[Tuple[str, re.Pattern], ...] = (
     ("G-GIT-OPAQUE", re.compile(r"^Applies an opaque git tree change|git (?:stash pop|stash apply|merge|cherry-pick|rebase|pull|revert)", re.I)),
     ("G-FREEZE", re.compile(r"^Freezes protocol/kit hashes", re.I)),
     ("G-REGION-EDIT", re.compile(r"EVOLVE-BLOCK|region-locked", re.I)),
-    ("G-SIGNING-KEY", re.compile(r"signing private key|attestation signing|interactive WebUI control server|ssh-keygen -Y\s*sign|\b(?:nn|nnharness|expctl(?:\.py)?|signing\.py)\s+sign\b", re.I)),
+    ("G-SIGNING-KEY", re.compile(r"signing private key|attestation signing|interactive WebUI control server|ssh-keygen -Y\s*sign|\b(?:nn|nnharness|expctl(?:\.py)?|signing\.py)\s+sign\b|\bgrader-check\b.*--sign-key", re.I)),
     ("G-FINAL-EVAL-DIRECT", re.compile(r"final[_ -]eval|final evaluation", re.I)),
     ("G-SEALED-TOKEN", re.compile(r"sealed token|test-unsealing token", re.I)),
     ("G-SEALED-SWEEP", re.compile(r"sweep.*sealed|recursive.*sealed|sealed.*folder|searches.*sealed", re.I)),

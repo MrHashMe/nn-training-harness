@@ -287,6 +287,12 @@ def decide_comparison(
     use_evalue: bool = False,
     prior_sigma: Optional[float] = None,
     multiplicity_method: str = "holm",
+    parsimony: bool = False,
+    base_text: Optional[str] = None,
+    cand_text: Optional[str] = None,
+    parsimony_filename: str = "target.py",
+    tie_epsilon: float = 0.005,
+    bloat_penalty_per_100: float = 0.002,
 ) -> Dict[str, Any]:
     """Pure-function unified decision engine for `expctl compare`, `nn decide`, and `nnloop`.
 
@@ -385,27 +391,65 @@ def decide_comparison(
         sub["target_quality"] = target_quality
         return sub
 
+    use_parsimony = bool(base_text is not None and cand_text is not None) or (
+        bool(parsimony) and base_text is not None and cand_text is not None
+    )
+
+    def _apply_parsimony(out_dict: Dict[str, Any], margin_ref: float) -> Dict[str, Any]:
+        if not use_parsimony or base_text is None or cand_text is None:
+            return out_dict
+        from .parsimony import parsimony_decision
+
+        pd = parsimony_decision(
+            xa,
+            xb,
+            base_text=base_text,
+            cand_text=cand_text,
+            direction=direction,
+            base_margin=max(0.0, float(margin_ref)),
+            tie_epsilon=tie_epsilon,
+            bloat_penalty_per_100=bloat_penalty_per_100,
+            filename=parsimony_filename,
+        )
+        out_dict["parsimony"] = pd
+        cur_dec = out_dict.get("decision")
+        if cur_dec in ("keep", "inconclusive", "undecided") and pd["decision"] == "reject_bloat":
+            out_dict["decision"] = "reject_bloat"
+            out_dict["better"] = None
+            out_dict["reason"] = pd["reason"]
+        elif cur_dec in ("inconclusive", "undecided", "discard") and out_dict.get("better") != "a" and pd["decision"] == "keep_simpler":
+            out_dict["decision"] = "keep_simpler"
+            out_dict["better"] = "b"
+            out_dict["reason"] = pd["reason"]
+        return out_dict
+
     if na == 0 or nb == 0:
         return {"ok": True, "decision": "undecided", "better": None, "reason": "empty group"}
     if na < 2 and nb < 2:
-        return {
-            "ok": True, "decision": "undecided", "better": None,
-            "reason": f"single run per side ({xb[0] - xa[0]:+.4g}) shows no run-to-run spread",
-            "a": {"n": na, "mean": xa[0], "sd": None},
-            "b": {"n": nb, "mean": xb[0], "sd": None},
-        }
+        return _apply_parsimony(
+            {
+                "ok": True, "decision": "undecided", "better": None,
+                "reason": f"single run per side ({xb[0] - xa[0]:+.4g}) shows no run-to-run spread",
+                "a": {"n": na, "mean": xa[0], "sd": None},
+                "b": {"n": nb, "mean": xb[0], "sd": None},
+            },
+            float(min_margin),
+        )
 
     # Check degenerate zero-variance across both arms
     scale_mag = max(max(abs(x) for x in xa + xb), 1e-12)
     zero_spread_a = na < 2 or (max(xa) - min(xa) <= 1e-9 * scale_mag)
     zero_spread_b = nb < 2 or (max(xb) - min(xb) <= 1e-9 * scale_mag)
     if zero_spread_a and zero_spread_b:
-        return {
-            "ok": True, "decision": "undecided", "better": None,
-            "reason": "zero run-to-run spread on both sides (check seed propagation or tied discrete scores)",
-            "a": {"n": na, "mean": statistics.fmean(xa), "sd": 0.0},
-            "b": {"n": nb, "mean": statistics.fmean(xb), "sd": 0.0},
-        }
+        return _apply_parsimony(
+            {
+                "ok": True, "decision": "undecided", "better": None,
+                "reason": "zero run-to-run spread on both sides (check seed propagation or tied discrete scores)",
+                "a": {"n": na, "mean": statistics.fmean(xa), "sd": 0.0},
+                "b": {"n": nb, "mean": statistics.fmean(xb), "sd": 0.0},
+            },
+            float(min_margin),
+        )
 
     corr = seed_variance_share(xa, xb) if (na == nb and na >= 2) else None
     eff_tried = max(int(tried), int(queries)) if (queries is not None and int(queries) > 1) else int(tried)
@@ -491,7 +535,7 @@ def decide_comparison(
         if out["decision"] == "keep" and not ev["reject_null"]:
             out["decision"] = "inconclusive"
             out["better"] = None
-    return out
+    return _apply_parsimony(out, margin)
 
 
 def loop_keep_decision(
@@ -920,6 +964,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--method", choices=("holm", "bonferroni", "bh", "evalue"), default="holm")
     ap.add_argument("--paired", action="store_true")
     ap.add_argument("--min-margin", type=float, default=0.0)
+    ap.add_argument("--parsimony", action="store_true", help="Enable Occam / parsimony ratchet (requires --base-file and --cand-file).")
+    ap.add_argument("--base-file", default=None, help="Baseline source/prompt file for parsimony analysis.")
+    ap.add_argument("--cand-file", default=None, help="Candidate source/prompt file for parsimony analysis.")
+    ap.add_argument("--tie-epsilon", type=float, default=0.005, help="Tie tolerance for Occam keep_simpler.")
+    ap.add_argument("--bloat-penalty", type=float, default=0.002, help="Extra margin required per +100 complexity score.")
     ap.add_argument("--val-budget", action="store_true", help="Report cumulative validation-query budget for --root.")
     ap.add_argument("--root", default=".", help="Project root for --val-budget.")
     ap.add_argument("--json", action="store_true", dest="as_json")
@@ -930,6 +979,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     else:
         if not args.a or not args.b:
             ap.error("Provide --a and --b values, or pass --val-budget.")
+        base_txt: Optional[str] = None
+        cand_txt: Optional[str] = None
+        p_fname = "target.py"
+        if args.base_file and args.cand_file:
+            bf = Path(args.base_file)
+            cf = Path(args.cand_file)
+            base_txt = bf.read_text(encoding="utf-8")
+            cand_txt = cf.read_text(encoding="utf-8")
+            p_fname = cf.name
         res = decide_comparison(
             args.a,
             args.b,
@@ -942,6 +1000,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             use_evalue=bool(args.evalue),
             prior_sigma=args.prior_sigma,
             multiplicity_method=args.method,
+            parsimony=bool(args.parsimony),
+            base_text=base_txt,
+            cand_text=cand_txt,
+            parsimony_filename=p_fname,
+            tie_epsilon=args.tie_epsilon,
+            bloat_penalty_per_100=args.bloat_penalty,
         )
     print(json.dumps(res, indent=2, sort_keys=True))
     return 0 if res.get("ok") else 1

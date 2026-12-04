@@ -266,9 +266,9 @@ SIGN_CTL = re.compile(
     r"|\bsigning\.py\b[^;&|\n]{0,120}?\b(?:sign|keygen)\b"
     r"|\bnnharness\.signing\b[^;&|\n]{0,120}?\b(?:sign|keygen)\b"
     r"|\bssh-keygen(?:\.exe)?\b[^;&|\n]{0,200}?-Y\s*sign\b"
-    r"|(?:finalize(?:\.py)?\b|\bnnharness\.finalize\b)[^;&|\n]{0,300}?(?:--sign-key\b|\bsign_key\s*=\s*(?!None\b))"
-    r")|\bnnharness\.finalize\b.{0,400}?\bsign_key\s*=\s*(?!None\b)"
-    r"|\bfinalize_campaign\s*\([^)\n]{0,400}?\bsign_key\s*=\s*(?!None\b)"
+    r"|(?:finalize(?:\.py)?\b|\bnnharness\.finalize\b|\bgrader-check\b|\bvaccine(?:\.py)?\b|\bnnharness\.vaccine\b)[^;&|\n]{0,300}?(?:--sign-key\b|\bsign_key\s*=\s*(?!None\b))"
+    r")|\bnnharness\.(?:finalize|vaccine)\b.{0,400}?\bsign_key\s*=\s*(?!None\b)"
+    r"|\b(?:finalize_campaign|run_grader_vaccine)\s*\([^)\n]{0,400}?\bsign_key\s*=\s*(?!None\b)"
     r"|\bnnharness\.signing\b.{0,300}?\b(?:sign_file|generate_keypair)\s*\("
     r"|\b(?:sign_file|generate_keypair)\s*\(",
     re.S)
@@ -293,13 +293,13 @@ PIPE_TO_SHELL = re.compile(
     r"python3?\s*-?\s*(?=$|[;&|]))|\b(?:ba|z)?sh\s+(?:-c\s+)?[\"']?(?:<\(|\$\()\s*" + _FETCH, re.I)
 # what the read-only subagents may not run (the shell rules above apply to them as well)
 MUTATING = re.compile(
-    r"\bexpctl(?:\.py)?\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui)\b)[^\s;&|]+)?\s+)*(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui)\b|"
+    r"\bexpctl(?:\.py)?\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui|grader-check|export-rl|init)\b)[^\s;&|]+)?\s+)*(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui|grader-check|export-rl|init)\b|"
     r"\bexpctl(?:\.py)?\b[^;&|\n]{0,300}?\bcompare\b[^;&|\n]{0,300}?--claim\b|"
-    + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|loop|remote)\b)[^\s;&|]+)?\s+)*(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|"
+    + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|grader-check|export-rl|init|loop|remote)\b)[^\s;&|]+)?\s+)*(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|grader-check|export-rl|init|"
     r"(?:loop|remote)\s+(?!status\b)\w)\b|"
     + _NN_CMD + r"\b[^;&|\n]{0,300}?\bcompare\b[^;&|\n]{0,300}?--claim\b|"
-    r"\bnnharness\.cli\b[^;&|\n]{0,120}?\b(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui)\b|"
-    r"\bnnharness\.(?:finalize|webui)\b|\bfinalize\.py\b|\bwebui\.py\b|"
+    r"\bnnharness\.cli\b[^;&|\n]{0,120}?\b(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|grader-check|export-rl|init)\b|"
+    r"\bnnharness\.(?:finalize|webui|vaccine|rl_export|templates)\b|\b(?:finalize|webui|vaccine|rl_export|templates)\.py\b|"
     r"\bnn(?:loop|remote)(?:\.py)?\s+(?!status\b)\w|"
     r"\bgit\s+(?:commit|push|reset|checkout|switch|merge|rebase|stash|clean|restore|add|rm|mv|tag|branch|am|"
     r"cherry-pick|revert|pull|fetch|apply)\b|"

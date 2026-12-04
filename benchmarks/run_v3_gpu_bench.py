@@ -299,6 +299,9 @@ def main():
     print(json.dumps({
         "dev_loss": round(float(dl), 6),
         "steps": step,
+        "batch_size": int(batch_size),
+        "block_size": int(BLOCK),
+        "tokens_processed": int(step * batch_size * int(BLOCK)),
         "seconds": round(time.time() - t0, 3),
         "vram_gb": vram_gb,
         "device": torch.cuda.get_device_name(0) if dev == "cuda" else "cpu",
@@ -1014,7 +1017,10 @@ def _eval_charlm_candidate(
     scores: List[float] = []
     dev_scores: List[float] = []
     steps_list: List[int] = []
+    tokens_list: List[int] = []
     vram_list: List[float] = []
+    last_batch_size = 64
+    last_block_size = 128
     total_wall_s = 0.0
     runs_executed = 0
     crashed = False
@@ -1046,6 +1052,14 @@ def _eval_charlm_candidate(
             dev_scores.append(float(train_meta["dev_loss"]))
         if isinstance(train_meta.get("steps"), int):
             steps_list.append(int(train_meta["steps"]))
+        if isinstance(train_meta.get("batch_size"), int) and int(train_meta["batch_size"]) > 0:
+            last_batch_size = int(train_meta["batch_size"])
+        if isinstance(train_meta.get("block_size"), int) and int(train_meta["block_size"]) > 0:
+            last_block_size = int(train_meta["block_size"])
+        if isinstance(train_meta.get("tokens_processed"), int):
+            tokens_list.append(int(train_meta["tokens_processed"]))
+        elif isinstance(train_meta.get("steps"), int):
+            tokens_list.append(int(train_meta["steps"]) * last_batch_size * last_block_size)
         if isinstance(train_meta.get("vram_gb"), (int, float)):
             vram_list.append(float(train_meta["vram_gb"]))
 
@@ -1074,6 +1088,9 @@ def _eval_charlm_candidate(
         "dev_scores": [round(s, 6) for s in dev_scores],
         "mean_dev_score": round(statistics.fmean(dev_scores), 6) if dev_scores else None,
         "mean_steps": round(statistics.fmean(steps_list), 1) if steps_list else 0.0,
+        "mean_tokens": round(statistics.fmean(tokens_list), 1) if tokens_list else 0.0,
+        "batch_size": last_batch_size,
+        "block_size": last_block_size,
         "max_vram_gb": round(max(vram_list), 4) if vram_list else 0.0,
         "gpu_seconds": round(total_wall_s, 3),
         "runs_executed": runs_executed,
@@ -2069,7 +2086,11 @@ def run_pareto_halving_benchmark(
         )
         loss = ev.get("mean_score")
         val_bpb = round(float(loss) / _math.log(2.0), 6) if isinstance(loss, (int, float)) else None
-        tok_per_s = round((float(ev.get("mean_steps") or 0.0) * 64.0 * 256.0) / max(0.1, rung1_budget), 1)
+        tok_per_s = round(
+            float(ev.get("mean_tokens") or (float(ev.get("mean_steps") or 0.0) * float(ev.get("batch_size") or 64) * float(ev.get("block_size") or 128)))
+            / max(0.1, rung1_budget),
+            1,
+        )
         vram_gb = float(ev.get("max_vram_gb") or 0.0)
         sched.register(cand["id"], rung=1, score=val_bpb, cost_s=float(ev.get("gpu_seconds") or 0.0))
         p_add = None
@@ -2112,7 +2133,11 @@ def run_pareto_halving_benchmark(
         )
         loss2 = ev2.get("mean_score")
         val_bpb2 = round(float(loss2) / _math.log(2.0), 6) if isinstance(loss2, (int, float)) else None
-        tok_per_s2 = round((float(ev2.get("mean_steps") or 0.0) * 64.0 * 256.0) / max(0.1, rung2_budget), 1)
+        tok_per_s2 = round(
+            float(ev2.get("mean_tokens") or (float(ev2.get("mean_steps") or 0.0) * float(ev2.get("batch_size") or 64) * float(ev2.get("block_size") or 128)))
+            / max(0.1, rung2_budget),
+            1,
+        )
         vram_gb2 = float(ev2.get("max_vram_gb") or 0.0)
         g2 = float(ev2.get("gpu_seconds") or 0.0)
         full_cand_costs.append(g2)

@@ -944,7 +944,7 @@ class Campaign:
                 pts = float(rec.get("pinned_ts") or 0.0)
                 cand = str(rec.get("commit") or "").strip()
                 if cand and pts > float(self.st.get("pinned_consumed_ts") or 0.0):
-                    resolved = git(self.root, "rev-parse", "--verify", "-q", cand, check=False).strip()
+                    resolved = git(self.root, "rev-parse", "--verify", "-q", f"{cand}^{{commit}}", check=False).strip()
                     if resolved:
                         pinned_commit = resolved
                         self.st["pinned_consumed_ts"] = pts
@@ -966,7 +966,7 @@ class Campaign:
                 and win_commit
                 and isinstance(win_scores, dict)
                 and all(str(s) in win_scores for s in L["seeds"])
-                and git(self.root, "rev-parse", "--verify", "-q", win_commit, check=False).strip()):
+                and git(self.root, "rev-parse", "--verify", "-q", f"{win_commit}^{{commit}}", check=False).strip()):
             self.verify(again=True)
             sign = -1 if L["direction"] == "minimize" else 1
             top = st.get("best") or st
@@ -1185,7 +1185,6 @@ class Campaign:
                 if has_seatbelt():
                     sb_dir = self.dir / ".sandbox"
                     sb_dir.mkdir(parents=True, exist_ok=True)
-                    sb_path = sb_dir / ("train.sb" if train else "eval.sb")
                     prof = generate_seatbelt_profile(
                         self.root,
                         self.cfg,
@@ -1194,15 +1193,18 @@ class Campaign:
                     )
                     if train:
                         prof = self._seatbelt_with_run_dir_param(prof)
+                    sb_hash = hashlib.sha256(prof.encode("utf-8")).hexdigest()[:8]
+                    sb_path = sb_dir / (f"train-{sb_hash}.sb" if train else f"eval-{sb_hash}.sb")
                     write_text(sb_path, prof)
+                    sb_real = os.path.realpath(sb_dir)
                     probe = (
-                        ["sandbox-exec", "-D", f"RUN_DIR={sb_dir}", "-f", str(sb_path), "--", "/usr/bin/true"]
+                        ["sandbox-exec", "-D", f"RUN_DIR={sb_dir}", "-D", f"RUN_DIR_REAL={sb_real}", "-f", str(sb_path), "--", "/usr/bin/true"]
                         if train
                         else seatbelt_command(sb_path, ["/usr/bin/true"])
                     )
                     if subprocess.run(probe, capture_output=True).returncode == 0:
                         if train:
-                            return ["sandbox-exec", "-D", "RUN_DIR={run_dir}", "-f", str(sb_path), "--"]
+                            return ["sandbox-exec", "-D", "RUN_DIR={run_dir}", "-D", "RUN_DIR_REAL={run_dir_real}", "-f", str(sb_path), "--"]
                         return seatbelt_command(sb_path, [])
             except Exception:  # noqa: BLE001
                 pass
@@ -1246,16 +1248,28 @@ class Campaign:
 
     @staticmethod
     def _seatbelt_with_run_dir_param(profile: str) -> str:
-        """Scope macOS Seatbelt writes to the single `{run_dir}` passed via `-D RUN_DIR={run_dir}`.
+        """Scope macOS Seatbelt writes to the single `{run_dir}` passed via `-D RUN_DIR={run_dir}`
+        and its canonical realpath `-D RUN_DIR_REAL={run_dir_real}` (handling `/var` -> `/private/var`).
         Inserted before harness/frozen write denies because SBPL uses last-match-wins precedence."""
         rule = (
-            ';; Per-run write scope injected by expctl launch via -D RUN_DIR={run_dir}\n'
-            '(allow file-write* (subpath (param "RUN_DIR")))\n\n'
+            ';; Per-run write scope injected by expctl launch via -D RUN_DIR={run_dir} -D RUN_DIR_REAL={run_dir_real}\n'
+            '(allow file-write* (subpath (param "RUN_DIR")))\n'
+            '(allow file-write* (subpath (param "RUN_DIR_REAL")))\n\n'
         )
         marker = ";; Protect harness state"
         if marker in profile:
             return profile.replace(marker, rule + marker, 1)
         return profile + "\n" + rule
+
+    @staticmethod
+    def _align_evalue_scores(base_scores, cand_scores):
+        """Align baseline and candidate score dicts on shared seed keys so rotated seed panels
+        never scramble paired differences in `e_value_test()`. Falls back to unpaired values
+        only when fewer than 2 shared seed keys exist."""
+        shared = [k for k in base_scores if k in cand_scores]
+        if len(shared) >= 2:
+            return [float(base_scores[k]) for k in shared], [float(cand_scores[k]) for k in shared]
+        return [float(v) for v in base_scores.values()], [float(v) for v in cand_scores.values()]
 
     # ---- worktree
     def _setup_worktree_at(self, wt_path: Path, commit: str) -> Path:
@@ -1367,19 +1381,31 @@ class Campaign:
             if (os.path.exists(p) and any(expctl.path_matches(n, sealed) for n in expctl.places(self.root, p, t, links))
                 and not any((p + "/").startswith(e + "/") or (e + "/").startswith(p + "/") for e in mine))
         ]
-        writables = [Path(w) for w in [run_dir] + [self.root / x for x in self.L.get("eval_writable") or []] if os.path.exists(w)]
+        extra_writable_paths = [
+            Path(self.root / x) for x in (self.L.get("eval_writable") or []) if os.path.exists(self.root / x)
+        ]
+        writables = ([Path(run_dir)] if os.path.exists(run_dir) else []) + extra_writable_paths
 
         if os.path.basename(self.box_eval[0]) == "sandbox-exec" and expctl._HAS_NNHARNESS:
             try:
                 from nnharness.protection import _sb_escape, _sb_path_variants, generate_seatbelt_profile, seatbelt_command
                 sb_dir = self.dir / ".sandbox"
                 sb_dir.mkdir(parents=True, exist_ok=True)
-                sb_path = sb_dir / f"eval-{Path(run_dir).name}.sb"
+                key_src = json.dumps(
+                    {
+                        "run_dir": os.path.realpath(str(run_dir)),
+                        "hide_paths": sorted(hide_paths),
+                        "extra_writables": sorted(os.path.realpath(str(w)) for w in extra_writable_paths),
+                    },
+                    sort_keys=True,
+                ).encode("utf-8")
+                sb_hash = hashlib.sha256(key_src).hexdigest()[:8]
+                sb_path = sb_dir / f"eval-{Path(run_dir).name}-{sb_hash}.sb"
                 # Hide ONLY final-eval-only sealed paths so the loop's own evaluator can score on its split
                 eval_cfg = dict(self.cfg, sealed_paths=hide_paths)
                 prof = generate_seatbelt_profile(self.root, eval_cfg, worktree=None, run_dir=Path(run_dir))
                 extra_w = []
-                for w in writables[1:]:
+                for w in extra_writable_paths:
                     op = "literal" if w.is_file() else "subpath"
                     for v in _sb_path_variants(w):
                         extra_w.append(f'    ({op} "{_sb_escape(v)}")')
@@ -1556,7 +1582,7 @@ class Campaign:
                         generate_seatbelt_profile(self.root, self.cfg, worktree=run_wt, run_dir=None)
                     )
                     write_text(sb_p, prof)
-                    box_cmd = ["sandbox-exec", "-D", "RUN_DIR={run_dir}", "-f", str(sb_p), "--"]
+                    box_cmd = ["sandbox-exec", "-D", "RUN_DIR={run_dir}", "-D", "RUN_DIR_REAL={run_dir_real}", "-f", str(sb_p), "--"]
                 except Exception:  # noqa: BLE001
                     pass
             r = self.expctl("launch", "--name", f"{self.name}-{tag}-s{seed}", "--snapshot", "none",
@@ -2437,7 +2463,7 @@ class Campaign:
                 parent_commit = st["kept_commit"]
             else:
                 cand_br = active_branch.get("best_commit") or active_branch["base_commit"]
-                if git(self.root, "rev-parse", "--verify", "-q", cand_br, check=False).strip():
+                if git(self.root, "rev-parse", "--verify", "-q", f"{cand_br}^{{commit}}", check=False).strip():
                     parent_commit = cand_br
                 else:
                     parent_commit = active_branch["base_commit"]
@@ -2448,20 +2474,20 @@ class Campaign:
             tree_ctx = self.uct_tree.next_action()
             router_role = str(tree_ctx.get("action") or "improve")
             cand_parent = tree_ctx.get("parent_commit")
-            if cand_parent and git(self.root, "rev-parse", "--verify", "-q", cand_parent, check=False).strip():
+            if cand_parent and git(self.root, "rev-parse", "--verify", "-q", f"{cand_parent}^{{commit}}", check=False).strip():
                 parent_commit = cand_parent
         elif self.pareto is not None:
             if not self.pareto.frontier() and st.get("baseline"):
                 self._seed_pareto_baseline()
             pareto_ctx = self.pareto.select_parent()
             cand_parent = (pareto_ctx or {}).get("payload", {}).get("commit")
-            if cand_parent and git(self.root, "rev-parse", "--verify", "-q", cand_parent, check=False).strip():
+            if cand_parent and git(self.root, "rev-parse", "--verify", "-q", f"{cand_parent}^{{commit}}", check=False).strip():
                 parent_commit = cand_parent
         elif self.map_elites is not None:
             island_ctx = (n - 1) % self.map_elites.num_islands
             elite = self.map_elites.select_parent(island_ctx)
             cand_parent = (elite or {}).get("payload", {}).get("commit")
-            if cand_parent and git(self.root, "rev-parse", "--verify", "-q", cand_parent, check=False).strip():
+            if cand_parent and git(self.root, "rev-parse", "--verify", "-q", f"{cand_parent}^{{commit}}", check=False).strip():
                 parent_commit = cand_parent
         if self.model_router is not None:
             routed_model = self.model_router.select(role=router_role)
@@ -2607,8 +2633,7 @@ class Campaign:
                     if self.evalue_gate and delta > m and expctl._HAS_NNHARNESS:
                         try:
                             from nnharness.decide import e_value_test
-                            b_vals = [float(base["scores"][k_s]) for k_s in base["scores"]]
-                            c_vals = [float(scores[k_s]) for k_s in scores]
+                            b_vals, c_vals = self._align_evalue_scores(base["scores"], scores)
                             if len(b_vals) >= 2 and len(c_vals) >= 2:
                                 ev = e_value_test(b_vals, c_vals, direction=L["direction"], alpha=0.05)
                                 entry["e_value"] = ev
@@ -2636,6 +2661,13 @@ class Campaign:
                     elif delta > NEAR * m and not again:
                         status, why = self.second(n, entry, scores, runs, rest)
                         again = True
+                    elif delta > m and not evalue_ok:
+                        ev_info = entry.get("e_value") or {}
+                        status, why = "inconclusive", (
+                            f"better by {delta:.4g}{on} (above margin {m:.4g}), "
+                            f"but rejected by --evalue-gate "
+                            f"(e={ev_info.get('e_value')}, threshold={ev_info.get('threshold')})"
+                        )
                     elif delta > 0:
                         status, why = "inconclusive", f"better by {delta:.4g}{on}, which is within the noise margin {m:.4g}"
                     else:

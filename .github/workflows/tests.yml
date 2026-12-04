@@ -39,7 +39,7 @@ jobs:
               ast.parse(f.read_text(encoding='utf-8'), filename=str(f), feature_version=(3, 8))
           print(f'Py 3.8 AST OK: {len(files)} files')
           "
-      - name: Guard golden master & latency budget (204 cases)
+      - name: Guard golden master & latency budget (216 cases)
         run: python tools/guard_golden.py --verify
       - name: Protection benchmark (15 scenarios)
         run: python benchmarks/protection_bench.py

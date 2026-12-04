@@ -2689,7 +2689,11 @@ def cmd_supervise(args):
         return 1
     # {run_dir} in a command is this run's folder, which no caller knows before the launch: the loop binds it into the
     # sandbox of its run. The manifest keeps the placeholder, so `resume` fills in the folder of the new run
-    cmd = [str(c).replace("{run_dir}", os.path.abspath(run_dir)) for c in cmd]
+    run_dir_real = os.path.realpath(run_dir)
+    cmd = [
+        str(c).replace("{run_dir_real}", run_dir_real).replace("{run_dir}", run_dir_real)
+        for c in cmd
+    ]
     # The run's log is made here, and the supervisor that makes it is the one that starts the command: one that finds
     # it there ends. So a launch's second start cannot run the command a second time where the first supervisor is
     # still there after all. (Was: opened whether it was there or not. On Windows under a virtual environment's

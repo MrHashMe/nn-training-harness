@@ -991,6 +991,36 @@ def test_nnloop_v3_wiring_and_install_mcp(s: kitlib.Suite) -> None:
             "t8.int.v4_nnloop_cli",
         )
 
+        # 7. H3 regression: rotated seed insertion order aligns paired e-value scores on shared seed keys
+        from nnharness.decide import e_value_test
+        rot_base = {"1": 1.0, "2": 2.0, "3": 3.0}
+        rot_cand = {"2": 2.051, "3": 3.049, "1": 1.050}
+        al_b, al_c = nnloop.Campaign._align_evalue_scores(rot_base, rot_cand)
+        ev_aligned = e_value_test(al_b, al_c, direction="maximize", alpha=0.05)
+        ev_scrambled = e_value_test(
+            [rot_base[k] for k in rot_base], [rot_cand[k] for k in rot_cand], direction="maximize", alpha=0.05
+        )
+        # Also verify H4 RUN_DIR_REAL Seatbelt rule & L2 non-commit blob SHA rejection
+        blob_sha = _sub.run(
+            ["git", "hash-object", "-w", "--stdin"], input="not a commit", cwd=proj,
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        (C_v4.dir / "pinned_candidate.json").write_text(
+            _json.dumps({"commit": blob_sha, "pinned_ts": 99999.0}), encoding="utf-8"
+        )
+        _, pinned_blob = C_v4._poll_human_controls()
+        s.check(
+            al_b == [1.0, 2.0, 3.0]
+            and al_c == [1.050, 2.051, 3.049]
+            and ev_aligned.get("reject_null") is True
+            and ev_aligned.get("e_value", 0.0) > 20.0
+            and ev_scrambled.get("reject_null") is False
+            and '(allow file-write* (subpath (param "RUN_DIR_REAL")))' in scoped_sb
+            and pinned_blob is None,
+            "H3 rotated seed e-value alignment (e_aligned>>20 vs scrambled fail), H4 RUN_DIR_REAL Seatbelt rule, and L2 blob-SHA pin rejection hold",
+            "t8.int.v4_audit_regressions",
+        )
+
 
 def test_pareto_archive(s: kitlib.Suite) -> None:
     print("== 9. ParetoArchive (Exact 2D/3D Hypervolume, Dominance, Crowding & Round-Trip) ==")

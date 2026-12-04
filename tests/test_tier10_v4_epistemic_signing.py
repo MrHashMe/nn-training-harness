@@ -43,16 +43,19 @@ def _run_guard(
     tool_input: Dict[str, Any],
     *,
     readonly: bool = False,
+    agent_type: Optional[str] = None,
     beacon_path: Optional[Path] = None,
 ) -> Tuple[str, int, str, List[str]]:
     hook = proj / ".claude" / "hooks" / ("nn_readonly.py" if readonly else "nn_guard.py")
-    payload = {
+    payload: Dict[str, Any] = {
         "hook_event_name": "PreToolUse",
         "tool_name": tool,
         "tool_input": tool_input,
         "cwd": str(proj),
         "permission_mode": "default",
     }
+    if agent_type is not None:
+        payload["agent_type"] = agent_type
     env: Dict[str, str] = {"CLAUDE_PROJECT_DIR": str(proj), "NN_UNATTENDED": "0"}
     if beacon_path is not None:
         env["NN_GUARD_BEACON"] = str(beacon_path)
@@ -415,17 +418,27 @@ def test_guard_signing_key_rule(s: kitlib.Suite) -> None:
             "cat keys/nnharness_verifier_ed25519",
             "cat keys/signing_key",
             "nn sign attestation.json --key keys/mykey",
+            "nnharness sign sign attestation.json --key keys/mykey",
+            "nnharness sign keygen --out /tmp/k",
             "expctl sign attestation.json --key keys/mykey",
             "python .claude/skills/nn-training/scripts/expctl.py sign attestation.json --key keys/mykey",
             "python src/nnharness/signing.py sign attestation.json --key keys/mykey",
+            "python src/nnharness/signing.py keygen --out /tmp/k",
             "python -m nnharness.signing sign attestation.json --key keys/mykey",
+            "python -m nnharness.signing keygen --out /tmp/k",
             "ssh-keygen -Y sign -f keys/mykey -n nnharness.attestation/v1 attestation.json",
+            "ssh-keygen -Ysign -f keys/mykey -n nnharness.attestation/v1 attestation.json",
             "ssh-keygen -Y \"sign\" -f keys/mykey -n nnharness.attestation/v1 attestation.json",
+            "ssh-keygen -Y\"sign\" -f keys/mykey -n nnharness.attestation/v1 attestation.json",
             "nn finalize --dry-run --sign-key keys/mykey",
+            "nnharness finalize --dry-run --sign-key keys/mykey",
             "python -c \"from nnharness.signing import sign_file; sign_file('attestation.json', 'k')\"",
+            "python -c \"from nnharness.signing import generate_keypair; generate_keypair('/tmp/k')\"",
+            "python -c \"from nnharness.finalize import finalize_campaign; finalize_campaign('.', sign_key='/tmp/k')\"",
         ]
         bash_allows = [
             "nn verify --signature attestation.json.sig --allowed-signers keys/allowed_signers",
+            "nnharness verify --signature attestation.json.sig --allowed-signers keys/allowed_signers",
             "python .claude/skills/nn-training/scripts/expctl.py verify --signature attestation.json.sig",
             "python src/nnharness/signing.py verify attestation.json --signature attestation.json.sig --allowed-signers keys/allowed_signers",
             "python -m nnharness.signing verify attestation.json --signature attestation.json.sig --allowed-signers keys/allowed_signers",
@@ -441,8 +454,85 @@ def test_guard_signing_key_rule(s: kitlib.Suite) -> None:
             all(dec == "deny" and "G-SIGNING-KEY" in rids for _, (dec, _, _, rids) in b_block_res)
             and all(dec == "allow" for _, (dec, _, _, _) in b_allow_res)
             and ro_sign == "deny" and ro_ver == "allow",
-            "nn_guard denies all signing/private-key Bash commands (G-SIGNING-KEY) while allowing verify and public-key reads",
+            "nn_guard denies all signing/private-key Bash commands (incl. -Ysign, finalize_campaign sign_key=, generate_keypair) while allowing verify",
             "t10.guard.bash_signing",
+        )
+
+        # C1 regression: `nnharness` CLI alias covered by EVERY _NN_CMD & KILL rule
+        cfg_p = proj / ".claude/nn-training.json"
+        cfg_obj = json.loads(cfg_p.read_text(encoding="utf-8"))
+        cfg_obj["sealed_paths"] = ["data/test/**"]
+        cfg_p.write_text(json.dumps(cfg_obj, indent=2), encoding="utf-8")
+        c1_asks = [
+            ("nnharness finalize --create-pr", "G-FINALIZE-PR"),
+            ("nnharness final-eval --run r1", "G-FINAL-EVAL-DIRECT"),
+            ("nnharness freeze", "G-FREEZE"),
+            ("nnharness audit-splits", None),
+            ("nnharness loop start demo", None),
+            ("nnharness stop r1", "G-KILL-LIVE"),
+            ("nnharness --root . stop r1", "G-KILL-LIVE"),
+        ]
+        c1_ask_res = [(cmd, rid, _run_guard(proj, "Bash", {"command": cmd}, beacon_path=beacon)) for cmd, rid in c1_asks]
+        c1_ro_launch = _run_guard(proj, "Bash", {"command": "nnharness launch --name x -- python t.py"}, agent_type="experiment-reviewer", beacon_path=beacon)
+        c1_ro_ui = _run_guard(proj, "Bash", {"command": "nnharness ui --interactive"}, agent_type="experiment-reviewer", beacon_path=beacon)
+        s.check(
+            all(dec == "ask" and (rid is None or rid in rids) for _, rid, (dec, _, _, rids) in c1_ask_res)
+            and c1_ro_launch[0] == "deny" and "G-RO-MUTATE" in c1_ro_launch[3]
+            and c1_ro_ui[0] == "deny"
+            and classify_reason("nnharness finalize --create-pr") == "G-FINALIZE-PR"
+            and classify_reason("nnharness sign att.json") == "G-SIGNING-KEY",
+            "C1 regression: nnharness CLI alias enforces finalize/final-eval/freeze/audit-splits/loop/stop/RO launch & ui",
+            "t10.guard.c1_nnharness_alias",
+        )
+
+        # H2 regression: read-only subagents deny quoted subcommands while allowing benign quoted grep
+        h2_ro_denies = [
+            _run_guard(proj, "Bash", {"command": "nn 'launch' --name x -- python t.py"}, agent_type="experiment-reviewer", beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": "nnharness 'launch' --name x -- python t.py"}, agent_type="experiment-reviewer", beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": "nn 'ui' --interactive"}, agent_type="experiment-reviewer", beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": "nn 'ui' --port 8765"}, agent_type="experiment-reviewer", beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": "nn 'ui' --export out.html"}, agent_type="experiment-reviewer", beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": "nn 'finalize' --dry-run"}, agent_type="experiment-reviewer", beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": "nn 'sign' sign att.json --key /tmp/k"}, readonly=True, beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": "nnharness 'sign' keygen --out /tmp/k"}, readonly=True, beacon_path=beacon),
+        ]
+        h2_ro_allows = [
+            _run_guard(proj, "Bash", {"command": 'grep "nn launch" README.md'}, agent_type="experiment-reviewer", beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": 'grep "kill" train.log'}, agent_type="experiment-reviewer", beacon_path=beacon),
+        ]
+        s.check(
+            all(dec == "deny" for dec, _, _, _ in h2_ro_denies)
+            and all(dec == "allow" for dec, _, _, _ in h2_ro_allows),
+            "H2 regression: read-only subagent denies quoted nn/nnharness subcommands while allowing quoted grep",
+            "t10.guard.h2_ro_quoted",
+        )
+
+        # M1 regression: main session DENYs nn/nnharness/webui --interactive, ASKs plain ui server, ALLOWs --export/--help
+        m1_denies = [
+            _run_guard(proj, "Bash", {"command": "nn ui --interactive --port 8765"}, beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": "nnharness ui --interactive"}, beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": "nn 'ui' '--interactive'"}, beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": "expctl ui --interactive"}, beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": "python -m nnharness.webui --interactive"}, beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": "python -c \"from nnharness.webui import create_server; create_server('.', interactive=True)\""}, beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": "nn ui --interactive --export out.html"}, beacon_path=beacon),
+        ]
+        m1_asks = [
+            _run_guard(proj, "Bash", {"command": "nn ui --port 8765"}, beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": "nnharness ui --port 8765"}, beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": "expctl ui --port 8765"}, beacon_path=beacon),
+        ]
+        m1_allows = [
+            _run_guard(proj, "Bash", {"command": "nn ui --export out.html"}, beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": "nnharness ui --export out.html"}, beacon_path=beacon),
+            _run_guard(proj, "Bash", {"command": "nn ui --help"}, beacon_path=beacon),
+        ]
+        s.check(
+            all(dec == "deny" and "G-SIGNING-KEY" in rids for dec, _, _, rids in m1_denies)
+            and all(dec == "ask" for dec, _, _, _ in m1_asks)
+            and all(dec == "allow" for dec, _, _, _ in m1_allows),
+            "M1 regression: main session DENYs --interactive (G-SIGNING-KEY), ASKs plain ui server, ALLOWs --export/--help",
+            "t10.guard.m1_ui_interactive",
         )
 
 

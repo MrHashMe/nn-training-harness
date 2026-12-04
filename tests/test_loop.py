@@ -2670,9 +2670,10 @@ def sandbox_tests(tmp, proj):
     is_seatbelt = os.path.basename(C.box_train[0]) == "sandbox-exec"
 
     def train_box(box, rdir):
+        r_abs, r_real = os.path.abspath(str(rdir)), os.path.realpath(str(rdir))
         if os.path.basename(box[0]) == "sandbox-exec":
-            return [tok.replace("{run_dir}", str(rdir)) for tok in box]
-        return list(box) + ["--bind", str(rdir), str(rdir)]
+            return [tok.replace("{run_dir_real}", r_real).replace("{run_dir}", r_abs) for tok in box]
+        return list(box) + ["--bind", r_real, r_real]
 
     C.fresh_worktree("HEAD")
     # The probe lies in the project, because a box has a /tmp of its own and this test's folder lies in /tmp. What is
@@ -3027,7 +3028,7 @@ def guard_tests(tmp, proj):
 
 
 def main():
-    tmp = Path(tempfile.mkdtemp(prefix="nnkit-loop-"))
+    tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="nnkit-loop-")))
     try:
         unit_tests()
         proj, exe = make_project(tmp), agent_exe(tmp)

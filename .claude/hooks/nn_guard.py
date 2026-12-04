@@ -129,7 +129,9 @@ KILL = re.compile(
     r"screen\s+[^;&|]{0,200}?-X\s+quit|nvidia-smi\s+[^;&|]{0,200}?(?:--gpu-reset|\s-r\b)|\bfuser\b[^;&|]{0,200}?\s-k\b|"
     r"systemctl\s+(?:stop|kill|restart)|docker\s+(?:stop|kill|rm)\b|podman\s+(?:stop|kill|rm)\b|\bscancel\b|"
     r"\bqdel\b|\bbkill\b|\bray\s+stop\b|expctl(?:\.py)?\s+stop\b|"
-    r"(?:^|[\s;&|(`])(?:[^\s;&|()]*[/\\])?nn(?:\.exe)?\s+stop\b", re.I)
+    r"(?:^|[\s;&|(`])(?:[^\s;&|()]*[/\\])?(?:nn|nnharness)(?:\.exe)?\s+"
+    r"(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!stop\b)[^\s;&|]+)?\s+)*stop\b|"
+    r"\bnnharness\.cli\b[^;&|\n]{0,120}?\bstop\b", re.I)
 # git's own options, which stand between `git` and its subcommand: those with a value (which may hold a quoted
 # blank), then any other one (-P, --no-pager, --bare, --no-advice ...), so that none hides the subcommand
 _GV = r"(?:\"[^\"]*\"|'[^']*'|[^\s'\"])+"
@@ -221,19 +223,23 @@ PAID_COMPUTE = re.compile(
     r"\bhf\s+jobs\s+(?:run|uv\s+run|scheduled)\b|\bsky\s+(?:launch|jobs\s+launch)\b|\bmodal\s+(?:run|deploy)\b|"
     r"\brunpodctl\s+(?:create|start)\b|\bvastai\s+create\b|\bdstack\s+apply\b|"
     r"\bgcloud\s+compute\s+instances\s+create\b|\baws\s+ec2\s+run-instances\b|\baz\s+vm\s+create\b")
-_NN_CMD = r"(?:^|[\s;&|(`])(?:[^\s;&|()]*[/\\])?nn(?:\.exe)?"
+_NN_CMD = r"(?:^|[\s;&|(`])(?:[^\s;&|()]*[/\\])?(?:nn|nnharness)(?:\.exe)?"
 LOOP_CTL = re.compile(
     r"\bnn(?:loop|remote)(?:\.py)?\b[^;&|]{0,300}?\b(?:start|resume|launch|stop)\b|"
-    + _NN_CMD + r"\s+(?:loop|remote)\b[^;&|]{0,300}?\b(?:start|resume|launch|stop)\b")
+    + _NN_CMD + r"\s+(?:loop|remote)\b[^;&|]{0,300}?\b(?:start|resume|launch|stop)\b|"
+    r"\bnnharness\.cli\b[^;&|]{0,120}?\b(?:loop|remote)\b[^;&|]{0,200}?\b(?:start|resume|launch|stop)\b")
 FINAL_CTL = re.compile(
     r"\bexpctl(?:\.py)?\b[^;&|]{0,300}?\bfinal-eval\b|"
-    + _NN_CMD + r"\s+(?:--?\S+\s+)*final-eval\b")
+    + _NN_CMD + r"\s+(?:--?\S+\s+)*final-eval\b|"
+    r"\bnnharness\.cli\b[^;&|]{0,120}?\bfinal-eval\b")
 AUDIT_CTL = re.compile(
     r"\bexpctl(?:\.py)?\b[^;&|]{0,300}?\baudit-splits\b|"
-    + _NN_CMD + r"\s+(?:--?\S+\s+)*audit-splits\b")
+    + _NN_CMD + r"\s+(?:--?\S+\s+)*audit-splits\b|"
+    r"\bnnharness\.cli\b[^;&|]{0,120}?\baudit-splits\b")
 FREEZE_CTL = re.compile(
     r"\bexpctl(?:\.py)?\b[^;&|]{0,300}?\bfreeze\b|"
-    + _NN_CMD + r"\s+(?:--?\S+\s+)*freeze\b")
+    + _NN_CMD + r"\s+(?:--?\S+\s+)*freeze\b|"
+    r"\bnnharness\.cli\b[^;&|]{0,120}?\bfreeze\b")
 FINALIZE_PR_CTL = re.compile(
     r"(?:"
     + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!finalize\b)[^\s;&|]+)?\s+)*finalize\b"
@@ -251,18 +257,33 @@ UI_CTL = re.compile(
     r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\bui\b"
     r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\bui\b"
     r"|\bnnharness\.webui\b|\bwebui\.py\b)")
+UI_INTERACTIVE = re.compile(r"(?:--interactive\b|\binteractive\s*=\s*(?!False\b|None\b|0\b))")
 SIGN_CTL = re.compile(
     r"(?:"
     + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!sign\b)[^\s;&|]+)?\s+)*sign\b"
     r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\bsign\b"
     r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\bsign\b"
-    r"|\bsigning\.py\b[^;&|\n]{0,120}?\bsign\b"
-    r"|\bnnharness\.signing\b[^;&|\n]{0,120}?\bsign\b"
-    r"|\bssh-keygen(?:\.exe)?\b[^;&|\n]{0,200}?-Y\s+sign\b"
-    r"|(?:finalize(?:\.py)?\b|\bnnharness\.finalize\b)[^;&|\n]{0,300}?--sign-key\b"
-    r")|\bnnharness\.signing\b.{0,300}?\bsign_file\s*\("
-    r"|\bsign_file\s*\(",
+    r"|\bsigning\.py\b[^;&|\n]{0,120}?\b(?:sign|keygen)\b"
+    r"|\bnnharness\.signing\b[^;&|\n]{0,120}?\b(?:sign|keygen)\b"
+    r"|\bssh-keygen(?:\.exe)?\b[^;&|\n]{0,200}?-Y\s*sign\b"
+    r"|(?:finalize(?:\.py)?\b|\bnnharness\.finalize\b)[^;&|\n]{0,300}?(?:--sign-key\b|\bsign_key\s*=\s*(?!None\b))"
+    r")|\bnnharness\.finalize\b.{0,400}?\bsign_key\s*=\s*(?!None\b)"
+    r"|\bfinalize_campaign\s*\([^)\n]{0,400}?\bsign_key\s*=\s*(?!None\b)"
+    r"|\bnnharness\.signing\b.{0,300}?\b(?:sign_file|generate_keypair)\s*\("
+    r"|\b(?:sign_file|generate_keypair)\s*\(",
     re.S)
+
+
+def _unquote_words(s):
+    """Strip quotes wrapping whitespace-free fragments (e.g. `nn 'launch'`, `-Y'sign'`, `'--create-pr'`)
+    without unquoting multi-word quoted strings like `grep "nn launch" README.md`."""
+    prev, cur = None, s
+    for _ in range(3):
+        if cur == prev:
+            break
+        prev = cur
+        cur = re.sub(r"(['\"])([^'\"\s]*)\1", r"\2", cur)
+    return cur
 PUBLISH = re.compile(
     r"\b(?:hf|huggingface-cli)\s+(?:upload(?:-large-folder)?|repos?\s+create)\b|\bpush_to_hub\s*\(|\btwine\s+upload\b|"
     r"\bgh\s+(?:repo|release|gist)\s+create\b|\bdocker\s+push\b")
@@ -3415,14 +3436,22 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
     if pymod == "server":
         results.append((ASK, "Starts a local HTTP server (`python -m http.server`) that can serve project or sealed "
                              "files over the network. Approve only if intended."))
+    ui_forms = (c, _unquote_words(c)) if c != c_noq else (c,)
+    if any(UI_CTL.search(s) and UI_INTERACTIVE.search(s) for s in ui_forms):
+        results.append((DENY, "Starts the interactive WebUI control server (`nn ui --interactive`), which prints a "
+                              "human-only bearer token to stdout and allows live campaign mutations. Only the human "
+                              "may launch `--interactive` (use read-only `nn ui` or `nn ui --export`)."))
+    elif any(UI_CTL.search(s) and not re.search(r"--export\b|--help\b|(?:^|\s)-h(?=$|[\s;&|)])", s) for s in ui_forms):
+        results.append((ASK, "Starts a local WebUI HTTP server (`nn ui`). Approve only if intended "
+                             "(use `nn ui --export <file>` for a static HTML report)."))
     skey_hit = next((hits_signing_key(t, rel) for t, rel in resolved if hits_signing_key(t, rel)), None)
     if skey_hit:
         results.append((DENY, f"Accesses a signing private key file ('{skey_hit}'). Agents may never read, copy, or "
                               f"overwrite attestation signing keys (use public allowed_signers to verify)."))
-    elif SIGN_CTL.search(c) or (c != c_noq and SIGN_CTL.search(re.sub(r"['\"]", "", c))):
-        results.append((DENY, "Invoking attestation signing (`nn sign`/`expctl sign`/`signing.py sign`/"
-                              "`ssh-keygen -Y sign`/`--sign-key`) is reserved for the human or external verifier; "
-                              "agents may only verify signatures (`nn verify --signature`)."))
+    elif SIGN_CTL.search(c) or (c != c_noq and SIGN_CTL.search(_unquote_words(c))):
+        results.append((DENY, "Invoking attestation signing (`nn sign`/`nnharness sign`/`expctl sign`/`signing.py sign`/"
+                              "`ssh-keygen -Y sign`/`--sign-key`/`generate_keypair`) is reserved for the human or "
+                              "external verifier; agents may only verify signatures (`nn verify --signature`)."))
     cred = next((hits_credential(t, rel) for t, rel in resolved if hits_credential(t, rel)), None)
     if cred and not skey_hit:
         results.append((ASK, f"Accesses a credential or secret file ('{cred}'). Reading secrets via Bash needs "
@@ -3471,15 +3500,15 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
         results.append((ASK, "Starts paid compute directly, outside the harness's spending cap. Use the remote "
                              "module (nnremote.py, which needs a cap set by the user) or get the user's explicit "
                              "approval."))
-    if LOOP_CTL.search(c):
+    if LOOP_CTL.search(c) or (c != c_noq and LOOP_CTL.search(_unquote_words(c))):
         results.append((ASK, "Starts, resumes or stops unattended or remote work, which spends agent usage, GPU time "
                              "or money on its own. It needs the user's explicit approval of its limits."))
-    if FINAL_CTL.search(c):
+    if FINAL_CTL.search(c) or (c != c_noq and FINAL_CTL.search(_unquote_words(c))):
         results.append((ASK, "Starts the FINAL evaluation on the sealed test split. It is single-use: every use goes "
                              "into a receipt and the journal. Approve only after the model-selection procedure, seed "
                              "and checkpoint rule are frozen and written in the journal; a repeated use (--again) is "
                              "another look at the test data."))
-    if AUDIT_CTL.search(c) and (cfg.get("sealed_paths") or cfg.get("sealed_tokens")):
+    if (AUDIT_CTL.search(c) or (c != c_noq and AUDIT_CTL.search(_unquote_words(c)))) and (cfg.get("sealed_paths") or cfg.get("sealed_tokens")):
         results.append((ASK, "Counts the records that the configured splits share. It prints no row, but where a split "
                              "is sealed each count is a small look at it, and audits repeated on changed data could "
                              "probe which records it holds. Approve it when the data or the splits changed, not as a "
@@ -3487,12 +3516,15 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
     if FREEZE_CTL.search(c_noq):
         results.append((ASK, "Freezes protocol/kit hashes and clears any tamper lockout (`expctl freeze`). "
                              "Human inspection and explicit approval are required before freezing or re-freezing."))
+    elif c != c_noq and FREEZE_CTL.search(_unquote_words(c)):
+        results.append((ASK, "Freezes protocol/kit hashes and clears any tamper lockout (`expctl freeze`). "
+                             "Human inspection and explicit approval are required before freezing or re-freezing."))
     if FINALIZE_PR_CTL.search(c_noq):
         results.append((ASK, "Finalizes campaign by pushing branch or creating a pull request "
                              "(`nn finalize --create-pr/--push`). Use `nn finalize --dry-run` or "
                              "`--branch-only` for local preview; pushing or opening a PR requires "
                              "the user's explicit approval."))
-    elif c != c_noq and (FINALIZE_PR_CTL.search(c) or FINALIZE_PR_CTL.search(re.sub(r"['\"]", "", c))):
+    elif c != c_noq and (FINALIZE_PR_CTL.search(c) or FINALIZE_PR_CTL.search(_unquote_words(c))):
         results.append((ASK, "Finalizes campaign by pushing branch or creating a pull request "
                              "(`nn finalize --create-pr/--push`). Use `nn finalize --dry-run` or "
                              "`--branch-only` for local preview; pushing or opening a PR requires "
@@ -3655,23 +3687,26 @@ def check_readonly(tool, ti):
                 seen.add(t)
                 lines.append((t, level + 1))
         ro_pymod = py_mod_kind(c) or (py_mod_kind(cmd) if cmd != c else None)
+        c_unq = _unquote_words(c)
+        ro_forms = (c, c_unq) if c_unq != c else (c,)
         if any(WRITE_VERBS.search(t) or PS_WRITE.search(t) or WRITE_CMDS.search(t) or FORMATS.search(t)
                or EXTRACT.search(t) or SQLITE_CLI.search(t) for t in texts) or PY_WRITES.search(c) \
                 or ro_pymod in ("write", "extract") \
                 or (any(LANG.search(t) for t in texts) and LANG_WRITES.search(c)) \
                 or (any(AWK.search(t) for t in texts) and AWK_WRITES.search(c)):
             why = why or "writes, moves or deletes files"
-        elif ro_pymod == "server" or (UI_CTL.search(c) and not re.search(r"--export\b", c)):
+        elif ro_pymod == "server" or any(UI_CTL.search(s) and not re.search(r"--export\b", s) for s in ro_forms):
             why = why or "starts a network server"
-        elif UI_CTL.search(c) and re.search(r"--export\b", c):
+        elif any(UI_CTL.search(s) and re.search(r"--export\b", s) for s in ro_forms):
             why = why or "writes, moves or deletes files"
         elif any(hits_credential(t, "") or hits_signing_key(t, "") for t in lex(c)):
             why = why or "reads credentials or secrets"
         elif KILL.search(c) or PS_KILL.search(c):
             why = why or "signals processes"
-        elif MUTATING.search(c) or LOOP_CTL.search(c) or FINAL_CTL.search(c) or FREEZE_CTL.search(c) or FINALIZE_PR_CTL.search(c) or SIGN_CTL.search(c):
+        elif any(MUTATING.search(s) or LOOP_CTL.search(s) or FINAL_CTL.search(s) or FREEZE_CTL.search(s)
+                 or FINALIZE_PR_CTL.search(s) or SIGN_CTL.search(s) for s in ro_forms):
             why = why or "launches or stops work, or changes the repository or environment"
-        elif AUDIT_CTL.search(c):
+        elif any(AUDIT_CTL.search(s) for s in ro_forms):
             why = why or "audits the data splits, which is the main session's step and the user's decision"
     return [(DENY, f"Read-only agent: this command {why}. Use bounded read commands, or report what needs doing "
                    f"to the main session.")] if why else []

@@ -230,19 +230,62 @@ def settle_run(root, run_id, usd, **extra):
         return True
 
 
+def _parse_gpu_spec_count(spec):
+    """Parse GPU count from a Slurm gres or gpus_per_node spec (e.g. 'gpu:h100:8', 'gpu:2', '4', 'h100:4')."""
+    if spec is None:
+        return None
+    if isinstance(spec, int) and not isinstance(spec, bool):
+        return max(1, spec)
+    s = str(spec).strip()
+    if not s:
+        return None
+    if s.isdigit():
+        return max(1, int(s))
+    for item in s.split(","):
+        tok = item.strip()
+        parts = [p.strip() for p in tok.split(":") if p.strip()]
+        if not parts:
+            continue
+        if parts[0].lower() == "gpu":
+            if parts[-1].isdigit():
+                return max(1, int(parts[-1]))
+            return 1
+        if len(parts) >= 2 and parts[-1].isdigit():
+            return max(1, int(parts[-1]))
+    return None
+
+
+def _slurm_gpu_count(tgt):
+    """Total GPUs allocated by a Slurm target (`nodes * gpus_per_node` or `nodes * gres` count, min 1)."""
+    nodes_raw = tgt.get("nodes")
+    nodes = int(nodes_raw) if (expctl.is_num(nodes_raw) and int(nodes_raw) >= 1) else 1
+    per_node = _parse_gpu_spec_count(tgt.get("gpus_per_node"))
+    if per_node is None:
+        per_node = _parse_gpu_spec_count(tgt.get("gres"))
+    if per_node is None:
+        per_node = 1
+    return max(1, nodes * per_node)
+
+
 def hourly_rate(target, tgt, st):
     """Dollars per hour to reserve: for a rented target the higher of the configured and the listed price."""
     if tgt["type"] == "slurm":
-        raw = tgt.get("usd_per_gpu_hour")
-        if raw is None:
-            raw = tgt.get("usd_per_hour")
-        if raw is None:
+        raw_gpu = tgt.get("usd_per_gpu_hour")
+        if raw_gpu is not None:
+            if not expctl.is_num(raw_gpu):
+                raise Refuse(f'target "{target}" has non-numeric usd_per_gpu_hour ({raw_gpu!r})')
+            val = float(raw_gpu)
+            if expctl.finite(val) and val < 0:
+                raise Refuse(f'target "{target}" has negative usd_per_gpu_hour ({val})')
+            return round(val * _slurm_gpu_count(tgt), 6), None
+        raw_hr = tgt.get("usd_per_hour")
+        if raw_hr is None:
             return 0.0, None
-        if not expctl.is_num(raw):
-            raise Refuse(f'target "{target}" has non-numeric usd_per_gpu_hour ({raw!r})')
-        val = float(raw)
+        if not expctl.is_num(raw_hr):
+            raise Refuse(f'target "{target}" has non-numeric usd_per_hour ({raw_hr!r})')
+        val = float(raw_hr)
         if expctl.finite(val) and val < 0:
-            raise Refuse(f'target "{target}" has negative usd_per_gpu_hour ({val})')
+            raise Refuse(f'target "{target}" has negative usd_per_hour ({val})')
         return val, None
     conf = tgt.get("usd_per_hour")
     conf = float(conf) if expctl.is_num(conf) else None
@@ -615,7 +658,7 @@ class HfJobs:
         self.call("jobs", "cancel", self.man["remote"]["handle"]["job"], timeout=120)
 
     def teardown(self, state):
-        self.call("buckets", "rm", f"{self.prefix}/", "--recursive")
+        self.call("buckets", "rm", f"{self.prefix}/", "--recursive", "-y")
         return f"removed hf://buckets/{self.prefix}/"
 
 
@@ -666,12 +709,19 @@ def _check_slurm_field(field_name, value):
 
 
 def _validate_slurm_target(target, tgt):
-    for key in ("partition", "work", "gres", "account", "qos", "mem", "time", "python", "job_name"):
+    for key in ("partition", "work", "gres", "gpus_per_node", "account", "qos", "mem", "time", "python", "job_name"):
         if tgt.get(key) is not None:
             _check_slurm_field(key, tgt.get(key))
-    chain = tgt.get("chain_segments")
-    if chain is not None and (not expctl.is_num(chain) or int(chain) < 1):
-        raise Refuse(f'target "{target}" has invalid chain_segments ({chain!r})')
+    for ikey in ("chain_segments", "nodes", "ntasks_per_node", "cpus_per_task"):
+        iv = tgt.get(ikey)
+        if iv is not None and (not expctl.is_num(iv) or int(iv) < 1):
+            raise Refuse(f'target "{target}" has invalid {ikey} ({iv!r})')
+    setup_cmds = tgt.get("setup_cmds")
+    if setup_cmds is not None:
+        if not isinstance(setup_cmds, list) or not all(isinstance(c, str) for c in setup_cmds):
+            raise Refuse(f'target "{target}" setup_cmds must be a list of shell command strings')
+        for idx, cmd_ln in enumerate(setup_cmds):
+            _check_slurm_field(f"setup_cmds[{idx}]", cmd_ln)
 
 
 def _sbatch_dq(val):
@@ -729,9 +779,15 @@ class Slurm:
         self.sacct_cmd = _slurm_exe(self.tgt.get("sacct_exe"), "sacct", bool(self.ssh))
         chain = self.tgt.get("chain_segments")
         self.chain_segments = int(chain) if chain is not None else 1
+        self.nodes = int(self.tgt["nodes"]) if self.tgt.get("nodes") is not None else None
+        self.ntasks_per_node = int(self.tgt["ntasks_per_node"]) if self.tgt.get("ntasks_per_node") is not None else None
+        self.gpus_per_node = self.tgt.get("gpus_per_node")
+        self.setup_cmds = list(self.tgt.get("setup_cmds") or [])
+        self.use_srun = bool(self.tgt.get("use_srun")) or (self.nodes is not None and self.nodes > 1)
         self.where = f"slurm:{self.partition} {self.work} (target {target_name})"
         self._seen = {}
         self._suppressed_exit = False
+        self._cancelled_downstream = False
         self.newer = 0.0
         self.unsure = False
 
@@ -786,6 +842,12 @@ class Slurm:
 
     def _sbatch_options(self, time_str, dependency=None):
         opts = [f"--partition={self.partition}", f"--time={time_str}"]
+        if self.nodes is not None:
+            opts.append(f"--nodes={self.nodes}")
+        if self.ntasks_per_node is not None:
+            opts.append(f"--ntasks-per-node={self.ntasks_per_node}")
+        if self.gpus_per_node is not None:
+            opts.append(f"--gpus-per-node={self.gpus_per_node}")
         if self.tgt.get("gres"):
             opts.append(f"--gres={self.tgt['gres']}")
         if self.tgt.get("account"):
@@ -832,6 +894,19 @@ class Slurm:
             f"WORK_DIR={shlex.quote(work_p)}",
             'cd "$WORK_DIR"',
         ]
+        for scmd in self.setup_cmds:
+            if scmd.strip():
+                lines.append(scmd)
+        if self.use_srun:
+            nnodes_eff = self.nodes or 1
+            gpn_eff = _parse_gpu_spec_count(self.gpus_per_node) or _parse_gpu_spec_count(self.tgt.get("gres")) or 1
+            lines += [
+                'export MASTER_ADDR="$(scontrol show hostnames "${SLURM_JOB_NODELIST:-localhost}" | head -n 1)"',
+                'export MASTER_PORT="${MASTER_PORT:-$((29500 + (${SLURM_JOB_ID:-0} % 10000)))}"',
+                f'export NNODES="${{SLURM_NNODES:-{nnodes_eff}}}"',
+                f"export GPUS_PER_NODE={gpn_eff}",
+                'export WORLD_SIZE="$((NNODES * GPUS_PER_NODE))"',
+            ]
         if total_segments > 1 and segment > 1:
             lines += [
                 'if [ -f "$WORK_DIR/.slurm/completed" ]; then',
@@ -839,8 +914,9 @@ class Slurm:
                 "  exit 0",
                 "fi",
             ]
-        run_cmd = " ".join(shlex.quote(str(x)) for x in [self.py, f"{work_p}/{KIT_REL}/nnremote.py",
-                                                         "_run", "--work", work_p, *seg_args])
+        base_run_cmd = " ".join(shlex.quote(str(x)) for x in [self.py, f"{work_p}/{KIT_REL}/nnremote.py",
+                                                              "_run", "--work", work_p, *seg_args])
+        run_cmd = f"srun {base_run_cmd}" if self.use_srun else base_run_cmd
         lines += [
             "set +e",
             run_cmd,
@@ -1045,7 +1121,7 @@ class Slurm:
 
     def _remote_run_dir(self):
         work_p = Path(self.work)
-        cfg = expctl.load_config(work_p) if (work_p / expctl.CONFIG_REL).is_file() else {}
+        cfg = expctl.load_config(work_p) if (work_p / expctl.CONFIG_REL).is_file() else {"runs_dir": "runs"}
         return expctl.runs_root(work_p, cfg) / self.id
 
     def _mirror_local(self, last=False, alive=False):
@@ -1122,6 +1198,18 @@ class Slurm:
                     state[key].pop("remote-exit.json", None)
         return state
 
+    def _cancel_redundant_downstream(self, q):
+        """Cancel queued downstream chain segments once an earlier segment finishes cleanly."""
+        if self.chain_segments <= 1 or self._cancelled_downstream:
+            return
+        rex = expctl.read_json(self.d / "remote-exit.json")
+        if not _is_clean_chain_exit(rex):
+            return
+        pending = [jid for jid, st_name in (q.get("jobs") or {}).items() if st_name in ("PENDING", "PD")]
+        if pending:
+            self._cancel_quiet(pending)
+            self._cancelled_downstream = True
+
     def pull(self, last=False):
         job_ids = self._job_ids()
         q = self._query_jobs(job_ids)
@@ -1136,10 +1224,12 @@ class Slurm:
                 self._suppressed_exit = False
             if expctl.is_num(state.get("now")):
                 self.newer = state["now"] - 5
+            self._cancel_redundant_downstream(q)
             state.update(q)
             state["job_ids"] = job_ids
             return state
         files, sums = self._mirror_local(last=last, alive=q["alive"])
+        self._cancel_redundant_downstream(q)
         return {**q, "job_ids": job_ids, "files": files, "sums": sums}
 
     def again(self, state):
@@ -1831,7 +1921,7 @@ def main(argv=None):
     raw = list(sys.argv[1:] if argv is None else argv)
     ap = argparse.ArgumentParser(prog="nnremote", description=__doc__.split("\n\n")[0])
     ap.add_argument("--root", help="project root (default: as expctl)")
-    sub = ap.add_subparsers(dest="command")
+    sub = ap.add_subparsers(dest="command", metavar="{launch,resume,attach,status,dry-run}")
 
     s = sub.add_parser("launch", help="start a run on a remote target (asks for approval in an agent session)")
     s.add_argument("--name", required=True)
@@ -1863,6 +1953,7 @@ def main(argv=None):
     s = sub.add_parser("dry-run", help="list files that a remote launch would upload and scan for secret patterns")
     s.set_defaults(fn=cmd_dry_run)
 
+    # Omitting `help=` keeps internal daemon/transport subcommands hidden from `--help` (combined with `metavar=`).
     s = sub.add_parser("_control")
     s.add_argument("run_dir")
     s.set_defaults(fn=op_control)

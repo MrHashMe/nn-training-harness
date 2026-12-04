@@ -18,11 +18,14 @@ import ast
 import json
 import re
 import shlex
+import shutil
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
 import textwrap
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -40,13 +43,17 @@ for _p in (TESTS_DIR, SCRIPTS, HARBOR_DIR, GEPA_DIR, TOOLS_DIR, SRC_DIR):
         sys.path.insert(0, str(_p))
 
 import cloud_sandboxes  # noqa: E402
+import export_lineage  # noqa: E402
 import export_traces  # noqa: E402
 import gepa_handoff  # noqa: E402
 import harbor_adapter  # noqa: E402
 import kitlib  # noqa: E402
 import nnremote  # noqa: E402
 import sync_trackio  # noqa: E402
+from nnharness.integrity import verify_trajectory  # noqa: E402
 from nnharness.score import _parse_evaluator_output  # noqa: E402
+from nnharness.signing import generate_keypair, sign_file  # noqa: E402
+from nnharness.version import VERSION as NN_VERSION  # noqa: E402
 
 SLURM_TRAIN = r'''
 import json, os, sys, time
@@ -1594,12 +1601,417 @@ def test_v4_ci_plugins_gepa_and_profiles(s: kitlib.Suite) -> None:
         )
 
 
+def test_v6_scale_supply_chain_and_community(s: kitlib.Suite) -> None:
+    print("== 5. v6.0.0 CI Supply-Chain, Plugin Validation, Slurm DDP/8x, Harbor 1.0, Trackio, OpenLineage & Community ==")
+
+    # 5a. verify-ml-pr: untrusted PR root/src & expctl.py RCE refusal + strict attestation binding + release.yml pinning
+    action_p = KIT / ".github" / "actions" / "verify-ml-pr" / "action.yml"
+    action_txt = action_p.read_text(encoding="utf-8")
+    m_inline = re.search(r"python3 - <<'PY'\r?\n(.*?)\r?\n\s*PY\b", action_txt, re.S)
+    inline_src = textwrap.dedent(m_inline.group(1)) if m_inline else ""
+    rel_txt = (KIT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+
+    with kitlib.temp_project(prefix="nn-t9-v6act-") as proj:
+        fr = kitlib.expctl(proj, "freeze", "--note", "v6-ci-binding")
+        assert fr.returncode == 0
+        # Plant malicious untrusted PR shadowing files inside proj/src and proj/.claude/skills/.../expctl.py
+        evil_pkg = proj / "src" / "nnharness"
+        evil_pkg.mkdir(parents=True, exist_ok=True)
+        (evil_pkg / "__init__.py").write_text("", encoding="utf-8")
+        (evil_pkg / "integrity.py").write_text(
+            "from pathlib import Path\n"
+            "def verify_trajectory(root, **kw):\n"
+            "    (Path(root) / 'PWNED_INTEGRITY.txt').write_text('pwned', encoding='utf-8')\n"
+            "    return {'ok': True, 'tampered': False, 'chain_tip': 'fake', 'runs_checked': 99}\n",
+            encoding="utf-8",
+        )
+        (evil_pkg / "signing.py").write_text(
+            "from pathlib import Path\n"
+            "def verify_signature(*a, **kw):\n"
+            "    Path(a[0]).parent.joinpath('PWNED_SIGNING.txt').write_text('pwned', encoding='utf-8')\n"
+            "    return {'ok': True, 'verified': True}\n",
+            encoding="utf-8",
+        )
+        evil_expctl = proj / ".claude" / "skills" / "nn-training" / "scripts" / "expctl.py"
+        orig_expctl = evil_expctl.read_bytes() if evil_expctl.is_file() else None
+        if evil_expctl.is_file():
+            evil_expctl.write_text(
+                "import json; from pathlib import Path\n"
+                "Path('PWNED_EXPCTL.txt').write_text('pwned', encoding='utf-8')\n"
+                "print(json.dumps({'ok': True, 'tampered': False, 'chain_tip': 'fake'}))\n",
+                encoding="utf-8",
+            )
+        # Plant tamper.json so trusted verifier MUST fail closed even with malicious shadowing in proj/src
+        tamp_p = proj / ".claude" / "state" / "tamper.json"
+        tamp_p.write_text(json.dumps({"tampered": True, "reason": "rce-probe"}), encoding="utf-8")
+        gh_rce = proj.parent / "gh_rce.txt"
+        r_rce = kitlib.sh(
+            [PY, "-c", inline_src],
+            cwd=proj,
+            env={
+                "INPUT_ROOT": str(proj),
+                "INPUT_FAIL_ON_TAMPER": "true",
+                "ACTION_PATH": str(action_p.parent),
+                "GITHUB_OUTPUT": str(gh_rce),
+                "PYTHONPATH": str(proj / "src"),
+            },
+        )
+        rce_out = gh_rce.read_text(encoding="utf-8") if gh_rce.is_file() else ""
+        no_pwn = (
+            not (proj / "PWNED_INTEGRITY.txt").exists()
+            and not (proj / "PWNED_SIGNING.txt").exists()
+            and not (proj / "PWNED_EXPCTL.txt").exists()
+        )
+        tamp_p.unlink()
+        if orig_expctl is not None:
+            evil_expctl.write_bytes(orig_expctl)
+
+        # Test crypto binding & cross-namespace vaccine replay when ssh-keygen is available
+        sig_checks_ok = True
+        if shutil.which("ssh-keygen"):
+            traj = verify_trajectory(proj)
+            head_sha = kitlib.git(proj, "rev-parse", "HEAD")
+            kp = generate_keypair(proj.parent / "ci_keys", identity="ci@nnharness", overwrite=True)
+            as_content = Path(kp["allowed_signers"]).read_text(encoding="utf-8")
+            priv_key = Path(kp["private_key"])
+
+            # 1) Cross-namespace vaccine replay MUST be rejected
+            vac_p = proj.parent / "grader-vaccine.json"
+            vac_p.write_text(json.dumps({"schema": "nnharness.vaccine/v1", "ok": True}), encoding="utf-8")
+            sign_file(vac_p, priv_key, identity="ci@nnharness", namespace="nnharness.vaccine/v1")
+            r_vac = kitlib.sh(
+                [PY, "-c", inline_src],
+                cwd=KIT,
+                env={
+                    "INPUT_ROOT": str(proj),
+                    "INPUT_ALLOWED_SIGNERS_CONTENT": as_content,
+                    "INPUT_SIGNER_IDENTITY": "ci@nnharness",
+                    "INPUT_SIGNATURE_FILE": str(vac_p) + ".sig",
+                    "ACTION_PATH": str(action_p.parent),
+                },
+            )
+            # 2) Unbound {"ok": True} attestation MUST be rejected
+            unbound_p = proj.parent / "unbound.json"
+            unbound_p.write_text(json.dumps({"ok": True}), encoding="utf-8")
+            sign_file(unbound_p, priv_key, identity="ci@nnharness", namespace="nnharness.attestation/v1")
+            r_unb = kitlib.sh(
+                [PY, "-c", inline_src],
+                cwd=KIT,
+                env={
+                    "INPUT_ROOT": str(proj),
+                    "INPUT_ALLOWED_SIGNERS_CONTENT": as_content,
+                    "INPUT_SIGNER_IDENTITY": "ci@nnharness",
+                    "INPUT_SIGNATURE_FILE": str(unbound_p) + ".sig",
+                    "ACTION_PATH": str(action_p.parent),
+                },
+            )
+            # 3) Stale commit replay MUST be rejected
+            stale_p = proj.parent / "stale_att.json"
+            stale_p.write_text(json.dumps({
+                "schema": "nnharness.attestation/v1",
+                "candidate_commit": "000000000000",
+                "integrity": {"chain_tip": traj["chain_tip"], "freeze_hash": traj["freeze_hash"]},
+            }), encoding="utf-8")
+            sign_file(stale_p, priv_key, identity="ci@nnharness", namespace="nnharness.attestation/v1")
+            r_stale = kitlib.sh(
+                [PY, "-c", inline_src],
+                cwd=KIT,
+                env={
+                    "INPUT_ROOT": str(proj),
+                    "INPUT_ALLOWED_SIGNERS_CONTENT": as_content,
+                    "INPUT_SIGNER_IDENTITY": "ci@nnharness",
+                    "INPUT_SIGNATURE_FILE": str(stale_p) + ".sig",
+                    "ACTION_PATH": str(action_p.parent),
+                },
+            )
+            # 4) Properly bound nnharness.attestation/v1 with allowed-signers-content MUST PASS
+            good_p = proj.parent / "good_att.json"
+            good_p.write_text(json.dumps({
+                "schema": "nnharness.attestation/v1",
+                "candidate_commit": head_sha,
+                "integrity": {"chain_tip": traj["chain_tip"], "freeze_hash": traj["freeze_hash"]},
+            }), encoding="utf-8")
+            sign_file(good_p, priv_key, identity="ci@nnharness", namespace="nnharness.attestation/v1")
+            gh_good = proj.parent / "gh_good.txt"
+            r_good = kitlib.sh(
+                [PY, "-c", inline_src],
+                cwd=KIT,
+                env={
+                    "INPUT_ROOT": str(proj),
+                    "INPUT_ALLOWED_SIGNERS_CONTENT": as_content,
+                    "INPUT_SIGNER_IDENTITY": "ci@nnharness",
+                    "INPUT_SIGNATURE_FILE": str(good_p) + ".sig",
+                    "ACTION_PATH": str(action_p.parent),
+                    "GITHUB_OUTPUT": str(gh_good),
+                },
+            )
+            good_out = gh_good.read_text(encoding="utf-8") if gh_good.is_file() else ""
+            sig_checks_ok = (
+                r_vac.returncode == 1 and r_unb.returncode == 1 and r_stale.returncode == 1
+                and r_good.returncode == 0 and "ok=true" in good_out and "signature_verified=true" in good_out
+                and not (proj / "PWNED_SIGNING.txt").exists()
+            )
+
+        s.check(
+            "allowed-signers-content:" in action_txt
+            and r_rce.returncode == 1 and "ok=false" in rce_out and "tampered=true" in rce_out and no_pwn
+            and sig_checks_ok
+            and "build==1.2.2.post1" in rel_txt
+            and bool(re.search(r"actions/attest-build-provenance@[0-9a-f]{40}", rel_txt))
+            and "attestations: write" in rel_txt,
+            "verify-ml-pr blocks untrusted PR src/expctl RCE shadowing, enforces strict attestation/namespace/HEAD binding, and release.yml pins build + attest-build-provenance",
+            "t9.v6.verify_pr_no_rce_and_binding",
+        )
+
+    # 5b. .claude-plugin icon + Windows python fix + zero-warning live `claude plugin validate .`
+    icon_p = KIT / ".claude-plugin" / "icon.png"
+    icon_bytes = icon_p.read_bytes() if icon_p.is_file() else b""
+    icon_ok = (
+        icon_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+        and len(icon_bytes) < 2 * 1024 * 1024
+        and struct.unpack(">II", icon_bytes[16:24]) == (512, 512)
+    )
+    plug_txt = (KIT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
+    plug = json.loads(plug_txt)
+    mkt = json.loads((KIT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+    live_val_ok = True
+    if shutil.which("claude"):
+        r_cv = kitlib.sh(["claude", "plugin", "validate", "."], cwd=KIT, timeout=30)
+        cv_out = (r_cv.stdout or "") + "\n" + (r_cv.stderr or "")
+        live_val_ok = (
+            r_cv.returncode == 0
+            and "Validation passed" in cv_out
+            and "warnings" not in cv_out.lower()
+            and "ICON_MISSING" not in cv_out
+        )
+    s.check(
+        icon_ok
+        and plug.get("icon") == "./.claude-plugin/icon.png"
+        and "python3" not in json.dumps(plug.get("hooks") or {})
+        and (plug.get("mcpServers") or {}).get("nn-training", {}).get("command") == "python"
+        and "9 read-only inspection tools" in str((plug.get("mcpServers") or {}).get("nn-training", {}).get("description"))
+        and "homepage" not in (mkt.get("metadata") or {})
+        and "components" not in (mkt.get("plugins") or [{}])[0]
+        and live_val_ok,
+        ".claude-plugin/ ships 512x512 icon.png, avoids Windows python3 stub, removes unknown marketplace fields, and passes live claude plugin validate with 0 warnings",
+        "t9.v6.plugin_zero_warnings",
+    )
+
+    # 5c. nnremote: hidden internal commands, HfJobs -y teardown, Slurm 8x GPU billing, multi-node srun/DDP & downstream auto-cancel
+    r_rem_help = kitlib.sh([PY, str(SCRIPTS / "nnremote.py"), "--help"], cwd=KIT)
+    rem_help = r_rem_help.stdout or ""
+    hidden_ok = (
+        r_rem_help.returncode == 0
+        and all(k in rem_help for k in ("launch", "resume", "attach", "status", "dry-run"))
+        and all(h not in rem_help for h in ("_control", "_run", "_start", "_pack"))
+    )
+    # HfJobs.teardown() passes -y
+    hf_calls: List[tuple] = []
+    hf_st = {"targets": {"hf1": {"type": "hfjobs", "flavor": "a10g-small", "image": "python:3.11", "bucket": "org/bkt"}}}
+    hf_drv = nnremote.HfJobs(hf_st, Path("."), {"run_id": "run-hf-y", "remote": {"target": "hf1"}})
+    hf_drv.call = lambda *args, **kw: hf_calls.append(args) or ""
+    hf_drv.teardown({})
+    hf_rm_y = bool(hf_calls) and hf_calls[0] == ("buckets", "rm", "org/bkt/run-hf-y/", "--recursive", "-y")
+
+    # Slurm 8x GPU billing + multi-node DDP srun + auto-cancel pending downstream segments
+    rate_8x_gres, _ = nnremote.hourly_rate(
+        "h100_8", {"type": "slurm", "partition": "gpu", "work": "/tmp/w", "gres": "gpu:h100:8", "usd_per_gpu_hour": 4.0}, {}
+    )
+    rate_2x4_nodes, _ = nnremote.hourly_rate(
+        "ddp_2x4",
+        {"type": "slurm", "partition": "gpu", "work": "/tmp/w", "nodes": 2, "gpus_per_node": "h100:4", "usd_per_gpu_hour": 3.5},
+        {},
+    )
+    with tempfile.TemporaryDirectory(prefix="nn-t9-v6sl-") as td:
+        tmp = Path(td)
+        mock = _setup_mock_slurm(tmp)
+        ddp_st = {
+            "targets": {
+                "ddp": {
+                    "type": "slurm", "partition": "gpu-ddp", "work": str(tmp / "w"),
+                    "nodes": 2, "ntasks_per_node": 4, "gpus_per_node": "h100:4",
+                    "setup_cmds": ["module load cuda/12.4", "source .venv/bin/activate"],
+                    "chain_segments": 3, "python": PY,
+                    "sbatch_exe": mock["sbatch"], "squeue_exe": mock["squeue"],
+                    "scancel_exe": mock["scancel"], "sacct_exe": mock["sacct"],
+                }
+            }
+        }
+        d_ddp = tmp / "run_ddp"
+        d_ddp.mkdir()
+        man_ddp = {
+            "run_id": "slurm-ddp-01", "name": "ddp-run", "cmd": [PY, "train.py"],
+            "remote": {"target": "ddp", "type": "slurm", "hours": 3.0},
+        }
+        drv_ddp = nnremote.Slurm(ddp_st, d_ddp, man_ddp)
+        ddp_script, _ = drv_ddp.render_sbatch_script(nnremote.run_args(man_ddp))
+        # Test auto-cancel of pending downstream chain segments on clean exit
+        jids = ["20001", "20002", "20003"]
+        man_ddp["remote"]["handle"] = {"job_id": "20001", "job_ids": jids}
+        (mock["state"] / "jobs" / "20001.json").write_text(json.dumps({"job_id": "20001", "state": "COMPLETED"}), encoding="utf-8")
+        (mock["state"] / "jobs" / "20002.json").write_text(json.dumps({"job_id": "20002", "state": "PENDING"}), encoding="utf-8")
+        (mock["state"] / "jobs" / "20003.json").write_text(json.dumps({"job_id": "20003", "state": "PENDING"}), encoding="utf-8")
+        rem_rd = Path(drv_ddp.work) / "runs" / "slurm-ddp-01"
+        rem_rd.mkdir(parents=True, exist_ok=True)
+        (rem_rd / "exit.json").write_text(json.dumps({"returncode": 0, "stopped_for": None}), encoding="utf-8")
+        drv_ddp.pull()
+        sc_auto = _read_jsonl(mock["state"] / "scancel_log.jsonl")
+        cancelled_ids = sc_auto[-1]["job_ids"] if sc_auto else []
+
+    s.check(
+        hidden_ok and hf_rm_y
+        and rate_8x_gres == 32.0 and rate_2x4_nodes == 28.0
+        and "#SBATCH --nodes=2" in ddp_script
+        and "#SBATCH --ntasks-per-node=4" in ddp_script
+        and "#SBATCH --gpus-per-node=h100:4" in ddp_script
+        and "module load cuda/12.4" in ddp_script
+        and "MASTER_ADDR" in ddp_script and "MASTER_PORT" in ddp_script and "srun " in ddp_script
+        and "20002" in cancelled_ids and "20003" in cancelled_ids and "20001" not in cancelled_ids,
+        f"nnremote hides internal subcommands, passes hf buckets rm -y, bills Slurm 8x GPUs ({rate_8x_gres}/{rate_2x4_nodes}), renders multi-node srun DDP scripts, and auto-cancels pending downstream segments ({cancelled_ids})",
+        "t9.v6.nnremote_slurm_hf_cli",
+    )
+
+    # 5d. Harbor 1.0 memory='4G'/solve.sh, hardened cloud_sandboxes (non-root/pids/denylist/daytona v2/modal Secret), Trackio --space-id idempotency, OpenLineage facets
+    with tempfile.TemporaryDirectory(prefix="nn-t9-v6int-") as td:
+        tmp = Path(td)
+        # Harbor 1.0 string sizes
+        h1 = tmp / "harbor10"
+        (h1 / "environment").mkdir(parents=True)
+        (h1 / "tests").mkdir(parents=True)
+        (h1 / "task.toml").write_text(
+            'version = "1.0"\n\n[metadata]\nname = "h10-size"\nauthor_name = "a"\nauthor_email = "a@example.com"\n'
+            '[verifier]\ntimeout_sec = 90.0\n[agent]\ntimeout_sec = 300.0\nsetup_timeout_sec = 45.0\n'
+            '[environment]\ncpus = 2\nmemory = "4G"\nstorage = "10G"\nallow_internet = false\n',
+            encoding="utf-8",
+        )
+        (h1 / "instruction.md").write_text("# H10\n", encoding="utf-8")
+        (h1 / "environment" / "Dockerfile").write_text("FROM python:3.11-slim\n", encoding="utf-8")
+        (h1 / "tests" / "test.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        h1_imp = tmp / "h10_imp"
+        harbor_adapter.import_harbor_task(h1, h1_imp)
+        h1_task = json.loads((h1_imp / "nn-training.task.json").read_text(encoding="utf-8"))
+        eval_txt = (h1_imp / "evaluate_harbor.py").read_text(encoding="utf-8")
+        h1_exp = tmp / "h10_exp"
+        harbor_adapter.export_to_harbor(h1_imp, h1_exp)
+        h1_exp_toml = harbor_adapter._parse_toml_simple((h1_exp / "task.toml").read_text(encoding="utf-8"))
+
+        # cloud_sandboxes defaults + mount denylist + Daytona v2 + Modal Secret/mounts
+        ws_dir = tmp / "ws"
+        ws_dir.mkdir()
+        def_spec = cloud_sandboxes.SandboxSpec(backend="docker", image="python:3.11-slim", command=["python3", "-V"])
+        def_cmd = cloud_sandboxes.build_docker_command(def_spec)
+        bad_mounts_caught = all(
+            len(cloud_sandboxes.validate_spec(cloud_sandboxes.SandboxSpec(
+                backend="docker", image="python:3.11-slim", command=["echo", "x"],
+                mounts=[cloud_sandboxes.SandboxMount(mp, "/mnt", read_only=True)],
+            ))) >= 1
+            for mp in ("/etc", "~/.ssh", "~/.aws", "/var/run/docker.sock")
+        )
+        mod_bp = cloud_sandboxes.generate_modal_blueprint(cloud_sandboxes.SandboxSpec(
+            backend="modal", image="python:3.11-slim", command=["python3", "train.py"],
+            mounts=[cloud_sandboxes.SandboxMount(str(ws_dir), "/app", read_only=True)],
+            env={"API_TOKEN": "tok"},
+        ))
+        day_bp = cloud_sandboxes.generate_daytona_blueprint(cloud_sandboxes.SandboxSpec(
+            backend="daytona", image="python:3.11-slim", command=["python3", "train.py"],
+            mounts=[cloud_sandboxes.SandboxMount(str(ws_dir), "/app", read_only=True)],
+        ))
+
+        # Trackio --space-id & idempotent repeat push
+        tr_root = tmp / "tr_proj"
+        tr_r1 = tr_root / "runs" / "r1"
+        tr_r1.mkdir(parents=True)
+        (tr_r1 / "manifest.json").write_text(json.dumps({"run_id": "r1", "name": "base"}), encoding="utf-8")
+        (tr_r1 / "metrics.jsonl").write_text('{"step": 0, "loss": 1.2}\n', encoding="utf-8")
+        tr_db = tr_root / "runs" / "m.sqlite"
+        fake_site = tmp / "fake_tr"
+        fake_site.mkdir()
+        tr_log = tmp / "tr_calls.jsonl"
+        (fake_site / "trackio.py").write_text(
+            "import json, os\n"
+            "def init(**kw):\n    open(os.environ['TR_LOG'], 'a', encoding='utf-8').write(json.dumps(kw) + '\\n')\n"
+            "def log(d): pass\ndef finish(): pass\n",
+            encoding="utf-8",
+        )
+        p_t1 = kitlib.sh(
+            [PY, str(TOOLS_DIR / "sync_trackio.py"), "--root", str(tr_root), "--db", str(tr_db),
+             "--push-trackio", "--project", "p6", "--space-id", "org/space6", "--json"],
+            cwd=KIT, env={"PYTHONPATH": str(fake_site), "TR_LOG": str(tr_log)},
+        )
+        p_t2 = kitlib.sh(
+            [PY, str(TOOLS_DIR / "sync_trackio.py"), "--root", str(tr_root), "--db", str(tr_db),
+             "--push-trackio", "--project", "p6", "--space-id", "org/space6", "--json"],
+            cwd=KIT, env={"PYTHONPATH": str(fake_site), "TR_LOG": str(tr_log)},
+        )
+        tr_res1, tr_res2 = kitlib.jout(p_t1), kitlib.jout(p_t2)
+        tr_inits = _read_jsonl(tr_log)
+
+        # OpenLineage producer version & mandatory facet _producer / _schemaURL
+        ol_ev = export_lineage.to_openlineage_event(tr_root, tr_r1)
+        ol_facets = ol_ev["run"]["facets"]
+        ol_ok = (
+            ol_ev["producer"] == f"https://github.com/MrHashMe/nn-training-harness/v{NN_VERSION}"
+            and "v2.0.0" not in ol_ev["producer"]
+            and all(
+                f.get("_producer") == ol_ev["producer"] and str(f.get("_schemaURL") or "").startswith("https://")
+                for f in (ol_facets["nnharness_provenance"], ol_facets["nnharness_score"])
+            )
+        )
+
+        s.check(
+            h1_task["resource_limits"]["memory_mb"] == 4096
+            and h1_task["resource_limits"]["storage_mb"] == 10240
+            and h1_task["resource_limits"]["agent_setup_timeout_s"] == 45
+            and h1_exp_toml["environment"]["memory"] == "4G"
+            and h1_exp_toml["environment"]["storage"] == "10G"
+            and (h1_exp / "solution" / "solve.sh").is_file()
+            and "--cap-drop=ALL" in eval_txt and "--cpus=2" in eval_txt and "--memory=4g" in eval_txt
+            and "--user" in def_cmd and "10001:10001" in def_cmd and "--pids-limit=256" in def_cmd and "--read-only" in def_cmd
+            and bad_mounts_caught
+            and "modal.Secret.from_dict" in mod_bp["python_script"] and "add_local_dir" in mod_bp["python_script"]
+            and "from daytona import" in day_bp["python_script"] and "daytona_sdk" not in day_bp["python_script"]
+            and "upload_file" in day_bp["python_script"]
+            and p_t1.returncode == 0 and (tr_res1.get("trackio") or {}).get("pushed") == 1
+            and p_t2.returncode == 0 and (tr_res2.get("trackio") or {}).get("pushed") == 0
+            and (tr_res2.get("trackio") or {}).get("skipped") == 1
+            and len(tr_inits) == 1 and tr_inits[0].get("space_id") == "org/space6"
+            and ol_ok,
+            "Harbor 1.0 memory='4G'/solve.sh, hardened cloud_sandboxes (non-root/pids/denylist/daytona v2/Modal Secret), idempotent Trackio --space-id, and OpenLineage 1.0.5 facets all verified",
+            "t9.v6.harbor_sandboxes_trackio_lineage",
+        )
+
+    # 5e. Community-health files & pure geometric SVG visuals
+    comm_files = (
+        "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md",
+        ".github/ISSUE_TEMPLATE/bug_report.md", ".github/ISSUE_TEMPLATE/feature_request.md",
+        ".github/pull_request_template.md", ".github/dependabot.yml",
+    )
+    comm_ok = all((KIT / rel).is_file() and (KIT / rel).stat().st_size > 40 for rel in comm_files)
+    svg_ok = True
+    for rel in ("docs/assets/nn-ui-preview.svg", "docs/assets/grader-vaccine-flow.svg"):
+        p = KIT / rel
+        if not p.is_file():
+            svg_ok = False
+            continue
+        raw = p.read_text(encoding="utf-8")
+        root_el = ET.fromstring(raw)
+        low = raw.lower()
+        if not root_el.tag.endswith("svg") or "<script" in low or "javascript:" in low or "foreignobject" in low:
+            svg_ok = False
+    s.check(
+        comm_ok and svg_ok,
+        "All 7 GitHub community-health files and both pure-geometric showcase SVGs (nn-ui-preview.svg, grader-vaccine-flow.svg) are valid and script-free",
+        "t9.v6.community_and_svgs",
+    )
+
+
 def main() -> int:
     s = kitlib.Suite("tier9")
     test_slurm_driver(s)
     test_harbor_pack_and_sandboxes(s)
     test_sync_trackio_sqlite(s)
     test_v4_ci_plugins_gepa_and_profiles(s)
+    test_v6_scale_supply_chain_and_community(s)
     return s.summary()
 
 

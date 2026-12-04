@@ -29,6 +29,11 @@ from typing import Any, Dict, List, Optional, Tuple
 SUPPORTED_BACKENDS = ("docker", "modal", "daytona")
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,255}$")
+_USER_RE = re.compile(r"^[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)?$")
+_SENSITIVE_MOUNT_EXACT = frozenset({
+    "/etc", "/proc", "/sys", "/dev", "/root", "/var/run", "/run",
+})
+_SENSITIVE_MOUNT_SEGMENTS = frozenset({".ssh", ".aws", ".gnupg", ".kube", "docker.sock"})
 
 
 @dataclass
@@ -51,10 +56,36 @@ class SandboxSpec:
     storage_mb: int = 10240
     gpus: Optional[str] = None  # e.g. None, "1", "all", "T4", "A100", "H100"
     network_enabled: bool = False  # Fail-closed air-gapped default
-    read_only_root: bool = False
+    read_only_root: bool = True  # Hardened read-only rootfs default
+    user: Optional[str] = "10001:10001"  # Non-root container user default
+    pids_limit: int = 256  # Fork-bomb protection default
     timeout_s: float = 600.0
     labels: Dict[str, str] = field(default_factory=dict)
     extra: Dict[str, Any] = field(default_factory=dict)
+
+
+def _is_sensitive_host_mount(host_path: str) -> Optional[str]:
+    """Return a reason if `host_path` targets root, /etc, ~/.ssh, ~/.aws, docker.sock, etc."""
+    raw = str(host_path or "").strip()
+    if not raw or raw in ("/", "\\") or re.fullmatch(r"[A-Za-z]:[/\\]?", raw):
+        return f"refusing root/empty host mount {raw!r}"
+    candidates = [raw]
+    try:
+        expanded = os.path.expanduser(raw)
+        candidates.append(expanded)
+        candidates.append(str(Path(expanded).resolve()))
+    except OSError:
+        pass
+    for cand in candidates:
+        norm = cand.replace("\\", "/").rstrip("/")
+        norm_lo = norm.lower()
+        if norm_lo in _SENSITIVE_MOUNT_EXACT or any(norm_lo.startswith(p + "/") for p in ("/etc", "/proc", "/sys", "/dev", "/root")):
+            return f"refusing sensitive host mount {raw!r}"
+        parts = [seg.lower() for seg in norm.split("/") if seg]
+        for seg in parts:
+            if seg in _SENSITIVE_MOUNT_SEGMENTS:
+                return f"refusing sensitive host mount {raw!r} (blocked path segment {seg!r})"
+    return None
 
 
 def validate_spec(spec: SandboxSpec) -> List[str]:
@@ -78,14 +109,19 @@ def validate_spec(spec: SandboxSpec) -> List[str]:
     if not (isinstance(spec.timeout_s, (int, float)) and not isinstance(spec.timeout_s, bool)
             and math.isfinite(spec.timeout_s) and spec.timeout_s > 0):
         errs.append(f"timeout_s must be a positive finite number, got {spec.timeout_s!r}")
+    if not (isinstance(spec.pids_limit, int) and not isinstance(spec.pids_limit, bool) and spec.pids_limit >= 16):
+        errs.append(f"pids_limit must be an integer >= 16, got {spec.pids_limit!r}")
+    if spec.user is not None and not _USER_RE.fullmatch(str(spec.user)):
+        errs.append(f"invalid container user {spec.user!r}")
     for k in spec.env:
         if not _ENV_KEY_RE.fullmatch(str(k)):
             errs.append(f"invalid env key {k!r}")
     for m in spec.mounts:
         hp = str(m.host_path or "").strip()
         cp = str(m.container_path or "").strip()
-        if not hp or hp in ("/", "\\") or re.fullmatch(r"[A-Za-z]:[/\\]?", hp):
-            errs.append(f"refusing root/empty host mount {hp!r}")
+        bad_host = _is_sensitive_host_mount(hp)
+        if bad_host:
+            errs.append(bad_host)
         if not cp.startswith("/") or cp == "/" or ".." in cp.split("/"):
             errs.append(f"invalid container mount path {cp!r}")
     return errs
@@ -113,7 +149,10 @@ def build_docker_command(spec: SandboxSpec, *, docker_exe: Any = "docker") -> Li
         "run", "--rm",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
+        f"--pids-limit={int(spec.pids_limit)}",
     ]
+    if spec.user:
+        cmd += ["--user", str(spec.user)]
     if not spec.network_enabled:
         cmd.append("--network=none")
     cmd += [f"--cpus={spec.cpus:g}", f"--memory={spec.memory_mb}m"]
@@ -221,6 +260,10 @@ def generate_modal_blueprint(spec: SandboxSpec, *, app_name: str = "nn-harbor-sa
     """Generate a validated Modal Sandbox config & standalone Python SDK runner (no modal pkg required)."""
     _require_valid(spec)
     gpu_val = spec.gpus if spec.gpus else None
+    mounts_meta = [
+        {"host_path": m.host_path, "container_path": m.container_path, "read_only": bool(m.read_only)}
+        for m in spec.mounts
+    ]
     config: Dict[str, Any] = {
         "schema": "nnharness.sandbox.modal/v1",
         "backend": "modal",
@@ -228,23 +271,39 @@ def generate_modal_blueprint(spec: SandboxSpec, *, app_name: str = "nn-harbor-sa
         "image": spec.image,
         "command": list(spec.command),
         "workdir": spec.workdir,
+        "mounts": mounts_meta,
         "cpu": float(spec.cpus),
         "memory_mb": int(spec.memory_mb),
         "gpu": gpu_val,
         "timeout_s": int(math.ceil(spec.timeout_s)),
         "block_network": not spec.network_enabled,
-        "env": dict(spec.env),
+        "env_keys": sorted(spec.env.keys()),
+        "uses_modal_secret": bool(spec.env),
         "labels": dict(spec.labels),
-        "sdk_package": "modal>=0.73.0",
+        "sdk_package": "modal>=1.0.0",
     }
-    script = "\n".join([
+    script_lines = [
         "#!/usr/bin/env python3",
         '"""Generated Modal Sandbox runner (install via: uv pip install modal)."""',
-        "import json, sys",
+        "import json, os, sys",
+        "from pathlib import Path",
         "import modal",
         "",
         f"app = modal.App.lookup({app_name!r}, create_if_missing=True)",
         f"image = modal.Image.from_registry({spec.image!r})",
+    ]
+    for m in spec.mounts:
+        script_lines += [
+            f"_hp = Path({m.host_path!r}).expanduser().resolve()",
+            f"image = image.add_local_file(str(_hp), remote_path={m.container_path!r}) if _hp.is_file() else image.add_local_dir(str(_hp), remote_path={m.container_path!r})",
+        ]
+    if spec.env:
+        script_lines.append(
+            f"secrets = [modal.Secret.from_dict({{k: os.environ.get(k, v) for k, v in {dict(spec.env)!r}.items()}})]"
+        )
+    else:
+        script_lines.append("secrets = []")
+    script_lines += [
         "sb = modal.Sandbox.create(",
         f"    *{list(spec.command)!r},",
         "    app=app,",
@@ -255,19 +314,19 @@ def generate_modal_blueprint(spec: SandboxSpec, *, app_name: str = "nn-harbor-sa
         f"    gpu={gpu_val!r},",
         f"    timeout={int(math.ceil(spec.timeout_s))!r},",
         f"    block_network={not spec.network_enabled!r},",
-        f"    env={dict(spec.env)!r},",
+        "    secrets=secrets,",
         ")",
         "sb.wait()",
         'out = {"backend": "modal", "returncode": sb.returncode, "stdout": sb.stdout.read(), "stderr": sb.stderr.read()}',
         "print(json.dumps(out))",
         "sys.exit(sb.returncode or 0)",
         "",
-    ])
-    return {"ok": True, "backend": "modal", "config": config, "python_script": script}
+    ]
+    return {"ok": True, "backend": "modal", "config": config, "python_script": "\n".join(script_lines)}
 
 
 def generate_daytona_blueprint(spec: SandboxSpec, *, workspace_name: str = "nn-harbor-sandbox") -> Dict[str, Any]:
-    """Generate a validated Daytona micro-VM config & standalone Python SDK runner (no daytona pkg required)."""
+    """Generate a validated Daytona micro-VM config & standalone Python SDK runner (active `daytona` SDK)."""
     _require_valid(spec)
     mem_gb = max(1, int(math.ceil(spec.memory_mb / 1024.0)))
     disk_gb = max(1, int(math.ceil(spec.storage_mb / 1024.0)))
@@ -275,12 +334,17 @@ def generate_daytona_blueprint(spec: SandboxSpec, *, workspace_name: str = "nn-h
     if spec.gpus:
         g = str(spec.gpus).strip()
         gpu_count = int(g) if g.isdigit() else 1
+    mounts_meta = [
+        {"host_path": m.host_path, "container_path": m.container_path, "read_only": bool(m.read_only)}
+        for m in spec.mounts
+    ]
     config: Dict[str, Any] = {
-        "schema": "nnharness.sandbox.daytona/v1",
+        "schema": "nnharness.sandbox.daytona/v2",
         "backend": "daytona",
         "workspace_name": workspace_name,
         "image": spec.image,
         "workdir": spec.workdir,
+        "mounts": mounts_meta,
         "command": list(spec.command),
         "resources": {
             "cpu": max(1, int(math.ceil(spec.cpus))),
@@ -292,15 +356,16 @@ def generate_daytona_blueprint(spec: SandboxSpec, *, workspace_name: str = "nn-h
         "auto_stop_interval_min": max(1, int(math.ceil(spec.timeout_s / 60.0))),
         "env_vars": dict(spec.env),
         "labels": dict(spec.labels),
-        "sdk_package": "daytona-sdk>=0.14.0",
+        "sdk_package": "daytona>=0.20.0",
     }
     cmd_joined = " ".join(shlex.quote(str(c)) for c in spec.command)
     config["command_shell"] = cmd_joined
-    script = "\n".join([
+    script_lines = [
         "#!/usr/bin/env python3",
-        '"""Generated Daytona Sandbox runner (install via: uv pip install daytona-sdk)."""',
+        '"""Generated Daytona Sandbox runner (install via: uv pip install daytona)."""',
         "import json, sys",
-        "from daytona_sdk import Daytona, CreateSandboxFromImageParams, Resources",
+        "from pathlib import Path",
+        "from daytona import Daytona, CreateSandboxFromImageParams, Resources",
         "",
         "client = Daytona()",
         "params = CreateSandboxFromImageParams(",
@@ -318,14 +383,25 @@ def generate_daytona_blueprint(spec: SandboxSpec, *, workspace_name: str = "nn-h
         ")",
         "sandbox = client.create(params)",
         "try:",
+    ]
+    for m in spec.mounts:
+        script_lines += [
+            f"    _src = Path({m.host_path!r}).expanduser().resolve()",
+            "    if _src.is_file():",
+            f"        sandbox.fs.upload_file(_src.read_bytes(), {m.container_path!r})",
+            "    elif _src.is_dir():",
+            "        for _f in sorted(p for p in _src.rglob('*') if p.is_file()):",
+            f"            sandbox.fs.upload_file(_f.read_bytes(), {m.container_path.rstrip('/')!r} + '/' + _f.relative_to(_src).as_posix())",
+        ]
+    script_lines += [
         f"    res = sandbox.process.exec({cmd_joined!r}, cwd={spec.workdir!r}, timeout={int(math.ceil(spec.timeout_s))!r})",
         '    print(json.dumps({"backend": "daytona", "returncode": res.exit_code, "stdout": res.result}))',
         "    sys.exit(res.exit_code)",
         "finally:",
         "    client.delete(sandbox)",
         "",
-    ])
-    return {"ok": True, "backend": "daytona", "config": config, "python_script": script}
+    ]
+    return {"ok": True, "backend": "daytona", "config": config, "python_script": "\n".join(script_lines)}
 
 
 def generate_sandbox_blueprint(spec: SandboxSpec, *, docker_exe: Any = "docker") -> Dict[str, Any]:
@@ -347,6 +423,8 @@ def generate_sandbox_blueprint(spec: SandboxSpec, *, docker_exe: Any = "docker")
                 "gpus": spec.gpus,
                 "network_enabled": spec.network_enabled,
                 "read_only_root": spec.read_only_root,
+                "user": spec.user,
+                "pids_limit": int(spec.pids_limit),
                 "cap_drop": ["ALL"],
                 "security_opt": ["no-new-privileges"],
                 "timeout_s": spec.timeout_s,
@@ -406,7 +484,9 @@ def _spec_from_args(a: argparse.Namespace, backend: str) -> SandboxSpec:
         memory_mb=a.memory_mb,
         gpus=a.gpus,
         network_enabled=bool(a.network),
-        read_only_root=bool(a.read_only_root),
+        read_only_root=not bool(getattr(a, "writable_root", False)),
+        user=a.user,
+        pids_limit=int(a.pids_limit),
         timeout_s=a.timeout,
     )
 
@@ -418,7 +498,10 @@ def _add_common_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--memory-mb", type=int, default=4096)
     p.add_argument("--gpus", default=None)
     p.add_argument("--network", action="store_true", help="Enable container network (default: air-gapped)")
-    p.add_argument("--read-only-root", action="store_true")
+    p.add_argument("--read-only-root", action="store_true", default=True, help="Mount rootfs read-only (default)")
+    p.add_argument("--writable-root", action="store_true", help="Allow writable container rootfs")
+    p.add_argument("--user", default="10001:10001", help="Container user:group (default: 10001:10001)")
+    p.add_argument("--pids-limit", type=int, default=256, help="Container PIDs limit (default: 256)")
     p.add_argument("--timeout", type=float, default=600.0)
     p.add_argument("--env", action="append", help="KEY=VAL (repeatable)")
     p.add_argument("--mount", action="append", help="HOST:CONTAINER[:ro|rw] (repeatable)")

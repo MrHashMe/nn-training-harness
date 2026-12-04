@@ -59,6 +59,12 @@ _SECRET_VALUE_RE = re.compile(
     r"AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|"
     r"hf_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{12,}|Bearer\s+[A-Za-z0-9._-]{16,})"
 )
+_ENV_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:\.env(?:\.[A-Za-z0-9_.-]+)?|[A-Za-z0-9_./-]*_(?:ed25519|rsa)(?:\.pub)?|"
+    r"[A-Za-z0-9_./-]*signing[_-]?key[A-Za-z0-9_./-]*)(?![A-Za-z0-9_])",
+    re.I,
+)
+_CASE_INSENSITIVE_FS = os.name == "nt" or sys.platform == "darwin"
 _KEPT_STATUSES = frozenset({"keep", "kept", "keep_simpler", "promoted", "approve", "approved"})
 _REJECTED_STATUSES = frozenset({
     "revert", "reverted", "reject", "rejected", "discard", "discarded",
@@ -218,20 +224,16 @@ def scrub_text(
     stats["tokens_redacted"] += n_sec
 
     # 4. Redact explicit sealed path tokens (e.g. data/sealed/holdout.json, .env, *_ed25519)
+    path_flags = re.I if _CASE_INSENSITIVE_FS else 0
     for pref in _sealed_prefixes(sealed_paths):
         if pref.endswith("/"):
-            pat = re.compile(re.escape(pref) + r"[^\s'\"`,;)\]}>]*", re.I if os.name == "nt" else 0)
+            pat = re.compile(re.escape(pref) + r"[^\s'\"`,;)\]}>]*", path_flags)
         else:
-            pat = re.compile(re.escape(pref), re.I if os.name == "nt" else 0)
+            pat = re.compile(re.escape(pref), path_flags)
         out, n_p = pat.subn("[REDACTED_SEALED_PATH]", out)
         stats["paths_redacted"] += n_p
 
-    env_path_re = re.compile(
-        r"(?<![A-Za-z0-9_])(?:\.env(?:\.[A-Za-z0-9_.-]+)?|[A-Za-z0-9_./-]*_(?:ed25519|rsa)(?:\.pub)?|"
-        r"[A-Za-z0-9_./-]*signing[_-]?key[A-Za-z0-9_./-]*)(?![A-Za-z0-9_])",
-        re.I,
-    )
-    out, n_ep = env_path_re.subn("[REDACTED_SENSITIVE_PATH]", out)
+    out, n_ep = _ENV_PATH_RE.subn("[REDACTED_SENSITIVE_PATH]", out)
     stats["paths_redacted"] += n_ep
     return out
 
@@ -874,7 +876,10 @@ def export_rl_dataset(
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Export attested RLVR / SFT / DPO trajectories (`nn export-rl`).")
+    ap = argparse.ArgumentParser(
+        prog="nn export-rl",
+        description="Export attested RLVR / SFT / DPO trajectories (`nn export-rl`).",
+    )
     ap.add_argument("--root", default=".", help="Project root directory (default: .)")
     ap.add_argument("--out", required=True, help="Output directory for JSONL dataset files + manifest.json")
     ap.add_argument("--format", choices=VALID_FORMATS, default="all", help="Dataset format to export (default: all)")

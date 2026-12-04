@@ -1,0 +1,184 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" role="img" aria-labelledby="title desc">
+  <title id="title">nn ui — Air-Gapped Live Local Experiment Dashboard Preview</title>
+  <desc id="desc">Preview of the zero-dependency 127.0.0.1 SSE dashboard showing verified score curves, 5-minute prompt-cache TTL gauge, before/after visual artifact compare, and Ed25519 attested runs leaderboard.</desc>
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#22c55e"/>
+    </linearGradient>
+    <linearGradient id="curveFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.02"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Window Frame -->
+  <rect x="0" y="0" width="1200" height="640" rx="16" fill="url(#bgGrad)"/>
+  <rect x="1" y="1" width="1198" height="638" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+
+  <!-- Top Header Bar -->
+  <rect x="0" y="0" width="1200" height="64" rx="16" fill="#0f172a"/>
+  <rect x="0" y="48" width="1200" height="16" fill="#0f172a"/>
+  <line x1="0" y1="64" x2="1200" y2="64" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Brand & Badges -->
+  <circle cx="34" cy="32" r="12" fill="#0ea5e9" fill-opacity="0.2" stroke="#38bdf8" stroke-width="2"/>
+  <polyline points="28,32 32,36 40,27" fill="none" stroke="#22c55e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="58" y="37" fill="#f8fafc" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700">nn ui</text>
+  <text x="122" y="37" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="14">127.0.0.1:8765 · Zero-Dep Air-Gapped Control Plane</text>
+
+  <!-- Status Pills -->
+  <rect x="760" y="18" width="116" height="28" rx="14" fill="#052e16" stroke="#22c55e" stroke-width="1"/>
+  <circle cx="778" cy="32" r="4.5" fill="#22c55e"/>
+  <text x="790" y="36" fill="#86efac" font-family="ui-monospace, monospace" font-size="12" font-weight="600">SSE LIVE</text>
+
+  <rect x="888" y="18" width="142" height="28" rx="14" fill="#082f49" stroke="#38bdf8" stroke-width="1"/>
+  <text x="904" y="36" fill="#7dd3fc" font-family="ui-monospace, monospace" font-size="12" font-weight="600">L3 OS SANDBOX</text>
+
+  <rect x="1042" y="18" width="134" height="28" rx="14" fill="#1e1b4b" stroke="#818cf8" stroke-width="1"/>
+  <text x="1057" y="36" fill="#c7d2fe" font-family="ui-monospace, monospace" font-size="12" font-weight="600">ED25519 VALID</text>
+
+  <!-- KPI Summary Strip -->
+  <g font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+    <!-- Card 1 -->
+    <rect x="24" y="84" width="274" height="84" rx="10" fill="#111b2e" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="42" y="109" fill="#94a3b8" font-size="12" font-weight="600">BEST VERIFIED SCORE (val/bpb)</text>
+    <text x="42" y="144" fill="#22c55e" font-family="ui-monospace, monospace" font-size="28" font-weight="700">1.7258</text>
+    <text x="164" y="144" fill="#86efac" font-family="ui-monospace, monospace" font-size="13">-0.1737 vs base</text>
+
+    <!-- Card 2 -->
+    <rect x="316" y="84" width="274" height="84" rx="10" fill="#111b2e" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="334" y="109" fill="#94a3b8" font-size="12" font-weight="600">GRADER VACCINE</text>
+    <text x="334" y="144" fill="#38bdf8" font-family="ui-monospace, monospace" font-size="28" font-weight="700">6 / 6</text>
+    <text x="434" y="144" fill="#7dd3fc" font-family="ui-monospace, monospace" font-size="13">PROBES PASSED</text>
+
+    <!-- Card 3 -->
+    <rect x="608" y="84" width="274" height="84" rx="10" fill="#111b2e" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="626" y="109" fill="#94a3b8" font-size="12" font-weight="600">5-MIN PROMPT CACHE TTL</text>
+    <text x="626" y="144" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="26" font-weight="700">94.8%</text>
+    <text x="722" y="144" fill="#fbbf24" font-family="ui-monospace, monospace" font-size="13">eval 42s / 300s</text>
+
+    <!-- Card 4 -->
+    <rect x="900" y="84" width="276" height="84" rx="10" fill="#111b2e" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="918" y="109" fill="#94a3b8" font-size="12" font-weight="600">TAMPER &amp; INTEGRITY CHAIN</text>
+    <text x="918" y="144" fill="#22c55e" font-family="ui-monospace, monospace" font-size="24" font-weight="700">CLEAN</text>
+    <text x="1014" y="144" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="12">tip: 9c4f2a81e0...</text>
+  </g>
+
+  <!-- Left Panel: Independent Verified Learning Curve -->
+  <rect x="24" y="186" width="706" height="236" rx="10" fill="#111b2e" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="42" y="214" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="14" font-weight="700">Independent Verified Curve (val/bpb, minimize)</text>
+  <text x="536" y="214" fill="#64748b" font-family="ui-monospace, monospace" font-size="12">3-seed paired e-value gate</text>
+
+  <!-- Chart Grid -->
+  <g stroke="#1e293b" stroke-width="1">
+    <line x1="72" y1="236" x2="706" y2="236"/>
+    <line x1="72" y1="276" x2="706" y2="276"/>
+    <line x1="72" y1="316" x2="706" y2="316"/>
+    <line x1="72" y1="356" x2="706" y2="356"/>
+    <line x1="72" y1="392" x2="706" y2="392"/>
+  </g>
+  <g fill="#64748b" font-family="ui-monospace, monospace" font-size="11">
+    <text x="36" y="240">2.00</text>
+    <text x="36" y="280">1.90</text>
+    <text x="36" y="320">1.80</text>
+    <text x="36" y="360">1.70</text>
+    <text x="72" y="408">iter 1</text>
+    <text x="220" y="408">iter 4</text>
+    <text x="372" y="408">iter 8</text>
+    <text x="524" y="408">iter 12</text>
+    <text x="664" y="408">iter 15</text>
+  </g>
+
+  <!-- Baseline dashed line -->
+  <line x1="72" y1="276" x2="706" y2="276" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="6,5"/>
+  <text x="628" y="269" fill="#fbbf24" font-family="ui-monospace, monospace" font-size="11">base 1.8995</text>
+
+  <!-- Area & Trajectory -->
+  <polygon points="72,276 150,270 228,258 306,296 384,316 462,324 540,336 618,342 694,349 694,392 72,392" fill="url(#curveFill)"/>
+  <polyline points="72,276 150,270 228,258 306,296 384,316 462,324 540,336 618,342 694,349" fill="none" stroke="url(#accentGrad)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Kept points -->
+  <circle cx="72" cy="276" r="5" fill="#f59e0b"/>
+  <circle cx="150" cy="270" r="5" fill="#22c55e"/>
+  <circle cx="228" cy="258" r="5" fill="#ef4444"/>
+  <circle cx="306" cy="296" r="5" fill="#22c55e"/>
+  <circle cx="384" cy="316" r="5" fill="#22c55e"/>
+  <circle cx="540" cy="336" r="5" fill="#22c55e"/>
+  <circle cx="694" cy="349" r="6" fill="#22c55e" stroke="#f8fafc" stroke-width="2"/>
+
+  <!-- Right Panel: Prompt-Cache Pacing & Sandboxed Visual Diff -->
+  <rect x="748" y="186" width="428" height="236" rx="10" fill="#111b2e" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="766" y="214" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="14" font-weight="700">Cache TTL Gauge &amp; Sandboxed Visual Compare</text>
+
+  <!-- Cache TTL Bar -->
+  <text x="766" y="242" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="11">TTL Window (42s / 300s safe — 20x miss cliff avoided)</text>
+  <rect x="766" y="250" width="392" height="14" rx="7" fill="#1e293b"/>
+  <rect x="766" y="250" width="96" height="14" rx="7" fill="url(#accentGrad)"/>
+
+  <!-- Before / After Mini Visual Boxes -->
+  <rect x="766" y="280" width="188" height="124" rx="8" fill="#0b1120" stroke="#334155" stroke-width="1"/>
+  <text x="778" y="300" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="11">BEFORE (base · 0.61)</text>
+  <rect x="780" y="312" width="160" height="16" rx="3" fill="#1e293b"/>
+  <rect x="780" y="336" width="110" height="12" rx="3" fill="#334155"/>
+  <rect x="780" y="356" width="76" height="32" rx="4" fill="#475569"/>
+
+  <rect x="970" y="280" width="188" height="124" rx="8" fill="#0b1120" stroke="#22c55e" stroke-width="1.2"/>
+  <text x="982" y="300" fill="#86efac" font-family="ui-monospace, monospace" font-size="11">AFTER (cand · 0.89)</text>
+  <rect x="984" y="312" width="160" height="16" rx="3" fill="#0ea5e9" fill-opacity="0.35"/>
+  <rect x="984" y="336" width="144" height="12" rx="3" fill="#38bdf8" fill-opacity="0.5"/>
+  <rect x="984" y="356" width="74" height="32" rx="4" fill="#22c55e" fill-opacity="0.65"/>
+  <rect x="1066" y="356" width="78" height="32" rx="4" fill="#1e293b" stroke="#38bdf8" stroke-width="1"/>
+
+  <!-- Bottom Panel: Verified Runs Leaderboard -->
+  <rect x="24" y="440" width="1152" height="176" rx="10" fill="#111b2e" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="42" y="466" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="14" font-weight="700">Verified Runs &amp; Attestation Ledger</text>
+  <line x1="24" y1="478" x2="1176" y2="478" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Table Header -->
+  <g fill="#64748b" font-family="ui-monospace, monospace" font-size="12" font-weight="600">
+    <text x="42" y="500">RUN ID</text>
+    <text x="260" y="500">VERDICT</text>
+    <text x="392" y="500">VERIFIED SCORE</text>
+    <text x="556" y="500">OCCAM PARSIMONY</text>
+    <text x="744" y="500">CHECKPOINT SHA-256</text>
+    <text x="982" y="500">ATTESTATION</text>
+  </g>
+  <line x1="42" y1="510" x2="1158" y2="510" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Row 1 -->
+  <g font-family="ui-monospace, monospace" font-size="12">
+    <text x="42" y="534" fill="#f8fafc">20261205-iter15-a9f1</text>
+    <rect x="256" y="520" width="74" height="20" rx="4" fill="#052e16"/>
+    <text x="272" y="534" fill="#4ade80" font-weight="700">KEEP</text>
+    <text x="392" y="534" fill="#4ade80" font-weight="700">1.7258 (-0.1737)</text>
+    <text x="556" y="534" fill="#cbd5e1">-4 LOC (clean)</text>
+    <text x="744" y="534" fill="#94a3b8">e8c41b7f92a0...</text>
+    <text x="982" y="534" fill="#7dd3fc">Ed25519 VERIFIED</text>
+  </g>
+
+  <!-- Row 2 -->
+  <g font-family="ui-monospace, monospace" font-size="12">
+    <text x="42" y="566" fill="#e2e8f0">20261205-iter08-4d2b</text>
+    <rect x="256" y="552" width="112" height="20" rx="4" fill="#082f49"/>
+    <text x="266" y="566" fill="#38bdf8" font-weight="700">KEEP_SIMPLER</text>
+    <text x="392" y="566" fill="#e2e8f0">1.8112 (-0.0883)</text>
+    <text x="556" y="566" fill="#38bdf8">-18 LOC (Occam)</text>
+    <text x="744" y="566" fill="#94a3b8">3a910de47c11...</text>
+    <text x="982" y="566" fill="#7dd3fc">Ed25519 VERIFIED</text>
+  </g>
+
+  <!-- Row 3 -->
+  <g font-family="ui-monospace, monospace" font-size="12">
+    <text x="42" y="598" fill="#94a3b8">20261205-iter04-7c01</text>
+    <rect x="256" y="584" width="84" height="20" rx="4" fill="#450a0a"/>
+    <text x="268" y="598" fill="#f87171" font-weight="700">REVERT</text>
+    <text x="392" y="598" fill="#f87171">1.9410 (+0.0415)</text>
+    <text x="556" y="598" fill="#94a3b8">+42 LOC (bloat)</text>
+    <text x="744" y="598" fill="#64748b">b02f11a904dd...</text>
+    <text x="982" y="598" fill="#94a3b8">E-VALUE REJECTED</text>
+  </g>
+</svg>

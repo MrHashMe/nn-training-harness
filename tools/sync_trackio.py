@@ -13,6 +13,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib
 import json
 import math
@@ -119,6 +120,16 @@ def init_db(conn: sqlite3.Connection) -> None:
 
         CREATE INDEX IF NOT EXISTS idx_metrics_key_step ON metrics(metric_key, step);
         CREATE INDEX IF NOT EXISTS idx_runs_verified ON runs(independently_scored, verified_score);
+
+        CREATE TABLE IF NOT EXISTS pushed_runs (
+            run_id TEXT NOT NULL,
+            project TEXT NOT NULL,
+            space_id TEXT NOT NULL DEFAULT '',
+            content_hash TEXT NOT NULL,
+            pushed_ts REAL NOT NULL,
+            PRIMARY KEY (run_id, project, space_id),
+            FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE CASCADE
+        );
         """
     )
 
@@ -423,15 +434,47 @@ def query_leaderboard(db_path: Path, *, limit: int = 20) -> List[Dict[str, Any]]
         conn.close()
 
 
-def push_to_trackio(db_path: Path, project: str, *, run_ids: Optional[List[str]] = None) -> Dict[str, Any]:
-    """Optionally push synced runs from the SQLite warehouse to Trackio (dynamically imports `trackio`)."""
+def _run_push_fingerprint(r: sqlite3.Row, step_rows: List[sqlite3.Row]) -> str:
+    h = hashlib.sha256()
+    base = {
+        "run_id": r["run_id"],
+        "name": r["name"],
+        "state": r["state"],
+        "seed": r["seed"],
+        "source_hash": r["source_hash"],
+        "frozen_hash": r["frozen_hash"],
+        "verified_score": r["verified_score"],
+        "independently_scored": r["independently_scored"],
+        "checkpoint_sha256": r["checkpoint_sha256"],
+    }
+    h.update(json.dumps(base, sort_keys=True).encode("utf-8"))
+    for sr in step_rows:
+        h.update(f"\n{sr['step']}:{sr['metrics_json']}".encode("utf-8"))
+    return h.hexdigest()
+
+
+def push_to_trackio(
+    db_path: Path,
+    project: str,
+    *,
+    run_ids: Optional[List[str]] = None,
+    space_id: Optional[str] = None,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """Optionally push synced runs from the SQLite warehouse to Trackio (dynamically imports `trackio`).
+
+    Tracks pushed run fingerprints in `pushed_runs` so repeat invocations are strictly idempotent
+    (skipping runs whose metrics and verified score have not changed unless `force=True`).
+    """
     try:
         trackio = importlib.import_module("trackio")
     except ImportError:
         return {
             "ok": False,
             "pushed": 0,
+            "skipped": 0,
             "project": project,
+            "space_id": space_id,
             "error": (
                 "optional package 'trackio' is not installed; install it inside an isolated uv environment "
                 "(e.g. `uv run --with trackio python tools/sync_trackio.py --root . --db runs/metrics.sqlite "
@@ -439,11 +482,14 @@ def push_to_trackio(db_path: Path, project: str, *, run_ids: Optional[List[str]]
             ),
         }
 
+    space_key = str(space_id or "").strip()
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     pushed_runs: List[str] = []
+    skipped_runs: List[str] = []
     logged_steps = 0
     try:
+        init_db(conn)
         if run_ids:
             placeholders = ",".join("?" for _ in run_ids)
             runs = conn.execute(f"SELECT * FROM runs WHERE run_id IN ({placeholders}) ORDER BY run_id", run_ids).fetchall()
@@ -451,6 +497,20 @@ def push_to_trackio(db_path: Path, project: str, *, run_ids: Optional[List[str]]
             runs = conn.execute("SELECT * FROM runs ORDER BY run_id").fetchall()
         for r in runs:
             rid = r["run_id"]
+            step_rows = conn.execute(
+                "SELECT step, metrics_json FROM metric_steps WHERE run_id = ? ORDER BY step ASC",
+                (rid,),
+            ).fetchall()
+            fp = _run_push_fingerprint(r, step_rows)
+            if not force:
+                prev = conn.execute(
+                    "SELECT content_hash FROM pushed_runs WHERE run_id = ? AND project = ? AND space_id = ?",
+                    (rid, project, space_key),
+                ).fetchone()
+                if prev is not None and prev["content_hash"] == fp:
+                    skipped_runs.append(rid)
+                    continue
+
             cfg: Dict[str, Any] = {
                 "run_id": rid,
                 "state": r["state"],
@@ -461,12 +521,11 @@ def push_to_trackio(db_path: Path, project: str, *, run_ids: Optional[List[str]]
             }
             if r["checkpoint_sha256"]:
                 cfg["checkpoint_sha256"] = r["checkpoint_sha256"]
-            trackio.init(project=project, name=r["name"] or rid, config=cfg)
+            init_kwargs: Dict[str, Any] = {"project": project, "name": r["name"] or rid, "config": cfg}
+            if space_key:
+                init_kwargs["space_id"] = space_key
+            trackio.init(**init_kwargs)
             try:
-                step_rows = conn.execute(
-                    "SELECT step, metrics_json FROM metric_steps WHERE run_id = ? ORDER BY step ASC",
-                    (rid,),
-                ).fetchall()
                 for sr in step_rows:
                     payload = json.loads(sr["metrics_json"])
                     numeric = {k: float(v) for k, v in payload.items() if _is_finite_num(v)}
@@ -479,6 +538,17 @@ def push_to_trackio(db_path: Path, project: str, *, run_ids: Optional[List[str]]
                     trackio.log({mkey: float(r["verified_score"])})
             finally:
                 trackio.finish()
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO pushed_runs (run_id, project, space_id, content_hash, pushed_ts)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(run_id, project, space_id) DO UPDATE SET
+                        content_hash = excluded.content_hash,
+                        pushed_ts = excluded.pushed_ts
+                    """,
+                    (rid, project, space_key, fp, round(time.time(), 3)),
+                )
             pushed_runs.append(rid)
     finally:
         conn.close()
@@ -486,8 +556,11 @@ def push_to_trackio(db_path: Path, project: str, *, run_ids: Optional[List[str]]
     return {
         "ok": True,
         "project": project,
+        "space_id": space_key or None,
         "pushed": len(pushed_runs),
+        "skipped": len(skipped_runs),
         "run_ids": pushed_runs,
+        "skipped_run_ids": skipped_runs,
         "logged_steps": logged_steps,
     }
 
@@ -499,6 +572,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--runs-dir", help="Optional override for runs directory")
     ap.add_argument("--push-trackio", action="store_true", help="Mirror synced runs to Trackio (imports trackio lazily)")
     ap.add_argument("--project", help="Trackio project name (default: project root directory name)")
+    ap.add_argument("--space-id", help="Optional Hugging Face Space ID (e.g. username/my-space) for Trackio sync")
+    ap.add_argument("--force-push", action="store_true", help="Re-push runs to Trackio even if unchanged since last push")
     ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
     a = ap.parse_args(argv)
 
@@ -509,7 +584,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     exit_code = 0
     if a.push_trackio:
         proj_name = str(a.project or root.name or "nn-training-harness")
-        push_res = push_to_trackio(Path(res["db"]), proj_name, run_ids=res["run_ids"])
+        push_res = push_to_trackio(
+            Path(res["db"]),
+            proj_name,
+            run_ids=res["run_ids"],
+            space_id=a.space_id,
+            force=bool(a.force_push),
+        )
         res["trackio"] = push_res
         if not push_res.get("ok"):
             res["ok"] = False
@@ -525,7 +606,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         if "trackio" in res:
             tr = res["trackio"]
             if tr.get("ok"):
-                print(f"Pushed {tr['pushed']} run(s) ({tr['logged_steps']} step(s)) to Trackio project '{tr['project']}'")
+                print(
+                    f"Pushed {tr['pushed']} run(s) (skipped {tr.get('skipped', 0)} unchanged, "
+                    f"{tr['logged_steps']} step(s)) to Trackio project '{tr['project']}'"
+                )
             else:
                 sys.stderr.write(f"Trackio push failed: {tr.get('error')}\n")
     return exit_code

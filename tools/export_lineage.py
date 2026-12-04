@@ -14,6 +14,18 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List
 
+_SRC = Path(__file__).resolve().parents[1] / "src"
+if _SRC.is_dir() and str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+try:
+    from nnharness.version import VERSION as _VERSION
+except ImportError:
+    _VERSION = "5.0.0"
+
+PRODUCER_URI = f"https://github.com/MrHashMe/nn-training-harness/v{_VERSION}"
+PROVENANCE_FACET_SCHEMA = "https://github.com/MrHashMe/nn-training-harness/schemas/openlineage/provenance-v1.json"
+SCORE_FACET_SCHEMA = "https://github.com/MrHashMe/nn-training-harness/schemas/openlineage/score-v1.json"
+
 
 def _read(p: Path) -> Dict[str, Any]:
     if not p.is_file():
@@ -36,13 +48,15 @@ def to_openlineage_event(root: Path, run_dir: Path) -> Dict[str, Any]:
     return {
         "eventType": etype,
         "eventTime": res.get("ended_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "producer": "https://github.com/MrHashMe/nn-training-harness/v2.0.0",
+        "producer": PRODUCER_URI,
         "schemaURL": "https://openlineage.io/spec/1-0-5/OpenLineage.json#/definitions/RunEvent",
         "job": {"namespace": f"nnharness:{root.name}", "name": man.get("name") or rid},
         "run": {
             "runId": run_uuid,
             "facets": {
                 "nnharness_provenance": {
+                    "_producer": PRODUCER_URI,
+                    "_schemaURL": PROVENANCE_FACET_SCHEMA,
                     "run_id": rid,
                     "source_hash": ((man.get("snapshot") or {}).get("source_hash") or man.get("source_hash")),
                     "git_commit": ((man.get("snapshot") or {}).get("git") or {}).get("commit"),
@@ -50,6 +64,8 @@ def to_openlineage_event(root: Path, run_dir: Path) -> Dict[str, Any]:
                     "seed": man.get("seed"),
                 },
                 "nnharness_score": {
+                    "_producer": PRODUCER_URI,
+                    "_schemaURL": SCORE_FACET_SCHEMA,
                     "independently_scored": sc.get("status") == "ok",
                     "metric": sc.get("metric"),
                     "value": sc.get("value"),

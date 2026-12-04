@@ -1251,10 +1251,13 @@ def init_template(
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Scaffold a turnkey 3-minute autoresearch workspace (`nn init`).")
+    ap = argparse.ArgumentParser(
+        prog="nn init",
+        description="Scaffold a turnkey 3-minute autoresearch workspace (`nn init`).",
+    )
     ap.add_argument("--list", action="store_true", help="List available starter templates")
     ap.add_argument("--template", "-t", choices=TEMPLATES, help="Template name to scaffold")
-    ap.add_argument("--dir", "-d", default=".", help="Target directory (default: .)")
+    ap.add_argument("--dir", "-d", "--target", dest="dir", default=".", help="Target directory (default: .)")
     ap.add_argument("--name", help="Optional project name override")
     ap.add_argument("--no-git", action="store_true", help="Skip git init + initial commit")
     ap.add_argument("--force", action="store_true", help="Allow scaffolding into a non-empty directory")

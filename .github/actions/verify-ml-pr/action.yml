@@ -15,7 +15,11 @@ inputs:
     required: false
     default: ""
   allowed-signers:
-    description: "Optional path to OpenSSH allowed_signers file for Ed25519 signature verification"
+    description: "Optional path to OpenSSH allowed_signers file for Ed25519 signature verification (prefer allowed-signers-content from GitHub Secrets for untrusted PRs)"
+    required: false
+    default: ""
+  allowed-signers-content:
+    description: "Optional inline OpenSSH allowed_signers content (e.g. from GitHub Secrets) so verification never trusts a PR-supplied allowed_signers file"
     required: false
     default: ""
   signer-identity:
@@ -68,6 +72,7 @@ runs:
         INPUT_CAMPAIGN: ${{ inputs.campaign }}
         INPUT_RUN_ID: ${{ inputs.run-id }}
         INPUT_ALLOWED_SIGNERS: ${{ inputs.allowed-signers }}
+        INPUT_ALLOWED_SIGNERS_CONTENT: ${{ inputs.allowed-signers-content }}
         INPUT_SIGNER_IDENTITY: ${{ inputs.signer-identity }}
         INPUT_SIGNATURE_FILE: ${{ inputs.signature-file }}
         INPUT_FAIL_ON_TAMPER: ${{ inputs.fail-on-tamper }}
@@ -76,67 +81,93 @@ runs:
         python3 - <<'PY'
         import json
         import os
-        import shutil
         import subprocess
         import sys
+        import tempfile
         from pathlib import Path
+
+        EXPECTED_SCHEMA = "nnharness.attestation/v1"
+        EXPECTED_NAMESPACE = "nnharness.attestation/v1"
+
+        def _safe_gh_val(val):
+            return str(val if val is not None else "").replace("\r", "").replace("\n", " ").replace("\x00", "").strip()
+
+        def _git_head(repo_root):
+            try:
+                r = subprocess.run(
+                    ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=" + os.devnull,
+                     "-C", str(repo_root), "rev-parse", "HEAD"],
+                    capture_output=True, text=True, timeout=10,
+                )
+                if r.returncode == 0:
+                    sha = (r.stdout or "").strip()
+                    if len(sha) >= 7:
+                        return sha
+            except (OSError, subprocess.SubprocessError):
+                pass
+            return ""
 
         root = Path(os.environ.get("INPUT_ROOT") or ".").resolve()
         campaign = (os.environ.get("INPUT_CAMPAIGN") or "").strip()
         run_id = (os.environ.get("INPUT_RUN_ID") or "").strip()
         allowed_signers = (os.environ.get("INPUT_ALLOWED_SIGNERS") or "").strip()
+        allowed_signers_content = (os.environ.get("INPUT_ALLOWED_SIGNERS_CONTENT") or "").strip()
         signer_identity = (os.environ.get("INPUT_SIGNER_IDENTITY") or "verifier@nnharness").strip()
         signature_file = (os.environ.get("INPUT_SIGNATURE_FILE") or "").strip()
         fail_on_tamper = (os.environ.get("INPUT_FAIL_ON_TAMPER") or "true").strip().lower() not in ("false", "0", "no")
         action_p = Path(os.environ.get("ACTION_PATH") or ".").resolve()
         action_repo = action_p.parents[2] if len(action_p.parents) >= 3 else action_p
 
-        env = dict(os.environ)
-        extra_src = [str(p) for p in (root / "src", action_repo / "src") if p.is_dir()]
-        if extra_src:
-            old_pp = env.get("PYTHONPATH", "")
-            env["PYTHONPATH"] = os.pathsep.join(extra_src + ([old_pp] if old_pp else []))
-            for sp_dir in extra_src:
-                if sp_dir not in sys.path:
-                    sys.path.insert(0, sp_dir)
+        # SECURITY: Load verification code STRICTLY from the trusted action checkout (`action_repo/src`),
+        # NEVER from the untrusted PR `root/src` or `root/.claude/skills/nn-training/scripts/expctl.py`.
+        trusted_src = (action_repo / "src").resolve()
+        untrusted_src = (root / "src").resolve()
+        cleaned_path = []
+        for entry in sys.path:
+            try:
+                ep = Path(entry or ".").resolve()
+            except OSError:
+                cleaned_path.append(entry)
+                continue
+            if ep == untrusted_src and untrusted_src != trusted_src:
+                continue
+            if ep == root and root != action_repo:
+                continue
+            cleaned_path.append(entry)
+        sys.path[:] = cleaned_path
+        if trusted_src.is_dir():
+            ts = str(trusted_src)
+            if ts in sys.path:
+                sys.path.remove(ts)
+            sys.path.insert(0, ts)
+        for mod_name in list(sys.modules):
+            if mod_name == "nnharness" or mod_name.startswith("nnharness."):
+                del sys.modules[mod_name]
 
-        def build_cli_prefix():
-            nn_exe = shutil.which("nn")
-            if nn_exe:
-                return [nn_exe]
-            vendored = root / ".claude" / "skills" / "nn-training" / "scripts" / "expctl.py"
-            if vendored.is_file():
-                return [sys.executable, str(vendored), "--root", str(root)]
-            return [sys.executable, "-m", "nnharness.cli"]
-
-        cli_prefix = build_cli_prefix()
-        cmd = cli_prefix + ["verify", "--trajectory", "--json"]
-        if campaign:
-            cmd += ["--campaign", campaign]
-        if run_id:
-            cmd += ["--run", run_id]
-
-        proc = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True)
-        raw_out = (proc.stdout or "").strip()
         traj = {}
         try:
-            traj = json.loads(raw_out) if raw_out else {}
-        except ValueError:
-            traj = {"ok": False, "tampered": True, "issues": [f"unparseable verify output: {(proc.stderr or raw_out)[:300]}"]}
+            from nnharness.integrity import verify_trajectory as _verify_trajectory
+            camp_dir = (root / "experiments" / "loop" / campaign) if campaign else None
+            if campaign and not (camp_dir / "ledger.jsonl").is_file() and (root / campaign).is_dir():
+                camp_dir = (root / campaign).resolve()
+            traj = _verify_trajectory(root, campaign_dir=camp_dir, run_id=run_id or None)
+        except Exception as exc:  # noqa: BLE001
+            traj = {"ok": False, "tampered": True, "issues": [f"trusted verifier error: {type(exc).__name__}: {exc}"]}
 
-        traj_ok = bool(traj.get("ok")) and proc.returncode == 0
+        traj_ok = bool(traj.get("ok"))
         tampered = bool(traj.get("tampered", not traj_ok))
         chain_tip = str(traj.get("chain_tip") or "")
+        traj_freeze_hash = str(traj.get("freeze_hash") or (traj.get("frozen") or {}).get("freeze_hash") or "")
         runs_checked = int(traj.get("runs_checked") or 0)
         issues = list(traj.get("issues") or [])
 
         sig_status = "skipped"
         sig_ok = True
-        if signature_file or allowed_signers:
+        if signature_file or allowed_signers or allowed_signers_content:
             sig_status = "false"
             sig_ok = False
-            if not signature_file or not allowed_signers:
-                issues.append("both signature-file and allowed-signers must be provided for signature verification")
+            if not signature_file or (not allowed_signers and not allowed_signers_content):
+                issues.append("both signature-file and allowed-signers (or allowed-signers-content) must be provided")
             else:
                 sf = Path(signature_file)
                 if not sf.is_absolute():
@@ -147,31 +178,79 @@ runs:
                 else:
                     target_p = sf
                     sig_p = Path(str(sf) + ".sig")
-                as_p = Path(allowed_signers)
-                if not as_p.is_absolute():
-                    as_p = (root / as_p).resolve()
 
-                # Verify OpenSSH Ed25519 signature via nnharness.signing (or `nn verify --signature` fallback)
-                sres = {}
+                tmp_ctx = None
                 try:
+                    if allowed_signers_content:
+                        tmp_ctx = tempfile.TemporaryDirectory(prefix="nn-verify-signers-")
+                        as_p = Path(tmp_ctx.name) / "allowed_signers"
+                        as_p.write_text(allowed_signers_content.rstrip("\r\n") + "\n", encoding="utf-8")
+                    else:
+                        as_p = Path(allowed_signers)
+                        if not as_p.is_absolute():
+                            as_p = (root / as_p).resolve()
+
                     from nnharness.signing import verify_signature as _verify_sig
-                    sres = _verify_sig(target_p, sig_p, as_p, identity=signer_identity)
-                except ImportError:
-                    sig_cmd = cli_prefix + [
-                        "verify", "--signature", str(sig_p),
-                        "--allowed-signers", str(as_p),
-                        "--identity", signer_identity, "--json",
-                    ]
-                    sp = subprocess.run(sig_cmd, cwd=str(root), env=env, capture_output=True, text=True)
-                    try:
-                        sres = json.loads((sp.stdout or "").strip() or "{}")
-                    except ValueError:
-                        sres = {"ok": False, "verified": False, "error": (sp.stderr or sp.stdout or "signature verify failed")[:300]}
-                if sres.get("ok") and sres.get("verified"):
-                    sig_ok = True
-                    sig_status = "true"
-                else:
+                    sres = _verify_sig(
+                        target_p,
+                        sig_p,
+                        as_p,
+                        identity=signer_identity,
+                        namespace=EXPECTED_NAMESPACE,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    sres = {"ok": False, "verified": False, "error": f"{type(exc).__name__}: {exc}"}
+                finally:
+                    if tmp_ctx is not None:
+                        tmp_ctx.cleanup()
+
+                if not (sres.get("ok") and sres.get("verified")):
                     issues.append(f"signature verification failed: {sres.get('error') or 'unverified'}")
+                else:
+                    # Strictly bind signed attestation JSON to this trajectory, freeze state, and git HEAD.
+                    bind_errors = []
+                    try:
+                        att = json.loads(target_p.read_text(encoding="utf-8"))
+                        if not isinstance(att, dict):
+                            bind_errors.append("signed attestation is not a JSON object")
+                            att = {}
+                    except Exception as exc:  # noqa: BLE001
+                        bind_errors.append(f"signed attestation is not valid JSON: {exc}")
+                        att = {}
+
+                    if not bind_errors:
+                        if att.get("schema") != EXPECTED_SCHEMA:
+                            bind_errors.append(
+                                f"attestation schema mismatch: expected {EXPECTED_SCHEMA!r}, got {att.get('schema')!r}"
+                            )
+                        att_int = att.get("integrity") if isinstance(att.get("integrity"), dict) else {}
+                        att_tip = str(att_int.get("chain_tip") or att.get("chain_tip") or "")
+                        att_fh = str(att_int.get("freeze_hash") or att.get("freeze_hash") or "")
+                        if chain_tip:
+                            if not att_tip or att_tip != chain_tip:
+                                bind_errors.append(
+                                    f"attestation chain_tip ({att_tip[:16] or 'missing'}) != verified trajectory chain_tip ({chain_tip[:16]})"
+                                )
+                        if traj_freeze_hash:
+                            if not att_fh or att_fh != traj_freeze_hash:
+                                bind_errors.append(
+                                    f"attestation freeze_hash ({att_fh[:16] or 'missing'}) != verified freeze_hash ({traj_freeze_hash[:16]})"
+                                )
+                        head_sha = _git_head(root)
+                        if head_sha:
+                            att_commit = str(att.get("candidate_commit") or "").strip()
+                            if not att_commit or len(att_commit) < 7 or not (
+                                head_sha.startswith(att_commit) or att_commit.startswith(head_sha)
+                            ):
+                                bind_errors.append(
+                                    f"attestation candidate_commit ({att_commit[:12] or 'missing'}) != repo HEAD ({head_sha[:12]})"
+                                )
+
+                    if bind_errors:
+                        issues.extend(bind_errors)
+                    else:
+                        sig_ok = True
+                        sig_status = "true"
 
         overall_ok = traj_ok and sig_ok and (not tampered)
 
@@ -179,27 +258,27 @@ runs:
         if gh_out:
             with open(gh_out, "a", encoding="utf-8") as f:
                 f.write(f"ok={'true' if overall_ok else 'false'}\n")
-                f.write(f"chain_tip={chain_tip}\n")
+                f.write(f"chain_tip={_safe_gh_val(chain_tip)}\n")
                 f.write(f"tampered={'true' if tampered else 'false'}\n")
-                f.write(f"runs_checked={runs_checked}\n")
-                f.write(f"signature_verified={sig_status}\n")
+                f.write(f"runs_checked={int(runs_checked)}\n")
+                f.write(f"signature_verified={_safe_gh_val(sig_status)}\n")
 
         summary_lines = [
             "### nn-training-harness ML Experiment PR Verification",
             "",
             "| Check | Status | Details |",
             "|---|---|---|",
-            f"| Overall Verification | {'**PASS**' if overall_ok else '**FAIL**'} | `root={os.environ.get('INPUT_ROOT') or '.'}` |",
-            f"| Trajectory Hash Chain | {'PASS' if traj_ok else 'FAIL'} | `chain_tip={chain_tip[:24] or 'none'}` |",
+            f"| Overall Verification | {'**PASS**' if overall_ok else '**FAIL**'} | `root={_safe_gh_val(os.environ.get('INPUT_ROOT') or '.')}` |",
+            f"| Trajectory Hash Chain | {'PASS' if traj_ok else 'FAIL'} | `chain_tip={_safe_gh_val(chain_tip)[:24] or 'none'}` |",
             f"| Tamper Lockout | {'CLEAN' if not tampered else 'TAMPERED'} | `tampered={'true' if tampered else 'false'}` |",
-            f"| Runs Checked | `{runs_checked}` | `{f'run={run_id}' if run_id else 'all runs'}` |",
-            f"| OpenSSH Signature | `{sig_status}` | `identity={signer_identity}` |",
+            f"| Runs Checked | `{runs_checked}` | `{f'run={_safe_gh_val(run_id)}' if run_id else 'all runs'}` |",
+            f"| OpenSSH Signature | `{sig_status}` | `identity={_safe_gh_val(signer_identity)}` |",
             "",
         ]
         if issues:
             summary_lines.append("#### Issues Detected")
             for item in issues[:20]:
-                summary_lines.append(f"- {item}")
+                summary_lines.append(f"- {_safe_gh_val(item)}")
             summary_lines.append("")
 
         summary_md = "\n".join(summary_lines)

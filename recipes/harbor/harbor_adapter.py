@@ -410,6 +410,39 @@ def _slug(name: str) -> str:
     return s or "harbor-task"
 
 
+def _parse_size_mb(raw: Any, default_mb: int) -> int:
+    """Parse Harbor 1.0 size strings ('4G', '4096M', '512Mi', '10GB') or integer MB into integer MB."""
+    if raw is None or isinstance(raw, bool):
+        return int(default_mb)
+    if isinstance(raw, (int, float)):
+        return max(1, int(round(float(raw))))
+    s = str(raw).strip()
+    if not s:
+        return int(default_mb)
+    m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*([kmgtKMGT]?[iI]?[bB]?)", s)
+    if not m:
+        return int(default_mb)
+    num = float(m.group(1))
+    unit = m.group(2).lower()
+    if unit in ("", "m", "mb", "mi", "mib"):
+        return max(1, int(round(num)))
+    if unit in ("g", "gb", "gi", "gib"):
+        return max(1, int(round(num * 1024.0)))
+    if unit in ("t", "tb", "ti", "tib"):
+        return max(1, int(round(num * 1024.0 * 1024.0)))
+    if unit in ("k", "kb", "ki", "kib"):
+        return max(1, int(round(num / 1024.0)))
+    return int(default_mb)
+
+
+def _format_harbor_size(mb: int) -> str:
+    """Format integer MB as Harbor 1.0 human size string ('4G' when whole GB, else '<N>M')."""
+    v = max(1, int(mb))
+    if v >= 1024 and v % 1024 == 0:
+        return f"{v // 1024}G"
+    return f"{v}M"
+
+
 def _write_lf(path: Path, text: str, executable: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as f:
@@ -532,6 +565,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 return 2
             cmd = [
                 "docker", "run", "--rm", "--network=none",
+                "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                "--pids-limit=256", "--cpus=2", "--memory=4g",
                 "-v", f"{work_dir}:/app:ro",
                 "-v", f"{logs_dir}:/logs/verifier:rw",
                 "-w", "/app",
@@ -696,9 +731,14 @@ def import_harbor_task(harbor_dir: Path, out_dir: Path) -> Dict[str, Any]:
 
     verifier_timeout = float(ver_cfg.get("timeout_sec") or cfg.get("max_test_timeout_sec") or 300.0)
     agent_timeout = float(ag_cfg.get("timeout_sec") or cfg.get("max_agent_timeout_sec") or 600.0)
+    agent_setup_timeout = float(ag_cfg.get("setup_timeout_sec") or 60.0)
     cpus = int(env_cfg.get("cpus") or 2)
-    memory_mb = int(env_cfg.get("memory_mb") or 4096)
-    storage_mb = int(env_cfg.get("storage_mb") or 10240)
+    memory_mb = _parse_size_mb(
+        env_cfg.get("memory") if env_cfg.get("memory") is not None else env_cfg.get("memory_mb"), 4096
+    )
+    storage_mb = _parse_size_mb(
+        env_cfg.get("storage") if env_cfg.get("storage") is not None else env_cfg.get("storage_mb"), 10240
+    )
     gpus = int(env_cfg.get("gpus") or 0)
     allow_internet = bool(env_cfg.get("allow_internet", False))
     docker_image = env_cfg.get("docker_image")
@@ -706,6 +746,7 @@ def import_harbor_task(harbor_dir: Path, out_dir: Path) -> Dict[str, Any]:
     tags_raw = meta.get("tags") if "tags" in meta else cfg.get("tags")
     tags = [str(t) for t in tags_raw] if isinstance(tags_raw, list) else []
     author = str(meta.get("author_name") or cfg.get("author_name") or "unknown")
+    author_email = str(meta.get("author_email") or cfg.get("author_email") or "")
     difficulty = str(meta.get("difficulty") or cfg.get("difficulty") or "medium")
     category = str(meta.get("category") or cfg.get("category") or "general")
     metric_name = str(meta.get("nn_metric") or "reward")
@@ -754,6 +795,7 @@ def import_harbor_task(harbor_dir: Path, out_dir: Path) -> Dict[str, Any]:
             "version": str(cfg.get("version") or "1.0"),
             "source_dir": hdir.name,
             "author_name": author,
+            "author_email": author_email,
             "difficulty": difficulty,
             "category": category,
             "tags": tags,
@@ -766,6 +808,7 @@ def import_harbor_task(harbor_dir: Path, out_dir: Path) -> Dict[str, Any]:
         },
         "resource_limits": {
             "max_wall_s": int(agent_timeout),
+            "agent_setup_timeout_s": int(agent_setup_timeout),
             "verifier_timeout_s": int(verifier_timeout),
             "cpus": cpus,
             "memory_mb": memory_mb,
@@ -932,11 +975,14 @@ def export_to_harbor(nn_project_dir: Path, out_dir: Path, *, task_name: str = "n
     env_cfg = task_cfg.get("environment") if isinstance(task_cfg.get("environment"), dict) else {}
     metric = task_cfg.get("metric") if isinstance(task_cfg.get("metric"), dict) else {}
 
+    mem_mb = _parse_size_mb(res_lim.get("memory") if res_lim.get("memory") is not None else res_lim.get("memory_mb"), 4096)
+    stor_mb = _parse_size_mb(res_lim.get("storage") if res_lim.get("storage") is not None else res_lim.get("storage_mb"), 10240)
     toml_obj: Dict[str, Any] = {
         "version": str(upstream.get("version") or "1.0"),
         "metadata": {
             "name": eff_name,
             "author_name": str(upstream.get("author_name") or "nn-training-harness"),
+            "author_email": str(upstream.get("author_email") or "") or None,
             "difficulty": str(upstream.get("difficulty") or "medium"),
             "category": str(upstream.get("category") or "ml-training"),
             "tags": [str(t) for t in (upstream.get("tags") or ["nn-training-harness"])],
@@ -949,12 +995,15 @@ def export_to_harbor(nn_project_dir: Path, out_dir: Path, *, task_name: str = "n
         },
         "agent": {
             "timeout_sec": float(res_lim.get("max_wall_s") or 600.0),
+            "setup_timeout_sec": float(res_lim.get("agent_setup_timeout_s") or 60.0),
         },
         "environment": {
             "build_timeout_sec": 600.0,
             "cpus": int(res_lim.get("cpus") or 2),
-            "memory_mb": int(res_lim.get("memory_mb") or 4096),
-            "storage_mb": int(res_lim.get("storage_mb") or 10240),
+            "memory": _format_harbor_size(mem_mb),
+            "storage": _format_harbor_size(stor_mb),
+            "memory_mb": mem_mb,
+            "storage_mb": stor_mb,
             "gpus": int(res_lim.get("gpus") or 0),
             "allow_internet": bool(env_cfg.get("allow_internet", False)),
         },
@@ -1005,6 +1054,21 @@ def export_to_harbor(nn_project_dir: Path, out_dir: Path, *, task_name: str = "n
         _write_lf(test_sh_p, _default_test_sh(task_cfg), executable=True)
         written.append("tests/test.sh")
 
+    # solution/solve.sh (Harbor 1.0 oracle verification script)
+    solve_dst = odir / "solution" / "solve.sh"
+    src_solve = src_dir / "solution" / "solve.sh"
+    if src_solve.is_file():
+        _write_lf(solve_dst, src_solve.read_text(encoding="utf-8"), executable=True)
+    else:
+        _write_lf(
+            solve_dst,
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            f'echo "Oracle solution placeholder for Harbor task {eff_name}"\n',
+            executable=True,
+        )
+    written.append("solution/solve.sh")
+
     return {
         "ok": True,
         "task_name": eff_name,
@@ -1013,6 +1077,7 @@ def export_to_harbor(nn_project_dir: Path, out_dir: Path, *, task_name: str = "n
         "instruction_md": str(instr_p),
         "dockerfile": str(docker_p),
         "test_sh": str(test_sh_p),
+        "solve_sh": str(solve_dst),
         "files": sorted(set(written)),
     }
 

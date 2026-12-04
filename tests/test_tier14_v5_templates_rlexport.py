@@ -125,6 +125,23 @@ def test_universal_templates(s: kitlib.Suite) -> None:
             "t14.tpl.guards",
         )
 
+        # Verify `--target` CLI alias for `--dir` and clean `prog="nn init"` / `prog="nn export-rl"` help
+        target_alias_dir = base / "proj_target_alias"
+        r_ta = kitlib.sh(
+            [PY, "-m", "nnharness.templates", "--template", "ml", "--target", str(target_alias_dir), "--no-git", "--json"],
+            cwd=KIT, env={"PYTHONPATH": str(SRC_DIR)},
+        )
+        ta_res = kitlib.jout(r_ta)
+        r_init_h = kitlib.sh([PY, "-m", "nnharness.templates", "--help"], cwd=KIT, env={"PYTHONPATH": str(SRC_DIR)})
+        r_rl_h = kitlib.sh([PY, "-m", "nnharness.rl_export", "--help"], cwd=KIT, env={"PYTHONPATH": str(SRC_DIR)})
+        s.check(
+            r_ta.returncode == 0 and ta_res.get("ok") is True and (target_alias_dir / "eval.py").is_file()
+            and "usage: nn init" in (r_init_h.stdout or "")
+            and "usage: nn export-rl" in (r_rl_h.stdout or ""),
+            "nn init accepts --target alias for --dir and sets prog='nn init' / prog='nn export-rl'",
+            "t14.tpl.target_alias_and_prog",
+        )
+
         # Verify ALL 6 templates end-to-end
         for spec in rows:
             tpl = spec["name"]

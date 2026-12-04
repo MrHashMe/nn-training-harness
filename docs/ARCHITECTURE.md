@@ -120,7 +120,7 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 | `fencing.py` | 128-bit CSPRNG nonce prompt fencing & Trojan-Source bidi stripping | `new_fence_nonce`, `strip_dangerous_unicode`, `wrap_untrusted`, `fence_prompt_section` |
 | `cache_pacing.py` | 5-min prompt-cache TTL pacing & context-rot rotation monitor | `CachePacingTracker`, `load_pacing_state`, `save_pacing_state` |
 | `traces.py` | Zero-leakage redacted/scrubbed iteration trace store & search | `record_iteration_trace`, `search_traces`, `redact_text` |
-| `templates.py` | 6 turnkey autoresearch domain templates (`nn init`) | `TEMPLATES` (`ml`, `kernel`, `prompt`, `sql`, `ui`, `perf`), `init_project`, `main` |
+| `templates.py` | 6 turnkey autoresearch domain templates (`nn init`) | `TEMPLATES` (`ml`, `prompt`, `perf`, `page`, `scraper`, `agent`), `init_project`, `main` |
 | `rl_export.py` | Tamper-gated attested SFT/DPO/RLVR JSONL trace exporter (`nn export-rl`) | `export_rl_dataset`, `main` |
 
 ### 3.2 Hooks, Scripts & Installer (`.claude/` and `install.py`)
@@ -252,7 +252,7 @@ nnloop status [--campaign NAME]       nnloop stop --campaign NAME
 
 | Script | Purpose |
 |---|---|
-| `tools/guard_golden.py` | 228-case guard golden-master regression suite & `<30 ms` latency verifier |
+| `tools/guard_golden.py` | 234-case guard golden-master regression suite & `<30 ms` latency verifier |
 | `tools/mutation_gate.py` | 12-mutant fault-injection gate proving tests catch security/integrity/fencing/export bypasses |
 | `tools/sync_trackio.py` | Pure-stdlib SQLite run/metric warehouse (`runs/metrics.sqlite`) + lazy `--push-trackio` |
 | `tools/replay_scheduler.py` | Offline CPU replay of Salesforce ComputeWise `pkg-halving` (4 trajectories) |

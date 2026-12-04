@@ -2738,3 +2738,1119 @@ class SafeHalvingScheduler:
                         "ts": float(rec.get("ts") or 0.0),
                     }
         return obj
+
+
+# ------------------------------------------------------------------ 14. Meta-Scratchpad (Positive Dual Memory)
+_STOP_WORDS: Set[str] = {
+    "the", "and", "for", "with", "from", "into", "that", "this", "use", "using",
+    "add", "added", "set", "make", "change", "changed", "update", "updated", "try",
+    "over", "under", "more", "less", "only", "when", "then", "than", "have", "has",
+    "are", "was", "were", "been", "not", "all", "new", "run", "iter", "step", "code",
+}
+
+
+def _extract_meaningful_tokens(text: str) -> Set[str]:
+    toks = set(re.findall(r"[a-z][a-z0-9_]{2,}", str(text or "").lower()))
+    return {t for t in toks if t not in _STOP_WORDS}
+
+
+class MetaScratchpad:
+    """ShinkaEvolve-style online positive-insight dual memory (WIN_PATTERNS.md).
+
+    Complements FailureMemory / DEAD_ENDS.md by recording verified winning mutations,
+    aggregating recurring high-gain patterns/tags, synthesizing bounded macro-insights
+    for worker prompts, and providing tag/token affinity scoring for ProposalScreener.
+    """
+
+    def __init__(self, *, max_entries: int = 200):
+        self.max_entries = max(1, int(max_entries))
+        self.wins: List[Dict[str, Any]] = []
+
+    def record_win(
+        self,
+        *,
+        iteration: int,
+        commit: str,
+        gain: float,
+        summary: str,
+        diff_excerpt: str = "",
+        island: int = 0,
+        tags: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        """Record a verified winning mutation."""
+        fgain = _finite_float(gain)
+        eff_gain = max(0.0, fgain if fgain is not None else 0.0)
+        clean_tags = sorted({str(t).strip().lower() for t in (tags or ()) if str(t).strip()})
+        entry: Dict[str, Any] = {
+            "iteration": int(iteration),
+            "commit": str(commit or "").strip(),
+            "gain": round(eff_gain, 8),
+            "summary": str(summary or "").strip()[:400],
+            "diff_excerpt": str(diff_excerpt or "").strip()[:600],
+            "island": int(island),
+            "tags": clean_tags,
+            "ts": round(time.time(), 3),
+        }
+        self.wins.append(entry)
+        if len(self.wins) > self.max_entries:
+            # Preserve top-10 highest-gain wins plus most recent wins within max_entries
+            top_indices = {
+                idx for idx, _ in sorted(
+                    enumerate(self.wins),
+                    key=lambda kv: (kv[1]["gain"], kv[0]),
+                    reverse=True,
+                )[:min(10, self.max_entries)]
+            }
+            kept: List[Dict[str, Any]] = []
+            need_recent = self.max_entries - len(top_indices)
+            recent_indices = [i for i in range(len(self.wins)) if i not in top_indices][-need_recent:] if need_recent > 0 else []
+            keep_set = top_indices | set(recent_indices)
+            for idx, item in enumerate(self.wins):
+                if idx in keep_set:
+                    kept.append(item)
+            self.wins = kept
+        return dict(entry)
+
+    def top_patterns(self, limit: int = 8) -> List[Dict[str, Any]]:
+        """Aggregate recurring winning tags/patterns ranked by frequency and cumulative gain."""
+        agg: Dict[str, Dict[str, Any]] = {}
+        for w in self.wins:
+            w_tags = list(w.get("tags") or [])
+            if not w_tags:
+                # Fall back to meaningful summary tokens when explicit tags are absent
+                w_tags = sorted(_extract_meaningful_tokens(w.get("summary") or ""))[:4]
+            g = float(w.get("gain") or 0.0)
+            isl = int(w.get("island") or 0)
+            for tag in w_tags:
+                st = agg.get(tag)
+                if st is None:
+                    st = {
+                        "tag": tag,
+                        "count": 0,
+                        "total_gain": 0.0,
+                        "best_gain": 0.0,
+                        "islands": set(),
+                        "latest_summary": "",
+                    }
+                    agg[tag] = st
+                st["count"] += 1
+                st["total_gain"] += g
+                if g > st["best_gain"]:
+                    st["best_gain"] = g
+                st["islands"].add(isl)
+                if w.get("summary"):
+                    st["latest_summary"] = str(w["summary"])
+
+        rows: List[Dict[str, Any]] = []
+        for st in agg.values():
+            cnt = int(st["count"])
+            rows.append({
+                "tag": st["tag"],
+                "count": cnt,
+                "total_gain": round(st["total_gain"], 6),
+                "mean_gain": round(st["total_gain"] / float(cnt), 6) if cnt else 0.0,
+                "best_gain": round(st["best_gain"], 6),
+                "islands": sorted(st["islands"]),
+                "latest_summary": st["latest_summary"],
+            })
+        rows.sort(key=lambda r: (r["count"], r["total_gain"], r["best_gain"], r["tag"]), reverse=True)
+        return rows[:max(1, int(limit))]
+
+    def affinity_score(self, text: str = "", tags: Optional[Sequence[str]] = None) -> float:
+        """Return [0.0, 1.0] alignment of candidate text/tags with proven winning patterns."""
+        if not self.wins:
+            return 0.0
+        patterns = self.top_patterns(limit=24)
+        if not patterns:
+            return 0.0
+        cand_toks = _extract_meaningful_tokens(text)
+        cand_tags = {str(t).strip().lower() for t in (tags or ()) if str(t).strip()}
+        cand_all = cand_toks | cand_tags
+        if not cand_all:
+            return 0.0
+
+        # Score matching explicit winning tags + winning summary tokens weighted by count & gain
+        matched_weight = 0.0
+        total_top_weight = 0.0
+        for idx, pat in enumerate(patterns):
+            w = float(pat["count"]) * (1.0 + float(pat["mean_gain"]))
+            if idx < 6:
+                total_top_weight += w
+            tag = str(pat["tag"]).lower()
+            tag_parts = set(re.findall(r"[a-z][a-z0-9_]{2,}", tag)) | {tag}
+            if tag in cand_tags:
+                matched_weight += 1.5 * w
+            elif tag in cand_all or (tag_parts & cand_all):
+                matched_weight += w
+
+        # Secondary check against top-5 winning summary tokens
+        sum_toks: Set[str] = set()
+        for win in sorted(self.wins, key=lambda x: x["gain"], reverse=True)[:5]:
+            sum_toks |= _extract_meaningful_tokens(win.get("summary") or "")
+        extra_hits = len(cand_all & sum_toks)
+        denom = max(1.0, total_top_weight)
+        raw = (matched_weight / denom) + 0.08 * float(min(extra_hits, 4))
+        return round(max(0.0, min(1.0, raw)), 6)
+
+    def synthesize(self, max_chars: int = 2500) -> str:
+        """Synthesize a strictly <= `max_chars` macro-insight block for agent prompts."""
+        cap = int(max_chars)
+        if cap <= 0:
+            return ""
+        if not self.wins:
+            return _truncate_str("No verified wins recorded yet.", cap)
+
+        tot_gain = sum(float(w.get("gain") or 0.0) for w in self.wins)
+        best_win = max(self.wins, key=lambda w: float(w.get("gain") or 0.0))
+        islands = sorted({int(w.get("island") or 0) for w in self.wins})
+        header = (
+            f"## Meta-Scratchpad (Verified Win Insights)\n"
+            f"Wins: {len(self.wins)} | Cumulative gain: +{tot_gain:.4f} | "
+            f"Best single gain: +{float(best_win['gain']):.4f} (iter {best_win['iteration']}) | "
+            f"Active islands: {islands}"
+        )
+        if len(header) >= cap:
+            return _truncate_str(header, cap)
+
+        lines: List[str] = [header]
+        patterns = self.top_patterns(limit=6)
+        if patterns:
+            pat_strs = [f"{p['tag']} ({p['count']}x, avg +{p['mean_gain']:.4f})" for p in patterns]
+            lines.append("Recurring positive patterns: " + ", ".join(pat_strs))
+
+        top_wins = sorted(self.wins, key=lambda w: (float(w["gain"]), int(w["iteration"])), reverse=True)[:5]
+        lines.append("Top verified breakthroughs:")
+        seen_iters: Set[int] = set()
+        for w in top_wins:
+            seen_iters.add(int(w["iteration"]))
+            tag_s = f" [{', '.join(w['tags'])}]" if w.get("tags") else ""
+            lines.append(
+                f"- iter {w['iteration']} (island {w['island']}, +{float(w['gain']):.4f}){tag_s}: "
+                f"{_truncate_str(w['summary'], 180)}"
+            )
+
+        recent = [w for w in self.wins[-3:] if int(w["iteration"]) not in seen_iters]
+        if recent:
+            lines.append("Recent verified wins:")
+            for w in reversed(recent):
+                lines.append(
+                    f"- iter {w['iteration']} (island {w['island']}, +{float(w['gain']):.4f}): "
+                    f"{_truncate_str(w['summary'], 160)}"
+                )
+
+        packed: List[str] = []
+        used = 0
+        for ln in lines:
+            add = len(ln) + (1 if packed else 0)
+            if used + add <= cap:
+                packed.append(ln)
+                used += add
+            else:
+                break
+        out = "\n".join(packed)
+        if len(out) > cap:
+            out = _truncate_str(out, cap)
+        return out
+
+    def render_win_patterns_md(self) -> str:
+        """Render a structured Markdown `WIN_PATTERNS.md` report mirroring `DEAD_ENDS.md`."""
+        lines: List[str] = ["# WIN_PATTERNS", ""]
+        if not self.wins:
+            lines.append("No verified winning patterns recorded yet.")
+            return "\n".join(lines) + "\n"
+
+        tot_gain = sum(float(w.get("gain") or 0.0) for w in self.wins)
+        islands = sorted({int(w.get("island") or 0) for w in self.wins})
+        lines.append(
+            f"Verified positive mutations ({len(self.wins)} wins, cumulative gain `+{tot_gain:.5f}`, "
+            f"islands: {', '.join(str(i) for i in islands)}):"
+        )
+        lines.append("")
+
+        patterns = self.top_patterns(limit=12)
+        if patterns:
+            lines.append("## Recurring Positive Patterns")
+            lines.append("")
+            for p in patterns:
+                hit_s = f" ({p['count']}x)" if p["count"] > 1 else " (1x)"
+                lines.append(
+                    f"- **{p['tag']}**{hit_s} — avg gain `+{p['mean_gain']:.5f}`, "
+                    f"best `+{p['best_gain']:.5f}`, islands `{p['islands']}`"
+                )
+            lines.append("")
+
+        lines.append("## Top Verified Breakthroughs")
+        lines.append("")
+        ranked = sorted(self.wins, key=lambda w: (float(w["gain"]), int(w["iteration"])), reverse=True)
+        for w in ranked[:20]:
+            tag_s = f" | tags: {', '.join(w['tags'])}" if w.get("tags") else ""
+            commit_s = f" `{w['commit'][:10]}`" if w.get("commit") else ""
+            lines.append(
+                f"- **iter {w['iteration']}**{commit_s} (island {w['island']}, gain `+{float(w['gain']):.5f}`{tag_s}): "
+                f"{w['summary']}"
+            )
+            if w.get("diff_excerpt"):
+                excerpt = re.sub(r"\s+", " ", str(w["diff_excerpt"])).strip()
+                lines.append(f"  - Diff excerpt: `{_truncate_str(excerpt, 200)}`")
+        return "\n".join(lines) + "\n"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "schema": "nnharness.meta_scratchpad/v1",
+            "max_entries": self.max_entries,
+            "wins": [dict(w, tags=list(w.get("tags") or [])) for w in self.wins],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "MetaScratchpad":
+        obj = cls(max_entries=int(data.get("max_entries", 200)))
+        for w in data.get("wins") or []:
+            if not isinstance(w, dict):
+                continue
+            obj.wins.append({
+                "iteration": int(w.get("iteration", 0)),
+                "commit": str(w.get("commit") or ""),
+                "gain": float(_finite_float(w.get("gain")) or 0.0),
+                "summary": str(w.get("summary") or ""),
+                "diff_excerpt": str(w.get("diff_excerpt") or ""),
+                "island": int(w.get("island", 0)),
+                "tags": [str(t).lower() for t in (w.get("tags") or []) if str(t).strip()],
+                "ts": float(w.get("ts") or 0.0),
+            })
+        return obj
+
+
+# ------------------------------------------------------------------ 15. AdaEvolve Adaptive Island Controller
+class AdaEvolveController:
+    """UC Berkeley SkyDiscover AdaEvolve + bounded EvoX strategy pivot + orthogonal crossover.
+
+    - Routes compute across `num_islands` via a scale-invariant UCB island bandit driven by
+      each island's EMA accumulated improvement signal (`ema_gain`), concentrating trials on
+      productive islands while starving dead ones.
+    - Selects 1 primary elite parent from the active island + up to `n_inspirations`
+      orthogonal high-performing ancestors from other islands maximizing AST/shingle
+      novelty distance (`NoveltyFilter.similarity`).
+    - Adapts strictly whitelisted search strategy parameters (`mutation_style`,
+      `exploration_c` in `[0.5, 2.5]`, `novelty_threshold` in `[0.75, 0.95]`) on global
+      stalls — never mutating harness, guard, or evaluator code.
+    """
+
+    MUTATION_STYLES: Tuple[str, ...] = ("tweak", "crossover", "architectural_leap")
+    EXPLORATION_C_BOUNDS: Tuple[float, float] = (0.5, 2.5)
+    NOVELTY_THRESHOLD_BOUNDS: Tuple[float, float] = (0.75, 0.95)
+
+    def __init__(
+        self,
+        num_islands: int = 3,
+        *,
+        direction: str = "minimize",
+        ema_alpha: float = 0.35,
+        stall_pivot_after: int = 4,
+        exploration_c: float = 1.0,
+        novelty_threshold: float = 0.88,
+        max_elites_per_island: int = 12,
+    ):
+        d = str(direction).strip().lower()
+        if d not in ("minimize", "maximize"):
+            raise ValueError(f"direction must be 'minimize' or 'maximize', got {direction!r}")
+        alpha = float(ema_alpha)
+        if not (0.0 < alpha <= 1.0):
+            raise ValueError(f"ema_alpha must be in (0.0, 1.0], got {ema_alpha!r}")
+
+        self.num_islands = max(1, int(num_islands))
+        self.direction = d
+        self.ema_alpha = alpha
+        self.stall_pivot_after = max(1, int(stall_pivot_after))
+        self.max_elites_per_island = max(1, int(max_elites_per_island))
+
+        self.strategy: Dict[str, Any] = {
+            "mutation_style": "tweak",
+            "exploration_c": self._clamp_exploration(exploration_c),
+            "novelty_threshold": self._clamp_novelty(novelty_threshold),
+            "pivot_count": 0,
+            "last_pivot_reason": "",
+        }
+        self.islands: List[Dict[str, Any]] = [self._empty_island(i) for i in range(self.num_islands)]
+        self.global_trials = 0
+        self.global_stalls = 0
+        self.total_improvements = 0
+        self._novelty = NoveltyFilter(threshold=self.strategy["novelty_threshold"])
+
+    @classmethod
+    def _clamp_exploration(cls, val: float) -> float:
+        lo, hi = cls.EXPLORATION_C_BOUNDS
+        return round(max(lo, min(hi, float(val))), 4)
+
+    @classmethod
+    def _clamp_novelty(cls, val: float) -> float:
+        lo, hi = cls.NOVELTY_THRESHOLD_BOUNDS
+        return round(max(lo, min(hi, float(val))), 4)
+
+    @staticmethod
+    def _empty_island(idx: int) -> Dict[str, Any]:
+        return {
+            "island": idx,
+            "trials": 0,
+            "improvements": 0,
+            "stalls": 0,
+            "ema_gain": 0.0,
+            "ema_hit_rate": 0.0,
+            "total_gain": 0.0,
+            "best_score": None,
+            "elites": [],
+        }
+
+    def _better(self, new_val: float, old_val: float) -> bool:
+        return (new_val > old_val) if self.direction == "maximize" else (new_val < old_val)
+
+    def _meta_guidance(self) -> str:
+        style = self.strategy["mutation_style"]
+        exp_c = self.strategy["exploration_c"]
+        nov_th = self.strategy["novelty_threshold"]
+        if style == "tweak":
+            return (
+                f"Strategy=tweak (exploration_c={exp_c}, novelty_threshold={nov_th}): "
+                "refine the primary elite with focused, high-confidence single-axis improvements."
+            )
+        if style == "crossover":
+            return (
+                f"Strategy=crossover (exploration_c={exp_c}, novelty_threshold={nov_th}): "
+                "synthesize a hybrid combining the primary elite with mechanisms from the orthogonal inspiration ancestors."
+            )
+        return (
+            f"Strategy=architectural_leap (exploration_c={exp_c}, novelty_threshold={nov_th}): "
+            "campaign is stalled in a local basin; propose a structurally distinct mechanism/architecture "
+            "inspired by orthogonal islands while respecting hard constraints."
+        )
+
+    def select_island(self) -> int:
+        """Select the next island using a scale-invariant EMA-gain UCB bandit."""
+        if self.num_islands == 1:
+            return 0
+        # Explore every island once first
+        for isl in self.islands:
+            if int(isl["trials"]) == 0:
+                return int(isl["island"])
+
+        total_n = max(1, sum(int(isl["trials"]) for isl in self.islands))
+        log_n = math.log(float(max(2, total_n)))
+        max_ema = max(float(isl["ema_gain"]) for isl in self.islands)
+        # Scale exploration constant relative to normalized [0, 1] productivity so dead islands starve cleanly
+        c_eff = 0.30 * float(self.strategy["exploration_c"])
+
+        best_idx = 0
+        best_ucb = float("-inf")
+        for isl in self.islands:
+            n_i = max(1, int(isl["trials"]))
+            norm_gain = (float(isl["ema_gain"]) / max_ema) if max_ema > 1e-12 else 0.0
+            hit_rate = float(isl.get("ema_hit_rate", 0.0))
+            productivity = 0.70 * norm_gain + 0.30 * hit_rate
+            ucb = productivity + c_eff * math.sqrt(log_n / float(n_i))
+            if ucb > best_ucb:
+                best_ucb = ucb
+                best_idx = int(isl["island"])
+        return best_idx
+
+    def _island_best_elite(self, idx: int) -> Optional[Dict[str, Any]]:
+        elites = self.islands[idx]["elites"]
+        if not elites:
+            return None
+        return max(
+            elites,
+            key=lambda e: (float(e["score"]) if self.direction == "maximize" else -float(e["score"]), float(e.get("ts", 0.0))),
+        )
+
+    def select_parents(self, island: int, *, n_inspirations: int = 2) -> Dict[str, Any]:
+        """Select 1 primary elite from `island` + up to `n_inspirations` orthogonal ancestors from other islands."""
+        idx = int(island) % self.num_islands
+        primary = self._island_best_elite(idx)
+        if primary is None:
+            # Fall back to best elite across all islands if this island is empty
+            all_elites = [e for isl in self.islands for e in isl["elites"]]
+            if all_elites:
+                primary = max(
+                    all_elites,
+                    key=lambda e: (float(e["score"]) if self.direction == "maximize" else -float(e["score"]), float(e.get("ts", 0.0))),
+                )
+
+        if primary is None:
+            return {
+                "island": idx,
+                "primary": None,
+                "inspirations": [],
+                "strategy": dict(self.strategy),
+                "meta_guidance": self._meta_guidance(),
+            }
+
+        k_insp = max(0, int(n_inspirations))
+        # Candidate pool: high-performing elites strictly from OTHER islands
+        pool: List[Dict[str, Any]] = []
+        for other_idx, isl in enumerate(self.islands):
+            if other_idx == idx:
+                continue
+            ranked_other = sorted(
+                isl["elites"],
+                key=lambda e: (float(e["score"]) if self.direction == "maximize" else -float(e["score"]), float(e.get("ts", 0.0))),
+                reverse=True,
+            )
+            for cand in ranked_other[:4]:
+                if cand["candidate_id"] != primary["candidate_id"]:
+                    pool.append(cand)
+
+        inspirations: List[Dict[str, Any]] = []
+        if k_insp > 0 and pool:
+            # Compute normalized quality scores across the pool as a secondary tie-breaker
+            scores = [float(c["score"]) for c in pool if _finite_float(c.get("score")) is not None]
+            lo_s = min(scores) if scores else 0.0
+            hi_s = max(scores) if scores else 0.0
+            span_s = hi_s - lo_s
+
+            def _norm_q(c: Dict[str, Any]) -> float:
+                fv = _finite_float(c.get("score"))
+                if fv is None or span_s <= 1e-12:
+                    return 0.5
+                return (fv - lo_s) / span_s if self.direction == "maximize" else (hi_s - fv) / span_s
+
+            # Greedy max-min novelty distance selection via NoveltyFilter.similarity
+            selected_texts: List[str] = [str(primary.get("code_text") or "")]
+            remaining = list(pool)
+            for _ in range(min(k_insp, len(remaining))):
+                best_pos = 0
+                best_obj = float("-inf")
+                best_min_dist = 0.0
+                for pos, cand in enumerate(remaining):
+                    ctext = str(cand.get("code_text") or "")
+                    min_dist = min(
+                        1.0 - self._novelty.similarity(ctext, ref_t)
+                        for ref_t in selected_texts
+                    )
+                    # Heavily prioritize orthogonality (0.85) with quality tie-breaker (0.15)
+                    obj = 0.85 * min_dist + 0.15 * _norm_q(cand)
+                    if obj > best_obj:
+                        best_obj = obj
+                        best_pos = pos
+                        best_min_dist = min_dist
+                picked = remaining.pop(best_pos)
+                item = dict(picked)
+                item["novelty_distance"] = round(best_min_dist, 6)
+                inspirations.append(item)
+                selected_texts.append(str(picked.get("code_text") or ""))
+
+        return {
+            "island": idx,
+            "primary": dict(primary),
+            "inspirations": inspirations,
+            "strategy": dict(self.strategy),
+            "meta_guidance": self._meta_guidance(),
+        }
+
+    def record_outcome(
+        self,
+        *,
+        island: int,
+        candidate_id: str,
+        code_text: str,
+        score: Optional[float],
+        improved: bool,
+        gain: float = 0.0,
+        summary: str = "",
+    ) -> Dict[str, Any]:
+        """Record an island trial outcome, update EMA signals, maintain elites, and pivot on stalls."""
+        idx = int(island) % self.num_islands
+        isl = self.islands[idx]
+        isl["trials"] = int(isl["trials"]) + 1
+        self.global_trials += 1
+
+        fscore = _finite_float(score)
+        fgain = _finite_float(gain)
+        is_imp = bool(improved)
+        eff_gain = max(0.0, fgain if fgain is not None else 0.0) if is_imp else 0.0
+        # Ensure a verified improvement with gain==0 still produces tiny positive signal vs dead 0.0
+        signal_val = eff_gain if (not is_imp or eff_gain > 0.0) else 1e-6
+
+        a = self.ema_alpha
+        isl["ema_gain"] = (1.0 - a) * float(isl["ema_gain"]) + a * signal_val
+        isl["ema_hit_rate"] = (1.0 - a) * float(isl.get("ema_hit_rate", 0.0)) + a * (1.0 if is_imp else 0.0)
+        isl["total_gain"] = float(isl["total_gain"]) + eff_gain
+
+        if is_imp:
+            isl["improvements"] = int(isl["improvements"]) + 1
+            isl["stalls"] = 0
+            self.total_improvements += 1
+            self.global_stalls = 0
+        else:
+            isl["stalls"] = int(isl["stalls"]) + 1
+            self.global_stalls += 1
+
+        if fscore is not None:
+            cur_best = isl.get("best_score")
+            if cur_best is None or self._better(fscore, float(cur_best)):
+                isl["best_score"] = fscore
+            elite_entry = {
+                "candidate_id": str(candidate_id),
+                "island": idx,
+                "code_text": str(code_text or ""),
+                "score": fscore,
+                "gain": round(eff_gain, 8),
+                "summary": str(summary or "").strip()[:300],
+                "ts": round(time.time(), 3),
+            }
+            # Replace existing entry with same candidate_id or append, then keep top elites
+            elites = [e for e in isl["elites"] if e["candidate_id"] != elite_entry["candidate_id"]]
+            elites.append(elite_entry)
+            elites.sort(
+                key=lambda e: (float(e["score"]) if self.direction == "maximize" else -float(e["score"]), float(e["ts"])),
+                reverse=True,
+            )
+            isl["elites"] = elites[:self.max_elites_per_island]
+
+        # Bounded EvoX-safe strategy adaptation (strictly whitelisted parameters only)
+        pivoted = False
+        if is_imp:
+            self.strategy["exploration_c"] = self._clamp_exploration(self.strategy["exploration_c"] - 0.10)
+            self.strategy["novelty_threshold"] = self._clamp_novelty(self.strategy["novelty_threshold"] + 0.02)
+            if self.strategy["mutation_style"] == "architectural_leap":
+                self.strategy["mutation_style"] = "crossover"
+            elif self.strategy["mutation_style"] == "crossover" and isl["improvements"] >= 2:
+                self.strategy["mutation_style"] = "tweak"
+        elif self.global_stalls >= self.stall_pivot_after and (self.global_stalls % self.stall_pivot_after == 0):
+            old_style = self.strategy["mutation_style"]
+            style_idx = self.MUTATION_STYLES.index(old_style) if old_style in self.MUTATION_STYLES else 0
+            new_style = self.MUTATION_STYLES[min(len(self.MUTATION_STYLES) - 1, style_idx + 1)]
+            self.strategy["mutation_style"] = new_style
+            self.strategy["exploration_c"] = self._clamp_exploration(self.strategy["exploration_c"] + 0.35)
+            self.strategy["novelty_threshold"] = self._clamp_novelty(self.strategy["novelty_threshold"] - 0.04)
+            self.strategy["pivot_count"] = int(self.strategy["pivot_count"]) + 1
+            self.strategy["last_pivot_reason"] = (
+                f"global_stalls={self.global_stalls} >= {self.stall_pivot_after}: "
+                f"{old_style} -> {new_style}"
+            )
+            pivoted = True
+
+        self._novelty.threshold = float(self.strategy["novelty_threshold"])
+        return {
+            "island": idx,
+            "improved": is_imp,
+            "ema_gain": round(float(isl["ema_gain"]), 8),
+            "global_stalls": self.global_stalls,
+            "pivoted": pivoted,
+            "strategy": dict(self.strategy),
+            "meta_guidance": self._meta_guidance(),
+        }
+
+    def status_summary(self) -> Dict[str, Any]:
+        return {
+            "num_islands": self.num_islands,
+            "direction": self.direction,
+            "global_trials": self.global_trials,
+            "global_stalls": self.global_stalls,
+            "total_improvements": self.total_improvements,
+            "strategy": dict(self.strategy),
+            "meta_guidance": self._meta_guidance(),
+            "islands": [
+                {
+                    "island": isl["island"],
+                    "trials": isl["trials"],
+                    "improvements": isl["improvements"],
+                    "stalls": isl["stalls"],
+                    "ema_gain": round(float(isl["ema_gain"]), 8),
+                    "total_gain": round(float(isl["total_gain"]), 6),
+                    "best_score": isl["best_score"],
+                    "elites_count": len(isl["elites"]),
+                }
+                for isl in self.islands
+            ],
+        }
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "schema": "nnharness.adaevolve/v1",
+            "num_islands": self.num_islands,
+            "direction": self.direction,
+            "ema_alpha": self.ema_alpha,
+            "stall_pivot_after": self.stall_pivot_after,
+            "max_elites_per_island": self.max_elites_per_island,
+            "global_trials": self.global_trials,
+            "global_stalls": self.global_stalls,
+            "total_improvements": self.total_improvements,
+            "strategy": dict(self.strategy),
+            "islands": [
+                dict(isl, elites=[dict(e) for e in isl["elites"]])
+                for isl in self.islands
+            ],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "AdaEvolveController":
+        strat = data.get("strategy") or {}
+        obj = cls(
+            num_islands=int(data.get("num_islands", 3)),
+            direction=str(data.get("direction", "minimize")),
+            ema_alpha=float(data.get("ema_alpha", 0.35)),
+            stall_pivot_after=int(data.get("stall_pivot_after", 4)),
+            exploration_c=float(strat.get("exploration_c", 1.0)),
+            novelty_threshold=float(strat.get("novelty_threshold", 0.88)),
+            max_elites_per_island=int(data.get("max_elites_per_island", 12)),
+        )
+        style = str(strat.get("mutation_style") or "tweak")
+        if style not in cls.MUTATION_STYLES:
+            style = "tweak"
+        obj.strategy["mutation_style"] = style
+        obj.strategy["pivot_count"] = int(strat.get("pivot_count", 0))
+        obj.strategy["last_pivot_reason"] = str(strat.get("last_pivot_reason") or "")
+        obj.global_trials = int(data.get("global_trials", 0))
+        obj.global_stalls = int(data.get("global_stalls", 0))
+        obj.total_improvements = int(data.get("total_improvements", 0))
+        raw_islands = data.get("islands") or []
+        for idx, raw in enumerate(raw_islands[:obj.num_islands]):
+            if not isinstance(raw, dict):
+                continue
+            isl = obj._empty_island(idx)
+            isl.update({
+                "trials": int(raw.get("trials", 0)),
+                "improvements": int(raw.get("improvements", 0)),
+                "stalls": int(raw.get("stalls", 0)),
+                "ema_gain": float(raw.get("ema_gain", 0.0)),
+                "ema_hit_rate": float(raw.get("ema_hit_rate", 0.0)),
+                "total_gain": float(raw.get("total_gain", 0.0)),
+                "best_score": _finite_float(raw.get("best_score")),
+                "elites": [dict(e) for e in (raw.get("elites") or []) if isinstance(e, dict)],
+            })
+            obj.islands[idx] = isl
+        obj._novelty.threshold = float(obj.strategy["novelty_threshold"])
+        return obj
+
+
+# ------------------------------------------------------------------ 16. 5-Gate Zero-GPU ProposalScreener (RPM)
+_DEFAULT_FORBIDDEN_CALLS: Set[str] = {
+    "eval",
+    "exec",
+    "__import__",
+    "os.system",
+    "os.popen",
+    "os.kill",
+    "os.killpg",
+    "subprocess.run",
+    "subprocess.Popen",
+    "subprocess.call",
+    "subprocess.check_call",
+    "subprocess.check_output",
+    "shutil.rmtree",
+    "urllib.request.urlopen",
+    "socket.create_connection",
+    "socket.socket",
+    "requests.get",
+    "requests.post",
+    "httpx.get",
+    "httpx.post",
+}
+
+
+def _dotted_name(node: ast.AST) -> str:
+    parts: List[str] = []
+    cur: Optional[ast.AST] = node
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id)
+        return ".".join(reversed(parts))
+    return ""
+
+
+def _find_forbidden_calls(tree: ast.AST, forbidden: Set[str]) -> List[str]:
+    """AST-level check for forbidden calls (tracks `from mod import fn as alias` bindings)."""
+    aliases: Dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name
+                aliases[local] = alias.name
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            for alias in node.names:
+                local = alias.asname or alias.name
+                aliases[local] = f"{mod}.{alias.name}" if mod else alias.name
+
+    hits: List[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        raw_name = _dotted_name(node.func)
+        if not raw_name:
+            continue
+        resolved = raw_name
+        head = raw_name.split(".", 1)[0]
+        if head in aliases:
+            tail = raw_name[len(head):]
+            resolved = aliases[head] + tail
+        if raw_name in forbidden or resolved in forbidden:
+            if resolved not in hits:
+                hits.append(resolved)
+    return hits
+
+
+def _fallback_compare_complexity(base_text: str, cand_text: str, *, filename: str = "target.py") -> Dict[str, Any]:
+    """Pure-stdlib complexity comparator used when `nnharness.parsimony` is not yet available."""
+    def _measure(txt: str) -> Tuple[int, int, float]:
+        loc = sum(1 for ln in txt.splitlines() if ln.strip() and not ln.strip().startswith("#"))
+        ast_nodes = 0
+        if filename.endswith(".py"):
+            try:
+                ast_nodes = sum(1 for _ in ast.walk(ast.parse(txt)))
+            except SyntaxError:
+                ast_nodes = 0
+        score = float(ast_nodes) + 2.0 * float(loc) if ast_nodes > 0 else float(loc) + 0.2 * float(len(txt.split()))
+        return ast_nodes, loc, score
+
+    b_ast, b_loc, b_sc = _measure(base_text)
+    c_ast, c_loc, c_sc = _measure(cand_text)
+    delta = c_sc - b_sc
+    ratio = (c_sc / b_sc) if b_sc > 1e-9 else (1.0 if c_sc <= 1e-9 else 2.0)
+    return {
+        "delta_score": round(delta, 4),
+        "delta_ast_nodes": c_ast - b_ast,
+        "delta_loc": c_loc - b_loc,
+        "simpler": delta < 0.0,
+        "bloat_ratio": round(ratio, 4),
+    }
+
+
+class ProposalScreener:
+    """AIRA-dojo RPM + 5-Gate Zero-GPU Proposal Screening Funnel.
+
+    Screens K candidate proposals BEFORE spending GPU compute:
+      Gate 1: `evolve_blocks` outer-skeleton verification (when `region_locked=True`).
+      Gate 2: Python `ast.parse` syntax + AST forbidden-call sanity (when `.py`).
+      Gate 3: `NoveltyFilter` duplicate rejection (against archive & intra-batch siblings).
+      Gate 4: Composite dry-rank score combining `parsimony` complexity, `FailureMemory`
+              dead-end penalty/rejection, `MetaScratchpad` winning-tag affinity, and optional
+              pluggable `rpm_scorer(candidate) -> float` callback.
+      Gate 5: Optional `micro_probe_fn(candidate) -> Dict[str, Any]` Agentic RPM hook.
+    """
+
+    def __init__(
+        self,
+        *,
+        region_locked: bool = False,
+        novelty_filter: Optional[NoveltyFilter] = None,
+        failure_memory: Optional[Any] = None,
+        meta_scratchpad: Optional[MetaScratchpad] = None,
+        rpm_scorer: Optional[Callable[[Dict[str, Any]], float]] = None,
+        micro_probe_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        forbidden_calls: Optional[Sequence[str]] = None,
+        allow_network_calls: bool = False,
+        dead_end_reject_threshold: float = 0.72,
+        register_selected_novelty: bool = False,
+    ):
+        self.region_locked = bool(region_locked)
+        self.novelty_filter = novelty_filter
+        self.failure_memory = failure_memory
+        self.meta_scratchpad = meta_scratchpad
+        self.rpm_scorer = rpm_scorer
+        self.micro_probe_fn = micro_probe_fn
+        self.dead_end_reject_threshold = max(0.0, min(1.0, float(dead_end_reject_threshold)))
+        self.register_selected_novelty = bool(register_selected_novelty)
+
+        if forbidden_calls is not None:
+            self.forbidden_calls: Set[str] = {str(c).strip() for c in forbidden_calls if str(c).strip()}
+        elif allow_network_calls:
+            self.forbidden_calls = {"eval", "exec", "__import__", "os.system", "os.popen", "shutil.rmtree"}
+        else:
+            self.forbidden_calls = set(_DEFAULT_FORBIDDEN_CALLS)
+
+    def _failure_rows(self) -> List[Dict[str, Any]]:
+        fm = self.failure_memory
+        if fm is None:
+            return []
+        if hasattr(fm, "all_rows") and callable(fm.all_rows):
+            return list(fm.all_rows())
+        if isinstance(fm, (list, tuple)):
+            return [r for r in fm if isinstance(r, dict)]
+        return []
+
+    def _dead_end_match(self, cand: Dict[str, Any], failure_rows: Sequence[Dict[str, Any]]) -> Tuple[float, Optional[str]]:
+        if not failure_rows:
+            return 0.0, None
+        code = str(cand.get("code") or "")
+        base_code = str(cand.get("base_code") or "")
+        added_code = ""
+        if code and base_code:
+            base_lines = {ln.strip() for ln in base_code.splitlines() if ln.strip()}
+            added_code = "\n".join(ln for ln in code.splitlines() if ln.strip() and ln.strip() not in base_lines)
+        elif code and not cand.get("diff"):
+            added_code = code[:1500]
+        blob = " ".join([
+            str(cand.get("hypothesis") or ""),
+            str(cand.get("diff") or ""),
+            str(cand.get("summary") or ""),
+            added_code[:1500],
+            " ".join(str(t) for t in (cand.get("tags") or ())),
+        ])
+        cand_toks = _extract_meaningful_tokens(blob)
+        if not cand_toks:
+            return 0.0, None
+
+        best_overlap = 0.0
+        best_desc: Optional[str] = None
+        for row in failure_rows:
+            fc = str(row.get("failed_change") or row.get("change") or "").strip()
+            fc_toks = _extract_meaningful_tokens(fc)
+            if not fc_toks:
+                continue
+            inter = len(cand_toks & fc_toks)
+            if inter == 0:
+                continue
+            # Recall over the dead-end's failed_change tokens + tag boost
+            recall = float(inter) / float(len(fc_toks))
+            row_tags = {str(t).lower() for t in (row.get("tags") or ()) if str(t).strip()}
+            cand_tags = {str(t).lower() for t in (cand.get("tags") or ()) if str(t).strip()}
+            tag_bonus = 0.15 if (row_tags & cand_tags) else 0.0
+            score = min(1.0, recall + tag_bonus)
+            if score > best_overlap:
+                best_overlap = score
+                best_desc = fc
+        return round(best_overlap, 6), best_desc
+
+    @staticmethod
+    def _compare_parsimony(base_code: str, code: str, filename: str) -> Dict[str, Any]:
+        try:
+            from .parsimony import compare_complexity
+            return compare_complexity(base_code, code, filename=filename)
+        except Exception:  # noqa: BLE001
+            return _fallback_compare_complexity(base_code, code, filename=filename)
+
+    def screen_batch(
+        self,
+        candidates: Sequence[Dict[str, Any]],
+        *,
+        top_k: int = 1,
+        est_gpu_s_per_run: float = 60.0,
+    ) -> Dict[str, Any]:
+        """Screen a batch of candidate proposals through all 5 zero-GPU gates."""
+        k_sel = max(0, int(top_k))
+        gpu_unit = max(0.0, float(_finite_float(est_gpu_s_per_run) or 0.0))
+        failure_rows = self._failure_rows()
+        batch_th = self.novelty_filter.threshold if self.novelty_filter is not None else 0.88
+        batch_k = self.novelty_filter.k if self.novelty_filter is not None else 4
+        batch_novelty = NoveltyFilter(threshold=batch_th, k=batch_k)
+
+        rejected: List[Dict[str, Any]] = []
+        pre_probe: List[Dict[str, Any]] = []
+        gate_counts: Dict[str, int] = {
+            "total": len(candidates),
+            "rejected_evolve_blocks": 0,
+            "rejected_syntax": 0,
+            "rejected_static_sanity": 0,
+            "rejected_novelty": 0,
+            "rejected_dead_end": 0,
+            "rejected_micro_probe": 0,
+            "ranked_survivors": 0,
+            "selected": 0,
+            "screened_out_total": 0,
+        }
+
+        for idx, raw_cand in enumerate(candidates or ()):
+            cand = dict(raw_cand) if isinstance(raw_cand, dict) else {"id": f"cand-{idx}", "code": str(raw_cand)}
+            cid = str(cand.get("id") or f"cand-{idx}")
+            code = str(cand.get("code") or "")
+            base_code = str(cand.get("base_code") or "")
+            filename = str(cand.get("filename") or "target.py")
+            hypothesis = str(cand.get("hypothesis") or "")
+            diff_text = str(cand.get("diff") or "")
+
+            # Gate 1: evolve_blocks outer-skeleton check
+            if self.region_locked or bool(cand.get("region_locked", False)):
+                from .evolve_blocks import check_proposed_content, parse_evolve_blocks
+                if base_code:
+                    eb_res = check_proposed_content(base_code, code)
+                    if not eb_res.get("allowed"):
+                        gate_counts["rejected_evolve_blocks"] += 1
+                        rejected.append({
+                            "id": cid,
+                            "gate": "evolve_blocks",
+                            "reason": str(eb_res.get("reason") or "modified code outside # EVOLVE-BLOCK"),
+                        })
+                        continue
+                else:
+                    eb_parse = parse_evolve_blocks(code)
+                    if not eb_parse.get("ok"):
+                        gate_counts["rejected_evolve_blocks"] += 1
+                        rejected.append({
+                            "id": cid,
+                            "gate": "evolve_blocks",
+                            "reason": str(eb_parse.get("error") or "invalid # EVOLVE-BLOCK markers"),
+                        })
+                        continue
+
+            # Gate 2: Python syntax + AST forbidden-call sanity
+            if filename.lower().endswith(".py") and code.strip():
+                try:
+                    tree = ast.parse(code, filename=filename)
+                except SyntaxError as exc:
+                    gate_counts["rejected_syntax"] += 1
+                    rejected.append({
+                        "id": cid,
+                        "gate": "syntax",
+                        "reason": f"SyntaxError (line {exc.lineno}): {exc.msg}",
+                    })
+                    continue
+                if self.forbidden_calls:
+                    bad_calls = _find_forbidden_calls(tree, self.forbidden_calls)
+                    if bad_calls:
+                        gate_counts["rejected_static_sanity"] += 1
+                        rejected.append({
+                            "id": cid,
+                            "gate": "static_sanity",
+                            "reason": f"forbidden call(s) detected: {', '.join(bad_calls)}",
+                        })
+                        continue
+
+            # Gate 3: NoveltyFilter duplicate rejection (archive + intra-batch)
+            nov_text = code if code.strip() else diff_text
+            if nov_text.strip():
+                if self.novelty_filter is not None:
+                    arch_chk = self.novelty_filter.check(nov_text)
+                    if not arch_chk["novel"]:
+                        gate_counts["rejected_novelty"] += 1
+                        rejected.append({
+                            "id": cid,
+                            "gate": "novelty",
+                            "reason": (
+                                f"near-duplicate of {arch_chk['most_similar']} "
+                                f"(sim={arch_chk['max_similarity']:.3f})"
+                            ),
+                            "max_similarity": arch_chk["max_similarity"],
+                            "most_similar": arch_chk["most_similar"],
+                        })
+                        continue
+                intra_chk = batch_novelty.check(nov_text)
+                if not intra_chk["novel"]:
+                    gate_counts["rejected_novelty"] += 1
+                    rejected.append({
+                        "id": cid,
+                        "gate": "novelty",
+                        "reason": (
+                            f"intra-batch duplicate of {intra_chk['most_similar']} "
+                            f"(sim={intra_chk['max_similarity']:.3f})"
+                        ),
+                        "max_similarity": intra_chk["max_similarity"],
+                        "most_similar": intra_chk["most_similar"],
+                    })
+                    continue
+                batch_novelty.register(nov_text, cid)
+
+            # Gate 4: Composite dry-rank score (parsimony + FailureMemory + MetaScratchpad + optional RPM callback)
+            fail_pen, fail_match = self._dead_end_match(cand, failure_rows)
+            if fail_pen >= self.dead_end_reject_threshold and fail_match:
+                gate_counts["rejected_dead_end"] += 1
+                rejected.append({
+                    "id": cid,
+                    "gate": "dead_end",
+                    "reason": f"repeats known dead end '{fail_match}' (overlap={fail_pen:.2f})",
+                    "failure_penalty": fail_pen,
+                    "matched_dead_end": fail_match,
+                })
+                continue
+
+            parsimony_bonus = 0.0
+            parsimony_info: Optional[Dict[str, Any]] = None
+            if base_code and code:
+                parsimony_info = self._compare_parsimony(base_code, code, filename)
+                if parsimony_info.get("simpler"):
+                    parsimony_bonus = 0.15
+                else:
+                    bloat = float(parsimony_info.get("bloat_ratio") or 1.0)
+                    if bloat > 1.0:
+                        parsimony_bonus = -min(0.40, 0.25 * (bloat - 1.0))
+
+            scratch_aff = 0.0
+            if self.meta_scratchpad is not None:
+                scratch_aff = self.meta_scratchpad.affinity_score(
+                    f"{hypothesis} {diff_text} {code[:1500]}",
+                    tags=cand.get("tags"),
+                )
+
+            rpm_val = 0.0
+            if self.rpm_scorer is not None:
+                try:
+                    rv = _finite_float(self.rpm_scorer(cand))
+                    if rv is not None:
+                        rpm_val = rv
+                except Exception:  # noqa: BLE001
+                    rpm_val = 0.0
+
+            dry_score = round(parsimony_bonus - 0.60 * fail_pen + 0.50 * scratch_aff + rpm_val, 6)
+            pre_probe.append({
+                "id": cid,
+                "idx": idx,
+                "dry_rank_score": dry_score,
+                "score_breakdown": {
+                    "parsimony_bonus": round(parsimony_bonus, 6),
+                    "failure_penalty": fail_pen,
+                    "scratchpad_affinity": scratch_aff,
+                    "rpm_score": round(rpm_val, 6),
+                    "parsimony": parsimony_info,
+                },
+                "candidate": cand,
+                "nov_text": nov_text,
+            })
+
+        pre_probe.sort(key=lambda item: (-item["dry_rank_score"], item["idx"]))
+
+        # Gate 5: Optional micro_probe_fn hook for Agentic RPM quick validation
+        ranked: List[Dict[str, Any]] = []
+        for item in pre_probe:
+            probe_out: Optional[Dict[str, Any]] = None
+            if self.micro_probe_fn is not None:
+                try:
+                    raw_probe = self.micro_probe_fn(item["candidate"])
+                    probe_out = dict(raw_probe) if isinstance(raw_probe, dict) else {"ok": bool(raw_probe)}
+                except Exception as exc:  # noqa: BLE001
+                    probe_out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+                if not probe_out.get("ok", True):
+                    gate_counts["rejected_micro_probe"] += 1
+                    rejected.append({
+                        "id": item["id"],
+                        "gate": "micro_probe",
+                        "reason": str(probe_out.get("error") or probe_out.get("reason") or "micro_probe failed"),
+                        "micro_probe": probe_out,
+                    })
+                    continue
+                p_score = _finite_float(probe_out.get("score"))
+                if p_score is not None:
+                    item["dry_rank_score"] = round(item["dry_rank_score"] + 0.25 * p_score, 6)
+                    item["score_breakdown"]["micro_probe_score"] = p_score
+            entry_out = {
+                "id": item["id"],
+                "dry_rank_score": item["dry_rank_score"],
+                "score_breakdown": item["score_breakdown"],
+                "candidate": item["candidate"],
+            }
+            if probe_out is not None:
+                entry_out["micro_probe"] = probe_out
+            ranked.append(entry_out)
+
+        ranked.sort(key=lambda r: -r["dry_rank_score"])
+        selected = ranked[:k_sel]
+
+        if self.register_selected_novelty and self.novelty_filter is not None:
+            for item in selected:
+                c = item["candidate"]
+                nt = str(c.get("code") or c.get("diff") or "")
+                if nt.strip():
+                    self.novelty_filter.register(nt, item["id"])
+
+        screened_out = max(0, len(candidates) - len(selected))
+        gate_counts["ranked_survivors"] = len(ranked)
+        gate_counts["selected"] = len(selected)
+        gate_counts["screened_out_total"] = screened_out
+        gpu_s_saved_est = round(float(screened_out) * gpu_unit, 3)
+
+        return {
+            "selected": selected,
+            "rejected": rejected,
+            "ranked": ranked,
+            "gpu_s_saved_est": gpu_s_saved_est,
+            "gate_counts": gate_counts,
+        }

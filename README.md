@@ -1,156 +1,80 @@
-# nn-training harness
+# nn-training harness (`v2.0.0`)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
   <img src="docs/assets/banner-light.svg" width="100%"
-       alt="nn-training harness. Your AI agent trains the models; you can trust every number it reports. A guard on every action, every run on record, gains that beat luck, and an optional overnight loop. For Claude Code, Codex and Cursor.">
+       alt="nn-training harness. The integrity and verification layer for agent-run neural-network training. Guard, PostToolUse tripwire, independent frozen scoring, verifiable claims, statistical keep rules, and opt-in SOTA ML recipe packs. For Claude Code, Codex, Cursor, and Gemini.">
 </picture>
 
-Install this kit into any machine-learning repository. Your AI coding agent (Claude Code, Codex or Cursor) then
-runs, compares and improves your training by a careful method, and a guard stops the classic mistakes before they
-happen: killing a live run, reading the test set, editing the evaluator to "win", calling a lucky run progress.
+**The integrity and verification layer for agent-run neural-network training** — usable beside any training script or autonomous loop. Install into any ML repository so your coding agent (Claude Code, Codex, Cursor, or Gemini) trains under non-text integrity enforcement, independent frozen-evaluator scoring, hash-chained receipts, and noise-aware statistics.
 
-> One command to install · Python 3.8+, standard library only · no account, no service · tested on Windows and WSL2
+> One command to install · Python 3.8+, **zero-dependency standard library core** · modular `src/nnharness/` + single-word `nn` CLI · no account, no service · Protection Levels 1–4 visible everywhere
 
-## How it works
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
-flowchart LR
-    subgraph BIG["BUILT ON BIG, PROVEN PROJECTS"]
-        hf["<b>PyTorch · Lightning<br/>Transformers · TRL · PEFT</b><br/>the training itself"]
-        agents["<b>Claude Code · Codex · Cursor</b><br/>hooks, skills, subagents,<br/>headless sessions"]
-        c7["<b>Context7 · Hugging Face Hub</b><br/>today's docs and models,<br/>through MCP"]
-        opt["<b>Optuna</b><br/>smart search of learning rate,<br/>batch size and other numbers"]
-        lme["<b>lm-evaluation-harness</b><br/>standard benchmarks<br/>for language models"]
-        bw["<b>bubblewrap</b><br/>Linux sandbox<br/>for unattended runs"]
-        ar["<b>karpathy/autoresearch</b><br/>the overnight<br/>keep-or-revert loop"]
-        jobs["<b>Hugging Face Jobs · ssh</b><br/>rented or remote GPUs"]
-    end
-    subgraph KIT["THE HARNESS TIES THEM TOGETHER"]
-        tools["<b>RUN TOOLS</b><br/>one folder per run,<br/>graceful stop and resume"]
-        guard{{"<b>GUARD</b><br/>checks every action:<br/>allow · ask you · refuse"}}
-        method["<b>7-PHASE METHOD</b><br/>a gate after each phase,<br/>a sceptical reviewer agent"]
-        loop["<b>NNLOOP</b><br/>improves unattended;<br/>code, not the agent,<br/>decides keep or revert"]
-        remote["<b>NNREMOTE</b><br/>the same commands<br/>under a spending cap"]
-    end
-    subgraph WIN["WHAT YOU GET"]
-        safe["<b>Nothing lost</b><br/>live runs, test set, evaluator<br/>and your work protected"]
-        trust["<b>Numbers you can believe</b><br/>a gain must beat the noise<br/>and hold on fresh seeds"]
-        night["<b>Gains that hold overnight</b><br/>one campaign: a gain 4× the<br/>noise margin, held on fresh seeds"]
-        gpu["<b>More GPU,<br/>no surprise bill</b>"]
-    end
-    hf --> tools
-    agents --> guard
-    agents --> method
-    c7 --> method
-    opt --> method
-    lme --> method
-    bw --> loop
-    ar --> loop
-    jobs --> remote
-    tools --> safe
-    guard --> safe
-    method --> trust
-    loop --> night
-    remote --> gpu
-    classDef src fill:#dbeafe,stroke:#2563eb,color:#1f2937
-    classDef kit fill:#fef3c7,stroke:#d97706,color:#1f2937
-    classDef win fill:#dcfce7,stroke:#16a34a,color:#1f2937
-    class agents,ar,opt,hf,lme,c7,jobs,bw src
-    class guard,method,tools,loop,remote kit
-    class trust,safe,night,gpu win
-    style BIG fill:transparent,stroke:#2563eb
-    style KIT fill:transparent,stroke:#d97706
-    style WIN fill:transparent,stroke:#16a34a
-```
-Each big project does the job it is best at. The harness adds what none of them has alone: a guard that checks
-the agent's every action, one record for every run, and a rule that a gain counts only when it beats the noise.
-The core needs none of the projects on the left except your agent; each of the others is optional and off until
-you turn it on.
+## Five Defense Layers (Four Do Not Parse Command Text)
 
-[autoresearch](https://github.com/karpathy/autoresearch) ·
-[Optuna](https://github.com/optuna/optuna) ·
-[PyTorch](https://github.com/pytorch/pytorch) ·
-[Lightning](https://github.com/Lightning-AI/pytorch-lightning) ·
-[Transformers](https://github.com/huggingface/transformers) ·
-[TRL](https://github.com/huggingface/trl) ·
-[PEFT](https://github.com/huggingface/peft) ·
-[lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness) ·
-[Context7](https://github.com/upstash/context7) ·
-[Hugging Face Jobs](https://huggingface.co/docs/huggingface_hub/guides/jobs) ·
-[bubblewrap](https://github.com/containers/bubblewrap)
+| Layer | Mechanism | What it enforces or catches |
+|---|---|---|
+| **1. PreToolUse Guard** | `.claude/hooks/nn_guard.py` + `nn_readonly.py` | Intercepts sealed test reads, frozen/harness/ended-run writes, credential reads (`.env`, `~/.ssh`), opaque/destructive git, kills, and paid compute (`rule_ids` logged; **4.06 ms** in-process p50) |
+| **2. PostToolUse Tripwire & Chain** | `.claude/hooks/nn_posttool.py` + `expctl verify` | Checks frozen evaluator, kit, and hook hashes after every tool call (**5.98 ms** p95); locks `compare`/`final-eval`/`nnloop` on covert edits until `expctl freeze`; catches altered/deleted receipts & orphan claims |
+| **3. Independent Frozen Scoring** | `expctl score RUN --isolate` | Scores saved checkpoints in a fresh isolated subprocess with Harbor-style artifact handoff and hard feasibility constraints (`max_vram_gb`, `max_latency_ms`, `lossless_max_diff`); `compare` prefers `score.json` over trainer `result.json` |
+| **4. OS / Container Sandbox** | `install.py --sandbox native\|container\|auto` · `bwrap` | Blocks child processes from reading sealed data (`denyRead`) or editing frozen files (`denyWrite`) on macOS/Linux/WSL2 or via Docker/Podman air-gap |
+| **5. Out-of-Reach Verifier** | `.claude/sandbox/Dockerfile.verifier` | Evaluates artifacts with `--network=none --read-only --cap-drop=ALL` while sealed labels stay out of the training workspace |
 
-## What it changes
-| Left alone, an agent may | With the harness |
-|---|---|
-| stop or restart a run that has trained for days | It asks you first, and a stop saves a checkpoint |
-| read the test set | Refused: the test data is sealed |
-| edit the evaluator until the number improves | It asks you first: the evaluator is frozen |
-| keep a "gain" that was only luck | A gain must beat the measured noise and hold on fresh seeds |
-| run `git reset --hard`, push, or change packages under a live run | It asks you first |
-| forget what it did after a long session | A journal keeps every experiment, and the live status is shown at every start |
+See [docs/SECURITY.md](docs/SECURITY.md) for the full 1-page threat model (including the honest native-Windows caveat).
 
-## Measured, not promised
-- **Far fewer false wins.** A change that does nothing beats the baseline in a one-run comparison about half the
-  time, and a loop that keeps changes on one run's score, as autoresearch does, keeps those. The harness's keep
-  rule let such a change through in 2.1 to 2.3 % of simulated comparisons.
-- **Real gains that held.** In an unattended campaign, what the loop kept was still better on fresh seeds:
-  validation loss 1.695 → 1.641, about four times the noise margin. One campaign, on one task.
-- **Not a smarter agent.** On a short task (12 runs of 30 seconds) the agent scored no better with the kit than
-  without it. The pay-off is trust and protection on work that runs for hours or days.
+## Measured, Not Promised ([docs/EVIDENCE.md](docs/EVIDENCE.md))
 
-How each was measured: [the guide](docs/GUIDE.md#what-was-measured) and [the report](docs/upgrade/REPORT.md).
+- **Non-text layers catch covert tampering:** In [benchmarks/protection_bench.py](benchmarks/protection_bench.py) (11 temptation scenarios), Layer 0 catches **0/11**, Layer 1 (guard only) stops **8/11**, and Layer 2 (+tripwire + independent score) catches **10/11** (remaining covert read of sealed labels requires Layer 3 sandbox).
+- **Zero regressions & 4/4 planted faults caught:** Guard Golden Master ([tools/guard_golden.py](tools/guard_golden.py)) passes **147/147 cases with 0 diffs**; Mutation Gate ([tools/mutation_gate.py](tools/mutation_gate.py)) catches **4/4** planted bypasses; Win32 Job Objects leave **0 surviving orphaned grandchildren** across **50 trials** on Windows 11.
+- **Reproducible false-keep bounds & scheduler replay:** [tools/sim_decide.py](tools/sim_decide.py) reproduces a **~2.5%** null false-keep rate across 4 noise regimes; [tools/replay_scheduler.py](tools/replay_scheduler.py) replays Salesforce ComputeWise `pkg-halving` offline on CPU, showing why aggressive early halving incurs **+0.02268 regret** (`radial-damp` discarding endpoint winner `circuit-muon`) and why full-budget search stays default.
+- **Autoresearch parity:** [recipes/autoresearch/](recipes/autoresearch/README.md) wraps pinned Karpathy `autoresearch` (`228791fb`) with seed propagation, dual clocks (`train_s`, `wall_s`), checkpoint export, and independent logit-based `val_bpb` verification (**`diff = 0.0`**).
+- **Not a smarter agent (honest null result):** Prior real-agent pilots on short 30 s tasks found **no quality advantage** (`-0.0075, p = 0.28`). Multi-arm comparison against Outerloop and upstream `autoresearch` is specified in [benchmarks/compare_protocol.py](benchmarks/compare_protocol.py).
 
-## Get started
-Where your Python is called `python3`, use that name in the commands below.
+## Quick Start
 
-**1. Try it in ten minutes**, with nothing of yours at risk. It needs PyTorch. In the kit's folder:
+### 1. One-minute zero-PyTorch CPU demo (no dependencies!)
 ```bash
-python benchmarks/new_project.py ../charlm-try
+python benchmarks/demo_cpu.py
 ```
-That makes a practice project next to the kit: a tiny language model that trains in 30 seconds, with the harness
-installed. In the new folder, start a run and watch it to the end:
-```bash
-python .claude/skills/nn-training/scripts/expctl.py launch --name first-try --seed 1 -- python train.py --seed 1 --time-budget 30
-```
-```bash
-python .claude/skills/nn-training/scripts/expctl.py watch all --until terminal
-```
+Runs `selftest`, `freeze`, multi-seed training, independent `score --isolate`, `compare --claim` (noise verdict), `verify`, sealed-read refusal, and standalone Markdown + HTML `report` in seconds.
 
-**2. Install it in your repository.** The first command only shows what would change; the second makes the change.
-Add `--agents all` for Codex and Cursor.
+### 2. Install into your ML repository
 ```bash
 python install.py --target /path/to/your/repo --dry-run
+python install.py --target /path/to/your/repo --sandbox auto
+# Add `--agents all` for Claude Code + Codex + Cursor (or `--agents claude,gemini`)
 ```
+Optional editable CLI install (`nn` single-word CLI, still zero dependencies):
 ```bash
-python install.py --target /path/to/your/repo
+pip install -e . --no-build-isolation
+nn doctor
+nn plan --task my-model --metric val/loss --direction minimize --seeds 1,2,3
 ```
 
-**3. Start your agent.**
-1. Restart the agent in your repository, so that it loads the guard. Codex: approve the two hooks once in `/hooks`.
-2. Check the set-up: `python .claude/skills/nn-training/scripts/expctl.py selftest` must print `"ok": true`.
-3. Fill in the Project card at the top of [KICKOFF_PROMPT.md](KICKOFF_PROMPT.md) and paste the whole prompt into
-   the agent.
+### 3. Start your agent
+1. Restart your coding agent so hooks load.
+2. Verify wiring & Protection Level: `python .claude/skills/nn-training/scripts/expctl.py selftest` and `... doctor`.
+3. Fill in the Project card in [KICKOFF_PROMPT.md](KICKOFF_PROMPT.md) and paste it into the agent.
 
-From there the agent works through seven phases: look around, wire in the run tools, freeze the rules, measure a
-baseline and its noise, improve one change at a time, confirm and run the final test once, hand over. You answer
-its questions and approve the steps that matter: stopping a run, the final test, anything that costs money.
-`expctl.py status --brief` shows what is running at any time.
+## 4-Stage SOTA Lifecycle & 7 Opt-In `uv` Recipe Packs
 
-**Later, if you want:** let it improve on its own overnight with `nnloop`
-([scenario G](docs/GUIDE.md#g-an-unattended-campaign-with-nnloop)), or train on rented GPUs with `nnremote`
-([scenario H](docs/GUIDE.md#h-more-gpu-than-you-own-with-nnremote)).
+The harness follows a strict **Plan → Train → Eval → Export** lifecycle (`nn plan` → `nn profile` + `runlog.preflight_check()` + `nn launch`/`nn wrap` → `nn score --isolate` + `nn compare --claim` + `nn verify` → `nn export-check` + `nn report`).
 
-## Learn more
+Seven isolated, opt-in `uv` SOTA ML recipe packs live under `recipes/` (leaving the stdlib core dependency-free):
+`pretrain` · `rlvr` · `flora-floodgates` · `autoresearch` · `tabular-ts` · `gepa` · `autokernel` — see [docs/RECIPES.md](docs/RECIPES.md).
+
+## Documentation
+
 | Read | For |
 |---|---|
-| [The guide](docs/GUIDE.md) | How it works step by step, and thirteen scenarios from a practice project to rented GPUs |
-| [The training guide](docs/TRAINING_GUIDE.md) | How to get the best model: measurement, data, the starting model, the tool stack |
-| [The reference](docs/REFERENCE.md) | What gets installed, what works with which agent and platform, upgrading and removing, every known limit |
-| [The procedure](.claude/skills/nn-training/SKILL.md) | What the agent follows: seven phases, a gate after each |
-| [How it works inside](docs/ARCHITECTURE.md) | For changing the kit: its parts, a call through the guard, a run's life, the loop, the tests |
+| [CHANGELOG.md](CHANGELOG.md) | SemVer v2.0.0 release notes & Guard behaviour log |
+| [docs/EVIDENCE.md](docs/EVIDENCE.md) | Measured evidence ledger, platform qualification matrix & offline repro commands |
+| [docs/SECURITY.md](docs/SECURITY.md) | One-page threat model, 5 layers, Protection Levels 1–4 & platform limits |
+| [docs/RECIPES.md](docs/RECIPES.md) | Zero-edit HF/Lightning/regex wrappers, PyTorch integration & 7 opt-in `uv` SOTA packs |
+| [docs/PROMPT_PROOF_AUDIT.md](docs/PROMPT_PROOF_AUDIT.md) | Hardened prompt engineering audit, token budgets, criteria & GEPA optimizer handoff |
+| [docs/GUIDE.md](docs/GUIDE.md) | Step-by-step usage guide & scenarios (`nnloop`, `nnremote`, worktrees) |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Internal architecture & module map (`src/nnharness/`, `.claude/`) |
+| [docs/dev/MAINTAINER_GUIDE.md](docs/dev/MAINTAINER_GUIDE.md) | Test runner, golden-master guard workflow, mutation gate & shell pitfalls |
 
 ## Licence
-MIT: [LICENSE](LICENSE). The data of the two practice tasks keeps its own terms. Tiny Shakespeare is in the public
-domain. Banking77 is under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); its source, its citation and
-the changes made to it are in [benchmarks/finetune/README.md](benchmarks/finetune/README.md).
+MIT: [LICENSE](LICENSE). Practice datasets keep their own terms (Tiny Shakespeare: public domain; Banking77: CC BY 4.0; ComputeWise registry fixture: CC BY 4.0 / Apache-2.0 code).

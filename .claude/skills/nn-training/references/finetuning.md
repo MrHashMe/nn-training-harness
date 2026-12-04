@@ -1,6 +1,6 @@
 # Pretrained-model adaptation (base model, fine-tuning, PEFT, post-training, distillation, export)
 
-Checked: 2026-11-11 (RL precision candidates, the runnable example and the bitsandbytes note: 2026-11-12; the
+Checked: 2026-12-04 (Post-GRPO RLVR: Dr.GRPO, DAPO, CISPO, GSPO, AIPO, GiGPO; TITO/vexact/Merge-Aware LoRA/verl-SpeCo; OPD/OPSD)
 objectives after GRPO and the LoRA scale in a rank sweep: 2026-11-14; the smoke run before RL post-training:
 2026-11-15)
 Refresh: compare the release notes of transformers, TRL, PEFT, bitsandbytes, lm-eval with installed versions; redo
@@ -194,3 +194,24 @@ installed version before using an API.
 ## Held or rejected, likely to be reached for
 - torchtune: unmaintained, start nothing new. AutoAWQ: deprecated; GPTQModel/llm-compressor are the paths.
 - LLaMA-Factory 0.9.5 and LitGPT 0.5.13: stale releases. can-i-finetune-this, Soup: self-measured numbers.
+
+## Late-2026 SOTA RLVR, Parity & Distillation Update (Checked: 2026-12-04)
+
+### 1. Post-GRPO RLVR Objectives (Replace Vanilla GRPO)
+- **Dr.GRPO:** Drop `1/|y_i|` sample length division and group `std(r)` normalization (`A_i = r_i - mu_G`, fixed `L_max` denominator) to remove wrong-answer length inflation and difficulty bias.
+- **DAPO:** Four production stabilizers for long-CoT reasoning: asymmetric **Clip-Higher** (`[1-eps_low, 1+eps_high]`, e.g. `0.2 / 0.28`), **Dynamic Sampling** (filter all-0/all-1 zero-variance groups), **Token-Level Loss Aggregation**, and **Soft Overlong Penalty**.
+- **CISPO:** Clips only the detached importance-sampling weight `sg(clip(rho_t))` while keeping `log pi_theta` differentiable everywhere so gradients never vanish on rare reflective / self-correction "aha" tokens.
+- **GSPO / GSPO-token (arXiv:2507.18071):** Sequence-level length-normalized likelihood ratio `w_i = exp((1/|y_i|) sum log(pi/pi_old))` with sequence clipping; eliminates sparse-MoE token routing collapse without memory-heavy Routing Replay (R3) and tolerates rollout-engine logprob drift.
+- **Async & Multi-Turn:** **AIPO** (arXiv:2505.24034, Prime-RL) bounds policy staleness across disaggregated async rollouts; **GiGPO** stays critic-free for multi-turn agentic step credit via state+episode grouping (vs critic-based VAPO / Turn-PPO).
+
+### 2. Five Trainer–Generator Parity Guarantees (Required for Stable RLVR)
+1. **Token-In-Token-Out (TITO):** Forward exact generated token IDs (Miles, NeMo Gym v0.6+)—never detokenize/retokenize across rollout and trainer.
+2. **Bitwise batch-invariant parity:** Enable TitanRL / veRL `vexact` mode so trainer and rollout engine logprobs match.
+3. **FP32 LM-head / HiMidLoLinear:** Prevents rare-token rounding spikes in BF16/FP8 RL.
+4. **Merge-Aware BF16 LoRA (`lora_merge_aware: bf16`, Axolotl v0.21.1):** Trains LoRA on the exact BF16-rounded merged weights vLLM serves.
+5. **Bubble-Time speculative drafter co-training (`verl-SpeCo`):** Trains EAGLE/DFlash draft heads on rollout-idle workers (~6.7% RL step speedup).
+
+### 3. On-Policy Distillation & Self-Distillation
+- **OPD (On-Policy Distillation):** Sample rollouts from the student and minimize forward/reverse KL or JSD against teacher logits on student states (disable PPO/GRPO reference-KL penalty so targets do not conflict).
+- **OPSD (Self-Distilled Reasoner, arXiv:2601.18734, ICLR 2026):** Single model generates `y ~ p(·|x)` and scores dense target logits `p(·|x, y*)` conditioned on reference solution `y*` (4–8× generated-token efficiency vs GRPO; requires moderate base reasoning + quality reference traces). Use **TS-OPSD** to reheat collapsed RLVR entropy.
+- **Memory savings:** Use **Liger-Kernel v0.8.5** `LigerFusedLinearJSD` / `LigerFusedLinearKLDivLoss` (avoids `[B, L, V]` logit materialization, cutting distillation VRAM up to 80%).

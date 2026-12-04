@@ -1,6 +1,6 @@
 # Data: quality, duplicates, versions, licences, privacy, synthetic data
 
-Checked: 2026-11-11 (section 8, clustering: 2026-11-12; the split audit command: 2026-11-14)
+Checked: 2026-12-04 (FAISS 1.16 e-means scaling laws + CPU caveat; near-dup, single-column AUC & held-out-label perturbation audits)
 Refresh: scout (`scouting.md`) for data tooling; re-check each version, licence and the datasets CVE fix named here.
 
 Read when you add, filter, split, download or generate training data, or fill the Project card's data line.
@@ -166,3 +166,12 @@ Looked at only:
 - text-dedup, distilabel, synthetic-data-kit, detect-secrets: stale. DataFlow: pins can break the environment.
 - huggingface/skills dataset skill, hf-mcp-server: add upload, repo-creation, paid-job actions; hub text enters context.
 - AI-Dataset-Generator, data-construction skills: pipe-to-shell or no licence. Autodata: unreleased, costly.
+
+## Late-2026 Data Curation & Leak-Audit Upgrades (Checked: 2026-12-04)
+
+- **FAISS 1.16.0 `e-means` (arXiv:2611.09501):** Replaces full-pass Lloyd k-means with mini-batch EMA centroid updates + dead-centroid revival using tuning-free scaling laws `B = 0.035 k^0.13 n^0.88 T^0.81` (divided by 8 for `n > 2M`) and cosine-decayed `alpha_0`, yielding 10–45× GPU speedups at million-to-billion scale (`DINO10B`). **Caveat:** independent small-CPU NumPy reproductions (<100k synthetic vectors without fused CuTe/Triton kernels) saw only 0.64×–1.51× speed; use FAISS 1.16's native GPU kernels on large structured corpora (`n >= 1M`).
+- **Automated Multi-Mode Split Audit (`expctl audit-splits`):**
+  - `--near-dup`: 5-gram shingle Jaccard near-duplicate audit across splits (reports `examined/total`, never prints raw rows).
+  - `--target-col Y`: exact single-column ROC-AUC leak check flagging any feature with `max_col_auc >= 0.90`.
+  - `--time-col T`: monotonic temporal split ordering audit (`max(train) <= min(val/test)`).
+  - `--label-leak-cmd "..."`: **held-out-label perturbation test** (Codex Rank 6) verifying training-only transformations produce bitwise-identical output when held-out labels are permuted.

@@ -1,3 +1,7 @@
+> **[ARCHIVED HISTORICAL RECORD — FROZEN 2026-12-04]**  
+> This pre-v2 progress diary is preserved read-only for link compatibility.  
+> Current v2.0.0 status and history live in [CHANGELOG.md](../../CHANGELOG.md) and [docs/EVIDENCE.md](../EVIDENCE.md).
+
 If the user says "I am on my Macbook pro, continue the testing": read "The MacBook Pro" below first, the
 last entry before "Not done, and why". Until that testing has run, the kit is not tested on a MacBook: only
 its tests have run on a Mac, on GitHub's macOS runner. (Added on 3 December 2026, on the user's word.)

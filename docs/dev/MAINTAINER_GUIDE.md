@@ -1,0 +1,45 @@
+# Maintainer Guide (`docs/dev/MAINTAINER_GUIDE.md`)
+
+Everything a fresh session or external maintainer needs to test, verify, and safely evolve `nn-training-harness`.
+
+## 1. Architecture Boundaries
+
+- **Core (`src/nnharness/` + `.claude/`):** Strict **Python 3.8+ standard library only**, zero runtime dependencies.
+- **Standalone portability:** `.claude/skills/nn-training/scripts/runlog.py` MUST remain 100% self-contained with zero imports from `nnharness` so users can copy it into any project.
+- **Installer vendoring:** `install.py` copies `src/nnharness/` -> `<target>/.claude/nnharness/` with `owned=True` so `--uninstall` removes it cleanly.
+- **Opt-in ML packs:** All third-party frameworks (`torch`, `unsloth`, `dspy`, `autogluon`, `triton`, etc.) live strictly inside isolated `recipes/<pack>/pyproject.toml` files.
+
+## 2. Mandatory Gates Before Merging Any Change
+
+```bash
+# 1. Quick parallel tier (~1-2 min)
+python tests/run.py --tier quick -j 4
+
+# 2. Guard Golden Master (MANDATORY before & after any nn_guard.py edit!)
+python tools/guard_golden.py --verify
+
+# 3. Mutation testing gate (all planted faults must be caught)
+python tools/mutation_gate.py
+
+# 4. Python 3.8 AST compatibility across every core script
+python -c "import ast, pathlib; [ast.parse(f.read_text(encoding='utf-8'), filename=str(f), feature_version=(3,8)) for r in ('src','.claude/hooks','.claude/skills/nn-training/scripts','tools') for f in pathlib.Path(r).rglob('*.py')]; print('OK')"
+
+# 5. Full tier before release
+python tests/run.py --tier full -j 2 --json-out test-results.json
+```
+
+## 3. Cross-Platform & Shell Pitfalls
+
+1. **Windows `shlex.split`:** Never use default `shlex.split(s, posix=True)` on commands containing Windows paths (`C:\...`); it strips backslashes. Always use `expctl._split_cmd()` (`posix=(os.name != "nt")`).
+2. **Windows `os.kill(pid, 0)`:** Never use `os.kill(pid, 0)` on Windows (it terminates the process). Use `OpenProcess` + `GetExitCodeProcess` (`STILL_ACTIVE == 259`).
+3. **Windows Python f-strings & Py 3.8 AST:** No backslashes inside `{...}` f-string expressions (fails on Python 3.8–3.11) and always put `from __future__ import annotations` at top of every module using generic type hints.
+4. **Windows process trees:** Always attach spawned supervisors/runs to `nnharness.winjob.JobObject` so orphaned grandchildren terminate on stop.
+5. **Locking:** Use `expctl.locked(path, fail_closed=True)` for any spending cap or hash-chained receipt (`chained()`).
+6. **Git hooks/fsmonitor:** Subprocess git calls outside an agent guard disable repo hooks (`-c core.fsmonitor= -c core.hooksPath=/dev/null`).
+
+## 4. Guard Repair Protocol
+
+1. Never edit `nn_guard.py` without running `python tools/guard_golden.py --verify` before and after.
+2. Add both the blocked attack row AND a harmless look-alike row to `tests/test_tier0_fixes.py` (or `tests/test_review_fixes.py`).
+3. Verify the new test FAILS on an unpatched copy (altered-copy discipline) and PASSES with the fix.
+4. Classify the new rule in `src/nnharness/guard_rules.py` and update `CHANGELOG.md` under **Guard behaviour**.

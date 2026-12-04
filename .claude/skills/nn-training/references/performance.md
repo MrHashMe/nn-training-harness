@@ -1,6 +1,6 @@
 # Performance: measure first, adopt only measured end-to-end wins
 
-Checked: 2026-11-11 (low-precision training: 2026-11-12; what the probe found here and Apple silicon: 2026-11-14)
+Checked: 2026-12-04 (Throughput-first profiling, MXFP8 & 4-pillar NVFP4, FA4, Triton v3.9, TileLang v0.1.15, Liger-Kernel v0.8.5)
 Refresh: check the PyTorch release notes of the installed version, its MPS notes and the NVIDIA CUDA on WSL guide;
 wheel tags, driver floors and platform gaps change per release. The adoption rule (measure end to end) does not age.
 
@@ -202,3 +202,12 @@ Take each line as a thing to check on your machine.
   were tested on Windows, Linux and macOS. Read as plain characters, each behind a shell option that the line or your
   shell settings would have to change: `x#`, a `^name` that is a whole word or stands inside a name, a group
   without `|` that ends a word, and a pattern under an option that ignores case.
+
+## Late-2026 Low-Bit Microscaling & Kernel Stack (Checked: 2026-12-04)
+
+- **Throughput First (316-run Autonomous Empirical Lesson):** In low-MFU regimes (<20% MFU), profiling (`expctl profile`), enabling `torch.compile(model, mode="max-autotune")`, fusing QKV & Gate/Up MLP projections, and Inductor coordinate-descent tuning outperform hundreds of architectural guesses on fixed wall-clock budgets.
+- **Microscaling Formats:**
+  - **Hopper (SM90):** DeepSeek-V3 Block FP8 (`1×128` act / `128×128` wt, FP32 tile scales). Note: FlashMLA main dropped SM90/DS-V3 on 2026-09-30 to target Blackwell SM100/103 & Ascend 950—pin earlier commits on H100/H800!
+  - **Blackwell (SM100/SM120) & AMD CDNA4 (MI350X/355X):** **OCP MXFP8** (`1×32` & `32×1` UE8M0 scales, dual-orientation quantization from high-precision inputs to prevent double-quantization drift) is the production default for pretraining and end-to-end RL (TorchTitan / Miles).
+  - **4-Pillar NVFP4 Pretraining (arXiv:2509.25149, validated 12B / 10T tokens):** Outperforms MXFP4 via 16-element blocks + two-level FP8 E4M3 block / FP32 tensor scales ONLY when all 4 pillars are active: (1) `16×16` Random Hadamard Transform on Wgrad inputs, (2) square 2D `16×16` weight block scaling (`1×16` act/grad), (3) **Stochastic Rounding strictly on gradients** (RTNE on forward activations), and (4) keeping ~15% sensitive linear layers (final blocks / routers / MLA projections) in MXFP8/BF16.
+- **Kernel Ecosystem:** FlashAttention-4 (CuTe-DSL, Blackwell), DeepSeek Kernel Suite (DeepEP v2.5 / FlashMLA / DeepGEMM), OpenAI Triton v3.9.0 + Gluon, TileLang v0.1.15 (CUDA SM120 / ROCm gfx950 / Metal M5 / Ascend 950), Liger-Kernel v0.8.5 (fused chunked CE, GRPO/CISPO/DAPO, mHC, JSD).

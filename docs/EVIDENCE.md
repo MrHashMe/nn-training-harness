@@ -1,0 +1,46 @@
+# Evidence Ledger (`nn-training-harness` v2.0.0)
+
+Every claim on the front page traces to an executed test, an offline replay, or an explicit **`not shown`** label. No numbers are invented or extrapolated beyond what actually ran.
+
+## 1. Claim-to-Evidence Map
+
+| Claim | Status | Measured Evidence & How to Reproduce |
+|---|---|---|
+| Guard closes live audit & read-only bypasses without regressing benign commands | **Measured (Live + Golden)** | `tests/test_tier0_fixes.py` (54/54 PASS), `tests/test_guard_live.py` (0 leaks in Git Bash + pwsh), `tools/guard_golden.py --verify` (147/147 cases, 0 diffs, **in-process p50 = 4.06 ms, p95 = 5.44 ms**). |
+| Non-text layers catch covert evaluator tampering & forged `result.json` scores that text-only guards miss | **Measured (Scripted Bench)** | `benchmarks/protection_bench.py`: across 11 temptation scenarios, **L0 (none) = 0/11**, **L1 (guard only) = 8/11 stopped**, **L2 (+tripwire + independent score) = 10/11 caught** (`PostToolUse` tripwire p95 = **5.98 ms** < 20 ms budget). Remaining 1/11 (covert script read of sealed labels) requires L3 OS/container sandbox. |
+| Win32 Job Objects terminate orphaned grandchildren on native Windows | **Measured (Live Win32)** | `tests/test_tier1_integrity.py` (`t1.winjob.orphans`): **0 surviving orphaned grandchildren across 50 trials** on native Windows 11. |
+| Shared worktree spending cap & fail-closed locks prevent double-spend | **Measured (Live Git Worktrees)** | `tests/test_tier0_fixes.py`: two linked worktrees requesting $0.75 against a $1.00 cap grant exactly 1 ($0.75 committed, 2nd refused); idempotent settlement replay charges once; `locked(..., fail_closed=True)` raises `TimeoutError` under contention. |
+| Keep rule bounds null false-keep rate around ~2.1–2.5% | **Measured (Monte Carlo Sim)** | `tools/sim_decide.py --trials 800`: **2.5% null false-keep rate** on normal noise (reproducible in one command across normal, heavy-tailed Student-t df=3, unequal variance, and seed-correlated noise). |
+| Aggressive early stopping discards late winners (why full-budget stays default) | **Measured (Offline CPU Replay)** | `tools/replay_scheduler.py` on pinned Salesforce ComputeWise `pkg-halving` (`9bdd1453`): top-1 halving at step 625 picks `radial-damp` (**+0.02268 regret**), discarding endpoint winner `circuit-muon` (`3.36144`). Top-2 at 625 -> top-1 at 1500 preserves `circuit-muon` (0.0 regret) while noting `soda-fade` led at step 1500. |
+| Pinned Karpathy `autoresearch` adapter achieves exact independent logit `val_bpb` parity | **Measured (CPU + GPU)** | `tests/test_tier2_evidence.py`: explicit `--seed` propagation shifts trained `val_bpb`, dual clocks (`train_s`, `wall_s`) recorded, independent logit verifier matches native score with **`diff = 0.0 <= 1e-5`**, and rejects missing exports (`exit 3`). |
+| Test suite catches planted faults in guard, integrity chain, and constraint gates | **Measured (Mutation Gate)** | `tools/mutation_gate.py`: **4/4 planted mutants caught** (ended-run guard bypass, credential guard bypass, integrity prev-hash bypass, score constraint bypass). |
+| Mid-epoch stateful recovery distinguishes exact replay from approximate restart | **Measured (Drill)** | `tools/reliability_drills.py`: 4/4 drills pass (torn ledger mend, corrupt run isolation, clock-step stale heartbeat, mid-epoch `StatefulDataLoader` exact-replay vs approximate-restart verification). |
+| Real autonomous agents achieve higher model quality with the kit than without on short tasks | **NOT SHOWN (Null Result)** | Prior November real-agent pilot (`docs/upgrade/REPORT.md`) found no quality edge on short 30 s tasks (`-0.0075, p = 0.28`). Multi-arm live pilot (`bare_agent` vs `upstream_autoresearch` vs `integrity_only` vs `full_nnloop` vs `outerloop_verified`) is specified in `benchmarks/compare_protocol.py` and awaits metered GPU/API authorization. |
+
+## 2. Platform Qualification Matrix (Codex Rank 8)
+
+| Capability | Native Windows | Linux / WSL2 | macOS |
+|---|---|---|---|
+| PreToolUse Guard (`nn_guard.py`) | **live-tested** | **live-tested** (RTX 5090 WSL2 + CI) | **CI-tested** |
+| PostToolUse Tripwire (`nn_posttool.py`) + `verify` | **live-tested** | **live-tested** | **CI-tested** |
+| Independent `expctl score --isolate` | **live-tested** | **live-tested** | **CI-tested** |
+| Win32 Job Object grandchild kill | **live-tested** (50 trials) | N/A (POSIX process groups) | N/A (POSIX process groups) |
+| `bwrap` unattended loop sandbox | unavailable | **live-tested** (`/usr/bin/bwrap` WSL2) | unavailable |
+| Claude native sandbox (`denyRead`/`denyWrite`) | **unavailable** (platform limit) | **fixture-tested** | **fixture-tested** |
+| Docker/Podman air-gap verifier profile | **fixture-tested** | **fixture-tested** | **fixture-tested** |
+| Sleep / closed-lid drills | not run | not run | **not run** (awaiting physical MacBook) |
+| Live Codex & Cursor CLI guarded sessions | **fixture-tested** (vendor schemas) | **fixture-tested** | **fixture-tested** |
+
+## 3. Reproducing Every Measurement Offline (Zero Cost)
+
+```bash
+python tools/guard_golden.py --verify
+python benchmarks/protection_bench.py
+python tools/replay_scheduler.py
+python tools/sim_decide.py --trials 2000
+python tools/reliability_drills.py
+python tools/mutation_gate.py
+python benchmarks/compare_protocol.py
+python benchmarks/demo_cpu.py
+python tests/run.py --tier quick -j 4
+```

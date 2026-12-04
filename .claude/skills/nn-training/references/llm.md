@@ -1,6 +1,6 @@
 # Language models: from-scratch pretraining, tokenizer and template, instruction tuning, text evaluation
 
-Checked: 2026-11-11
+Checked: 2026-12-04 (3:1 hybrid GDN/KDA/Mamba-3 + MLA/DSA, Engram, mHC, FLoRa arXiv:2611.33896, pinned autoresearch)
 Refresh: reread the transformers chat-templating guide, the TRL SFT and chat-template docs with their release notes, and
 the lm-evaluation-harness docs against the installed versions; scout (`scouting.md`) for pretraining recipes.
 
@@ -104,3 +104,12 @@ project's own training environment and store its output with the run. Risk: fals
   list as a spec, not the tool.
 - Packing with completion-only loss is not a fault when the mask covers the loss tokens: test mask coverage, do not
   ban it.
+
+## Late-2026 SOTA Pretraining Architectures & FLoRa Looped Predictors (Checked: 2026-12-04)
+
+- **3:1 Hybrid Linear–Sparse Sequence Mixing:** Frontier open-weight architectures (Qwen3.5/3.8, Kimi K3, DeepSeek-V4/V4.1) interleave 3 constant-memory recurrent layers (**Gated DeltaNet** or channel-wise **Kimi Delta Attention KDA**) per 1 global **MLA** layer (augmented with **DeepSeek Sparse Attention DSA/CSA** top-k FP8/MXFP8 indexer), cutting 1M-context KV cache ~75%.
+- **Mamba-3 (arXiv:2603.15569, ICLR 2026):** Exponential-trapezoidal discretization + BCNorm (drops external causal-conv1d), accumulated data-dependent RoPE complex states (fixes parity/modular arithmetic), and rank-R **MIMO** recurrence raising decode arithmetic intensity by R× at half the state size.
+- **Engram (arXiv:2601.07372, ACL 2026):** Hashed N-gram conditional memory tables gated against hidden states; deterministic token-ID addressing allows offloading 100B-param tables to host CPU DRAM with <3% overhead.
+- **mHC — Manifold-Constrained Hyper-Connections (arXiv:2512.24880):** Projects multi-lane (`n=4`) residual mixers onto the Birkhoff polytope via 20 Sinkhorn-Knopp sweeps, bounding 60-layer backward gain below 1.6 (~6.7% fused kernel overhead). Pair with **Aux-Loss-Free MoE load balancing** (arXiv:2408.15664), **MTP**, and zero-param **Exclusive Self-Attention (XSA)**.
+- **FLoRa Looped Multi-Token Predictors (arXiv:2611.33896, `MisakiTaro0414/floodgates`):** Follow the 4-stage `Plan -> Train -> Eval -> Export` lifecycle (`expctl plan`, `runlog.preflight_check()`, `expctl score --isolate`, `expctl export-check --tol 1e-4`), enforcing hard lossless parity & decode-latency gates before deployment. See `recipes/flora-floodgates/`.
+- **Karpathy `autoresearch` interoperability:** Use `recipes/autoresearch/` (pinned rev `228791fb`) for explicit seed propagation, dual clocks (`train_s` vs `wall_s`), checkpoint export, and independent logit-based `val_bpb` verification.

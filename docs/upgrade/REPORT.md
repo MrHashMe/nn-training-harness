@@ -1,3 +1,8 @@
+> **[ARCHIVED HISTORICAL RECORD — FROZEN 2026-12-04]**  
+> This 34,000+ line development diary is preserved read-only so existing links remain intact.  
+> For current v2.0.0 capabilities, verified evidence, security model, and release history, read:  
+> [CHANGELOG.md](../../CHANGELOG.md) · [docs/EVIDENCE.md](../EVIDENCE.md) · [docs/SECURITY.md](../SECURITY.md) · [docs/RECIPES.md](../RECIPES.md) · [docs/ARCHITECTURE.md](../ARCHITECTURE.md)
+
 # Upgrade report: nn-training harness kit
 
 Work of 10 to 20 November 2026 on the kit of 23 October 2026 (baseline commit `5ea9659`). Written for a reader

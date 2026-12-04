@@ -1,6 +1,6 @@
 # Checkpointing and resumption contract
 
-Checked: 2026-11-11 for the resume commands (section 4); 2026-10-23 for the PyTorch claims (DCP, FSDP2,
+Checked: 2026-12-04 (TorchData StatefulDataLoader mid-epoch exact-replay qualification + RunLog stateful_resume_check)
 StatefulDataLoader, determinism flags).
 Refresh: run `tests/test_remote.py` (it covers `expctl resume`); check the PyTorch and torchdata release notes
 for `torch.distributed.checkpoint` and `StatefulDataLoader` before relying on sections 1 and 2.
@@ -61,3 +61,8 @@ Run A: 2N steps uninterrupted. Run B: N steps, `expctl stop`, resume to 2N. Comp
 
 ## 7. Studies and crashed trials
 - A trial whose process died is not resumable inside Optuna (it ends as FAIL or a stale RUNNING trial). If its checkpoint is valid, enqueue the same parameters as a new trial with a `resume_from` user attribute and record the link in the journal.
+
+## 8. Mid-Epoch Stateful Recovery Qualification (Codex Rank 8, Checked: 2026-12-04)
+
+- Distinguish **exact replay** (`torchdata.stateful_dataloader.StatefulDataLoader` saving shuffle/prefetch cursor + optimizer state + step) from **approximate restart** (re-reading from epoch start or skipping loader cursor).
+- Record loader/optimizer checkpoints with `rl.record_loader_state(next_sample_ids=..., step=..., optimizer_digest=...)` and qualify restart continuity via `runlog.stateful_resume_check(...)` (verified offline in `tools/reliability_drills.py`).

@@ -1,6 +1,6 @@
 # Optimization: optimizers, schedules, warmup, weight decay and scaling rules
 
-Checked: 2026-11-11 (gradient clipping: 2026-11-12; cautious weight decay and the two Muon variants: 2026-11-14;
+Checked: 2026-12-04 (2026 SOTA optimizer audit: Polar Express Muon, NorMuon+CWD, MuonClip, ANVIL2, KL-SOAP/REKLS, WSD)
 Muon measured on the kit's benchmark: 2026-11-15)
 Refresh: re-read the cited papers and the PyTorch optimizer docs of the installed version; scout the AlgoPerf rolling
 leaderboard (https://github.com/mlcommons/algorithmic-efficiency) for newer optimizer results.
@@ -117,3 +117,14 @@ Run each as one change under the protocol above.
 - Global-norm clipping as a blanket default: it can hide a too-high LR unless the clipped fraction is logged.
 - Optimizer collections (pytorch_optimizer v4.1.0, HeavyBall v3.2.1): extra supply-chain surface; individual
   implementations not checked. (source: https://github.com/kozistr/pytorch_optimizer/releases, 25 Oct 2026)
+
+## Late-2026 SOTA Update (Checked: 2026-12-04)
+
+Partition parameters by tensor geometry: keep 1D norms, token embeddings, and `lm_head` on AdamW (with vocab-aware LR scaling), and test matrix-orthogonalized or eigenbasis preconditioners on hidden 2D linear projections:
+- **Muon (Polar Express, arXiv:2505.16932, ICLR 2026 Oral):** Replace 5 fixed quintic Newton-Schulz steps with 8 adaptive minimax polynomial `polar_express` steps (BF16-stable; NVIDIA Emerging-Optimizers v0.5.0 default: momentum 0.9, wd 0.1, `extra_scale_factor=0.2`). Always pair Muon with late LR cooldown or mid-training batch expansion (arXiv:2608.04607 shows constant-momentum fixed-LR Muon does not converge asymptotically).
+- **NorMuon + Cautious Weight Decay (CWD, arXiv:2510.12402):** Adds 1D per-row second-moment EMA normalization to orthogonalized momentum + sign-masked weight decay; cuts steps to target loss by ~21.7% vs AdamW and ~11.3% vs Muon on 1.1B SlimPajama with ~50% lower optimizer memory than AdamW (~3% FSDP2 latency overhead).
+- **MuonClip (arXiv:2507.20534):** Post-update QK-Clip (`gamma_h = min(1, tau / S_max^h)`, `tau=100`) rescales per-head `W_q, W_k` (and MLA unshared `q^C, k^C, q^R` without touching shared `k^R`) to stop 100B–1T+ MoE attention logit explosions without probability softcapping.
+- **ANVIL / ANVIL2:** Twin-rail (fast + slow) momentum + 6-map orthogonalization cascade + slow-rail CWD (used in 39.9 s modded-nanogpt 8×H100 speedrun).
+- **KL-SOAP / REKLS (arXiv:2607.20548):** AdamW inside KL-estimated Kronecker eigenbases (`use_kl_shampoo=True` in Emerging-Optimizers v0.5.0); stays stable up to 100M-token batches and cuts DiLoCo 96-replica degradation by up to 6% (higher optimizer memory than Muon).
+- **Distributed sharding:** TorchTitan `FlexShard/DistMuon` (Owned/BlockShard) avoids pre-step AllGather (-79% optimizer time on 256 H100s); Megatron Core uses layer-wise DP + fused SYRK Triton kernels.
+- **Schedules:** Prefer WSD / WSD-S (arXiv:2410.05192) over Schedule-Free AdamW, which showed no gain in independent 2026 LLM pretraining evaluations (arXiv:2602.11139).

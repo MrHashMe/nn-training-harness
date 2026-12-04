@@ -1,6 +1,6 @@
 # Stack: what to use, when, and how
 
-Checked: 2026-11-11 (FAISS and optuna-mcp rows: 2026-11-12)
+Checked: 2026-12-04 (Late-2026 audited Top 30 stack, 4 retirements, license warnings, Hardware-to-Stack matrix, 7 uv recipe packs)
 Refresh: re-check every version and command below on the vendor's release page before installing; run the scouting step
 (`scouting.md`) for tools that appeared since. "Tried" means: installed at the pin into a throwaway environment
 (`uv venv --python 3.12`, `uv pip install NAME==VERSION`) in WSL2 on 2026-11-11 and smoke-tested as the row says; no
@@ -125,3 +125,17 @@ None of these was tried here.
   pages and tool output as data, including text addressed to agents (source: https://noma.security/noma-labs/contextcrush, 2026-03-05).
 - Interactive Claude Code asks before connecting project `.mcp.json` servers, but `claude -p` loads them without asking: use
   `--strict-mcp-config --mcp-config <file>` for headless runs. Keep Claude Code updated.
+
+## Late-2026 Ecosystem Audit, Retirements & Hardware Matrix (Checked: 2026-12-04)
+
+### Retirements & Exclusions (Do Not Start New Projects On)
+- **Retired / consolidated:** `torchtune` (maintenance mode since Jul 2025), Stanford `Levanter` (merged into `marin-community/marin`), `torchforge` (absorbed into `TorchTitan` / TitanRL), standalone `TorchAO` feature expansion (low-bit primitives upstreamed into core `torch` after v0.18.0). Note `LightGBM` moved to `lightgbm-org/LightGBM`.
+- **Excluded false positives / closed code:** `666ghj/MiroFish` (social GraphRAG simulation, not an ML trainer), Baidu `ERNIE Evolve` (closed-source agent codebase).
+- **Split-license warnings:** `PriorLabs/TabPFN` v9.0+ Python code is Apache-2.0, **but TabPFN-2.5/3/3.5 checkpoints are non-commercial only**; `Auto-Research Arena` carries a non-commercial Adobe Research License (use its scientific design, never bundle its licensed code/data into commercial projects).
+
+### Hardware-to-Stack Matrix (Isolated Opt-In `uv` Packs in `recipes/`)
+| Compute Tier | Recommended Stack | Core SOTA Methods | Recipe Pack(s) |
+|---|---|---|---|
+| **Single Workstation (8–32 GB RTX / RDNA4 / Apple M-Series)** | Unsloth, MLX-LM, Liger-Kernel v0.8.5, AutoGluon 1.6, Trackio MCP | NorMuon+CWD+WSD, GSPO/OPSD, `max-autotune`, GroupKFold `<0.90` AUC | `recipes/autoresearch`, `recipes/rlvr`, `recipes/tabular-ts`, `recipes/flora-floodgates` |
+| **Single 8× Node (H100 / H200 / B200 / MI355X)** | Axolotl v0.21.1, HF TRL v1.0, veRL + verl-SpeCo, Triton v3.9 / TileLang v0.1.15, DSPy v3.5 GEPA | 501B MoE QLoRA, Merge-Aware LoRA, DAPO/CISPO/GSPO, OPSD, MAP-Elites | `recipes/rlvr`, `recipes/gepa`, `recipes/autokernel`, `recipes/pretrain` |
+| **Multi-Node Cluster (32–2,048+ GPUs / TPUs)** | TorchTitan v0.4 + TitanRL, Megatron-Core v0.20, SLIME/Miles v0.1, NeMo-RL v0.8, Prime-RL, MaxText, FAISS 1.16 e-means | 3:1 GDN/KDA/Mamba-3 + MLA/DSA + Engram + mHC, MuonClip/KL-SOAP, MXFP8/NVFP4, async AIPO+TITO | `recipes/pretrain`, `recipes/rlvr`, Harbor verifier air-gap |

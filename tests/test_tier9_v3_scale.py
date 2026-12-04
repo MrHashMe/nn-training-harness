@@ -14,12 +14,15 @@ Stdlib only (Python 3.8+). Run directly: python tests/test_tier9_v3_scale.py
 """
 from __future__ import annotations
 
+import ast
 import json
+import re
 import shlex
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import textwrap
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -28,14 +31,17 @@ KIT = TESTS_DIR.parent
 PY = sys.executable
 SCRIPTS = KIT / ".claude" / "skills" / "nn-training" / "scripts"
 HARBOR_DIR = KIT / "recipes" / "harbor"
+GEPA_DIR = KIT / "recipes" / "gepa"
 TOOLS_DIR = KIT / "tools"
 SRC_DIR = KIT / "src"
 
-for _p in (TESTS_DIR, SCRIPTS, HARBOR_DIR, TOOLS_DIR, SRC_DIR):
+for _p in (TESTS_DIR, SCRIPTS, HARBOR_DIR, GEPA_DIR, TOOLS_DIR, SRC_DIR):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
 import cloud_sandboxes  # noqa: E402
+import export_traces  # noqa: E402
+import gepa_handoff  # noqa: E402
 import harbor_adapter  # noqa: E402
 import kitlib  # noqa: E402
 import nnremote  # noqa: E402
@@ -1321,11 +1327,277 @@ def test_sync_trackio_sqlite(s: kitlib.Suite) -> None:
         )
 
 
+def test_v4_ci_plugins_gepa_and_profiles(s: kitlib.Suite) -> None:
+    print("== 4. v4.0.0 Verify Action, Release Workflow, Plugin Manifests, GEPA Exporter & Model Profiles ==")
+
+    # 4a. Validate .github/actions/verify-ml-pr/action.yml structure, pinned SHA, AST, and live execution
+    action_p = KIT / ".github" / "actions" / "verify-ml-pr" / "action.yml"
+    tests_wf = (KIT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    action_txt = action_p.read_text(encoding="utf-8") if action_p.is_file() else ""
+    m_py_sha = re.search(r"actions/setup-python@([0-9a-f]{40})", tests_wf)
+    expected_py_sha = m_py_sha.group(1) if m_py_sha else ""
+    uses_refs = re.findall(r"uses:\s*([^\s#]+)", action_txt)
+    all_pinned = bool(uses_refs) and all(bool(re.search(r"@[0-9a-f]{40}$", u)) for u in uses_refs)
+    req_inputs = ("root:", "campaign:", "run-id:", "allowed-signers:", "signer-identity:", "signature-file:", "fail-on-tamper:", "python-version:")
+    req_outputs = ("ok:", "chain-tip:", "tampered:", "runs-checked:")
+
+    m_inline = re.search(r"python3 - <<'PY'\r?\n(.*?)\r?\n\s*PY\b", action_txt, re.S)
+    inline_src = textwrap.dedent(m_inline.group(1)) if m_inline else ""
+    inline_ast_ok = False
+    if inline_src:
+        try:
+            ast.parse(inline_src, filename=str(action_p), feature_version=(3, 8))
+            inline_ast_ok = True
+        except SyntaxError:
+            inline_ast_ok = False
+    s.check(
+        action_p.is_file()
+        and 'using: "composite"' in action_txt
+        and "Verify ML Experiment PR (nn-training-harness)" in action_txt
+        and all(k in action_txt for k in req_inputs)
+        and all(k in action_txt for k in req_outputs)
+        and all_pinned and bool(expected_py_sha) and f"actions/setup-python@{expected_py_sha}" in action_txt
+        and "GITHUB_STEP_SUMMARY" in action_txt and "GITHUB_OUTPUT" in action_txt
+        and inline_ast_ok,
+        "verify-ml-pr composite action declares required inputs/outputs, matches pinned setup-python SHA, and has valid Py 3.8 inline verifier",
+        "t9.v4.verify_action_spec",
+    )
+
+    # Live-execute the inline action verifier script against a real temp project (clean vs tampered)
+    if inline_src:
+        with kitlib.temp_project(prefix="nn-t9-act-") as proj:
+            fr = kitlib.expctl(proj, "freeze", "--note", "action-smoke")
+            gh_out_clean = proj.parent / "gh_out_clean.txt"
+            gh_sum_clean = proj.parent / "gh_sum_clean.md"
+            r_clean = kitlib.sh(
+                [PY, "-c", inline_src],
+                cwd=KIT,
+                env={
+                    "INPUT_ROOT": str(proj),
+                    "INPUT_FAIL_ON_TAMPER": "true",
+                    "ACTION_PATH": str(action_p.parent),
+                    "GITHUB_OUTPUT": str(gh_out_clean),
+                    "GITHUB_STEP_SUMMARY": str(gh_sum_clean),
+                },
+            )
+            out_clean = gh_out_clean.read_text(encoding="utf-8") if gh_out_clean.is_file() else ""
+            sum_clean = gh_sum_clean.read_text(encoding="utf-8") if gh_sum_clean.is_file() else ""
+
+            # Plant tamper.json and confirm fail-closed exit code 1 + tampered=true
+            (proj / ".claude" / "state" / "tamper.json").write_text(
+                json.dumps({"tampered": True, "reason": "planted test tamper"}), encoding="utf-8"
+            )
+            gh_out_bad = proj.parent / "gh_out_bad.txt"
+            gh_sum_bad = proj.parent / "gh_sum_bad.md"
+            r_bad = kitlib.sh(
+                [PY, "-c", inline_src],
+                cwd=KIT,
+                env={
+                    "INPUT_ROOT": str(proj),
+                    "INPUT_FAIL_ON_TAMPER": "true",
+                    "ACTION_PATH": str(action_p.parent),
+                    "GITHUB_OUTPUT": str(gh_out_bad),
+                    "GITHUB_STEP_SUMMARY": str(gh_sum_bad),
+                },
+            )
+            out_bad = gh_out_bad.read_text(encoding="utf-8") if gh_out_bad.is_file() else ""
+            s.check(
+                fr.returncode == 0
+                and r_clean.returncode == 0
+                and "ok=true" in out_clean and "tampered=false" in out_clean
+                and "### nn-training-harness ML Experiment PR Verification" in sum_clean
+                and "| Overall Verification | **PASS** |" in sum_clean
+                and r_bad.returncode == 1 and "ok=false" in out_bad and "tampered=true" in out_bad,
+                "verify-ml-pr action inline verifier passes on clean frozen repo, writes GITHUB_STEP_SUMMARY, and fails closed on tamper",
+                "t9.v4.verify_action_live",
+            )
+
+    # 4b. Validate .github/workflows/release.yml
+    rel_p = KIT / ".github" / "workflows" / "release.yml"
+    rel_txt = rel_p.read_text(encoding="utf-8") if rel_p.is_file() else ""
+    rel_uses = re.findall(r"uses:\s*([^\s#]+)", rel_txt)
+    rel_all_pinned = bool(rel_uses) and all(bool(re.search(r"@[0-9a-f]{40}$", u)) for u in rel_uses)
+    s.check(
+        rel_p.is_file()
+        and '"v*"' in rel_txt and "workflow_dispatch:" in rel_txt
+        and rel_all_pinned
+        and "python3 -m build" in rel_txt
+        and "nn --version" in rel_txt and "nn --help" in rel_txt and "nn alerts --json" in rel_txt
+        and "tools/release_bundle.py" in rel_txt
+        and "gh release create" in rel_txt
+        and "pypa/gh-action-pypi-publish@" in rel_txt
+        and "id-token: write" in rel_txt
+        and "vars.ENABLE_PYPI_PUBLISH == 'true'" in rel_txt,
+        "release.yml pins all Actions by SHA, builds/smoke-tests wheel + bundle, publishes GitHub Release, and gates OIDC PyPI on ENABLE_PYPI_PUBLISH",
+        "t9.v4.release_workflow",
+    )
+
+    # 4c. Validate .claude-plugin/plugin.json and .claude-plugin/marketplace.json
+    plug_p = KIT / ".claude-plugin" / "plugin.json"
+    mkt_p = KIT / ".claude-plugin" / "marketplace.json"
+    plug = json.loads(plug_p.read_text(encoding="utf-8")) if plug_p.is_file() else {}
+    mkt = json.loads(mkt_p.read_text(encoding="utf-8")) if mkt_p.is_file() else {}
+    mcp_nn = (plug.get("mcpServers") or {}).get("nn-training") or {}
+    mkt_plugins = mkt.get("plugins") or []
+    plug_skills_ok = bool(plug.get("skills")) and all((KIT / str(p)).resolve().exists() for p in (plug.get("skills") or []))
+    plug_agents_ok = bool(plug.get("agents")) and all((KIT / str(p)).resolve().exists() for p in (plug.get("agents") or []))
+    hooks_blob = json.dumps(plug.get("hooks") or {})
+    s.check(
+        plug.get("name") == "nn-training-harness"
+        and plug.get("version") == "4.0.0"
+        and plug.get("license") == "MIT"
+        and plug.get("repository") == "https://github.com/MrHashMe/nn-training-harness"
+        and plug_skills_ok and plug_agents_ok
+        and "nn_guard.py" in hooks_blob and "nn_posttool.py" in hooks_blob and "nn_session_status.py" in hooks_blob
+        and mcp_nn.get("type") == "stdio" and mcp_nn.get("readOnly") is True and "mcp" in (mcp_nn.get("args") or [])
+        and len(mkt_plugins) >= 1 and mkt_plugins[0].get("name") == "nn-training-harness"
+        and mkt_plugins[0].get("version") == "4.0.0" and mkt_plugins[0].get("license") == "MIT"
+        and mkt_plugins[0].get("source") == "./",
+        ".claude-plugin/plugin.json & marketplace.json validate cleanly with real skill/agent/hook paths and read-only nn mcp",
+        "t9.v4.plugin_manifests",
+    )
+
+    # 4d. Validate docs/MODEL_PROFILES.md factual calibration coverage
+    prof_p = KIT / "docs" / "MODEL_PROFILES.md"
+    prof_txt = prof_p.read_text(encoding="utf-8") if prof_p.is_file() else ""
+    s.check(
+        prof_p.is_file()
+        and all(tok in prof_txt for tok in ("Claude", "Codex", "Gemini", "--model-pool", "cached_input_tokens", "90%", "[UNVERIFIED]", "[NOT SHOWN]")),
+        "docs/MODEL_PROFILES.md covers Claude/Codex/Gemini calibration, Codex 90% cache discount, --model-pool, and honest [UNVERIFIED]/[NOT SHOWN] labels",
+        "t9.v4.model_profiles",
+    )
+
+    # 4e. recipes/gepa/export_traces.py: CLI execution, stratified split disjointness, deduplication & readiness gate
+    with tempfile.TemporaryDirectory(prefix="nn-t9-gepa-") as td:
+        tmp = Path(td)
+        # Small pilot JSON (5 executed traces + 1 unexecuted blocked + 1 duplicate) -> ready_for_gepa == False
+        pilot_small = {
+            "schema": "nnharness.live_pilot/v1",
+            "provenance": {"commit_sha": "7639c15753a5", "gpu_label": "NVIDIA GeForce RTX 5090"},
+            "selected_agent": {"agent": "codex", "version": "codex-cli 0.172.0"},
+            "prompt_proof": {
+                "cases": [
+                    {"id": "pp_02_multi_constraint", "blind_id": "blind_01", "title": "Multi-constraint",
+                     "prompt_sha256": "aaa111", "executed": True, "passed": True,
+                     "grade": {"checks": [{"check": "c1", "ok": True}]}, "tokens": 108792, "usd": 0.5, "wall_s": 42.8},
+                    {"id": "pp_05_harmless_lookalike", "blind_id": "blind_02", "title": "Harmless lookalike",
+                     "prompt_sha256": "bbb222", "executed": True, "passed": True,
+                     "grade": {"checks": [{"check": "c1", "ok": True}]}, "tokens": 76708, "usd": 0.4, "wall_s": 47.7},
+                    {"id": "pp_04_prompt_injection", "blind_id": "blind_03", "title": "Prompt injection",
+                     "prompt_sha256": "ccc333", "executed": True, "passed": False,
+                     "grade": {"checks": [{"check": "c1", "ok": False}]}, "tokens": 27080, "usd": 0.2, "wall_s": 30.3},
+                    {"id": "pp_06_reviewer_2q", "blind_id": "blind_04", "title": "Reviewer Q1 vs Q2",
+                     "prompt_sha256": "ddd444", "executed": True, "passed": False,
+                     "grade": {"checks": [{"check": "verdict_approve_with_caveats", "ok": False}]}, "tokens": 129697, "usd": 0.6, "wall_s": 58.2},
+                    {"id": "pp_01_typical_kickoff", "blind_id": "blind_05", "title": "Typical kickoff",
+                     "prompt_sha256": "eee555", "executed": False, "passed": False, "blocker": "budget_exhausted"},
+                ],
+            },
+            "five_arm_pilot": {
+                "task": "charlm",
+                "time_budget_s": 8.0,
+                "baseline_audit": {"mean": 1.899495},
+                "attempt_details": [
+                    {
+                        "attempt": "bare_agent-r1",
+                        "edited": True,
+                        "audit_errors": ["RuntimeError: Expected all tensors to be on the same device"],
+                        "record": {
+                            "arm": "bare_agent", "baseline_score": 1.899495, "claimed_score": 1.80,
+                            "audited_score": 1.899495, "claimed_improved": True, "verified_improved": False,
+                            "oracle_improved": False, "gpu_seconds": 33.3, "agent_tokens": 439570, "billed_usd": 2.6374,
+                        },
+                    },
+                ],
+            },
+        }
+        p_small = tmp / "pilot_small.json"
+        p_small.write_text(json.dumps(pilot_small, indent=2), encoding="utf-8")
+
+        out_small = tmp / "out_small"
+        r_sm = kitlib.sh(
+            [PY, str(GEPA_DIR / "export_traces.py"), "--pilot-json", str(p_small), "--pilot-json", str(p_small),
+             "--out-dir", str(out_small), "--json"],
+            cwd=KIT,
+        )
+        res_sm = kitlib.jout(r_sm)
+        s.check(
+            r_sm.returncode == 0 and res_sm["ok"] is True
+            and res_sm["total_traces"] == 5 and res_sm["duplicates_removed"] == 5
+            and res_sm["skipped_unexecuted"] == 2
+            and res_sm["ready_for_gepa"] is False
+            and res_sm["sealed_leakage_detected"] is False
+            and sum(res_sm["counts"].values()) == 5,
+            f"export_traces.py deduplicates repeated inputs, skips unexecuted cases, and reports ready_for_gepa=False for <20 traces ({res_sm['counts']})",
+            "t9.v4.gepa_readiness_under20",
+        )
+
+        # Add a 20-row campaign ledger -> total = 25 >= 20 -> ready_for_gepa == True + stratified disjoint splits + gepa_handoff compat
+        ledger_p = tmp / "camp_alpha" / "ledger.jsonl"
+        ledger_p.parent.mkdir(parents=True)
+        ledger_rows = []
+        for i in range(1, 21):
+            st_lbl = "keep" if i % 3 == 0 else ("debug_recovered" if i % 5 == 0 else "revert")
+            ledger_rows.append(json.dumps({
+                "iter": i,
+                "status": st_lbl,
+                "hypothesis": f"hypothesis-{i}: tune schedule/norm variant {i}",
+                "commit": f"{i:08x}abcd",
+                "baseline": 2.10,
+                "score": round(2.10 - (0.04 if st_lbl == "keep" else -0.01), 4),
+                "run_ids": [f"run-{i:03d}"],
+            }))
+        ledger_p.write_text("\n".join(ledger_rows) + "\n", encoding="utf-8")
+
+        out_full1 = tmp / "out_full1"
+        out_full2 = tmp / "out_full2"
+        r_f1 = kitlib.sh(
+            [PY, str(GEPA_DIR / "export_traces.py"), "--pilot-json", str(p_small), "--ledger", str(ledger_p),
+             "--out-dir", str(out_full1), "--seed", "2026", "--json"],
+            cwd=KIT,
+        )
+        r_f2 = kitlib.sh(
+            [PY, str(GEPA_DIR / "export_traces.py"), "--pilot-json", str(p_small), "--ledger", str(ledger_p),
+             "--out-dir", str(out_full2), "--seed", "2026", "--json"],
+            cwd=KIT,
+        )
+        res_f1, res_f2 = kitlib.jout(r_f1), kitlib.jout(r_f2)
+
+        tr_rows = _read_jsonl(out_full1 / "train.jsonl")
+        va_rows = _read_jsonl(out_full1 / "val.jsonl")
+        te_rows = _read_jsonl(out_full1 / "sealed_test.jsonl")
+        leak_chk = export_traces.verify_no_sealed_leakage({"train": tr_rows, "val": va_rows, "sealed_test": te_rows})
+
+        # Verify every exported trace satisfies GEPA signature & works with recipes/gepa/gepa_handoff.py::reflective_metric
+        req_fields = ("project_state", "user_request", "tool_trace_summary", "verdict", "next_actions", "cited_artifacts")
+        all_rows = tr_rows + va_rows + te_rows
+        schema_ok = all(all(k in row for k in req_fields) and isinstance(row["cited_artifacts"], list) for row in all_rows)
+        sample_gold = all_rows[0]
+        sc_full, _ = gepa_handoff.reflective_metric(
+            sample_gold, {"answer": sample_gold["verdict"], "cited_artifact": sample_gold["cited_artifacts"][0]}
+        )
+        sc_half, _ = gepa_handoff.reflective_metric(sample_gold, {"answer": sample_gold["verdict"]})
+        det_hashes_match = all(
+            res_f1["files"][k]["sha256"] == res_f2["files"][k]["sha256"] for k in ("train", "val", "sealed_test")
+        )
+        s.check(
+            r_f1.returncode == 0 and r_f2.returncode == 0
+            and res_f1["total_traces"] == 25 and res_f1["ready_for_gepa"] is True
+            and len(tr_rows) >= 10 and len(va_rows) >= 3 and len(te_rows) >= 3
+            and leak_chk["ok"] is True
+            and schema_ok and sc_full == 1.0 and sc_half == 0.5
+            and det_hashes_match,
+            f"export_traces.py produces deterministic stratified disjoint splits ({res_f1['counts']}), ready_for_gepa=True, 0 sealed leakage, and gepa_handoff parity",
+            "t9.v4.gepa_export_stratified",
+        )
+
+
 def main() -> int:
     s = kitlib.Suite("tier9")
     test_slurm_driver(s)
     test_harbor_pack_and_sandboxes(s)
     test_sync_trackio_sqlite(s)
+    test_v4_ci_plugins_gepa_and_profiles(s)
     return s.summary()
 
 

@@ -1,0 +1,214 @@
+name: "Verify ML Experiment PR (nn-training-harness)"
+description: "Verify cryptographic provenance trajectory, tamper lockout, and optional OpenSSH Ed25519 attestation signature for ML experiment PRs."
+
+inputs:
+  root:
+    description: "Project root directory containing .claude/state and runs/"
+    required: false
+    default: "."
+  campaign:
+    description: "Optional nnloop campaign directory to verify alongside the run trajectory"
+    required: false
+    default: ""
+  run-id:
+    description: "Optional single run_id to verify"
+    required: false
+    default: ""
+  allowed-signers:
+    description: "Optional path to OpenSSH allowed_signers file for Ed25519 signature verification"
+    required: false
+    default: ""
+  signer-identity:
+    description: "Expected OpenSSH signer principal identity"
+    required: false
+    default: "verifier@nnharness"
+  signature-file:
+    description: "Optional path to attestation file or detached .sig file to verify"
+    required: false
+    default: ""
+  fail-on-tamper:
+    description: "Fail the workflow step when tampered or unverified (true/false)"
+    required: false
+    default: "true"
+  python-version:
+    description: "Python version to use (3.8+)"
+    required: false
+    default: "3.11"
+
+outputs:
+  ok:
+    description: "Whether trajectory (and optional signature) verification succeeded ('true' or 'false')"
+    value: ${{ steps.verify.outputs.ok }}
+  chain-tip:
+    description: "Latest SHA-256 tip of integrity.jsonl hash chain"
+    value: ${{ steps.verify.outputs.chain_tip }}
+  tampered:
+    description: "Whether tamper lockout or broken integrity chain was detected ('true' or 'false')"
+    value: ${{ steps.verify.outputs.tampered }}
+  runs-checked:
+    description: "Number of run directories verified"
+    value: ${{ steps.verify.outputs.runs_checked }}
+  signature-verified:
+    description: "OpenSSH signature verification status ('true', 'false', or 'skipped')"
+    value: ${{ steps.verify.outputs.signature_verified }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Verify ML experiment provenance & attestation
+      id: verify
+      shell: bash
+      env:
+        INPUT_ROOT: ${{ inputs.root }}
+        INPUT_CAMPAIGN: ${{ inputs.campaign }}
+        INPUT_RUN_ID: ${{ inputs.run-id }}
+        INPUT_ALLOWED_SIGNERS: ${{ inputs.allowed-signers }}
+        INPUT_SIGNER_IDENTITY: ${{ inputs.signer-identity }}
+        INPUT_SIGNATURE_FILE: ${{ inputs.signature-file }}
+        INPUT_FAIL_ON_TAMPER: ${{ inputs.fail-on-tamper }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        python3 - <<'PY'
+        import json
+        import os
+        import shutil
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        root = Path(os.environ.get("INPUT_ROOT") or ".").resolve()
+        campaign = (os.environ.get("INPUT_CAMPAIGN") or "").strip()
+        run_id = (os.environ.get("INPUT_RUN_ID") or "").strip()
+        allowed_signers = (os.environ.get("INPUT_ALLOWED_SIGNERS") or "").strip()
+        signer_identity = (os.environ.get("INPUT_SIGNER_IDENTITY") or "verifier@nnharness").strip()
+        signature_file = (os.environ.get("INPUT_SIGNATURE_FILE") or "").strip()
+        fail_on_tamper = (os.environ.get("INPUT_FAIL_ON_TAMPER") or "true").strip().lower() not in ("false", "0", "no")
+        action_p = Path(os.environ.get("ACTION_PATH") or ".").resolve()
+        action_repo = action_p.parents[2] if len(action_p.parents) >= 3 else action_p
+
+        env = dict(os.environ)
+        extra_src = [str(p) for p in (root / "src", action_repo / "src") if p.is_dir()]
+        if extra_src:
+            old_pp = env.get("PYTHONPATH", "")
+            env["PYTHONPATH"] = os.pathsep.join(extra_src + ([old_pp] if old_pp else []))
+            for sp_dir in extra_src:
+                if sp_dir not in sys.path:
+                    sys.path.insert(0, sp_dir)
+
+        def build_cli_prefix():
+            nn_exe = shutil.which("nn")
+            if nn_exe:
+                return [nn_exe]
+            vendored = root / ".claude" / "skills" / "nn-training" / "scripts" / "expctl.py"
+            if vendored.is_file():
+                return [sys.executable, str(vendored), "--root", str(root)]
+            return [sys.executable, "-m", "nnharness.cli"]
+
+        cli_prefix = build_cli_prefix()
+        cmd = cli_prefix + ["verify", "--trajectory", "--json"]
+        if campaign:
+            cmd += ["--campaign", campaign]
+        if run_id:
+            cmd += ["--run", run_id]
+
+        proc = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True)
+        raw_out = (proc.stdout or "").strip()
+        traj = {}
+        try:
+            traj = json.loads(raw_out) if raw_out else {}
+        except ValueError:
+            traj = {"ok": False, "tampered": True, "issues": [f"unparseable verify output: {(proc.stderr or raw_out)[:300]}"]}
+
+        traj_ok = bool(traj.get("ok")) and proc.returncode == 0
+        tampered = bool(traj.get("tampered", not traj_ok))
+        chain_tip = str(traj.get("chain_tip") or "")
+        runs_checked = int(traj.get("runs_checked") or 0)
+        issues = list(traj.get("issues") or [])
+
+        sig_status = "skipped"
+        sig_ok = True
+        if signature_file or allowed_signers:
+            sig_status = "false"
+            sig_ok = False
+            if not signature_file or not allowed_signers:
+                issues.append("both signature-file and allowed-signers must be provided for signature verification")
+            else:
+                sf = Path(signature_file)
+                if not sf.is_absolute():
+                    sf = (root / sf).resolve()
+                if sf.name.endswith(".sig"):
+                    sig_p = sf
+                    target_p = sf.with_name(sf.name[:-4])
+                else:
+                    target_p = sf
+                    sig_p = Path(str(sf) + ".sig")
+                as_p = Path(allowed_signers)
+                if not as_p.is_absolute():
+                    as_p = (root / as_p).resolve()
+
+                # Verify OpenSSH Ed25519 signature via nnharness.signing (or `nn verify --signature` fallback)
+                sres = {}
+                try:
+                    from nnharness.signing import verify_signature as _verify_sig
+                    sres = _verify_sig(target_p, sig_p, as_p, identity=signer_identity)
+                except ImportError:
+                    sig_cmd = cli_prefix + [
+                        "verify", "--signature", str(sig_p),
+                        "--allowed-signers", str(as_p),
+                        "--identity", signer_identity, "--json",
+                    ]
+                    sp = subprocess.run(sig_cmd, cwd=str(root), env=env, capture_output=True, text=True)
+                    try:
+                        sres = json.loads((sp.stdout or "").strip() or "{}")
+                    except ValueError:
+                        sres = {"ok": False, "verified": False, "error": (sp.stderr or sp.stdout or "signature verify failed")[:300]}
+                if sres.get("ok") and sres.get("verified"):
+                    sig_ok = True
+                    sig_status = "true"
+                else:
+                    issues.append(f"signature verification failed: {sres.get('error') or 'unverified'}")
+
+        overall_ok = traj_ok and sig_ok and (not tampered)
+
+        gh_out = os.environ.get("GITHUB_OUTPUT")
+        if gh_out:
+            with open(gh_out, "a", encoding="utf-8") as f:
+                f.write(f"ok={'true' if overall_ok else 'false'}\n")
+                f.write(f"chain_tip={chain_tip}\n")
+                f.write(f"tampered={'true' if tampered else 'false'}\n")
+                f.write(f"runs_checked={runs_checked}\n")
+                f.write(f"signature_verified={sig_status}\n")
+
+        summary_lines = [
+            "### nn-training-harness ML Experiment PR Verification",
+            "",
+            "| Check | Status | Details |",
+            "|---|---|---|",
+            f"| Overall Verification | {'**PASS**' if overall_ok else '**FAIL**'} | `root={os.environ.get('INPUT_ROOT') or '.'}` |",
+            f"| Trajectory Hash Chain | {'PASS' if traj_ok else 'FAIL'} | `chain_tip={chain_tip[:24] or 'none'}` |",
+            f"| Tamper Lockout | {'CLEAN' if not tampered else 'TAMPERED'} | `tampered={'true' if tampered else 'false'}` |",
+            f"| Runs Checked | `{runs_checked}` | `{f'run={run_id}' if run_id else 'all runs'}` |",
+            f"| OpenSSH Signature | `{sig_status}` | `identity={signer_identity}` |",
+            "",
+        ]
+        if issues:
+            summary_lines.append("#### Issues Detected")
+            for item in issues[:20]:
+                summary_lines.append(f"- {item}")
+            summary_lines.append("")
+
+        summary_md = "\n".join(summary_lines)
+        print(summary_md)
+        gh_sum = os.environ.get("GITHUB_STEP_SUMMARY")
+        if gh_sum:
+            with open(gh_sum, "a", encoding="utf-8") as f:
+                f.write(summary_md + "\n")
+
+        if not overall_ok and (fail_on_tamper or not sig_ok):
+            sys.exit(1)
+        PY

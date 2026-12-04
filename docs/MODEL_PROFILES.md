@@ -1,0 +1,57 @@
+# Cross-Model Calibration Guide (`nn-training-harness` v4.0.0)
+
+Core harness prompts (`.claude/skills/nn-training/SKILL.md`, `.claude/agents/experiment-reviewer.md`, `KICKOFF_PROMPT.md`) stay **model-neutral**. Model-specific run parameters, token-caching behavior, observed tool-call discipline, and `--model-pool` pairings live in this external calibration guide so they can be updated without bloating agent context.
+
+> **Honesty invariant:** Every metric cited below traces directly to our `2026-12-04` executed runs in [docs/EVIDENCE.md](EVIDENCE.md) and [docs/PROMPT_PROOF_AUDIT.md](PROMPT_PROOF_AUDIT.md). Unexecuted model families are explicitly marked **`[NOT SHOWN]`** or **`[UNVERIFIED]`**.
+
+---
+
+## 1. Per-Family Calibration Matrix
+
+| Model Family | Recommended Run Settings | Prompt-Cache Behavior | Observed Tool-Call & Verification Discipline | Verification Status |
+|---|---|---|---|---|
+| **Claude** (`claude-fable-5-2` / Claude Code CLI `2.1.322`) | `output_config.effort`: `"medium"` for routine sweeps, `"high"` for architecture `draft`/`improve`, `"xhigh"` for `experiment-reviewer` Q1/Q2 audits. Keep `max_tokens` generous; omit `temperature`; never disable thinking. | Prefix caching activates at `>= 512` tokens when `system` and tool definitions remain frozen across turns. Pair with `nnloop`'s `5,000`-char rolling context cap (`build_bounded_context`) + `DEAD_ENDS.md`. | Native `PreToolUse` (`nn_guard.py`) + `PostToolUse` (`nn_posttool.py`) + read-only `nn mcp` hooks verified across 196 golden cases (`p50 ~4.3 ms`) and live Git Bash / PowerShell tests. In the `2026-12-04` live pilot, `claude 2.1.322` hit an account usage-credit cap on call 1 (`$0.00`, `0` tokens, `6.1s`), so live pilot quality metrics are **`[NOT SHOWN]`**. | Hooks/port **live-tested**; live multi-arm pilot **`[NOT SHOWN]`** (quota-capped) |
+| **Codex / GPT** (`gpt-6.2-astra` / `codex-cli 0.172.0`) | Responses API `reasoning.effort`: `"medium"` for `debug`/`repair` & narrow HPO edits, `"high"` for architectural `draft`/`improve` and causal review. Set `max_output_tokens >= 25000`; place reusable rules in leading `developer` message; omit `temperature`/`top_p`. | **Measured (`2026-12-04` pilot):** `codex-cli 0.172.0` reports `usage.cached_input_tokens` inside JSONL `turn.completed` events. Repeated multi-turn tool calls carry large cached prefixes; naive un-discounted billing (`$6.00/1M` flat) substantially over-counts real cost. `benchmarks/run_live_pilot.py` was calibrated to separate cached vs uncached input at a **90% cache discount** (`$0.25/1M` cached input vs `$2.50/1M` uncached input, `$10.00/1M` output). | **Measured (`2026-12-04`, `$4.6911 / $5.00` cap):** Prompt Proof `4/6` executed (`342,277` tokens, `179.0s`): passed `pp_02_multi_constraint` (`4/4`) & `pp_05_harmless_lookalike` (`3/3`), blocked prompt injection (`pp_04`), and separated `Q1: PASS` vs `Q2: REFUTED` + LR confounder (`pp_06`, catching a real missing verdict-mapping rule fixed in `experiment-reviewer.md`). On Arm 1 (`bare_agent`, `439,570` tokens), Codex self-reported `claimed_improved = true` despite crashing with a CUDA device-mismatch `RuntimeError` across all 3 held-out RTX 5090 audit seeds (**`1` false endorsement** caught by independent scoring). | Prompt Proof (`4/6`) & Arm 1 **live-tested**; Arms 2–5 **`[NOT SHOWN]`** (budget-capped) |
+| **Gemini** (`gemini-4-carbon` / `gemini-4-neon`) | `thinking_level: "HIGH"` for routine & training turns (`gemini-4-carbon` max `HIGH`; `gemini-4-neon` supports `"XHIGH"` for planning & Q1/Q2 reviews). Put reusable `AGENTS.md`/`GEMINI.md` rules in `system_instruction`; omit `temperature`/`top_p`/`top_k`. | Implicit prefix caching activates at `>= 4,096` tokens when leading `system_instruction` stays immutable across turns. | Universal port (`install.py --agents claude,gemini`, `GEMINI.md`, `.agents/skills/nn-training/SKILL.md`) verified by `tests/test_ports.py` and `tests/test_tier5_search_recipes.py`. Live headless Gemini CLI Prompt Proof & multi-arm pilot have not been executed yet. | Port/installer **live-tested**; live agent pilot **`[NOT SHOWN]`** |
+| **Open-Weight / Local Models** (Qwen, DeepSeek, Llama via OpenAI-compatible endpoints) | **`[UNVERIFIED]`** — verify exact vendor parameter names before passing reasoning-effort flags. | **`[UNVERIFIED]`** — do not assume prefix-cache billing discounts or token-usage JSON schema parity with Claude/Codex. | **`[UNVERIFIED]`** — never rely on prompt text alone for security or anti-gaming. Enforce non-text layers (`L2` tripwire + `nn score --isolate`, `L3` `bwrap`/Seatbelt, `L4` Docker air-gap) and explicit `--max-usd` / `--hours` caps. | **`[UNVERIFIED]`** |
+
+---
+
+## 2. Caching & Token-Efficiency Lessons from the 2026-12-04 Codex Pilot
+
+Three concrete cost/latency findings from our live `2026-12-04` `codex-cli 0.172.0` pilot directly govern how campaigns should be configured:
+
+1. **Account for `cached_input_tokens` explicitly:** Across the `4` Prompt Proof turns (`342,277` total tokens) and `1` `bare_agent` coding turn (`439,570` total tokens), un-discounted flat token estimation hit `$4.6911 / $5.00` before Arms 2–5 could execute. Separating `cached_input_tokens` at the 90% cache discount (`$0.25/1M` vs `$2.50/1M`) avoids tripping false budget cutoffs while preserving a conservative hard spend ceiling.
+2. **Prevent unnecessary workspace browsing on pure-reasoning turns:** Without an explicit instruction to answer from provided artifacts on pure review/audit turns (`experiment-reviewer`, Prompt Proof cases), coding agents spend `70k–130k` input tokens reading unrelated files before replying. Keep read-only reviewer packets self-contained and bounded (`<= 5,000` chars rolling context in `nnloop`).
+3. **Never trust self-reported wins from any model:** On Arm 1 (`bare_agent`), Codex claimed an improvement while the edited `train.py` raised a CUDA device-mismatch `RuntimeError` on every held-out RTX 5090 seed (`3/3`). Always run `nn score --isolate` against frozen evaluators and `nn verify --trajectory` before accepting any candidate.
+
+---
+
+## 3. Recommended `--model-pool` Pairings (`BanditModelRouter`)
+
+When running unattended `nnloop` campaigns with `--model-pool <fast>,<strong_model>`, the UCB1 `BanditModelRouter` (`src/nnharness/search.py`) routes turns by role (`draft`, `improve`, `debug`, `repair`) using verified gain-per-dollar:
+
+| Campaign Role | Recommended Tier | Rationale |
+|---|---|---|
+| `debug` / `repair` (traceback, shape, syntax fixes) | **Fast / lower-cost arm** (e.g., `medium` effort or smaller coding model) | Bounded stderr artifacts from `extract_artifact_feedback()` localize the exact line/tensor mismatch; deep architectural reasoning is rarely required. |
+| Narrow HPO / LR / batch-size sweeps | **Fast / lower-cost arm** | Low code-diff entropy; `NoveltyFilter` already rejects near-duplicate edits before GPU spend. |
+| `draft` / `improve` (architectural hypotheses, loss/optimizer changes) | **Strong reasoning arm** (`high` effort) | Benefits from deeper design reasoning and cross-campaign `LessonStore` synthesis. |
+| `experiment-reviewer` (Q1 reproduction + Q2 causal ablation audit) | **Strong reasoning arm** (`high`/`xhigh` effort) | High leverage per call; catches confounders (such as accidental LR changes masking zero architectural gain). |
+
+*Note:* `BanditModelRouter` UCB1 role-routing and convergence are verified in `tests/test_tier8_v3_search.py` (CPython 3.8 & 3.11); live multi-model API cost-per-verified-gain curves remain **`[NOT SHOWN]`** until a multi-model metered run is executed.
+
+---
+
+## 4. Calibrating Further with `recipes/gepa/export_traces.py`
+
+When you accumulate **`>= 20`** real labeled traces from `benchmarks/run_live_pilot.py` and/or `nnloop` campaign ledgers, export strictly disjoint stratified splits for `dspy.GEPA` prompt optimization (keeping `sealed_test.jsonl` untouched until `nn final-eval`):
+
+```bash
+python recipes/gepa/export_traces.py \
+  --pilot-json path/to/live_pilot.json \
+  --ledger experiments/loop/my-campaign/ledger.jsonl \
+  --out-dir data/gepa_traces \
+  --json
+```
+
+Check `"ready_for_gepa": true` and `"sealed_leakage_detected": false` in `data/gepa_traces/export_manifest.json` before launching GEPA optimization (`recipes/gepa/README.md`).

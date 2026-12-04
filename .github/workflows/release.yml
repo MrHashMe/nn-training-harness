@@ -1,0 +1,155 @@
+# Release & PyPI Trusted Publishing workflow for nn-training-harness.
+# Builds sdist + wheel + standalone release bundle, smoke-tests the built wheel CLI,
+# publishes a GitHub Release on `v*` tags, and optionally publishes to PyPI via OIDC
+# Trusted Publishing when repository variable `ENABLE_PYPI_PUBLISH == 'true'`.
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      verify-only:
+        description: "Build and verify wheel + bundle without publishing"
+        required: false
+        default: "true"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    name: Build wheel, sdist & release bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Verify version matches git tag (on tag pushes)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          from pathlib import Path
+          sys.path.insert(0, "src")
+          from nnharness.version import VERSION
+          tag = os.environ["GITHUB_REF_NAME"].lstrip("v")
+          pyproj = Path("pyproject.toml").read_text(encoding="utf-8")
+          m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproj)
+          assert m and m.group(1) == VERSION, f"pyproject.toml ({m.group(1) if m else None}) != VERSION ({VERSION})"
+          assert tag == VERSION, f"tag {tag!r} != VERSION {VERSION!r}"
+          print(f"Release version verified: v{VERSION}")
+          PY
+
+      - name: Run Python 3.8 AST & guard golden master pre-release gate
+        run: |
+          python3 -c "
+          import ast, pathlib
+          roots = ['src', '.claude/hooks', '.claude/skills/nn-training/scripts', 'tools', 'recipes/harbor', 'recipes/gepa']
+          files = [pathlib.Path('install.py')]
+          for r in roots:
+              files.extend(pathlib.Path(r).rglob('*.py'))
+          for f in sorted(set(p for p in files if p.is_file())):
+              ast.parse(f.read_text(encoding='utf-8'), filename=str(f), feature_version=(3, 8))
+          print(f'Py 3.8 AST OK: {len(files)} files')
+          "
+          python3 tools/guard_golden.py --verify
+
+      - name: Build sdist and wheel
+        run: |
+          python3 -m pip install --upgrade pip build
+          python3 -m build --outdir dist
+
+      - name: Smoke-test built wheel CLI in isolated venv
+        shell: bash
+        run: |
+          python3 -m venv /tmp/wheel-smoke
+          /tmp/wheel-smoke/bin/pip install --no-deps dist/*.whl
+          /tmp/wheel-smoke/bin/nn --version
+          if [ -x /tmp/wheel-smoke/bin/nnharness ]; then
+            /tmp/wheel-smoke/bin/nnharness --version
+          else
+            /tmp/wheel-smoke/bin/python -m nnharness.cli --version
+          fi
+          /tmp/wheel-smoke/bin/nn --help
+          /tmp/wheel-smoke/bin/nn alerts --json
+
+      - name: Build standalone release bundle tarball + SHA256SUMS
+        run: |
+          python3 tools/release_bundle.py --out-dir dist-bundle
+          (cd dist && sha256sum *.whl *.tar.gz > ../dist-bundle/SHA256SUMS.wheel)
+
+      - name: Upload wheel/sdist artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: release-dist
+          path: dist/
+
+      - name: Upload standalone bundle artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: release-bundle
+          path: dist-bundle/
+
+  github-release:
+    name: Publish GitHub Release
+    needs: build-and-verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: release-dist
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: release-bundle
+          path: dist-bundle
+      - name: Create or update GitHub Release with wheel, sdist & bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" dist/* dist-bundle/* --clobber
+          else
+            gh release create "$TAG_NAME" dist/* dist-bundle/* \
+              --title "nn-training-harness $TAG_NAME" \
+              --generate-notes \
+              --verify-tag
+          fi
+
+  pypi-publish:
+    name: Publish to PyPI (OIDC Trusted Publishing)
+    needs: build-and-verify
+    if: startsWith(github.ref, 'refs/tags/v') && vars.ENABLE_PYPI_PUBLISH == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/p/nnharness
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: release-dist
+          path: dist
+      - name: Publish distributions to PyPI via Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1
+        with:
+          packages-dir: dist/
+          verify-metadata: true
+          skip-existing: true

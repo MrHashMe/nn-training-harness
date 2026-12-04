@@ -1865,6 +1865,19 @@ class Campaign:
             raise
         # margin: the one applied to a full panel, otherwise the one that was announced to the session
         self.record(**dict({"margin": st["margin"]}, **entry, status=status, why=why, scores=scores, runs=runs))
+        if status in ("discard", "inconclusive", "failed") and expctl._HAS_NNHARNESS:
+            try:
+                from nnharness.search import FailureMemory
+                FailureMemory(self.dir / "failure-memory.jsonl").record(
+                    condition=f"budget={L.get('run_budget_s')}s, best={st.get('baseline', {}).get('mean')}",
+                    failed_change=entry.get("title") or entry.get("hypothesis") or f"iter-{n}",
+                    evidence=f"{status}: {why[:240]}" if why else status,
+                    commit=entry.get("commit"),
+                    iteration=n,
+                    tags=[status, str(L.get("direction") or "")],
+                )
+            except Exception:  # noqa: BLE001
+                pass
         st["failures"] = st["failures"] + 1 if status in FAILED else 0
         st["declines"] = st.get("declines", 0) + 1 if status == "declined" else 0
         st["stall"] = 0 if status == "keep" else st.get("stall", 0) + 1

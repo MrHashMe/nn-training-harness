@@ -1,0 +1,11 @@
+[project]
+name = "nnharness-recipe-gepa"
+version = "0.1.0"
+description = "Opt-in DSPy v3.5.0 GEPA Pareto reflective prompt/system compiler + RLM + prompt-proof optimizer handoff pack."
+requires-python = ">=3.10"
+dependencies = [
+    "dspy>=3.5.0",
+]
+
+[tool.uv]
+managed = true

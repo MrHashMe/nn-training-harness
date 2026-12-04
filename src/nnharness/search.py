@@ -1,0 +1,283 @@
+"""Bounded search topologies, negative-result memory, MAP-Elites & multi-GPU scheduling (Tier 5).
+
+Pure stdlib, Python 3.8+. Every advanced topology (`branch_on_stall`, `map_elites`,
+`parallel_gpus`) is strictly opt-in so linear-ratchet defaults remain untouched until
+validated on held-out tasks (Codex Rank 10).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+
+# ------------------------------------------------------------------ 1. Negative-Result / Failure Memory
+class FailureMemory:
+    """Searchable append-only JSONL index of negative experimental results (Codex Rank 10).
+
+    Records (condition, failed_change, evidence, transfer_limits, commit, iter, tags) so fresh
+    sessions avoid re-testing known dead ends (e.g., 5-min dropout/EMA traps in fixed-time runs).
+    """
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+
+    def record(
+        self,
+        *,
+        condition: str,
+        failed_change: str,
+        evidence: str,
+        transfer_limits: str = "specific to declared budget/regime; re-test if compute horizon changes",
+        commit: Optional[str] = None,
+        iteration: Optional[int] = None,
+        tags: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        row = {
+            "schema": "nnharness.failure_memory/v1",
+            "ts": round(time.time(), 3),
+            "condition": str(condition).strip()[:300],
+            "failed_change": str(failed_change).strip()[:300],
+            "evidence": str(evidence).strip()[:400],
+            "transfer_limits": str(transfer_limits).strip()[:300],
+            "commit": commit,
+            "iteration": iteration,
+            "tags": sorted({str(t).lower() for t in (tags or ()) if str(t).strip()}),
+        }
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, sort_keys=True) + "\n")
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        return row
+
+    def all_rows(self) -> List[Dict[str, Any]]:
+        if not self.path.is_file():
+            return []
+        rows: List[Dict[str, Any]] = []
+        for ln in self.path.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            try:
+                d = json.loads(s)
+                if isinstance(d, dict):
+                    rows.append(d)
+            except ValueError:
+                pass
+        return rows
+
+    def query(self, text: str = "", *, tags: Optional[Sequence[str]] = None, limit: int = 5) -> List[Dict[str, Any]]:
+        """Rank stored negative results by token/tag overlap (most recent breaks ties)."""
+        tokens = set(re.findall(r"[a-z0-9_]+", (text or "").lower()))
+        want_tags = {str(t).lower() for t in (tags or ()) if str(t).strip()}
+        scored: List[Tuple[int, float, Dict[str, Any]]] = []
+        for row in self.all_rows():
+            blob = " ".join([
+                str(row.get("condition", "")),
+                str(row.get("failed_change", "")),
+                str(row.get("evidence", "")),
+                " ".join(row.get("tags") or []),
+            ]).lower()
+            row_toks = set(re.findall(r"[a-z0-9_]+", blob))
+            row_tags = set(row.get("tags") or [])
+            overlap = len(tokens & row_toks) + 3 * len(want_tags & row_tags)
+            if not tokens and not want_tags:
+                overlap = 1
+            if overlap > 0:
+                scored.append((overlap, float(row.get("ts") or 0.0), row))
+        scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        return [r for _, _, r in scored[:max(1, limit)]]
+
+
+# ------------------------------------------------------------------ 2. Bounded Post-Stall Branching
+class PostStallBrancher:
+    """Try at most `max_branches` (default 2) competing hypotheses ONLY after a declared stall (Codex Rank 10)."""
+
+    def __init__(self, *, stall_threshold: int = 3, max_branches: int = 2,
+                 branch_budget_runs: int = 6, direction: str = "minimize"):
+        self.stall_threshold = max(1, int(stall_threshold))
+        self.max_branches = max(1, min(int(max_branches), 4))
+        self.branch_budget_runs = max(1, int(branch_budget_runs))
+        self.direction = direction
+        self.branches: Dict[str, Dict[str, Any]] = {}
+        self.active = False
+
+    def should_branch(self, stall_count: int) -> bool:
+        return (not self.active) and int(stall_count) >= self.stall_threshold
+
+    def open_branches(self, base_commit: str, hypotheses: Sequence[str]) -> List[str]:
+        if len(hypotheses) == 0:
+            return []
+        self.branches = {}
+        ids: List[str] = []
+        for idx, hyp in enumerate(hypotheses[:self.max_branches], 1):
+            bid = f"branch-{idx}"
+            self.branches[bid] = {
+                "id": bid,
+                "base_commit": base_commit,
+                "hypothesis": str(hyp),
+                "runs_used": 0,
+                "scores": [],
+                "status": "open",
+            }
+            ids.append(bid)
+        self.active = True
+        return ids
+
+    def record_branch_run(self, branch_id: str, score: float) -> Dict[str, Any]:
+        b = self.branches[branch_id]
+        if b["runs_used"] >= self.branch_budget_runs:
+            raise RuntimeError(f"{branch_id} exceeded capped exploration budget ({self.branch_budget_runs} runs)")
+        b["runs_used"] += 1
+        b["scores"].append(float(score))
+        if b["runs_used"] >= self.branch_budget_runs:
+            b["status"] = "budget_complete"
+        return b
+
+    def select_winner(self, baseline_mean: float, margin: float = 0.0) -> Dict[str, Any]:
+        """Pick the best branch if and only if it beats baseline by > margin; otherwise revert all."""
+        sign = 1.0 if self.direction == "maximize" else -1.0
+        best_id, best_gain, best_mean = None, float("-inf"), None
+        for bid, b in self.branches.items():
+            if not b["scores"]:
+                continue
+            m = sum(b["scores"]) / float(len(b["scores"]))
+            gain = sign * (m - baseline_mean)
+            if gain > best_gain:
+                best_id, best_gain, best_mean = bid, gain, m
+        self.active = False
+        if best_id is not None and best_gain > margin:
+            return {"decision": "keep_branch", "winner": best_id, "mean": best_mean, "gain": round(best_gain, 6)}
+        return {"decision": "revert_all", "winner": None, "best_gain": round(best_gain, 6) if best_id else 0.0}
+
+
+# ------------------------------------------------------------------ 3. Multi-Island MAP-Elites Archive
+class MapElitesArchive:
+    """Multi-island MAP-Elites quality-diversity grid (OpenEvolve v0.4.1 / ShinkaEvolve inspired).
+
+    Maintains `num_islands` independent grids keyed by discrete behavioral descriptors
+    (e.g., `(runtime_bin, memory_bin)`), rejects duplicate AST/code hashes, and performs
+    periodic ring migration across islands to escape single-lineage local optima.
+    """
+
+    def __init__(self, *, num_islands: int = 3, direction: str = "minimize", migration_interval: int = 10):
+        self.num_islands = max(1, int(num_islands))
+        self.direction = direction
+        self.migration_interval = max(1, int(migration_interval))
+        self.islands: List[Dict[Tuple[int, ...], Dict[str, Any]]] = [{} for _ in range(self.num_islands)]
+        self.seen_hashes = set()
+        self.insertions = 0
+
+    def _better(self, new_val: float, old_val: float) -> bool:
+        return (new_val > old_val) if self.direction == "maximize" else (new_val < old_val)
+
+    def add(
+        self,
+        *,
+        island: int,
+        descriptor: Tuple[int, ...],
+        score: float,
+        code_hash: str,
+        payload: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Attempt insertion into `island` cell `descriptor`. Rejects duplicate code_hash."""
+        idx = int(island) % self.num_islands
+        cell = tuple(int(x) for x in descriptor)
+        if code_hash in self.seen_hashes:
+            return {"accepted": False, "reason": "duplicate_code_hash", "island": idx, "cell": cell}
+        self.seen_hashes.add(code_hash)
+        self.insertions += 1
+        grid = self.islands[idx]
+        cur = grid.get(cell)
+        entry = {"score": float(score), "code_hash": code_hash, "cell": list(cell), "payload": dict(payload)}
+        accepted = cur is None or self._better(float(score), float(cur["score"]))
+        if accepted:
+            grid[cell] = entry
+        migrated = 0
+        if self.num_islands > 1 and self.insertions % self.migration_interval == 0:
+            migrated = self.migrate()
+        return {"accepted": accepted, "island": idx, "cell": list(cell), "migrated": migrated}
+
+    def migrate(self) -> int:
+        """Ring-migrate the top elite from island i to island (i + 1) % num_islands."""
+        if self.num_islands < 2:
+            return 0
+        moved = 0
+        snapshots = []
+        for grid in self.islands:
+            if not grid:
+                snapshots.append(None)
+                continue
+            best = max(grid.values(), key=lambda e: e["score"] if self.direction == "maximize" else -e["score"])
+            snapshots.append(best)
+        for i, elite in enumerate(snapshots):
+            if elite is None:
+                continue
+            dst = self.islands[(i + 1) % self.num_islands]
+            cell = tuple(elite["cell"])
+            cur = dst.get(cell)
+            if cur is None or self._better(elite["score"], cur["score"]):
+                dst[cell] = dict(elite)
+                moved += 1
+        return moved
+
+    def best_overall(self) -> Optional[Dict[str, Any]]:
+        elites = [e for g in self.islands for e in g.values()]
+        if not elites:
+            return None
+        return max(elites, key=lambda e: e["score"] if self.direction == "maximize" else -e["score"])
+
+    def summary(self) -> Dict[str, Any]:
+        return {
+            "num_islands": self.num_islands,
+            "insertions": self.insertions,
+            "unique_hashes": len(self.seen_hashes),
+            "cells_filled_per_island": [len(g) for g in self.islands],
+            "best": self.best_overall(),
+        }
+
+
+# ------------------------------------------------------------------ 4. Multi-GPU Parallel Slot Pool
+class GpuSlotPool:
+    """Thread-safe GPU slot scheduler for parallel seed-panel or multi-branch dispatch."""
+
+    def __init__(self, gpus: Sequence[int]):
+        self._all = list(dict.fromkeys(int(g) for g in gpus))
+        self._free = list(self._all)
+        self._cond = threading.Condition()
+
+    @property
+    def capacity(self) -> int:
+        return len(self._all)
+
+    def acquire(self, timeout: Optional[float] = None) -> Optional[int]:
+        with self._cond:
+            deadline = (time.monotonic() + timeout) if timeout is not None else None
+            while not self._free:
+                if deadline is not None:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        return None
+                    self._cond.wait(rem)
+                else:
+                    self._cond.wait()
+            return self._free.pop(0)
+
+    def release(self, gpu: int) -> None:
+        with self._cond:
+            if gpu in self._all and gpu not in self._free:
+                self._free.append(gpu)
+                self._cond.notify()
+
+
+def code_fingerprint(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]

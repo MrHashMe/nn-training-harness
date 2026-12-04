@@ -1,0 +1,21 @@
+{
+  "schema": "expctl.task/v2",
+  "name": "sota-autokernel-map-elites",
+  "objective_mode": "time_to_quality",
+  "metric": {"name": "speedup_vs_eager_x", "direction": "maximize", "select": "evaluator"},
+  "search_topology": "map_elites",
+  "map_elites": {"num_islands": 5, "migration_interval": 20, "migration_rate": 0.10},
+  "constraints": {
+    "lossless_max_diff": 1e-4,
+    "max_vram_gb": 24.0
+  },
+  "verification_stages": [
+    "1_compile_and_import",
+    "2_shape_and_dtype_contract",
+    "3_numerical_parity_multi_seed",
+    "4_edge_cases_non_pow2_and_zeros",
+    "5_bench_median_latency_speedup"
+  ],
+  "evaluator": {"command": ["{python}", "recipes/autokernel/bench_5stage.py", "--self-check"]},
+  "frozen_paths": ["recipes/autokernel/bench_5stage.py"]
+}

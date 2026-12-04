@@ -1,0 +1,11 @@
+{
+  "schema": "expctl.task/v2",
+  "name": "sota-rlvr-gspo-opsd",
+  "objective_mode": "quality_at_budget",
+  "metric": {"name": "valid_accuracy", "direction": "maximize", "select": "evaluator"},
+  "algorithms": ["GSPO (sequence-level MoE)", "DAPO (Clip-Higher 0.2/0.28 + dynamic sampling)", "CISPO (detached IS clip)", "Dr.GRPO", "OPSD (Self-Distilled Reasoner)"],
+  "parity_checks": ["TITO (Token-In-Token-Out)", "vexact/TitanRL bitwise logprob match", "FP32 lm_head", "Merge-Aware BF16 LoRA"],
+  "constraints": {"max_kl_div": 15.0, "max_vram_gb": 28.0},
+  "evaluator": {"command": ["{python}", "recipes/rlvr/check_tito_parity.py", "--check"]},
+  "frozen_paths": ["recipes/rlvr/check_tito_parity.py"]
+}

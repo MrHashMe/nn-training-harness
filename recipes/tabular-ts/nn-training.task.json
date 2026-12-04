@@ -1,0 +1,18 @@
+{
+  "schema": "expctl.task/v2",
+  "name": "sota-tabular-ts-2026",
+  "objective_mode": "quality_at_budget",
+  "metric": {"name": "group_kfold_roc_auc", "direction": "maximize", "select": "evaluator"},
+  "leak_protocol": {
+    "split_strategy": "GroupKFold_by_entity_or_TimeSeriesSplit",
+    "max_single_col_auc": 0.90,
+    "require_heldout_label_perturbation_pass": true
+  },
+  "license_policy": {
+    "commercial_use": true,
+    "restricted_models": ["tabpfn-2.5", "tabpfn-3", "tabpfn-3.5"],
+    "note": "PriorLabs/TabPFN Python package v9.0+ is Apache-2.0, but TabPFN-2.5/3/3.5 weights are NON-COMMERCIAL research only."
+  },
+  "evaluator": {"command": ["{python}", "recipes/tabular-ts/license_guard.py", "--check"]},
+  "frozen_paths": ["recipes/tabular-ts/license_guard.py"]
+}

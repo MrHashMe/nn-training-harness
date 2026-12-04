@@ -1,0 +1,15 @@
+[project]
+name = "nnharness-recipe-autokernel"
+version = "0.1.0"
+description = "Opt-in AutoKernel / Triton v3.9 / TileLang v0.1.15 / OpenEvolve v0.4.1 / ShinkaEvolve multi-island MAP-Elites GPU kernel optimization pack."
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.5.0",
+    "triton>=3.0.0",
+]
+
+[project.optional-dependencies]
+evolve = ["openevolve>=0.4.1"]
+
+[tool.uv]
+managed = true

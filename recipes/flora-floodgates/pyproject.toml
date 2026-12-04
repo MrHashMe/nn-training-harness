@@ -1,0 +1,11 @@
+[project]
+name = "nnharness-recipe-flora-floodgates"
+version = "0.1.0"
+description = "FLoRa (arXiv:2611.33896, MisakiTaro0414/floodgates) 4-Stage Plan->Train->Eval->Export Looped Multi-Token Predictor recipe with lossless export gates."
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.5.0",
+]
+
+[tool.uv]
+managed = true

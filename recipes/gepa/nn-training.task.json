@@ -1,0 +1,15 @@
+{
+  "schema": "expctl.task/v2",
+  "name": "dspy-v35-gepa-rlm",
+  "objective_mode": "quality_at_budget",
+  "metric": {"name": "val_exact_match", "direction": "maximize", "select": "evaluator"},
+  "optimizer": {
+    "algorithm": "dspy.GEPA (Pareto reflective mutation, up to 35x fewer rollouts vs GRPO)",
+    "program_module": "dspy.RLM",
+    "requires_capable_reflection_lm": true
+  },
+  "splits": {"train": "data/train.jsonl", "val": "data/val.jsonl", "test": "data/test.jsonl"},
+  "sealed_paths": ["data/test.jsonl"],
+  "evaluator": {"command": ["{python}", "recipes/gepa/gepa_handoff.py", "--check"]},
+  "frozen_paths": ["recipes/gepa/gepa_handoff.py"]
+}

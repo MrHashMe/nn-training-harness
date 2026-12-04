@@ -1,0 +1,15 @@
+{
+  "schema": "expctl.task/v2",
+  "name": "sota-pretrain-2026",
+  "objective_mode": "quality_at_budget",
+  "metric": {"name": "val_bpb", "direction": "minimize", "select": "evaluator"},
+  "stack": {
+    "optimizers": ["NorMuon+CWD (2D hidden)", "Polar Express Muon (8 minimax steps)", "MuonClip (MoE/MLA)", "KL-SOAP (100M-tok batches)", "AdamW (1D norms/embed/lm_head)"],
+    "schedule": "WSD / WSD-S (warmup-stable-decay)",
+    "precision": ["BF16", "OCP MXFP8 (Blackwell)", "4-pillar NVFP4 (16x16 RHT Wgrad + 2D wt block + grad-only SR + 15% BF16/MXFP8)"],
+    "architecture": ["3:1 GDN/KDA/Mamba-3 + MLA/DSA", "Engram O(1) memory", "mHC Sinkhorn-Knopp residual", "MTP + XSA"]
+  },
+  "constraints": {"max_vram_gb": 28.0, "unigram_floor": 7.66},
+  "evaluator": {"command": ["{python}", "recipes/pretrain/check_preflight.py", "--eval", "{run_dir}"]},
+  "frozen_paths": ["recipes/pretrain/check_preflight.py"]
+}

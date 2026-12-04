@@ -1,0 +1,14 @@
+[project]
+name = "nnharness-recipe-tabular-ts"
+version = "0.1.0"
+description = "Opt-in 2026 Tabular & Time-Series Pack (AutoGluon v1.6 extreme / Chronos-2 / GBDT Triad / AIDE ML + GroupKFold <0.90 AUC leak audit + TabPFN-3.5 NC-weight license guard)."
+requires-python = ">=3.10"
+dependencies = [
+    "autogluon.tabular>=1.6.0",
+    "xgboost>=3.0.0",
+    "lightgbm>=4.5.0",
+    "catboost>=1.2.0",
+]
+
+[tool.uv]
+managed = true

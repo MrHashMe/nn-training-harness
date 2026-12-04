@@ -1,0 +1,16 @@
+[project]
+name = "nnharness-recipe-rlvr"
+version = "0.1.0"
+description = "Opt-in 2026 SOTA RLVR & Post-Training Pack (Unsloth / TRL v1.0 / veRL GSPO + DAPO + CISPO + OPSD + Merge-Aware LoRA + TITO + Trackio MCP)."
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.5.0",
+    "trl>=1.0.0",
+]
+
+[project.optional-dependencies]
+unsloth = ["unsloth"]
+trackio = ["trackio[mcp]"]
+
+[tool.uv]
+managed = true

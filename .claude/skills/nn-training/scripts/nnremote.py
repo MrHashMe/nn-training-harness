@@ -224,6 +224,8 @@ def settle_run(root, run_id, usd, **extra):
         rows = ledger(root)
         if any(r.get("event") == "settle" and r.get("run") == run_id for r in rows):
             return False
+        extra.setdefault("actual_billed_usd", usd)
+        extra.setdefault("included_subscription_usage", False)
         put(event="settle", run=run_id, usd=usd, **extra)
         return True
 
@@ -275,7 +277,8 @@ def reserve(root, st, run_id, target, rate, hours):
     res_id = secrets.token_hex(8)
     with booking(root) as put:  # launches at the same moment take turns from this read to the write
         room()
-        put(event="reserve", reservation_id=res_id, run=run_id, target=target, usd=usd, hours=hours, rate=rate)
+        put(event="reserve", reservation_id=res_id, run=run_id, target=target, usd=usd,
+            estimated_gpu_usd=usd, included_subscription_usage=False, hours=hours, rate=rate)
     # Where no lock was to be had (expctl.locked) another launch may still have reserved at the same moment. Then
     # the ledger's order decides: the launch whose row came first keeps its reservation, the later one gives way.
     # (Until 14 November 2026 both gave way. Until 15 November nothing was held from the read to the write: of
@@ -1192,6 +1195,38 @@ def cmd_attach(a):
     return 0
 
 
+def cmd_dry_run(a):
+    """List every file that would be bundled/uploaded to a remote target and scan for potential secrets (ROADMAP 4.8)."""
+    root = expctl.find_root(a.root)
+    cfg = expctl.load_config(root)
+    st = settings(cfg)
+    items = bundle(root, cfg, st)
+    skipped = held_back(root, cfg)
+    secret_re = re.compile(r"(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|hf_[A-Za-z0-9]{20,}|BEGIN (?:RSA|OPENSSH|EC) PRIVATE KEY)")
+    secret_hits = []
+    total_bytes = 0
+    for rel, src in sorted(items.items()):
+        try:
+            raw = src if isinstance(src, (bytes, bytearray)) else Path(src).read_bytes()
+            total_bytes += len(raw)
+            if len(raw) <= 512 * 1024 and not str(rel).startswith(KIT_REL + "/"):
+                if secret_re.search(raw.decode("utf-8", "ignore")):
+                    secret_hits.append(str(rel))
+        except OSError:
+            pass
+    out = {
+        "ok": len(secret_hits) == 0,
+        "file_count": len(items),
+        "total_bytes": total_bytes,
+        "files": sorted(str(k) for k in items),
+        "held_back": skipped,
+        "held_back_count": len(skipped),
+        "secret_warnings": secret_hits,
+    }
+    print(json.dumps(expctl.clean(out), indent=1))
+    return 0 if out["ok"] else 1
+
+
 def cmd_status(a):
     root = expctl.find_root(a.root)
     st = settings(expctl.load_config(root))
@@ -1239,6 +1274,9 @@ def main(argv=None):
 
     s = sub.add_parser("status", help="spending cap, committed dollars and open remote runs")
     s.set_defaults(fn=cmd_status)
+
+    s = sub.add_parser("dry-run", help="list files that a remote launch would upload and scan for secret patterns")
+    s.set_defaults(fn=cmd_dry_run)
 
     s = sub.add_parser("_control")
     s.add_argument("run_dir")

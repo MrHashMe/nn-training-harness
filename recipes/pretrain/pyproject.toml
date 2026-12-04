@@ -1,0 +1,11 @@
+[project]
+name = "nnharness-recipe-pretrain"
+version = "0.1.0"
+description = "Opt-in 2026 SOTA Pretraining Pack (TorchTitan v0.4 / NorMuon + Polar Express + CWD + WSD + MXFP8/NVFP4 + preflight_check)."
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.5.0",
+]
+
+[tool.uv]
+managed = true

@@ -1,0 +1,20 @@
+{
+  "schema": "expctl.task/v2",
+  "name": "flora-floodgates-looped-mtp",
+  "paper": {
+    "title": "Looped Models are Fast Multi-Token Predictors",
+    "arxiv": "2611.33896",
+    "authors": "Suleymanzade et al.",
+    "repo": "https://github.com/MisakiTaro0414/floodgates"
+  },
+  "objective_mode": "time_to_quality",
+  "metric": {"name": "tokens_per_second", "direction": "maximize", "select": "evaluator"},
+  "constraints": {
+    "lossless_max_diff": 1e-4,
+    "min_fidelity": 0.999,
+    "max_vram_gb": 24.0
+  },
+  "stages": ["nn plan", "nn profile + runlog.preflight_check", "nn score --isolate", "nn export-check --tol 1e-4"],
+  "evaluator": {"command": ["{python}", "recipes/flora-floodgates/flora_export_verify.py", "--run-dir", "{run_dir}"]},
+  "frozen_paths": ["recipes/flora-floodgates/flora_export_verify.py"]
+}

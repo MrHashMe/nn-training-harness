@@ -267,7 +267,11 @@ def _summarize_export_parity(root: Path, run_records: Sequence[Dict[str, Any]]) 
     }
 
 
-def _render_pr_summary(att: Dict[str, Any], failure_rows: Sequence[Dict[str, Any]]) -> str:
+def _render_pr_summary(
+    att: Dict[str, Any],
+    failure_rows: Sequence[Dict[str, Any]],
+    signature_info: Optional[Dict[str, Any]] = None,
+) -> str:
     prot = att.get("protection") or {}
     integ = att.get("integrity") or {}
     met = att.get("metrics") or {}
@@ -347,6 +351,16 @@ def _render_pr_summary(att: Dict[str, Any], failure_rows: Sequence[Dict[str, Any
         f"- **Hash-Chain Tip SHA-256:** `{integ.get('chain_tip') or 'none'}`",
         f"- **Frozen Bundle SHA-256:** `{integ.get('freeze_hash') or 'none'}`",
         f"- **Attestation SHA-256:** `{att.get('attestation_sha256') or ''}`",
+    ]
+    if isinstance(signature_info, dict) and signature_info:
+        sig_ver = signature_info.get("verified")
+        ver_tag = "VERIFIED" if sig_ver is True else ("UNVERIFIED" if sig_ver is None else "FAILED")
+        lines += [
+            f"- **OpenSSH Attestation Signature:** `{signature_info.get('signature')}` (`{ver_tag}`)",
+            f"  - Identity: `{signature_info.get('identity')}` | Namespace: `{signature_info.get('namespace')}` "
+            f"| Sig SHA-256: `{str(signature_info.get('sig_sha256') or '')[:16]}`",
+        ]
+    lines += [
         "",
         "```text",
         (att.get("diffstat") or "(no diffstat available)").rstrip(),
@@ -449,6 +463,9 @@ def finalize_campaign(
     create_pr: bool = False,
     dry_run: bool = True,
     allow_unconfirmed: bool = False,
+    sign_key: Optional[Path] = None,
+    allowed_signers: Optional[Path] = None,
+    signer_identity: str = "verifier@nnharness",
 ) -> Dict[str, Any]:
     """Verify integrity, collect independent metrics/attestation, and optionally create a clean branch & draft PR."""
     root = Path(root).resolve()
@@ -775,15 +792,77 @@ def finalize_campaign(
     canon = json.dumps(attestation, sort_keys=True, separators=(",", ":")).encode("utf-8")
     attestation["attestation_sha256"] = hashlib.sha256(canon).hexdigest()
 
-    pr_summary_md = _render_pr_summary(attestation, failure_rows)
-
-    # Write PR_SUMMARY.md & attestation.json to experiments/finalize/<slug>-<shortsha>/
+    # Write attestation.json FIRST so any OpenSSH signature covers its exact on-disk bytes!
     out_dir = root / "experiments" / "finalize" / f"{label_slug}-{shortsha}"
     out_dir.mkdir(parents=True, exist_ok=True)
     pr_summary_path = out_dir / "PR_SUMMARY.md"
     attestation_path = out_dir / "attestation.json"
-    pr_summary_path.write_text(pr_summary_md, encoding="utf-8")
     attestation_path.write_text(json.dumps(attestation, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    # 5b. Optional OpenSSH Ed25519 Attestation Signing & Verification (`nnharness.signing`)
+    signature_info: Optional[Dict[str, Any]] = None
+    signature_path: Optional[str] = None
+    if sign_key is not None:
+        try:
+            from . import signing as _signing_mod  # type: ignore
+        except Exception as e:  # noqa: BLE001
+            return {
+                "ok": False,
+                "status": "signing_unavailable",
+                "error": f"OpenSSH signing module unavailable: {e}",
+                "attestation_path": str(attestation_path),
+                "attestation": attestation,
+            }
+        key_p = Path(sign_key)
+        if not key_p.is_absolute():
+            key_p = (root / key_p) if (root / key_p).exists() else key_p.resolve()
+        sig_res = _signing_mod.sign_file(attestation_path, key_p, identity=signer_identity)
+        if not sig_res.get("ok"):
+            return {
+                "ok": False,
+                "status": "signing_failed",
+                "error": sig_res.get("error") or "Failed to sign attestation.json",
+                "signature_result": sig_res,
+                "attestation_path": str(attestation_path),
+                "attestation": attestation,
+            }
+        signature_path = str(sig_res.get("signature") or "")
+        verified_flag: Optional[bool] = None
+        verify_res: Optional[Dict[str, Any]] = None
+        if allowed_signers is not None:
+            as_p = Path(allowed_signers)
+            if not as_p.is_absolute():
+                as_p = (root / as_p) if (root / as_p).exists() else as_p.resolve()
+            verify_res = _signing_mod.verify_signature(
+                attestation_path,
+                Path(signature_path),
+                as_p,
+                identity=signer_identity,
+            )
+            verified_flag = bool(verify_res.get("ok") and verify_res.get("verified"))
+            if not verified_flag:
+                return {
+                    "ok": False,
+                    "status": "signature_verify_failed",
+                    "error": (verify_res.get("error") if isinstance(verify_res, dict) else None)
+                    or "Attestation signature failed verification against allowed_signers",
+                    "signature_result": sig_res,
+                    "signature_verification": verify_res,
+                    "attestation_path": str(attestation_path),
+                    "attestation": attestation,
+                }
+        signature_info = {
+            "signature": signature_path,
+            "namespace": sig_res.get("namespace"),
+            "identity": sig_res.get("identity") or signer_identity,
+            "file_sha256": sig_res.get("file_sha256"),
+            "sig_sha256": sig_res.get("sig_sha256"),
+            "verified": verified_flag,
+            "verification": verify_res,
+        }
+
+    pr_summary_md = _render_pr_summary(attestation, failure_rows, signature_info=signature_info)
+    pr_summary_path.write_text(pr_summary_md, encoding="utf-8")
 
     # 6. Branch Creation & Draft PR (only when dry_run=False)
     branch_created = False
@@ -981,6 +1060,8 @@ def finalize_campaign(
         "planned_pr_cmd": planned_pr_cmd if create_pr else None,
         "pr_summary_path": str(pr_summary_path),
         "attestation_path": str(attestation_path),
+        "signature_path": signature_path,
+        "signature": signature_info,
         "pr_summary_md": pr_summary_md,
         "attestation": attestation,
     }
@@ -1000,6 +1081,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--create-pr", action="store_true", help="Open a draft PR via `gh pr create --draft` (never auto-merges)")
     ap.add_argument("--dry-run", action="store_true", help="Generate attestation & PR_SUMMARY.md without creating branch or PR")
     ap.add_argument("--allow-unconfirmed", action="store_true", help="Allow finalizing without full confirmation panel")
+    ap.add_argument("--sign-key", dest="sign_key", default=None, help="Optional OpenSSH Ed25519 private key to sign attestation.json")
+    ap.add_argument("--allowed-signers", dest="allowed_signers", default=None, help="Optional allowed_signers file to verify signature")
+    ap.add_argument("--signer-identity", dest="signer_identity", default="verifier@nnharness", help="OpenSSH signer identity (default: verifier@nnharness)")
     ap.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
     args = ap.parse_args(argv)
 
@@ -1013,6 +1097,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         create_pr=args.create_pr,
         dry_run=args.dry_run,
         allow_unconfirmed=args.allow_unconfirmed,
+        sign_key=Path(args.sign_key) if args.sign_key else None,
+        allowed_signers=Path(args.allowed_signers) if args.allowed_signers else None,
+        signer_identity=args.signer_identity,
     )
     if args.as_json:
         out = {k: v for k, v in res.items() if k != "pr_summary_md"}

@@ -35,6 +35,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .alerts import (
     extract_manifest_commit,
+    get_val_budget_report,
     load_config,
     path_is_sealed,
     read_json_safe,
@@ -893,6 +894,16 @@ def _tool_nn_status(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Di
         counts[st] = counts.get(st, 0) + 1
     active = [r for r in runs_sorted if r.get("state") in ("starting", "running", "stalled")]
     spend = read_remote_spend(root, cfg)
+    vb = get_val_budget_report(root, cfg)
+    val_budget_summary = {
+        "queries": vb.get("queries", 0),
+        "soft_limit": vb.get("soft_limit", 30),
+        "hard_limit": vb.get("hard_limit", 80),
+        "status": vb.get("status", "low"),
+        "margin_multiplier": vb.get("margin_multiplier", 1.0),
+        "effective_alpha": vb.get("effective_alpha"),
+        "recommendation": vb.get("recommendation", ""),
+    }
 
     campaigns: List[Dict[str, Any]] = []
     loop_root = root / "experiments" / "loop"
@@ -927,6 +938,7 @@ def _tool_nn_status(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Di
         "active_runs": active[:limit],
         "recent_runs": runs_sorted[:limit],
         "remote_spend": spend,
+        "val_budget": val_budget_summary,
         "campaigns": campaigns,
     }
 

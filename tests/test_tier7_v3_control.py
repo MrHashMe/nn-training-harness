@@ -32,6 +32,8 @@ import kitlib  # noqa: E402
 from nnharness import alerts as mod_alerts  # noqa: E402
 from nnharness import finalize as mod_finalize  # noqa: E402
 from nnharness import mcp_server as mod_mcp  # noqa: E402
+from nnharness import notify as mod_notify  # noqa: E402
+from nnharness import signing as mod_signing  # noqa: E402
 from nnharness import webui as mod_webui  # noqa: E402
 from nnharness.integrity import freeze_state  # noqa: E402
 from nnharness.score import score_run  # noqa: E402
@@ -74,8 +76,16 @@ def _http_get(
         return e.code, hdrs, e.read().decode("utf-8", errors="replace")
 
 
-def _http_post(url: str, body: bytes = b"{}", timeout: float = 10.0) -> Tuple[int, str]:
-    req = urllib.request.Request(url, data=body, method="POST", headers={"Content-Type": "application/json"})
+def _http_post(
+    url: str,
+    body: bytes = b"{}",
+    timeout: float = 10.0,
+    headers: Dict[str, str] = None,
+) -> Tuple[int, str]:
+    hdrs = {"Content-Type": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, data=body, method="POST", headers=hdrs)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status, resp.read().decode("utf-8")
@@ -1176,6 +1186,327 @@ def test_verifier_regressions(s: kitlib.Suite) -> None:
             t.join(timeout=5.0)
 
 
+# ------------------------------------------------------------------ 6. v4.0.0 Control Plane Features
+
+def test_v4_control_features(s: kitlib.Suite) -> None:
+    print("== 6. v4.0.0 Features (Interactive UI, Ed25519 Signed Finalize, Val-Budget Alerts, HITL Webhooks) ==")
+
+    # 6a. Two-way HITL Webhook Payloads (all 4 providers) + decision logging
+    metrics_ex = {"val_bpb": 1.182, "delta": -0.041, "p_value": 0.0023}
+    p_gen = mod_notify.build_hitl_payload(
+        "candidate_ready", campaign="opt-v4", summary="Candidate beat baseline by 0.041",
+        metrics=metrics_ex, provider="generic",
+    )
+    p_slack = mod_notify.build_hitl_payload(
+        "candidate_ready", campaign="opt-v4", summary="Candidate beat baseline by 0.041",
+        metrics=metrics_ex, provider="slack",
+    )
+    p_disc = mod_notify.build_hitl_payload(
+        "alert_high", campaign="opt-v4", summary="Val budget elevated",
+        metrics=metrics_ex, provider="discord",
+    )
+    p_tg = mod_notify.build_hitl_payload(
+        "candidate_ready", campaign="opt-v4", summary="Candidate beat baseline by 0.041",
+        metrics=metrics_ex, provider="telegram",
+    )
+    bad_prov_raised = False
+    try:
+        mod_notify.build_hitl_payload("ev", campaign="c", summary="s", provider="unknown_chat")
+    except ValueError:
+        bad_prov_raised = True
+
+    s.check(
+        p_gen["schema"] == "nnharness.hitl/v1"
+        and len(p_gen["actions"]) == 3
+        and any(b.get("type") == "actions" and len(b.get("elements") or []) == 3 for b in p_slack["blocks"])
+        and len(p_disc["embeds"]) == 1
+        and len(p_disc["embeds"][0]["fields"]) == 3
+        and len(p_disc["components"][0]["components"]) == 3
+        and len(p_tg["reply_markup"]["inline_keyboard"][0]) == 3
+        and bad_prov_raised,
+        "build_hitl_payload builds valid generic, Slack Block Kit, Discord Embed+Buttons, and Telegram Inline Keyboard payloads",
+        "t7.v4.notify_hitl_providers",
+    )
+
+    with kitlib.temp_project(prefix="nn-t7-v4-") as proj:
+        cur_br = kitlib.git(proj, "rev-parse", "--abbrev-ref", "HEAD")
+        if cur_br != "main":
+            kitlib.git(proj, "branch", "-m", cur_br, "main")
+
+        # Decision audit log
+        cdir_hitl = proj / "experiments" / "loop" / "opt-v4"
+        dec_res = mod_notify.record_hitl_decision(cdir_hitl, "approve_finalize", actor="alice", note="Looks solid")
+        dec_lines = (cdir_hitl / "hitl-decisions.jsonl").read_text(encoding="utf-8").splitlines()
+        dec_row = json.loads(dec_lines[0])
+        s.check(
+            dec_res["ok"] and dec_row["decision"] == "approve_finalize" and dec_row["actor"] == "alice" and dec_row["note"] == "Looks solid",
+            "record_hitl_decision appends audited JSONL decision record to hitl-decisions.jsonl",
+            "t7.v4.notify_hitl_record",
+        )
+
+        # 6b. WebUI `--interactive` mode vs default read-only mode
+        # Default (interactive=False) MUST still reject POST /api/control with 405!
+        srv_ro = mod_webui.create_server(proj, host="127.0.0.1", port=0, interactive=False)
+        t_ro = threading.Thread(target=srv_ro.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        t_ro.start()
+        try:
+            url_ro = f"http://127.0.0.1:{srv_ro.server_address[1]}"
+            st_ro_ctrl, _ = _http_post(f"{url_ro}/api/control", json.dumps({"action": "pause", "campaign": "live-camp"}).encode("utf-8"))
+            _, _, html_ro = _http_get(f"{url_ro}/")
+            s.check(
+                st_ro_ctrl == 405 and srv_ro.control_token is None and "INTERACTIVE_ENABLED = false" in html_ro,
+                "Default nn ui (interactive=False) rejects POST /api/control with 405 and keeps interactive drawer off",
+                "t7.v4.ui_default_readonly_405",
+            )
+        finally:
+            srv_ro.shutdown()
+            srv_ro.server_close()
+            t_ro.join(timeout=5.0)
+
+        # Opt-in interactive=True server with 256-bit in-memory CSPRNG bearer token
+        srv_int = mod_webui.create_server(proj, host="127.0.0.1", port=0, interactive=True)
+        tok = srv_int.control_token
+        port_int = srv_int.server_address[1]
+        t_int = threading.Thread(target=srv_int.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        t_int.start()
+        try:
+            url_int = f"http://127.0.0.1:{port_int}"
+            _, _, html_int = _http_get(f"{url_int}/")
+            _, _, state_int = _http_get(f"{url_int}/api/state")
+            _, _, sse_int = _http_get(f"{url_int}/api/events?once=1")
+            # Token MUST NEVER leak in HTML, /api/state, or SSE!
+            s.check(
+                isinstance(tok, str)
+                and len(tok) >= 32
+                and "INTERACTIVE_ENABLED = true" in html_int
+                and "human-controls-drawer" in html_int
+                and tok not in html_int
+                and tok not in state_int
+                and tok not in sse_int,
+                "Interactive nn ui generates >=256-bit memory-only token that never leaks in HTML/state/SSE",
+                "t7.v4.ui_interactive_token_isolation",
+            )
+
+            auth_ok = {"Authorization": f"Bearer {tok}", "Origin": f"http://127.0.0.1:{port_int}"}
+            auth_bad = {"Authorization": "Bearer wrong-token-000", "Origin": f"http://127.0.0.1:{port_int}"}
+
+            st_no_tok, _ = _http_post(f"{url_int}/api/control", json.dumps({"action": "pause", "campaign": "live-camp"}).encode("utf-8"))
+            st_bad_tok, _ = _http_post(f"{url_int}/api/control", json.dumps({"action": "pause", "campaign": "live-camp"}).encode("utf-8"), headers=auth_bad)
+            st_bad_orig, _ = _http_post(
+                f"{url_int}/api/control",
+                json.dumps({"action": "pause", "campaign": "live-camp"}).encode("utf-8"),
+                headers={"Authorization": f"Bearer {tok}", "Origin": "https://evil.com"},
+            )
+            st_null_orig, _ = _http_post(
+                f"{url_int}/api/control",
+                json.dumps({"action": "pause", "campaign": "live-camp"}).encode("utf-8"),
+                headers={"Authorization": f"Bearer {tok}", "Origin": "null"},
+            )
+            st_bad_host, _ = _http_post(
+                f"{url_int}/api/control",
+                json.dumps({"action": "pause", "campaign": "live-camp"}).encode("utf-8"),
+                headers={"Authorization": f"Bearer {tok}", "Host": "evil.com"},
+            )
+            st_trav, _ = _http_post(
+                f"{url_int}/api/control",
+                json.dumps({"action": "pause", "campaign": "../../etc"}).encode("utf-8"),
+                headers=auth_ok,
+            )
+            st_other_post, _ = _http_post(f"{url_int}/api/state", b"{}", headers=auth_ok)
+
+            s.check(
+                st_no_tok == 401
+                and st_bad_tok == 401
+                and st_bad_orig == 403
+                and st_null_orig == 403
+                and st_bad_host == 403
+                and st_trav == 400
+                and st_other_post == 405,
+                f"Interactive POST /api/control enforces auth/CSRF/Host/traversal (no_tok={st_no_tok}, bad_tok={st_bad_tok}, evil_orig={st_bad_orig}, null_orig={st_null_orig}, evil_host={st_bad_host}, trav={st_trav}, other={st_other_post})",
+                "t7.v4.ui_interactive_security_gates",
+            )
+
+            # Valid control actions: pause -> resume -> stop -> inject_hint -> pin_candidate
+            cdir_live = proj / "experiments" / "loop" / "live-camp"
+            st_p, _ = _http_post(f"{url_int}/api/control", json.dumps({"action": "pause", "campaign": "live-camp", "text": "hold"}).encode("utf-8"), headers=auth_ok)
+            paused_exists = (cdir_live / "pause.request").is_file()
+            st_r, body_r = _http_post(f"{url_int}/api/control", json.dumps({"action": "resume", "campaign": "live-camp"}).encode("utf-8"), headers=auth_ok)
+            paused_cleared = not (cdir_live / "pause.request").exists()
+            st_s, _ = _http_post(f"{url_int}/api/control", json.dumps({"action": "stop", "campaign": "live-camp"}).encode("utf-8"), headers=auth_ok)
+            stop_exists = (cdir_live / "stop.request").is_file()
+            st_h, _ = _http_post(
+                f"{url_int}/api/control",
+                json.dumps({"action": "inject_hint", "campaign": "live-camp", "text": "try cosine warmup"}).encode("utf-8"),
+                headers=auth_ok,
+            )
+            hint_row = json.loads((cdir_live / "human_hints.jsonl").read_text(encoding="utf-8").splitlines()[0]) if (cdir_live / "human_hints.jsonl").is_file() else {}
+            st_pin, _ = _http_post(
+                f"{url_int}/api/control",
+                json.dumps({"action": "pin_candidate", "campaign": "live-camp", "commit": "deadbeef1234", "text": "anchor"}).encode("utf-8"),
+                headers=auth_ok,
+            )
+            pin_obj = json.loads((cdir_live / "pinned_candidate.json").read_text(encoding="utf-8")) if (cdir_live / "pinned_candidate.json").is_file() else {}
+            s.check(
+                st_p == 200 and paused_exists
+                and st_r == 200 and json.loads(body_r).get("resumed") is True and paused_cleared
+                and st_s == 200 and stop_exists
+                and st_h == 200 and hint_row.get("text") == "try cosine warmup"
+                and st_pin == 200 and pin_obj.get("commit") == "deadbeef1234",
+                "Interactive POST /api/control executes pause, resume, stop, inject_hint, and pin_candidate cleanly",
+                "t7.v4.ui_interactive_actions",
+            )
+        finally:
+            srv_int.shutdown()
+            srv_int.server_close()
+            t_int.join(timeout=5.0)
+
+        # 6c. VAL_BUDGET_HIGH & VAL_BUDGET_EXHAUSTED alerts + MCP nn_status.val_budget
+        (proj / "eval" / "evaluate.py").write_text(
+            "import json, pathlib, sys\n"
+            "rdir = pathlib.Path(sys.argv[1])\n"
+            "d = json.loads((rdir / 'model.json').read_text(encoding='utf-8'))\n"
+            "print(json.dumps({'val/loss': d['loss']}))\n",
+            encoding="utf-8",
+        )
+        cfg_p = proj / ".claude" / "nn-training.json"
+        cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
+        cfg.update({
+            "metric": {"name": "val/loss", "direction": "minimize", "select": "best"},
+            "frozen_paths": ["eval/evaluate.py"],
+            "sealed_paths": ["data/test/**"],
+            "evaluator": {"command": [PY, "eval/evaluate.py", "{run_dir}"], "require_checkpoint": True},
+            "val_budget": {"soft_limit": 4, "hard_limit": 7},
+        })
+        cfg_p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        kitlib.git(proj, "add", "eval/evaluate.py", ".claude/nn-training.json")
+        kitlib.git(proj, "commit", "-q", "-m", "v4 config")
+        sha_base = kitlib.git(proj, "rev-parse", "main")
+
+        kitlib.git(proj, "checkout", "-q", "-b", "exp-v4")
+        (proj / "train.py").write_text("print('v4 cand')\n", encoding="utf-8")
+        kitlib.git(proj, "add", "train.py")
+        kitlib.git(proj, "commit", "-q", "-m", "v4 cand commit")
+        sha_cand = kitlib.git(proj, "rev-parse", "HEAD")
+        kitlib.git(proj, "checkout", "-q", "main")
+        freeze_state(proj, cfg, note="v4 freeze")
+
+        # Create 5 scored runs (soft_limit=4 -> HIGH, < hard_limit=7)
+        for i, (grp, sha, lv) in enumerate([
+            ("baseline", sha_base, 1.80),
+            ("baseline", sha_base, 1.82),
+            ("baseline", sha_base, 1.79),
+            ("cand", sha_cand, 1.20),
+            ("cand", sha_cand, 1.24),
+        ], 1):
+            rid = f"v4-run-{i:02d}"
+            rd = proj / "runs" / rid
+            rd.mkdir(parents=True)
+            (rd / "manifest.json").write_text(json.dumps({
+                "schema": "expctl.manifest/v1", "run_id": rid, "name": grp, "seed": i,
+                "snapshot": {"git": {"commit": sha}},
+            }), encoding="utf-8")
+            (rd / "model.json").write_text(json.dumps({"loss": lv}), encoding="utf-8")
+            (rd / "result.json").write_text(json.dumps({
+                "state": "completed", "duration_s": 5.0,
+                "best": {"metric": "val/loss", "value": lv, "ckpt": str(rd / "model.json")},
+            }), encoding="utf-8")
+            assert score_run(proj, cfg, rd, isolate_handoff=True)["ok"]
+
+        al_high = mod_alerts.scan_alerts(proj, cfg)
+        mcp_st_high = mod_mcp.handle_request(proj, {
+            "jsonrpc": "2.0", "id": 401, "method": "tools/call",
+            "params": {"name": "nn_status", "arguments": {}},
+        })["result"]["structuredContent"]
+        s.check(
+            any(a["code"] == "VAL_BUDGET_HIGH" and a["severity"] == "warning" for a in al_high["alerts"])
+            and not any(a["code"] == "VAL_BUDGET_EXHAUSTED" for a in al_high["alerts"])
+            and mcp_st_high["val_budget"]["status"] == "high"
+            and mcp_st_high["val_budget"]["queries"] >= 5,
+            f"Emits VAL_BUDGET_HIGH warning and surfaces val_budget in MCP nn_status (q={mcp_st_high['val_budget']['queries']})",
+            "t7.v4.val_budget_high",
+        )
+
+        # Add 3 more runs -> 8 total >= hard_limit=7 -> VAL_BUDGET_EXHAUSTED (critical)
+        for i, lv in [(6, 1.18), (7, 1.19), (8, 1.21)]:
+            rid = f"v4-run-{i:02d}"
+            rd = proj / "runs" / rid
+            rd.mkdir(parents=True)
+            (rd / "manifest.json").write_text(json.dumps({
+                "schema": "expctl.manifest/v1", "run_id": rid, "name": "cand", "seed": i,
+                "snapshot": {"git": {"commit": sha_cand}},
+            }), encoding="utf-8")
+            (rd / "model.json").write_text(json.dumps({"loss": lv}), encoding="utf-8")
+            (rd / "result.json").write_text(json.dumps({
+                "state": "completed", "duration_s": 5.0,
+                "best": {"metric": "val/loss", "value": lv, "ckpt": str(rd / "model.json")},
+            }), encoding="utf-8")
+            assert score_run(proj, cfg, rd, isolate_handoff=True)["ok"]
+
+        al_exh = mod_alerts.scan_alerts(proj, cfg)
+        mcp_st_exh = mod_mcp.handle_request(proj, {
+            "jsonrpc": "2.0", "id": 402, "method": "tools/call",
+            "params": {"name": "nn_status", "arguments": {}},
+        })["result"]["structuredContent"]
+        s.check(
+            any(a["code"] == "VAL_BUDGET_EXHAUSTED" and a["severity"] == "critical" for a in al_exh["alerts"])
+            and mcp_st_exh["val_budget"]["status"] == "exhausted"
+            and mcp_st_exh["val_budget"]["queries"] >= 8,
+            f"Emits VAL_BUDGET_EXHAUSTED critical alert and surfaces status=exhausted in MCP nn_status (q={mcp_st_exh['val_budget']['queries']})",
+            "t7.v4.val_budget_exhausted",
+        )
+
+        # 6d. Real live OpenSSH Ed25519 signing & verification in `finalize.py`
+        if mod_signing.ssh_keygen_available():
+            key_dir = proj.parent / "signer_keys"
+            kp = mod_signing.generate_keypair(key_dir, identity="verifier@nnharness")
+            assert kp["ok"], f"generate_keypair failed: {kp}"
+            fin_signed = mod_finalize.finalize_campaign(
+                proj,
+                run_id="v4-run-04",
+                base_branch="main",
+                dry_run=True,
+                sign_key=Path(kp["private_key"]),
+                allowed_signers=Path(kp["allowed_signers"]),
+                signer_identity="verifier@nnharness",
+            )
+            att_p = Path(fin_signed["attestation_path"])
+            sig_p = Path(fin_signed["signature_path"])
+            ver_ok = mod_signing.verify_signature(att_p, sig_p, Path(kp["allowed_signers"]), identity="verifier@nnharness")
+
+            # Tamper 1 byte of attestation.json -> verify MUST FAIL!
+            orig_bytes = att_p.read_bytes()
+            att_p.write_bytes(orig_bytes.replace(b"nnharness.attestation/v1", b"nnharness.attestation/v2"))
+            ver_tampered = mod_signing.verify_signature(att_p, sig_p, Path(kp["allowed_signers"]), identity="verifier@nnharness")
+            att_p.write_bytes(orig_bytes)
+
+            # Wrong allowed_signers -> finalize_campaign MUST refuse fail-closed!
+            other_dir = proj.parent / "other_keys"
+            kp2 = mod_signing.generate_keypair(other_dir, identity="verifier@nnharness")
+            fin_wrong_signer = mod_finalize.finalize_campaign(
+                proj,
+                run_id="v4-run-04",
+                base_branch="main",
+                dry_run=True,
+                sign_key=Path(kp["private_key"]),
+                allowed_signers=Path(kp2["allowed_signers"]),
+                signer_identity="verifier@nnharness",
+            )
+            s.check(
+                fin_signed["ok"]
+                and sig_p.is_file()
+                and fin_signed["signature"]["verified"] is True
+                and "OpenSSH Attestation Signature" in fin_signed["pr_summary_md"]
+                and ver_ok["ok"] and ver_ok["verified"] is True
+                and not ver_tampered["verified"]
+                and (not fin_wrong_signer["ok"])
+                and fin_wrong_signer["status"] == "signature_verify_failed",
+                "finalize --sign-key produces valid OpenSSH Ed25519 attestation.json.sig, embeds metadata in PR_SUMMARY.md, catches 1-byte tamper & wrong signer",
+                "t7.v4.finalize_openssh_signing",
+            )
+        else:
+            s.check(False, "ssh-keygen not found on host; OpenSSH signing test could not execute", "t7.v4.finalize_openssh_signing")
+
+
 def main() -> int:
     s = kitlib.Suite("tier7_v3_control")
     test_alerts(s)
@@ -1183,6 +1514,7 @@ def main() -> int:
     test_mcp_server(s)
     test_webui(s)
     test_verifier_regressions(s)
+    test_v4_control_features(s)
     return s.summary()
 
 

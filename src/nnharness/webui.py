@@ -19,9 +19,13 @@ Endpoints:
 from __future__ import annotations
 
 import argparse
+import hmac
 import html
 import json
 import math
+import os
+import re
+import secrets
 import sys
 import threading
 import time
@@ -319,6 +323,7 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
             } if best_run else None,
         },
         "roi": roi,
+        "val_budget": alerts_res.get("val_budget"),
         "campaigns": campaigns,
         "alerts": {
             "count": alerts_res["alert_count"],
@@ -695,12 +700,44 @@ _DASHBOARD_TEMPLATE = r"""<!doctype html>
       <div class="dead-list" id="dead-list"></div>
     </div>
   </section>
+
+  <section class="card" id="human-controls-drawer" style="display:none">
+    <h2>
+      <span>Human Controls (Interactive Local Session)</span>
+      <span class="pill warn" id="ctrl-lock-pill">Locked</span>
+    </h2>
+    <div id="ctrl-unlock-row" class="controls">
+      <label class="muted" for="ctrl-token-input">Terminal Bearer Token:</label>
+      <input id="ctrl-token-input" type="password" placeholder="Paste token from terminal stdout" autocomplete="off" style="min-width:280px">
+      <button class="btn" id="btn-ctrl-unlock" type="button">Unlock Controls</button>
+    </div>
+    <div id="ctrl-panel" style="display:none">
+      <div class="controls">
+        <label class="muted" for="ctrl-campaign">Campaign:</label>
+        <input id="ctrl-campaign" type="text" placeholder="campaign-name" style="min-width:180px">
+        <button class="btn" id="btn-ctrl-pause" type="button">Pause</button>
+        <button class="btn" id="btn-ctrl-resume" type="button">Resume</button>
+        <button class="btn" id="btn-ctrl-stop" type="button">Stop</button>
+        <button class="btn" id="btn-ctrl-lock" type="button">Lock</button>
+      </div>
+      <div class="controls">
+        <input id="ctrl-hint-text" type="text" placeholder="Inject human guidance hint for next iteration" style="min-width:340px">
+        <button class="btn" id="btn-ctrl-hint" type="button">Inject Hint</button>
+      </div>
+      <div class="controls">
+        <input id="ctrl-pin-commit" type="text" placeholder="Candidate commit SHA to pin" style="min-width:260px">
+        <button class="btn" id="btn-ctrl-pin" type="button">Pin Candidate</button>
+      </div>
+    </div>
+    <div class="muted" id="ctrl-status">Paste the CSPRNG bearer token printed in your terminal to unlock human controls (stored in sessionStorage only).</div>
+  </section>
 </main>
 
 <script>
 (function() {
   "use strict";
   const STATIC_SNAPSHOT = __STATIC_SNAPSHOT__;
+  const INTERACTIVE_ENABLED = __INTERACTIVE_ENABLED__;
   const COLORS = ["#38bdf8", "#22c55e", "#f59e0b", "#a78bfa", "#f472b6", "#2dd4bf", "#fb7185", "#facc15"];
 
   let curState = STATIC_SNAPSHOT ? STATIC_SNAPSHOT.state : null;
@@ -1145,6 +1182,87 @@ _DASHBOARD_TEMPLATE = r"""<!doctype html>
         $("pill-live").className = "pill warn";
       };
     }
+    if (INTERACTIVE_ENABLED) {
+      const drawer = $("human-controls-drawer");
+      const lockPill = $("ctrl-lock-pill");
+      const unlockRow = $("ctrl-unlock-row");
+      const panel = $("ctrl-panel");
+      const statusEl = $("ctrl-status");
+      const TOKEN_KEY = "nn_ui_control_token";
+      drawer.style.display = "block";
+
+      function syncLockUi() {
+        const tok = window.sessionStorage.getItem(TOKEN_KEY) || "";
+        const unlocked = tok.length > 0;
+        unlockRow.style.display = unlocked ? "none" : "flex";
+        panel.style.display = unlocked ? "block" : "none";
+        lockPill.textContent = unlocked ? "Unlocked (sessionStorage)" : "Locked";
+        lockPill.className = "pill " + (unlocked ? "ok" : "warn");
+      }
+
+      $("btn-ctrl-unlock").addEventListener("click", () => {
+        const val = ($("ctrl-token-input").value || "").trim();
+        if (!val) {
+          statusEl.textContent = "Enter the terminal bearer token first.";
+          return;
+        }
+        window.sessionStorage.setItem(TOKEN_KEY, val);
+        $("ctrl-token-input").value = "";
+        statusEl.textContent = "Controls unlocked for this browser tab.";
+        syncLockUi();
+      });
+
+      $("btn-ctrl-lock").addEventListener("click", () => {
+        window.sessionStorage.removeItem(TOKEN_KEY);
+        statusEl.textContent = "Controls locked and token cleared from sessionStorage.";
+        syncLockUi();
+      });
+
+      async function sendControl(payload) {
+        const tok = window.sessionStorage.getItem(TOKEN_KEY) || "";
+        if (!tok) {
+          statusEl.textContent = "Unlock controls with your terminal bearer token first.";
+          return;
+        }
+        const camp = ($("ctrl-campaign").value || "").trim() || ((curState && curState.campaigns && curState.campaigns[0] && curState.campaigns[0].name) || "");
+        if (!camp) {
+          statusEl.textContent = "Specify a campaign name first.";
+          return;
+        }
+        try {
+          const resp = await fetch("/api/control", {
+            method: "POST",
+            headers: {"Content-Type": "application/json", "Authorization": "Bearer " + tok},
+            body: JSON.stringify(Object.assign({campaign: camp}, payload)),
+          });
+          const data = await resp.json();
+          if (!resp.ok || !data.ok) {
+            statusEl.textContent = "Control rejected (" + resp.status + "): " + String(data.error || resp.statusText);
+            if (resp.status === 401) {
+              window.sessionStorage.removeItem(TOKEN_KEY);
+              syncLockUi();
+            }
+            return;
+          }
+          statusEl.textContent = "OK: " + String(data.action) + " applied to campaign '" + String(data.campaign) + "'.";
+        } catch (err) {
+          statusEl.textContent = "Control request failed: " + String(err);
+        }
+      }
+
+      $("btn-ctrl-pause").addEventListener("click", () => sendControl({action: "pause"}));
+      $("btn-ctrl-resume").addEventListener("click", () => sendControl({action: "resume"}));
+      $("btn-ctrl-stop").addEventListener("click", () => sendControl({action: "stop"}));
+      $("btn-ctrl-hint").addEventListener("click", () => {
+        const txt = ($("ctrl-hint-text").value || "").trim();
+        sendControl({action: "inject_hint", text: txt});
+      });
+      $("btn-ctrl-pin").addEventListener("click", () => {
+        const sha = ($("ctrl-pin-commit").value || "").trim();
+        sendControl({action: "pin_candidate", commit: sha});
+      });
+      syncLockUi();
+    }
   }
 })();
 </script>
@@ -1153,19 +1271,26 @@ _DASHBOARD_TEMPLATE = r"""<!doctype html>
 """
 
 
-def render_dashboard_html(root: Path, *, static_snapshot: Optional[Dict[str, Any]] = None) -> str:
+def render_dashboard_html(
+    root: Path,
+    *,
+    static_snapshot: Optional[Dict[str, Any]] = None,
+    interactive: bool = False,
+) -> str:
     """Render the self-contained air-gapped HTML5/SVG dashboard (zero external URLs, XSS-safe)."""
     root = Path(root).resolve()
     title = html.escape(f"nn-training-harness UI — {root.name}", quote=True)
     proj_lbl = html.escape(root.name, quote=True)
-    mode_lbl = "Static Export" if static_snapshot is not None else "Live Local"
+    mode_lbl = "Static Export" if static_snapshot is not None else ("Live Interactive" if interactive else "Live Local")
     snap_js = _safe_json_for_script(static_snapshot) if static_snapshot is not None else "null"
+    inter_js = "true" if (interactive and static_snapshot is None) else "false"
     return (
         _DASHBOARD_TEMPLATE
         .replace("__TITLE__", title)
         .replace("__PROJECT__", proj_lbl)
         .replace("__MODE_LABEL__", mode_lbl)
         .replace("__STATIC_SNAPSHOT__", snap_js)
+        .replace("__INTERACTIVE_ENABLED__", inter_js)
     )
 
 
@@ -1195,6 +1320,10 @@ def export_static_html(root: Path, out_path: Path) -> Dict[str, Any]:
 # ------------------------------------------------------------------ Pure-Stdlib ThreadingHTTPServer
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_CAMPAIGN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+_COMMIT_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]{0,120}$")
+_CONTROL_ACTIONS = frozenset({"pause", "resume", "stop", "inject_hint", "pin_candidate"})
+_MAX_CONTROL_BODY_BYTES = 65536
 
 
 def _is_allowed_host_header(host_header: Optional[str], bound_host: str = "127.0.0.1") -> bool:
@@ -1226,16 +1355,174 @@ def _is_allowed_host_header(host_header: Optional[str], bound_host: str = "127.0
     return hostname in allowed
 
 
+def _is_allowed_origin_header(origin_header: Optional[str], bound_host: str = "127.0.0.1") -> bool:
+    """Validate optional `Origin` header for CSRF defense on interactive POST `/api/control`."""
+    if origin_header is None:
+        return True
+    raw = str(origin_header).strip()
+    if not raw or raw.lower() == "null":
+        return False
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False
+    return _is_allowed_host_header(parsed.netloc, bound_host=bound_host)
+
+
+def _atomic_write_json(path: Path, obj: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(3).hex()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=2, sort_keys=True)
+        f.write("\n")
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass
+    os.replace(tmp, path)
+
+
+def _resolve_safe_campaign_dir(root: Path, campaign: Any) -> Tuple[Optional[Path], Optional[str]]:
+    """Validate `campaign` against path traversal and resolve `<root>/experiments/loop/<campaign>`."""
+    if not isinstance(campaign, str) or not campaign.strip():
+        return None, "Field 'campaign' must be a non-empty string"
+    cname = campaign.strip()
+    if (
+        "/" in cname
+        or "\\" in cname
+        or ".." in cname
+        or cname.startswith(".")
+        or "\x00" in cname
+        or not _CAMPAIGN_NAME_RE.match(cname)
+    ):
+        return None, f"Invalid campaign name rejected (path traversal blocked): {cname!r}"
+    loop_root = (Path(root).resolve() / "experiments" / "loop").resolve()
+    cdir = (loop_root / cname).resolve()
+    if cdir.parent != loop_root:
+        return None, f"Campaign path escapes experiments/loop/: {cname!r}"
+    return cdir, None
+
+
+def _apply_control_action(root: Path, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    """Execute one validated human-only interactive control action."""
+    action = str(body.get("action") or "").strip().lower()
+    if action not in _CONTROL_ACTIONS:
+        return HTTPStatus.BAD_REQUEST, {
+            "ok": False,
+            "error": f"Unsupported control action {action!r}; expected one of {sorted(_CONTROL_ACTIONS)}",
+        }
+    cdir, cerr = _resolve_safe_campaign_dir(root, body.get("campaign"))
+    if cerr or cdir is None:
+        return HTTPStatus.BAD_REQUEST, {"ok": False, "error": cerr or "invalid campaign"}
+
+    cname = cdir.name
+    note = str(body.get("text") or body.get("note") or "").strip()[:4000]
+    now_iso = _iso()
+    now_ts = round(time.time(), 3)
+
+    if action == "pause":
+        pfile = cdir / "pause.request"
+        _atomic_write_json(pfile, {
+            "schema": "nnharness.pause_request/v1",
+            "campaign": cname,
+            "requested_at": now_iso,
+            "requested_ts": now_ts,
+            "source": "nn-ui-interactive",
+            "note": note,
+        })
+        return HTTPStatus.OK, {"ok": True, "action": action, "campaign": cname, "path": str(pfile)}
+
+    if action == "resume":
+        pfile = cdir / "pause.request"
+        existed = pfile.is_file()
+        if existed:
+            try:
+                pfile.unlink()
+            except OSError as e:
+                return HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": f"Could not remove pause.request: {e}"}
+        return HTTPStatus.OK, {"ok": True, "action": action, "campaign": cname, "resumed": existed}
+
+    if action == "stop":
+        sfile = cdir / "stop.request"
+        _atomic_write_json(sfile, {
+            "schema": "nnharness.stop_request/v1",
+            "campaign": cname,
+            "requested_at": now_iso,
+            "requested_ts": now_ts,
+            "source": "nn-ui-interactive",
+            "note": note,
+        })
+        return HTTPStatus.OK, {"ok": True, "action": action, "campaign": cname, "path": str(sfile)}
+
+    if action == "inject_hint":
+        if not note:
+            return HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Action 'inject_hint' requires non-empty 'text'"}
+        hfile = cdir / "human_hints.jsonl"
+        cdir.mkdir(parents=True, exist_ok=True)
+        row = {
+            "schema": "nnharness.human_hint/v1",
+            "campaign": cname,
+            "ts": now_ts,
+            "at": now_iso,
+            "source": "nn-ui-interactive",
+            "text": note,
+        }
+        with open(hfile, "ab") as f:
+            f.write((json.dumps(row, sort_keys=True) + "\n").encode("utf-8"))
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        return HTTPStatus.OK, {"ok": True, "action": action, "campaign": cname, "path": str(hfile), "hint": row}
+
+    # pin_candidate
+    commit = str(body.get("commit") or "").strip()
+    if not commit or ".." in commit or commit.startswith("-") or not _COMMIT_REF_RE.match(commit):
+        return HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Action 'pin_candidate' requires valid 'commit' ref (got {commit!r})"}
+    pin_file = cdir / "pinned_candidate.json"
+    rec = {
+        "schema": "nnharness.pinned_candidate/v1",
+        "campaign": cname,
+        "commit": commit,
+        "pinned_at": now_iso,
+        "pinned_ts": now_ts,
+        "source": "nn-ui-interactive",
+        "note": note,
+    }
+    _atomic_write_json(pin_file, rec)
+    return HTTPStatus.OK, {"ok": True, "action": action, "campaign": cname, "path": str(pin_file), "pinned": rec}
+
+
 class _DashboardServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, server_address: Tuple[str, int], handler_cls: Any, root: Path, verbose: bool = False):
+    def __init__(
+        self,
+        server_address: Tuple[str, int],
+        handler_cls: Any,
+        root: Path,
+        verbose: bool = False,
+        interactive: bool = False,
+        control_token: Optional[str] = None,
+    ):
         self.project_root = Path(root).resolve()
         self.bound_host = str(server_address[0])
         self.stop_event = threading.Event()
         self.verbose = verbose
+        self.interactive = bool(interactive)
+        # In-memory-only 256-bit CSPRNG token when interactive=True (NEVER written to disk/logs/env)
+        if self.interactive:
+            tok = str(control_token).strip() if isinstance(control_token, str) and control_token.strip() else secrets.token_urlsafe(32)
+            self._control_token: Optional[str] = tok
+        else:
+            self._control_token = None
         super().__init__(server_address, handler_cls)
+
+    @property
+    def control_token(self) -> Optional[str]:
+        return self._control_token
 
     def shutdown(self) -> None:
         self.stop_event.set()
@@ -1258,18 +1545,21 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             "default-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'",
         )
 
-    def _send_bytes(self, status: int, content_type: str, body: bytes) -> None:
+    def _send_bytes(self, status: int, content_type: str, body: bytes, extra_headers: Optional[Dict[str, str]] = None) -> None:
         self.send_response(status)
         self._security_headers()
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_json(self, status: int, obj: Dict[str, Any]) -> None:
+    def _send_json(self, status: int, obj: Dict[str, Any], extra_headers: Optional[Dict[str, str]] = None) -> None:
         data = (json.dumps(obj, indent=2, default=str) + "\n").encode("utf-8")
-        self._send_bytes(status, "application/json; charset=utf-8", data)
+        self._send_bytes(status, "application/json; charset=utf-8", data, extra_headers=extra_headers)
 
     def _check_host_header(self) -> bool:
         bound_host = getattr(self.server, "bound_host", "127.0.0.1")
@@ -1289,7 +1579,66 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             {"ok": False, "error": "nn ui is strictly read-only; only GET requests are permitted"},
         )
 
-    do_POST = _method_not_allowed
+    def do_POST(self) -> None:  # noqa: N802
+        if not self._check_host_header():
+            return
+        parsed = urllib.parse.urlsplit(self.path)
+        route = parsed.path
+        interactive = bool(getattr(self.server, "interactive", False))
+        expected_tok: Optional[str] = getattr(self.server, "_control_token", None)
+
+        if not interactive or route != "/api/control":
+            self._send_json(
+                HTTPStatus.METHOD_NOT_ALLOWED,
+                {"ok": False, "error": "nn ui is strictly read-only unless launched with --interactive (POST /api/control)"},
+            )
+            return
+
+        # Strict loopback Origin validation (blocks cross-origin browser CSRF even if token were guessed)
+        bound_host = getattr(self.server, "bound_host", "127.0.0.1")
+        if not _is_allowed_origin_header(self.headers.get("Origin"), bound_host=bound_host):
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": "Forbidden Origin header (loopback Origin required)"},
+            )
+            return
+
+        # Constant-time Bearer token check
+        auth_hdr = self.headers.get("Authorization") or ""
+        provided_tok = auth_hdr[7:].strip() if auth_hdr.startswith("Bearer ") else ""
+        if not expected_tok or not provided_tok or not hmac.compare_digest(
+            provided_tok.encode("utf-8"), expected_tok.encode("utf-8")
+        ):
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"ok": False, "error": "Missing or invalid Authorization: Bearer <token>"},
+                extra_headers={"WWW-Authenticate": 'Bearer realm="nn-ui-control"'},
+            )
+            return
+
+        try:
+            clen = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid Content-Length header"})
+            return
+        if clen <= 0 or clen > _MAX_CONTROL_BODY_BYTES:
+            status_code = HTTPStatus.REQUEST_ENTITY_TOO_LARGE if clen > _MAX_CONTROL_BODY_BYTES else HTTPStatus.BAD_REQUEST
+            self._send_json(status_code, {"ok": False, "error": f"Request body size must be between 1 and {_MAX_CONTROL_BODY_BYTES} bytes"})
+            return
+        raw_body = self.rfile.read(clen)
+        try:
+            body_obj = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as e:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid JSON body: {e}"})
+            return
+        if not isinstance(body_obj, dict):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "JSON body must be an object"})
+            return
+
+        root: Path = self.server.project_root  # type: ignore[attr-defined]
+        status_code, resp_obj = _apply_control_action(root, body_obj)
+        self._send_json(status_code, resp_obj)
+
     do_PUT = _method_not_allowed
     do_DELETE = _method_not_allowed
     do_PATCH = _method_not_allowed
@@ -1303,7 +1652,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         root: Path = self.server.project_root  # type: ignore[attr-defined]
 
         if route in ("/", "/index.html"):
-            doc = render_dashboard_html(root, static_snapshot=None).encode("utf-8")
+            interactive = bool(getattr(self.server, "interactive", False))
+            doc = render_dashboard_html(root, static_snapshot=None, interactive=interactive).encode("utf-8")
             self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", doc)
             return
 
@@ -1378,9 +1728,22 @@ def create_server(
     port: int = 0,
     *,
     verbose: bool = False,
+    interactive: bool = False,
+    control_token: Optional[str] = None,
 ) -> ThreadingHTTPServer:
-    """Create a strictly read-only ThreadingHTTPServer bound to `host` (default `127.0.0.1`)."""
-    return _DashboardServer((host, int(port)), _DashboardHandler, Path(root).resolve(), verbose=verbose)
+    """Create a ThreadingHTTPServer bound to `host` (default `127.0.0.1`).
+
+    Strictly read-only by default (`interactive=False`). When `interactive=True`, generates an
+    in-memory-only 256-bit CSPRNG bearer token guarding `POST /api/control`.
+    """
+    return _DashboardServer(
+        (host, int(port)),
+        _DashboardHandler,
+        Path(root).resolve(),
+        verbose=verbose,
+        interactive=interactive,
+        control_token=control_token,
+    )
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -1393,6 +1756,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--port", type=int, default=8765, help="Port to bind (0 selects a free ephemeral port; default: 8765)")
     ap.add_argument("--export", dest="export_path", default=None, help="Export a frozen standalone offline HTML report and exit")
     ap.add_argument("--open", action="store_true", dest="open_browser", help="Open the local dashboard in the default browser")
+    ap.add_argument(
+        "--interactive",
+        action="store_true",
+        help="Opt-in human-only interactive controls (POST /api/control protected by an in-memory 256-bit Bearer token)",
+    )
     ap.add_argument("--verbose", action="store_true", help="Log HTTP requests to stderr")
     args = ap.parse_args(argv)
 
@@ -1402,10 +1770,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(res, indent=2))
         return 0 if res.get("ok") else 1
 
-    srv = create_server(root, host=args.host, port=args.port, verbose=args.verbose)
+    srv = create_server(root, host=args.host, port=args.port, verbose=args.verbose, interactive=args.interactive)
     bind_host, bind_port = srv.server_address[:2]
     url = f"http://{bind_host}:{bind_port}/"
-    print(f"nn ui: serving read-only dashboard for {root} at {url} (Ctrl+C to stop)", flush=True)
+    if args.interactive:
+        print(f"nn ui: serving INTERACTIVE local dashboard for {root} at {url} (Ctrl+C to stop)", flush=True)
+        print(f"nn ui: HUMAN-ONLY control bearer token (memory-only, paste in browser drawer): {srv.control_token}", flush=True)
+    else:
+        print(f"nn ui: serving read-only dashboard for {root} at {url} (Ctrl+C to stop)", flush=True)
     if args.open_browser:
         try:
             webbrowser.open(url)

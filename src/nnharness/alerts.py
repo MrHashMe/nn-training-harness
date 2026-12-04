@@ -588,6 +588,100 @@ def _check_run_stagnation(
     return None
 
 
+def get_val_budget_report(root: Path, cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Compute cumulative validation-query budget report via `nnharness.decide.val_budget_report`.
+
+    Falls back gracefully to an equivalent pure-stdlib calculation when running before
+    `decide.val_budget_report` is available.
+    """
+    root = Path(root).resolve()
+    cfg_eff = cfg if isinstance(cfg, dict) else load_config(root)
+    try:
+        from . import decide as _decide_mod  # type: ignore
+        if hasattr(_decide_mod, "val_budget_report"):
+            rep = _decide_mod.val_budget_report(root, cfg_eff)
+            if isinstance(rep, dict):
+                return dict(rep)
+    except Exception:  # noqa: BLE001
+        pass
+
+    vb_cfg = cfg_eff.get("val_budget") if isinstance(cfg_eff.get("val_budget"), dict) else {}
+    soft_limit = max(1, int(vb_cfg.get("soft_limit", 30)))
+    hard_limit = max(soft_limit, int(vb_cfg.get("hard_limit", 80)))
+    alpha = float(vb_cfg.get("alpha", 0.05))
+    if not (0.0 < alpha < 1.0):
+        alpha = 0.05
+
+    runs_dir = root / (cfg_eff.get("runs_dir") or "runs")
+    counted_runs = set()
+    if runs_dir.is_dir():
+        for d in sorted(runs_dir.iterdir()):
+            if not d.is_dir() or d.name.startswith((".", "_")):
+                continue
+            if (d / "score.json").is_file() or (d / "result.json").is_file():
+                counted_runs.add(d.name)
+
+    extra_queries = 0
+    loop_root = root / "experiments" / "loop"
+    if loop_root.is_dir():
+        for lp in sorted(loop_root.glob("*/ledger.jsonl")):
+            try:
+                for ln in lp.read_text(encoding="utf-8", errors="replace").splitlines():
+                    s = ln.strip()
+                    if not s:
+                        continue
+                    try:
+                        row = json.loads(s)
+                    except ValueError:
+                        continue
+                    if not isinstance(row, dict) or row.get("type") != "iteration":
+                        continue
+                    rids = [str(r) for r in (row.get("runs") or []) if r]
+                    if rids:
+                        for rid in rids:
+                            counted_runs.add(rid)
+                    elif row.get("status") not in ("unfinished", "no_change", "duplicate"):
+                        extra_queries += 1
+            except OSError:
+                pass
+
+    queries = len(counted_runs) + extra_queries
+    eff_alpha = max(alpha / float(max(1, queries)), 1e-9)
+    z = statistics.NormalDist()
+    base_z = z.inv_cdf(1.0 - alpha / 2.0)
+    adj_z = z.inv_cdf(1.0 - eff_alpha / 2.0)
+    margin_mult = round(max(1.0, adj_z / base_z), 4) if base_z > 0 else 1.0
+
+    if queries >= hard_limit:
+        status = "exhausted"
+        rec = (
+            f"Validation budget exhausted ({queries}/{hard_limit} queries): adaptive overfitting risk is critical; "
+            f"rotate holdout split or run single-use final-eval before keeping further changes."
+        )
+    elif queries >= soft_limit:
+        status = "high"
+        rec = (
+            f"Validation budget high ({queries}/{soft_limit} soft, {hard_limit} hard): tighten keep margins "
+            f"(x{margin_mult:.2f}) or confirm on a fresh seed/holdout panel."
+        )
+    elif queries >= max(1, int(0.5 * soft_limit)):
+        status = "elevated"
+        rec = f"Validation budget elevated ({queries}/{soft_limit}); monitor multiplicity (x{margin_mult:.2f})."
+    else:
+        status = "low"
+        rec = f"Validation budget healthy ({queries}/{soft_limit})."
+
+    return {
+        "queries": queries,
+        "soft_limit": soft_limit,
+        "hard_limit": hard_limit,
+        "status": status,
+        "margin_multiplier": margin_mult,
+        "effective_alpha": float(f"{eff_alpha:.6g}"),
+        "recommendation": rec,
+    }
+
+
 def _make_alert(
     code: str,
     severity: str,
@@ -945,6 +1039,32 @@ def scan_alerts(
             {"source": "remote_cap", **spend, "threshold_ratio": budget_warn_ratio},
         ))
 
+    # 5. Adaptive-Overfitting Validation Budget Alerts (`VAL_BUDGET_HIGH` / `VAL_BUDGET_EXHAUSTED`)
+    val_budget = get_val_budget_report(root, cfg)
+    if run_id is None:
+        vb_status = str(val_budget.get("status") or "low").lower()
+        vb_q = int(val_budget.get("queries") or 0)
+        vb_soft = int(val_budget.get("soft_limit") or 30)
+        vb_hard = int(val_budget.get("hard_limit") or 80)
+        if vb_status == "exhausted" or vb_q >= vb_hard:
+            alerts.append(_make_alert(
+                "VAL_BUDGET_EXHAUSTED",
+                "critical",
+                None,
+                val_budget.get("recommendation")
+                or f"Validation query budget exhausted ({vb_q}/{vb_hard} queries; adaptive overfitting risk)",
+                val_budget,
+            ))
+        elif vb_status == "high" or vb_q >= vb_soft:
+            alerts.append(_make_alert(
+                "VAL_BUDGET_HIGH",
+                "warning",
+                None,
+                val_budget.get("recommendation")
+                or f"Validation query budget high ({vb_q}/{vb_soft} soft limit, {vb_hard} hard limit)",
+                val_budget,
+            ))
+
     counts_sev = {s: 0 for s in SEVERITIES}
     counts_code: Dict[str, int] = {}
     for a in alerts:
@@ -963,6 +1083,7 @@ def scan_alerts(
         "alerts": alerts,
         "scanned_runs": len(target_dirs),
         "remote_spend": spend,
+        "val_budget": val_budget,
         "scanned_at": _iso(),
     }
 

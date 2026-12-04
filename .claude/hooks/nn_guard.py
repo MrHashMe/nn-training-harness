@@ -234,6 +234,13 @@ AUDIT_CTL = re.compile(
 FREEZE_CTL = re.compile(
     r"\bexpctl(?:\.py)?\b[^;&|]{0,300}?\bfreeze\b|"
     + _NN_CMD + r"\s+(?:--?\S+\s+)*freeze\b")
+FINALIZE_PR_CTL = re.compile(
+    r"(?:"
+    + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!finalize\b)[^\s;&|]+)?\s+)*finalize\b"
+    r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\bfinalize\b"
+    r"|\bfinalize\.py\b"
+    r"|\bnnharness\.finalize\b"
+    r")[^;&|\n]{0,400}?(?:--create-pr\b|--push\b)")
 PUBLISH = re.compile(
     r"\b(?:hf|huggingface-cli)\s+(?:upload(?:-large-folder)?|repos?\s+create)\b|\bpush_to_hub\s*\(|\btwine\s+upload\b|"
     r"\bgh\s+(?:repo|release|gist)\s+create\b|\bdocker\s+push\b")
@@ -898,7 +905,8 @@ def load(root: Path):
 
         return expctl, expctl.load_config(root)
     except Exception:  # noqa: BLE001
-        cfg = {"runs_dir": "runs", "sealed_paths": [], "frozen_paths": [], "final_eval_commands": [],
+        cfg = {"runs_dir": "runs", "sealed_paths": [], "frozen_paths": [], "region_locked_paths": [],
+               "final_eval_commands": [],
                "harness_paths": [".claude/hooks/**", ".claude/settings.json", ".claude/nn-training.json"]}
         try:
             with open(root / ".claude" / "nn-training.json", encoding="utf-8") as f:
@@ -2494,6 +2502,7 @@ def calls_from(payload):
         calls = [(tool, {"file_path": p}) for p in paths]
         if tool in EDIT_TOOLS:  # what the call would put into the file: every string but the path and the text it replaces
             calls[0][1]["text"] = "\n".join(strings(ti, PATH_KEYS + OLD_KEYS))
+            calls[0][1]["_raw_input"] = ti
         return calls
     # any other tool (MCP tools, Task, ...): its arguments are checked as paths it might read, and a command as shell
     calls = [("Other", {"file_path": p}) for p in path_strings(ti)]
@@ -2538,7 +2547,8 @@ class Ctx:
                     theirs = json.load(f)
             except (OSError, ValueError):
                 continue
-            for k in ("sealed_paths", "sealed_tokens", "frozen_paths", "harness_paths", "final_eval_commands"):
+            for k in ("sealed_paths", "sealed_tokens", "frozen_paths", "region_locked_paths",
+                      "harness_paths", "final_eval_commands"):
                 if isinstance(theirs, dict) and isinstance(theirs.get(k), list):
                     mine = list(self.cfg.get(k) or [])
                     self.cfg[k] = mine + [x for x in theirs[k] if isinstance(x, str) and x not in mine]
@@ -2627,7 +2637,11 @@ class Ctx:
         return self.canon(base.rstrip("/") + "/" + tail)
 
     def protected(self):
-        return [*(self.cfg.get("sealed_paths") or []), *self.frozen(), *(self.cfg.get("harness_paths") or [])]
+        return [*(self.cfg.get("sealed_paths") or []), *self.frozen(), *self.region_locked(),
+                *(self.cfg.get("harness_paths") or [])]
+
+    def region_locked(self):
+        return list(self.cfg.get("region_locked_paths") or [])
 
     def expand(self, t):
         """Paths a wildcard word names on disk now, as repository paths: the first GLOB of them, and of those behind
@@ -2739,6 +2753,74 @@ def names_sealed(ctx: Ctx, text: str, dirs):
     return None
 
 
+def _load_evolve_blocks(root: Path):
+    here = Path(__file__).resolve()
+    for base in (root / ".claude", here.parents[1], here.parents[2] / "src", root / "src"):
+        if (base / "nnharness" / "evolve_blocks.py").is_file():
+            if str(base) not in sys.path:
+                sys.path.insert(0, str(base))
+            break
+    from nnharness import evolve_blocks
+    return evolve_blocks
+
+
+def check_region_locked_edit(ctx: Ctx, tool: str, p: str, raw: str, pattern: str, raw_ti):
+    """Verify Edit/Write/MultiEdit on a `region_locked_paths` file stays strictly inside `# EVOLVE-BLOCK`."""
+    try:
+        eb = _load_evolve_blocks(ctx.root)
+    except Exception as e:  # noqa: BLE001
+        return (f"'{raw}' is region-locked (pattern '{pattern}'), and the # EVOLVE-BLOCK verifier could not be loaded "
+                f"({type(e).__name__}: {e}). Approve only if edits stay inside # EVOLVE-BLOCK regions.")
+    target = ctx._abs(p)
+    if not there(target, "is_file"):
+        return (f"'{raw}' matches region-locked pattern '{pattern}' and does not exist on disk yet; creating a "
+                f"region-locked file outside # EVOLVE-BLOCK requires user approval.")
+    try:
+        old_text = target.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        return (f"'{raw}' is region-locked (pattern '{pattern}') and could not be read as UTF-8 ({e}); "
+                f"cannot verify edits stay inside # EVOLVE-BLOCK regions.")
+    if not isinstance(raw_ti, dict):
+        return (f"'{raw}' is region-locked (pattern '{pattern}'); cannot verify this {tool} stays strictly inside "
+                f"# EVOLVE-BLOCK regions. Use Edit/Write strictly within # EVOLVE-BLOCK markers or get user approval.")
+    if tool == "Write":
+        content = None
+        for k in ("content", "contents", "text"):
+            if isinstance(raw_ti.get(k), str):
+                content = raw_ti[k]
+                break
+        if content is None:
+            return (f"'{raw}' is region-locked (pattern '{pattern}'); Write call is missing string content, so "
+                    f"edits outside # EVOLVE-BLOCK regions cannot be ruled out.")
+        res = eb.check_proposed_content(old_text, content)
+    elif tool == "Edit":
+        old_s = raw_ti.get("old_string") if "old_string" in raw_ti else raw_ti.get("old_str")
+        new_s = raw_ti.get("new_string") if "new_string" in raw_ti else raw_ti.get("new_str")
+        res = eb.check_proposed_edits(old_text, [(old_s, new_s, bool(raw_ti.get("replace_all")))])
+    elif tool == "MultiEdit":
+        raw_edits = raw_ti.get("edits")
+        if not isinstance(raw_edits, list) or not raw_edits:
+            return (f"'{raw}' is region-locked (pattern '{pattern}'); MultiEdit call has no edits list, so "
+                    f"edits outside # EVOLVE-BLOCK regions cannot be ruled out.")
+        parsed_edits = []
+        for item in raw_edits:
+            if not isinstance(item, dict):
+                return (f"'{raw}' is region-locked (pattern '{pattern}'); malformed MultiEdit entry cannot be "
+                        f"verified against # EVOLVE-BLOCK regions.")
+            o_s = item.get("old_string") if "old_string" in item else item.get("old_str")
+            n_s = item.get("new_string") if "new_string" in item else item.get("new_str")
+            parsed_edits.append((o_s, n_s, bool(item.get("replace_all"))))
+        res = eb.check_proposed_edits(old_text, parsed_edits)
+    else:
+        return (f"'{raw}' is region-locked (pattern '{pattern}'); {tool} cannot be verified against "
+                f"# EVOLVE-BLOCK regions without user approval.")
+    if not res.get("allowed"):
+        why = res.get("reason") or "Modifies code outside # EVOLVE-BLOCK regions."
+        return (f"'{raw}' is region-locked (pattern '{pattern}'): {why} "
+                f"Only lines inside # EVOLVE-BLOCK regions may be edited without user approval.")
+    return None
+
+
 def check_path_tool(ctx: Ctx, tool, ti):
     cfg = ctx.cfg
     paths, search = [], None
@@ -2793,6 +2875,12 @@ def check_path_tool(ctx: Ctx, tool, ti):
                 results.append((ASK, f"'{raw}' is a frozen evaluation/protocol file (pattern '{hit}'). Changing it "
                                      f"creates a new protocol version: results before and after are not comparable "
                                      f"and the baseline must be re-established. Approve only if this is intended."))
+            rl_pats = ctx.region_locked()
+            rl_hit = (matches(rel, rl_pats) or matches(raw, rl_pats)) if rl_pats else None
+            if rl_hit:
+                rl_reason = check_region_locked_edit(ctx, tool, p, raw, rl_hit, ti.get("_raw_input"))
+                if rl_reason:
+                    results.append((ASK, rl_reason))
             hpats = harness_patterns(cfg)
             hit = matches(rel, hpats) or matches(raw, hpats)
             if hit:
@@ -3255,6 +3343,11 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
                 any(rx.search(fuzzy) for _, rx in fragments(ctx.frozen())):
             results.append((ASK, "Command may modify frozen evaluation/protocol files: that creates a new protocol "
                                  "version and requires re-baselining."))
+        rl_pats = ctx.region_locked()
+        if rl_pats and (any(matches(rel, rl_pats) for _, rel in named)
+                        or any(rx.search(fuzzy) for _, rx in fragments(rl_pats))):
+            results.append((ASK, "Command may modify a region-locked file outside # EVOLVE-BLOCK regions; "
+                                 "use Edit/Write strictly inside # EVOLVE-BLOCK markers or get user approval."))
         if any(rel and re.search(r"(?:^|/)\.git/(?:worktrees/|hooks/|config$|nn-training-(?:final-eval|remote-ledger)\.jsonl$)", rel, _CASE)
                for _, rel in named):
             results.append((ASK, "Command may modify files in git's own folder: its list of worktrees, from which this "
@@ -3341,6 +3434,11 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
     if FREEZE_CTL.search(c_noq):
         results.append((ASK, "Freezes protocol/kit hashes and clears any tamper lockout (`expctl freeze`). "
                              "Human inspection and explicit approval are required before freezing or re-freezing."))
+    if FINALIZE_PR_CTL.search(c_noq):
+        results.append((ASK, "Finalizes campaign by pushing branch or creating a pull request "
+                             "(`nn finalize --create-pr/--push`). Use `nn finalize --dry-run` or "
+                             "`--branch-only` for local preview; pushing or opening a PR requires "
+                             "the user's explicit approval."))
     if PIPE_TO_SHELL.search(c):
         results.append((ASK, "Pipes a download straight into an interpreter. Save it, read it, then run it; approve "
                              "only if the source is trusted."))
@@ -3511,7 +3609,7 @@ def check_readonly(tool, ti):
             why = why or "reads credentials or secrets"
         elif KILL.search(c) or PS_KILL.search(c):
             why = why or "signals processes"
-        elif MUTATING.search(c) or LOOP_CTL.search(c) or FINAL_CTL.search(c) or FREEZE_CTL.search(c):
+        elif MUTATING.search(c) or LOOP_CTL.search(c) or FINAL_CTL.search(c) or FREEZE_CTL.search(c) or FINALIZE_PR_CTL.search(c):
             why = why or "launches or stops work, or changes the repository or environment"
         elif AUDIT_CTL.search(c):
             why = why or "audits the data splits, which is the main session's step and the user's decision"
@@ -3565,6 +3663,7 @@ def beacon(payload, calls, decision, reason="", routine=False, rule_ids=None, el
     if path:
         ti = calls[0][1] if calls else {}
         try:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
             row = {"tool": calls[0][0] if calls else str(payload.get("tool_name") or "")[:80],
                    "decision": decision, "reason": reason[:300],
                    "input": str(ti.get("command") or ti.get("file_path") or ti.get("path")

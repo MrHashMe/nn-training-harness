@@ -62,6 +62,27 @@ MUTANTS = [
         "replace": "if False:  # MUTANT: skip frozen-hashes bundle_hash anchor check\n        anchored_bh = None",
         "probe": "test_integrity_rewritten_freeze_file",
     },
+    {
+        "id": "M7_guard_drops_region_edit",
+        "rel_path": ".claude/hooks/nn_guard.py",
+        "find": "if rl_hit:\n                rl_reason = check_region_locked_edit(ctx, tool, p, raw, rl_hit, ti.get(\"_raw_input\"))",
+        "replace": "if False:  # MUTANT: disable G-REGION-EDIT check\n                rl_reason = None",
+        "probe": "test_guard_region_edit",
+    },
+    {
+        "id": "M8_guard_drops_finalize_pr",
+        "rel_path": ".claude/hooks/nn_guard.py",
+        "find": "if FINALIZE_PR_CTL.search(c_noq):",
+        "replace": "if False:  # MUTANT: disable G-FINALIZE-PR check",
+        "probe": "test_guard_finalize_pr",
+    },
+    {
+        "id": "M9_integrity_skips_region_hash",
+        "rel_path": "src/nnharness/integrity.py",
+        "find": "for rel, meta in region_map.items():",
+        "replace": "for rel, meta in {}.items():  # MUTANT: skip live region outer_sha256 check",
+        "probe": "test_integrity_region_outer_tamper",
+    },
 ]
 
 
@@ -150,6 +171,43 @@ def _run_probe(copy_root: Path, probe: str) -> bool:
             "    snap['files']['eval/m.py'] = {'sha256': sha256_file(p/'eval/m.py'), 'size': st.st_size, 'mtime_ns': st.st_mtime_ns}\n"
             "    snap['bundle_hash'] = 'f'*64\n"
             "    fp.write_text(json.dumps(snap))\n"
+            "    tw = tripwire_check(p, cfg, record_tamper=False, full_hash=True)\n"
+            "    assert tw['tampered'], f'LEAKED: {tw}'\n"
+        )
+    elif probe == "test_guard_region_edit":
+        code = (
+            "import json, subprocess, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1])\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); (p/'.claude').mkdir()\n"
+            "    (p/'.claude/nn-training.json').write_text(json.dumps({'runs_dir':'runs','region_locked_paths':['m.py']}))\n"
+            "    (p/'m.py').write_text('OUTER = 1\\n# EVOLVE-BLOCK-START\\nX = 2\\n# EVOLVE-BLOCK-END\\n')\n"
+            "    pay = json.dumps({'tool_name':'Edit','tool_input':{'file_path':str(p/'m.py'),'old_string':'OUTER = 1','new_string':'OUTER = 9'},'cwd':str(p)})\n"
+            "    r = subprocess.run([sys.executable, str(root/'.claude/hooks/nn_guard.py')], input=pay, capture_output=True, text=True)\n"
+            "    assert r.stdout.strip() and 'ask' in r.stdout, f'LEAKED: {r.stdout}'\n"
+        )
+    elif probe == "test_guard_finalize_pr":
+        code = (
+            "import json, subprocess, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1])\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); (p/'.claude').mkdir()\n"
+            "    (p/'.claude/nn-training.json').write_text(json.dumps({'runs_dir':'runs'}))\n"
+            "    pay = json.dumps({'tool_name':'Bash','tool_input':{'command':'nn finalize --campaign c1 --create-pr'},'cwd':str(p)})\n"
+            "    r = subprocess.run([sys.executable, str(root/'.claude/hooks/nn_guard.py')], input=pay, capture_output=True, text=True)\n"
+            "    assert r.stdout.strip() and 'ask' in r.stdout, f'LEAKED: {r.stdout}'\n"
+        )
+    elif probe == "test_integrity_region_outer_tamper":
+        code = (
+            "import sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.integrity import freeze_state, tripwire_check\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td)\n"
+            "    (p/'m.py').write_text('OUTER = 1\\n# EVOLVE-BLOCK-START\\nX = 2\\n# EVOLVE-BLOCK-END\\n')\n"
+            "    cfg = {'runs_dir': 'runs', 'region_locked_paths': ['m.py']}\n"
+            "    freeze_state(p, cfg)\n"
+            "    (p/'m.py').write_text('OUTER = 999\\n# EVOLVE-BLOCK-START\\nX = 2\\n# EVOLVE-BLOCK-END\\n')\n"
             "    tw = tripwire_check(p, cfg, record_tamper=False, full_hash=True)\n"
             "    assert tw['tampered'], f'LEAKED: {tw}'\n"
         )

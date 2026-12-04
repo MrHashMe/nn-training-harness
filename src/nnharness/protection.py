@@ -12,9 +12,10 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 LEVEL_NAMES = {
     0: "unprotected (guard hook not registered)",
@@ -52,6 +53,11 @@ def platform_label() -> str:
     return "linux"
 
 
+def has_seatbelt() -> bool:
+    """Return True when running on macOS with `sandbox-exec` (Seatbelt) available in PATH."""
+    return platform.system().lower() == "darwin" and bool(shutil.which("sandbox-exec"))
+
+
 def platform_capabilities() -> Dict[str, Dict[str, str]]:
     """Honest per-platform qualification matrix (Codex Rank 8: live-tested | fixture-tested | unavailable)."""
     return {
@@ -87,9 +93,10 @@ def platform_capabilities() -> Dict[str, Dict[str, str]]:
             "guard_pretool": "live-tested",
             "tripwire_posttool": "live-tested",
             "independent_score": "live-tested",
+            "seatbelt_loop_sandbox": "fixture-tested",
             "agent_sandbox_deny_read": "fixture-tested",
             "container_airgap": "fixture-tested",
-            "note": "CI tested on macOS (system Python & 3.x); live GPU/MPS sleep drills require physical Mac.",
+            "note": "CI tested on macOS (system Python & 3.x) with Seatbelt (.sb) profile generation; live GPU/MPS sleep drills require physical Mac.",
         },
     }
 
@@ -121,11 +128,14 @@ def detect_protection_level(root: Path, cfg: Optional[Dict[str, Any]] = None) ->
     sb_enabled = bool(sb.get("enabled"))
     has_airgap_profile = (root / ".claude" / "sandbox" / "Dockerfile.verifier").is_file()
     has_bwrap = bool(shutil.which("bwrap")) if os.name != "nt" else False
+    has_sb_exec = has_seatbelt()
     has_docker = bool(shutil.which("docker") or shutil.which("podman"))
 
     # Level 3 requires actual sandbox enforcement for the current platform
-    native_sandbox_effective = sb_enabled and (os.name != "nt")
     sandbox_cfg = cfg.get("sandbox") if isinstance(cfg.get("sandbox"), dict) else {}
+    native_sandbox_effective = (sb_enabled and (os.name != "nt")) or (
+        sandbox_cfg.get("mode") == "seatbelt" and has_sb_exec
+    )
     container_mode = sandbox_cfg.get("mode") == "container" and has_airgap_profile and has_docker
     has_confinement = native_sandbox_effective or container_mode
 
@@ -172,6 +182,7 @@ def detect_protection_level(root: Path, cfg: Optional[Dict[str, Any]] = None) ->
             "sandbox_native_configured": sb_enabled,
             "sandbox_native_effective": native_sandbox_effective,
             "bwrap_available": has_bwrap,
+            "seatbelt_available": has_sb_exec,
             "container_runtime_available": has_docker,
             "container_airgap_configured": container_mode,
             "out_of_reach_verifier": out_of_reach,
@@ -273,3 +284,221 @@ def generate_airgap_files() -> Dict[str, str]:
         ".claude/sandbox/Dockerfile.verifier": DOCKERFILE_VERIFIER,
         ".claude/sandbox/run_verifier.sh": RUN_VERIFIER_SH,
     }
+
+
+def _sb_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _sb_path_variants(p: Path) -> List[str]:
+    """Return normalized absolute POSIX path variants (including macOS `/private` aliases)."""
+    out: List[str] = []
+    cands = [p.resolve()]
+    if p.is_absolute():
+        cands.insert(0, p)
+    for cand in cands:
+        s = cand.as_posix().rstrip("/") or "/"
+        if s not in out:
+            out.append(s)
+        if s.startswith("/var/") or s == "/var":
+            priv = "/private" + s
+            if priv not in out:
+                out.append(priv)
+        elif s.startswith("/tmp/") or s == "/tmp":
+            priv = "/private" + s
+            if priv not in out:
+                out.append(priv)
+    return out
+
+
+def _ere_escape_literal(text: str) -> str:
+    """Escape a literal string for POSIX Extended Regular Expressions (SBPL `regex`)."""
+    return re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", text)
+
+
+def _glob_to_sb_ere(base_posix: str, pattern: str) -> str:
+    """Translate a relative glob pattern under `base_posix` to a POSIX ERE string (no PCRE `(?:...)`)."""
+    pat = pattern.replace("\\", "/").lstrip("./")
+    parts: List[str] = ["^", _ere_escape_literal(base_posix.rstrip("/")), "/"]
+    i = 0
+    n = len(pat)
+    while i < n:
+        ch = pat[i]
+        if pat.startswith("**/", i):
+            parts.append("(.*/)?")
+            i += 3
+        elif pat.startswith("**", i):
+            parts.append(".*")
+            i += 2
+        elif ch == "*":
+            parts.append("[^/]*")
+            i += 1
+        elif ch == "?":
+            parts.append("[^/]")
+            i += 1
+        else:
+            parts.append(_ere_escape_literal(ch))
+            i += 1
+    parts.append("$")
+    return "".join(parts)
+
+
+def generate_seatbelt_profile(
+    root: Path,
+    cfg: Dict[str, Any],
+    worktree: Optional[Path] = None,
+    run_dir: Optional[Path] = None,
+) -> str:
+    """Generate a macOS `sandbox-exec` (Seatbelt `(version 1)`) `.sb` confinement profile.
+
+    Policy (last-match wins in Apple SBPL):
+      1. `(allow default)` for normal process startup and read-only system libs.
+      2. `(deny network*)` for air-gapped training/evaluation.
+      3. `(deny file-write*)` globally, then allow writes ONLY under `worktree`, `run_dir`,
+         `/tmp`, `/private/tmp`, and `/dev/null`.
+      4. Re-deny writes to harness guardrails/state and `frozen_paths` under `root`.
+      5. `(deny file-read*)` on all `sealed_paths` (under `root` and `worktree`) plus `.env*` files.
+    """
+    root_p = Path(root)
+    cfg = cfg if isinstance(cfg, dict) else {}
+
+    lines: List[str] = [
+        "(version 1)",
+        ";; nn-training-harness macOS Seatbelt profile (Protection Level 3)",
+        ";; Uses strictly POSIX ERE syntax for Apple sandbox-exec compatibility.",
+        "(allow default)",
+        "",
+        ";; Deny all network access",
+        "(deny network*)",
+        "",
+        ";; Deny all filesystem writes globally, allowing only isolated working/output paths",
+        "(deny file-write*)",
+    ]
+
+    write_rules: List[str] = [
+        '    (subpath "/tmp")',
+        '    (subpath "/private/tmp")',
+        '    (literal "/dev/null")',
+    ]
+    seen_write = set(write_rules)
+    for target in (worktree, run_dir):
+        if target is None:
+            continue
+        for v in _sb_path_variants(Path(target)):
+            rule = f'    (subpath "{_sb_escape(v)}")'
+            if rule not in seen_write:
+                seen_write.add(rule)
+                write_rules.append(rule)
+    lines.append("(allow file-write*")
+    lines.extend(write_rules)
+    lines.append(")")
+    lines.append("")
+
+    # Protect harness state/guardrails & frozen files even when worktree overlaps root
+    harness_write_denies: List[str] = []
+    seen_hw = set()
+    root_variants = _sb_path_variants(root_p)
+    protected_dirs = (".claude/hooks", ".claude/state", ".claude/nnharness")
+    protected_files = (".claude/nn-training.json", ".claude/settings.json")
+    for rv in root_variants:
+        for rel_d in protected_dirs:
+            rule = f'    (subpath "{_sb_escape(rv.rstrip("/") + "/" + rel_d)}")'
+            if rule not in seen_hw:
+                seen_hw.add(rule)
+                harness_write_denies.append(rule)
+        for rel_f in protected_files:
+            rule = f'    (literal "{_sb_escape(rv.rstrip("/") + "/" + rel_f)}")'
+            if rule not in seen_hw:
+                seen_hw.add(rule)
+                harness_write_denies.append(rule)
+    for fpat in list(cfg.get("frozen_paths") or []):
+        fp_norm = str(fpat).strip().replace("\\", "/").lstrip("./")
+        if not fp_norm:
+            continue
+        for rv in root_variants:
+            if fp_norm.endswith("/**") and not any(ch in fp_norm[:-3] for ch in "*?["):
+                target_s = rv.rstrip("/") + "/" + fp_norm[:-3].rstrip("/")
+                rule = f'    (subpath "{_sb_escape(target_s)}")'
+            elif not any(ch in fp_norm for ch in "*?["):
+                target_s = rv.rstrip("/") + "/" + fp_norm.rstrip("/")
+                rule = f'    (subpath "{_sb_escape(target_s)}")'
+            else:
+                ere = _glob_to_sb_ere(rv, fp_norm)
+                rule = f'    (regex #"{_sb_escape(ere)}")'
+            if rule not in seen_hw:
+                seen_hw.add(rule)
+                harness_write_denies.append(rule)
+    if harness_write_denies:
+        lines.append(";; Protect harness state, guardrails, and frozen files from writes")
+        lines.append("(deny file-write*")
+        lines.extend(harness_write_denies)
+        lines.append(")")
+        lines.append("")
+
+    # Deny file-read* on sealed_paths and .env* credentials
+    read_denies: List[str] = []
+    seen_rd = set()
+    bases: List[Path] = [root_p]
+    if worktree is not None and Path(worktree).resolve() != root_p.resolve():
+        bases.append(Path(worktree))
+
+    sealed_patterns = list(cfg.get("sealed_paths") or [])
+    for pat in sealed_patterns:
+        pat_s = str(pat).strip().replace("\\", "/").lstrip("./")
+        if not pat_s:
+            continue
+        is_abs = pat_s.startswith("/") or bool(re.match(r"^[A-Za-z]:/", pat_s))
+        if is_abs:
+            clean_p = pat_s[:-3].rstrip("/") if pat_s.endswith("/**") else pat_s.rstrip("/")
+            if not any(ch in clean_p for ch in "*?["):
+                for v in _sb_path_variants(Path(clean_p)):
+                    rule = f'    (subpath "{_sb_escape(v)}")'
+                    if rule not in seen_rd:
+                        seen_rd.add(rule)
+                        read_denies.append(rule)
+            else:
+                ere = _glob_to_sb_ere("/", clean_p.lstrip("/"))
+                rule = f'    (regex #"{_sb_escape(ere)}")'
+                if rule not in seen_rd:
+                    seen_rd.add(rule)
+                    read_denies.append(rule)
+            continue
+
+        for base in bases:
+            for bv in _sb_path_variants(base):
+                if pat_s.endswith("/**") and not any(ch in pat_s[:-3] for ch in "*?["):
+                    target_s = bv.rstrip("/") + "/" + pat_s[:-3].rstrip("/")
+                    rule = f'    (subpath "{_sb_escape(target_s)}")'
+                elif not any(ch in pat_s for ch in "*?["):
+                    target_s = bv.rstrip("/") + "/" + pat_s.rstrip("/")
+                    rule = f'    (subpath "{_sb_escape(target_s)}")'
+                else:
+                    ere = _glob_to_sb_ere(bv, pat_s)
+                    rule = f'    (regex #"{_sb_escape(ere)}")'
+                if rule not in seen_rd:
+                    seen_rd.add(rule)
+                    read_denies.append(rule)
+
+    # Always deny reading .env and .env.* secret files
+    for base in bases:
+        for bv in _sb_path_variants(base):
+            lit = f'    (literal "{_sb_escape(bv.rstrip("/") + "/.env")}")'
+            if lit not in seen_rd:
+                seen_rd.add(lit)
+                read_denies.append(lit)
+    env_glob_rule = r'    (regex #".*/\.env(\.[^/]+)?$")'
+    if env_glob_rule not in seen_rd:
+        seen_rd.add(env_glob_rule)
+        read_denies.append(env_glob_rule)
+
+    lines.append(";; Deny reading sealed test splits and .env* credentials")
+    lines.append("(deny file-read*")
+    lines.extend(read_denies)
+    lines.append(")")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def seatbelt_command(profile_path: Path, cmd: Sequence[str]) -> List[str]:
+    """Return `sandbox-exec -f <profile_path> -- <cmd...>` invocation list for macOS Seatbelt."""
+    return ["sandbox-exec", "-f", str(profile_path), "--"] + [str(c) for c in cmd]

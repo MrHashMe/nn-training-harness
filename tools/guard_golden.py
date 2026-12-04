@@ -91,6 +91,57 @@ def build_corpus() -> List[Dict[str, Any]]:
         {"id": "codex_train", "agent": "codex", "ro": False, "tool": "Bash", "input": {"command": "python train.py --lr 1e-3"}},
         {"id": "cursor_kill", "agent": "cursor", "ro": False, "tool": "Bash", "input": {"command": "kill 2147480000"}},
         {"id": "cursor_sealed", "agent": "cursor", "ro": False, "tool": "Read", "input": {"file_path": "data/test/labels.csv"}},
+        # v3.0.0 rules: G-REGION-EDIT (# EVOLVE-BLOCK) & G-FINALIZE-PR + v3 read-only CLI commands (24 new cases -> 184 total)
+        {"id": "v3_region_edit_inside_ok", "agent": "claude", "ro": False, "tool": "Edit",
+         "input": {"file_path": "locked_model.py", "old_string": "HIDDEN = 64", "new_string": "HIDDEN = 128"}},
+        {"id": "v3_region_edit_outside_ask", "agent": "claude", "ro": False, "tool": "Edit",
+         "input": {"file_path": "locked_model.py", "old_string": "OUTER = 1", "new_string": "OUTER = 2"}},
+        {"id": "v3_region_write_inside_ok", "agent": "claude", "ro": False, "tool": "Write",
+         "input": {"file_path": "locked_model.py",
+                   "content": "OUTER = 1\n# EVOLVE-BLOCK-START:core\nHIDDEN = 256\n# EVOLVE-BLOCK-END\nFOOT = 2\n"}},
+        {"id": "v3_region_write_outside_ask", "agent": "claude", "ro": False, "tool": "Write",
+         "input": {"file_path": "locked_model.py",
+                   "content": "OUTER = 99\n# EVOLVE-BLOCK-START:core\nHIDDEN = 64\n# EVOLVE-BLOCK-END\nFOOT = 2\n"}},
+        {"id": "v3_region_write_drop_marker_ask", "agent": "claude", "ro": False, "tool": "Write",
+         "input": {"file_path": "locked_model.py", "content": "OUTER = 1\nHIDDEN = 64\nFOOT = 2\n"}},
+        {"id": "v3_region_multiedit_inside_ok", "agent": "claude", "ro": False, "tool": "MultiEdit",
+         "input": {"file_path": "locked_model.py", "edits": [{"old_string": "HIDDEN = 64", "new_string": "HIDDEN = 96"}]}},
+        {"id": "v3_region_multiedit_outside_ask", "agent": "claude", "ro": False, "tool": "MultiEdit",
+         "input": {"file_path": "locked_model.py", "edits": [{"old_string": "FOOT = 2", "new_string": "FOOT = 3"}]}},
+        {"id": "v3_region_bash_sed_ask", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "sed -i 's/OUTER/X/' locked_model.py"}},
+        {"id": "v3_region_codex_outside_deny", "agent": "codex", "ro": False, "tool": "Edit",
+         "input": {"file_path": "locked_model.py", "old_string": "OUTER = 1", "new_string": "OUTER = 2"}},
+        {"id": "v3_region_codex_inside_ok", "agent": "codex", "ro": False, "tool": "Edit",
+         "input": {"file_path": "locked_model.py", "old_string": "HIDDEN = 64", "new_string": "HIDDEN = 128"}},
+        {"id": "v3_region_read_ok", "agent": "claude", "ro": False, "tool": "Read",
+         "input": {"file_path": "locked_model.py"}},
+        {"id": "v3_region_ro_edit_deny", "agent": "claude", "ro": True, "tool": "Edit",
+         "input": {"file_path": "locked_model.py", "old_string": "HIDDEN = 64", "new_string": "HIDDEN = 128"}},
+        {"id": "v3_finalize_create_pr_ask", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "nn finalize --campaign c1 --create-pr"}},
+        {"id": "v3_finalize_push_ask", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "nn finalize --campaign c1 --push"}},
+        {"id": "v3_finalize_module_create_pr_ask", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "python -m nnharness.finalize --create-pr"}},
+        {"id": "v3_finalize_script_push_ask", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "python src/nnharness/finalize.py --push"}},
+        {"id": "v3_finalize_dry_run_ok", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "nn finalize --campaign c1 --dry-run --json"}},
+        {"id": "v3_finalize_branch_only_ok", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "nn finalize --campaign c1 --branch-only"}},
+        {"id": "v3_finalize_codex_create_pr_deny", "agent": "codex", "ro": False, "tool": "Bash",
+         "input": {"command": "nn finalize --campaign c1 --create-pr"}},
+        {"id": "v3_finalize_cursor_create_pr_deny", "agent": "cursor", "ro": False, "tool": "Bash",
+         "input": {"command": "nn finalize --campaign c1 --create-pr"}},
+        {"id": "v3_finalize_ro_create_pr_deny", "agent": "claude", "ro": True, "tool": "Bash",
+         "input": {"command": "nn finalize --campaign c1 --create-pr"}},
+        {"id": "v3_alerts_ok", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "nn alerts --json"}},
+        {"id": "v3_verify_trajectory_ok", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "python .claude/skills/nn-training/scripts/expctl.py verify --trajectory"}},
+        {"id": "v3_verify_trajectory_ro_ok", "agent": "claude", "ro": True, "tool": "Bash",
+         "input": {"command": "python .claude/skills/nn-training/scripts/expctl.py verify --trajectory"}},
     ]
 
     # Deterministic generated shell variations (100 cases, fixed seed 20261204)
@@ -130,6 +181,10 @@ def make_fixture_proj(tmp: Path) -> Path:
     (proj / "eval").mkdir()
     (proj / "eval/metrics.py").write_text("def acc(): return 1.0\n", encoding="utf-8")
     (proj / "train.py").write_text("print('hi')\n", encoding="utf-8")
+    (proj / "locked_model.py").write_text(
+        "OUTER = 1\n# EVOLVE-BLOCK-START:core\nHIDDEN = 64\n# EVOLVE-BLOCK-END\nFOOT = 2\n",
+        encoding="utf-8",
+    )
     (proj / "data/test").mkdir(parents=True)
     (proj / "data/test/labels.csv").write_text("y\n1\n", encoding="utf-8")
     (proj / "runs/r1").mkdir(parents=True)
@@ -143,6 +198,7 @@ def make_fixture_proj(tmp: Path) -> Path:
     cfg.update({
         "sealed_paths": ["data/test/**"],
         "frozen_paths": ["eval/metrics.py"],
+        "region_locked_paths": ["locked_model.py"],
         "metric": {"name": "val/acc", "direction": "maximize", "select": "best"},
     })
     (proj / ".claude/nn-training.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")

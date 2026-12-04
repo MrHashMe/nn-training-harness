@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .evolve_blocks import collect_region_locked_files, outer_skeleton_sha256
 from .version import VERSION, check_schema
 
 SCHEMA_INTEGRITY = "expctl.integrity/v1"
@@ -29,6 +30,7 @@ SCHEMA_FREEZE = "expctl.freeze/v1"
 INTEGRITY_REL = ".claude/state/integrity.jsonl"
 FREEZE_REL = ".claude/state/frozen-hashes.json"
 TAMPER_REL = ".claude/state/tamper.json"
+FINAL_RECEIPT_REL = ".claude/state/final-eval/receipt.jsonl"
 CLAIMS_DIR_REL = "_claims"
 
 # Kit & hook files always protected by the PostToolUse tripwire once frozen.
@@ -142,10 +144,16 @@ def collect_tracked_files(root: Path, cfg: Dict[str, Any]) -> List[str]:
     return sorted(found)
 
 
-def _compute_bundle_hash(rel_to_sha: Dict[str, str]) -> str:
+def _compute_bundle_hash(
+    rel_to_sha: Dict[str, str],
+    region_to_sha: Optional[Dict[str, str]] = None,
+) -> str:
     h_all = hashlib.sha256()
     for rel in sorted(rel_to_sha.keys()):
         h_all.update(f"{rel}\0{rel_to_sha[rel]}\n".encode("utf-8"))
+    if region_to_sha:
+        for rel in sorted(region_to_sha.keys()):
+            h_all.update(f"region:{rel}\0{region_to_sha[rel]}\n".encode("utf-8"))
     return h_all.hexdigest()
 
 
@@ -270,11 +278,12 @@ def append_integrity_event(root: Path, event: str, data: Dict[str, Any], lock_fn
 
 
 def freeze_state(root: Path, cfg: Dict[str, Any], note: str = "", lock_fn=None) -> Dict[str, Any]:
-    """Snapshot all frozen + kit/hook files, clear tamper state, and log a `freeze` event."""
+    """Snapshot all frozen + kit/hook files (and region-locked outer skeletons), clear tamper state,
+    and log a `freeze` event."""
     root = Path(root).resolve()
     files = collect_tracked_files(root, cfg)
     entries: Dict[str, Dict[str, Any]] = {}
-    h_all = hashlib.sha256()
+    file_shas: Dict[str, str] = {}
     for rel in files:
         p = root / rel
         st = p.stat()
@@ -284,8 +293,27 @@ def freeze_state(root: Path, cfg: Dict[str, Any], note: str = "", lock_fn=None) 
             "size": st.st_size,
             "mtime_ns": getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)),
         }
-        h_all.update(f"{rel}\0{dig}\n".encode("utf-8"))
-    bundle_hash = h_all.hexdigest()
+        file_shas[rel] = dig
+
+    region_files = collect_region_locked_files(root, cfg)
+    region_hashes: Dict[str, Dict[str, Any]] = {}
+    region_shas: Dict[str, str] = {}
+    for rel in region_files:
+        p = root / rel
+        st = p.stat()
+        info = outer_skeleton_sha256(p)
+        if not info["ok"]:
+            raise ValueError(f"Cannot freeze region-locked file {rel!r}: {info['error']}")
+        region_hashes[rel] = {
+            "outer_sha256": info["outer_sha256"],
+            "has_blocks": info["has_blocks"],
+            "blocks": info["blocks"],
+            "size": st.st_size,
+            "mtime_ns": getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)),
+        }
+        region_shas[rel] = info["outer_sha256"]
+
+    bundle_hash = _compute_bundle_hash(file_shas, region_shas or None)
     snap = {
         "schema": SCHEMA_FREEZE,
         "harness_version": VERSION,
@@ -294,6 +322,7 @@ def freeze_state(root: Path, cfg: Dict[str, Any], note: str = "", lock_fn=None) 
         "note": note or "",
         "bundle_hash": bundle_hash,
         "files": entries,
+        "region_hashes": region_hashes,
     }
     _atomic_write_json(root / FREEZE_REL, snap)
     tamper = root / TAMPER_REL
@@ -305,7 +334,12 @@ def freeze_state(root: Path, cfg: Dict[str, Any], note: str = "", lock_fn=None) 
     append_integrity_event(
         root,
         "freeze",
-        {"bundle_hash": bundle_hash, "file_count": len(entries), "note": note or ""},
+        {
+            "bundle_hash": bundle_hash,
+            "file_count": len(entries),
+            "region_file_count": len(region_hashes),
+            "note": note or "",
+        },
         lock_fn=lock_fn,
     )
     return snap
@@ -388,18 +422,27 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
         files_map = snap["files"]
     else:
         files_map = {k: {"sha256": v} for k, v in snap.items() if isinstance(v, str)}
+    region_map = snap.get("region_hashes") if isinstance(snap.get("region_hashes"), dict) else {}
 
     changed: List[str] = []
     missing: List[str] = []
+    region_changed: List[str] = []
     # Anchor check: frozen-hashes.json must match the latest anchored freeze event in integrity.jsonl!
     if latest_fz is not None:
         anchored_bh = (latest_fz.get("data") or {}).get("bundle_hash")
         snap_bh = snap.get("bundle_hash")
-        recomputed_snap_bh = _compute_bundle_hash({
-            rel: meta["sha256"]
-            for rel, meta in files_map.items()
-            if isinstance(meta, dict) and isinstance(meta.get("sha256"), str)
-        })
+        recomputed_snap_bh = _compute_bundle_hash(
+            {
+                rel: meta["sha256"]
+                for rel, meta in files_map.items()
+                if isinstance(meta, dict) and isinstance(meta.get("sha256"), str)
+            },
+            {
+                rel: meta["outer_sha256"]
+                for rel, meta in region_map.items()
+                if isinstance(meta, dict) and isinstance(meta.get("outer_sha256"), str)
+            } or None,
+        )
         if anchored_bh and (snap_bh != anchored_bh or recomputed_snap_bh != anchored_bh):
             changed.append(FREEZE_REL)
     if latest_fz is None and snap.get("schema") == SCHEMA_FREEZE:
@@ -431,6 +474,32 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
         if dig != meta["sha256"]:
             changed.append(rel)
 
+    for rel, meta in region_map.items():
+        if not isinstance(meta, dict) or not meta.get("outer_sha256"):
+            continue
+        p = root / rel
+        if not p.is_file():
+            if rel not in missing:
+                missing.append(rel)
+            continue
+        try:
+            st = p.stat()
+        except OSError:
+            if rel not in missing:
+                missing.append(rel)
+            continue
+        if (not full_hash
+                and meta.get("size") is not None
+                and meta.get("mtime_ns") is not None
+                and st.st_size == meta["size"]
+                and getattr(st, "st_mtime_ns", None) == meta["mtime_ns"]):
+            continue
+        info = outer_skeleton_sha256(p)
+        if not info["ok"] or info["outer_sha256"] != meta["outer_sha256"]:
+            region_changed.append(rel)
+            if rel not in changed:
+                changed.append(rel)
+
     tampered = bool(changed or missing)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     res = {
@@ -439,7 +508,9 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
         "tampered": tampered,
         "changed": changed,
         "missing": missing,
+        "region_changed": region_changed,
         "checked": len(files_map),
+        "region_checked": len(region_map),
         "elapsed_ms": elapsed_ms,
     }
     if tampered and record_tamper:
@@ -450,6 +521,7 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
             "tool": tool_name,
             "changed": changed,
             "missing": missing,
+            "region_changed": region_changed,
             "bundle_hash": snap.get("bundle_hash"),
         }
         _atomic_write_json(root / TAMPER_REL, payload)
@@ -600,12 +672,23 @@ def verify_integrity(root: Path, cfg: Dict[str, Any], target: Optional[str] = No
             try:
                 snap_obj = json.loads(freeze_p.read_text(encoding="utf-8"))
                 snap_files = snap_obj.get("files") if isinstance(snap_obj.get("files"), dict) else {}
+                snap_regions = snap_obj.get("region_hashes") if isinstance(snap_obj.get("region_hashes"), dict) else {}
                 live_shas = {
                     rel: sha256_file(root / rel)
                     for rel in snap_files.keys()
                     if (root / rel).is_file()
                 }
-                live_bh = _compute_bundle_hash(live_shas) if len(live_shas) == len(snap_files) else None
+                live_region_shas: Dict[str, str] = {}
+                for rel in snap_regions.keys():
+                    if (root / rel).is_file():
+                        rinfo = outer_skeleton_sha256(root / rel)
+                        if rinfo["ok"]:
+                            live_region_shas[rel] = rinfo["outer_sha256"]
+                live_bh = (
+                    _compute_bundle_hash(live_shas, live_region_shas or None)
+                    if (len(live_shas) == len(snap_files) and len(live_region_shas) == len(snap_regions))
+                    else None
+                )
                 bh_ok = (
                     bool(anchored_bh)
                     and snap_obj.get("bundle_hash") == anchored_bh
@@ -620,6 +703,10 @@ def verify_integrity(root: Path, cfg: Dict[str, Any], target: Optional[str] = No
                 if untracked:
                     rec_check("no_untracked_frozen_files", False,
                               f"new untracked file(s) under frozen/kit paths: {', '.join(untracked[:5])}")
+                untracked_regions = sorted(set(collect_region_locked_files(root, cfg)) - set(snap_regions.keys()))
+                if untracked_regions:
+                    rec_check("no_untracked_region_files", False,
+                              f"new untracked file(s) under region_locked_paths: {', '.join(untracked_regions[:5])}")
             except (OSError, ValueError) as e:
                 rec_check("freeze_bundle_hash_matches_chain", False, f"unreadable {FREEZE_REL}: {e}")
     if tw["frozen"]:
@@ -712,4 +799,359 @@ def verify_integrity(root: Path, cfg: Dict[str, Any], target: Optional[str] = No
         "claims_checked": len(claim_paths),
         "checks": checks,
         "issues": issues,
+    }
+
+
+def _load_project_cfg(root: Path) -> Dict[str, Any]:
+    cfg_p = root / ".claude" / "nn-training.json"
+    if not cfg_p.is_file():
+        return {}
+    try:
+        data = json.loads(cfg_p.read_text(encoding="utf-8") or "{}")
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _verify_line_chained_jsonl(path: Path) -> Dict[str, Any]:
+    """Verify a line-chained JSONL file (`prev == sha256(previous_raw_line)`), used by
+    campaign `ledger.jsonl` and `.claude/state/final-eval/receipt.jsonl`."""
+    if not path.is_file():
+        return {"exists": False, "ok": True, "rows": [], "count": 0, "tip": "", "error": None}
+    rows: List[Dict[str, Any]] = []
+    prev = ""
+    try:
+        raw_lines = path.read_bytes().splitlines()
+    except OSError as e:
+        return {"exists": True, "ok": False, "rows": [], "count": 0, "tip": "", "error": str(e)}
+    for idx, raw in enumerate(raw_lines, start=1):
+        try:
+            row = json.loads(raw)
+        except ValueError as e:
+            return {
+                "exists": True, "ok": False, "rows": rows, "count": len(rows), "tip": prev,
+                "error": f"line {idx}: invalid JSON ({e})",
+            }
+        if not isinstance(row, dict):
+            return {
+                "exists": True, "ok": False, "rows": rows, "count": len(rows), "tip": prev,
+                "error": f"line {idx}: record is not a JSON object",
+            }
+        if row.get("prev") != prev:
+            return {
+                "exists": True, "ok": False, "rows": rows, "count": len(rows), "tip": prev,
+                "error": f"line {idx}: broken prev hash link (possible edit or deletion)",
+            }
+        prev = hashlib.sha256(raw).hexdigest()
+        rows.append(row)
+    return {"exists": True, "ok": True, "rows": rows, "count": len(rows), "tip": prev, "error": None}
+
+
+def _read_integrity_events(root: Path) -> List[Dict[str, Any]]:
+    chain_path = root / INTEGRITY_REL
+    if not chain_path.is_file():
+        return []
+    out: List[Dict[str, Any]] = []
+    try:
+        for line in chain_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                row = json.loads(s)
+                if isinstance(row, dict):
+                    out.append(row)
+            except ValueError:
+                pass
+    except OSError:
+        return []
+    return out
+
+
+def verify_trajectory(
+    root: Path,
+    *,
+    campaign_dir: Optional[Path] = None,
+    run_id: Optional[str] = None,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """End-to-end cryptographic provenance verification across the entire experiment trajectory:
+      `frozen-hashes.json` -> `integrity.jsonl` -> campaign `ledger.jsonl` (if present)
+      -> `runs/*/manifest.json` & `score.json` -> `final-eval` receipt consistency.
+
+    Returns:
+        {
+            "ok": bool,
+            "chain_ok": bool,
+            "tampered": bool,
+            "chain_tip": str,
+            "freeze_hash": str,
+            "runs_checked": int,
+            "issues": List[str],
+            "details": Dict[str, Any],
+        }
+    """
+    root = Path(root).resolve()
+    cfg_eff = cfg if isinstance(cfg, dict) else _load_project_cfg(root)
+    runs_dir = root / (cfg_eff.get("runs_dir") or "runs")
+
+    issues: List[str] = []
+
+    def add_issue(msg: str) -> None:
+        if msg and msg not in issues:
+            issues.append(msg)
+
+    # 1. Core integrity chain, freeze snapshot, region hashes, and claims
+    vi = verify_integrity(root, cfg_eff)
+    for iss in vi.get("issues") or []:
+        add_issue(iss)
+
+    checks_by_name = {c["check"]: c for c in (vi.get("checks") or [])}
+    chain_ok = bool(
+        checks_by_name.get("integrity_chain_valid", {}).get("ok", False)
+    )
+    tw = tripwire_check(root, cfg_eff, record_tamper=False, full_hash=True)
+    t_marker = read_tamper(root)
+    tampered = bool(t_marker is not None or tw.get("tampered"))
+
+    events = _read_integrity_events(root)
+    chain_tip = ""
+    if chain_ok and events and isinstance(events[-1].get("hash"), str):
+        chain_tip = events[-1]["hash"]
+
+    freeze_hash = ""
+    freeze_events = [ev for ev in events if ev.get("event") == "freeze"]
+    if freeze_events:
+        bh = (freeze_events[-1].get("data") or {}).get("bundle_hash")
+        if isinstance(bh, str):
+            freeze_hash = bh
+    if not freeze_hash and (root / FREEZE_REL).is_file():
+        try:
+            snap_tmp = json.loads((root / FREEZE_REL).read_text(encoding="utf-8"))
+            if isinstance(snap_tmp, dict) and isinstance(snap_tmp.get("bundle_hash"), str):
+                freeze_hash = snap_tmp["bundle_hash"]
+        except (OSError, ValueError):
+            pass
+
+    # 2. Campaign ledger.jsonl verification (explicit campaign_dir or discovered under experiments/loop/)
+    campaign_details: Dict[str, Dict[str, Any]] = {}
+    ledger_targets: List[Path] = []
+    if campaign_dir is not None:
+        cpath = Path(campaign_dir)
+        if not cpath.is_absolute():
+            cpath = (root / cpath).resolve()
+        else:
+            cpath = cpath.resolve()
+        lp = cpath if (cpath.is_file() and cpath.name == "ledger.jsonl") else (cpath / "ledger.jsonl")
+        if not lp.is_file():
+            rel_lp = _rel_posix(lp, root)
+            add_issue(f"campaign_ledger_missing: {rel_lp} not found")
+            campaign_details[rel_lp] = {"exists": False, "ok": False, "count": 0, "tip": "", "error": "missing"}
+        else:
+            ledger_targets.append(lp)
+    else:
+        loop_root = root / "experiments" / "loop"
+        if loop_root.is_dir():
+            ledger_targets.extend(sorted(loop_root.glob("*/ledger.jsonl")))
+
+    for lp in ledger_targets:
+        rel_lp = _rel_posix(lp, root)
+        lres = _verify_line_chained_jsonl(lp)
+        campaign_details[rel_lp] = {
+            "exists": lres["exists"],
+            "ok": lres["ok"],
+            "count": lres["count"],
+            "tip": lres["tip"],
+            "error": lres["error"],
+        }
+        if not lres["ok"]:
+            add_issue(f"campaign_ledger_invalid ({rel_lp}): {lres['error']}")
+
+    # 3. Runs verification: runs/*/manifest.json & runs/*/score.json cross-checked with integrity.jsonl
+    anchored_scores_by_path: Dict[Path, Dict[str, Any]] = {}
+    anchored_scores_by_run: Dict[str, Dict[str, Any]] = {}
+    for ev in events:
+        if ev.get("event") == "score":
+            d = ev.get("data") or {}
+            rel_sf = d.get("score_file")
+            if rel_sf:
+                anchored_scores_by_path[_resolve_recorded_path(rel_sf, root)] = d
+            rid_ev = d.get("run_id")
+            if isinstance(rid_ev, str) and rid_ev:
+                anchored_scores_by_run[rid_ev] = d
+
+    run_dirs: List[Path] = []
+    if run_id is not None:
+        rd = runs_dir / run_id
+        if not rd.is_dir():
+            add_issue(f"run_missing: run directory not found for {run_id!r}")
+        else:
+            run_dirs = [rd]
+    elif runs_dir.is_dir():
+        for child in sorted(runs_dir.iterdir()):
+            if not child.is_dir() or child.name.startswith((".", "_")):
+                continue
+            if any((child / m).is_file() for m in ("manifest.json", "result.json", "score.json")):
+                run_dirs.append(child)
+
+    runs_checked = 0
+    run_details: Dict[str, Dict[str, Any]] = {}
+    for rdir in run_dirs:
+        runs_checked += 1
+        rid = rdir.name
+        r_issues: List[str] = []
+        man_p = rdir / "manifest.json"
+        score_p = rdir / "score.json"
+        man_obj: Optional[Dict[str, Any]] = None
+        score_obj: Optional[Dict[str, Any]] = None
+
+        if not man_p.is_file():
+            r_issues.append("manifest.json missing")
+        else:
+            try:
+                man_raw = json.loads(man_p.read_text(encoding="utf-8"))
+                if not isinstance(man_raw, dict):
+                    raise ValueError("manifest.json is not a JSON object")
+                check_schema(man_raw, "expctl.manifest")
+                man_obj = man_raw
+                if man_obj.get("run_id") and str(man_obj["run_id"]) != rid:
+                    r_issues.append(f"manifest run_id mismatch ({man_obj['run_id']!r} != {rid!r})")
+            except Exception as e:  # noqa: BLE001
+                r_issues.append(f"invalid manifest.json ({e})")
+
+        if score_p.is_file():
+            try:
+                sc_raw = json.loads(score_p.read_text(encoding="utf-8"))
+                if not isinstance(sc_raw, dict):
+                    raise ValueError("score.json is not a JSON object")
+                check_schema(sc_raw, "expctl.score")
+                score_obj = sc_raw
+                if score_obj.get("run_id") and str(score_obj["run_id"]) != rid:
+                    r_issues.append(f"score.json run_id mismatch ({score_obj['run_id']!r} != {rid!r})")
+            except Exception as e:  # noqa: BLE001
+                r_issues.append(f"invalid score.json ({e})")
+
+            anchored = anchored_scores_by_path.get(score_p.resolve()) or anchored_scores_by_run.get(rid)
+            if anchored is None:
+                r_issues.append("score.json not anchored in integrity.jsonl")
+            else:
+                want_sha = anchored.get("score_sha256")
+                if want_sha and sha256_file(score_p) != want_sha:
+                    r_issues.append("score.json SHA-256 does not match integrity.jsonl anchor")
+                if score_obj is not None:
+                    if anchored.get("value") != score_obj.get("value"):
+                        r_issues.append("score.json value disagrees with integrity.jsonl anchor")
+                    if anchored.get("checkpoint_sha256") != score_obj.get("checkpoint_sha256"):
+                        r_issues.append("score.json checkpoint_sha256 disagrees with integrity.jsonl anchor")
+
+            if score_obj is not None:
+                ckpt_raw = score_obj.get("checkpoint")
+                ckpt_sha = score_obj.get("checkpoint_sha256")
+                if isinstance(ckpt_raw, str) and ckpt_raw and isinstance(ckpt_sha, str) and ckpt_sha:
+                    ckpt_p = Path(ckpt_raw)
+                    if not ckpt_p.is_absolute():
+                        ckpt_p = (root / ckpt_p).resolve()
+                    if ckpt_p.is_file() and sha256_file(ckpt_p) != ckpt_sha:
+                        r_issues.append("checkpoint file modified after independent scoring")
+
+                if man_obj is not None:
+                    man_fh = man_obj.get("frozen_hash")
+                    sc_fh = score_obj.get("frozen_hash")
+                    if man_fh and sc_fh and man_fh != sc_fh:
+                        r_issues.append("manifest/score frozen_hash mismatch")
+                    man_sh = (man_obj.get("snapshot") or {}).get("source_hash") or man_obj.get("source_hash")
+                    sc_sh = score_obj.get("source_hash")
+                    if man_sh and sc_sh and man_sh != sc_sh:
+                        r_issues.append("manifest/score source_hash mismatch")
+
+        for r_iss in r_issues:
+            add_issue(f"run:{rid}: {r_iss}")
+        git_commit = None
+        if man_obj is not None:
+            git_commit = ((man_obj.get("snapshot") or {}).get("git") or {}).get("commit") or man_obj.get("git_commit")
+        run_details[rid] = {
+            "ok": not r_issues,
+            "has_manifest": man_obj is not None,
+            "has_score": score_obj is not None,
+            "git_commit": git_commit,
+            "score_value": score_obj.get("value") if score_obj is not None else None,
+            "issues": r_issues,
+        }
+
+    # 4. Final-eval receipt consistency (`.claude/state/final-eval/receipt.jsonl` vs integrity.jsonl)
+    receipt_p = root / FINAL_RECEIPT_REL
+    fe_events = [ev.get("data") or {} for ev in events if ev.get("event") == "final_eval"]
+    fe_details: Dict[str, Any] = {
+        "receipt_exists": receipt_p.is_file(),
+        "chain_ok": True,
+        "uses": 0,
+        "integrity_events": len(fe_events),
+        "issues": [],
+    }
+    if receipt_p.is_file():
+        rchk = _verify_line_chained_jsonl(receipt_p)
+        fe_details["chain_ok"] = rchk["ok"]
+        fe_details["tip"] = rchk["tip"]
+        if not rchk["ok"]:
+            msg = f"final_eval_receipt_invalid: {rchk['error']}"
+            fe_details["issues"].append(msg)
+            add_issue(msg)
+        end_rows = [r for r in rchk["rows"] if r.get("event") == "end"]
+        start_rows = [r for r in rchk["rows"] if r.get("event") == "start"]
+        fe_details["uses"] = len(start_rows)
+        start_by_use = {r.get("use"): r for r in start_rows if r.get("use") is not None}
+        start_by_nonce = {r.get("nonce"): r for r in start_rows if r.get("nonce")}
+        receipt_end_by_use: Dict[Any, Dict[str, Any]] = {}
+        for er in end_rows:
+            use_n = er.get("use")
+            if use_n is not None:
+                receipt_end_by_use[use_n] = er
+            sr = start_by_nonce.get(er.get("nonce")) or start_by_use.get(use_n) or {}
+            log_rel = er.get("log") or sr.get("log")
+            out_sha = er.get("output_sha256")
+            if isinstance(log_rel, str) and log_rel and isinstance(out_sha, str) and out_sha:
+                log_p = _resolve_recorded_path(log_rel, root)
+                if log_p.is_file() and sha256_file(log_p) != out_sha:
+                    msg = f"final_eval_log_modified: {log_rel} SHA-256 differs from receipt"
+                    fe_details["issues"].append(msg)
+                    add_issue(msg)
+        # Cross-check integrity.jsonl final_eval events against receipt end rows
+        for fev in fe_events:
+            use_n = fev.get("use")
+            match = receipt_end_by_use.get(use_n)
+            if match is None:
+                msg = f"final_eval_mismatch: integrity.jsonl records use={use_n} absent from receipt.jsonl"
+                fe_details["issues"].append(msg)
+                add_issue(msg)
+            else:
+                if fev.get("output_sha256") and match.get("output_sha256") != fev.get("output_sha256"):
+                    msg = f"final_eval_mismatch: output_sha256 for use={use_n} differs between receipt and integrity.jsonl"
+                    fe_details["issues"].append(msg)
+                    add_issue(msg)
+                if "exit_code" in fev and match.get("exit_code") != fev.get("exit_code"):
+                    msg = f"final_eval_mismatch: exit_code for use={use_n} differs between receipt and integrity.jsonl"
+                    fe_details["issues"].append(msg)
+                    add_issue(msg)
+    elif fe_events:
+        msg = f"final_eval_receipt_missing: integrity.jsonl has {len(fe_events)} final_eval event(s) but {FINAL_RECEIPT_REL} is missing"
+        fe_details["chain_ok"] = False
+        fe_details["issues"].append(msg)
+        add_issue(msg)
+
+    ok = (len(issues) == 0) and chain_ok and (not tampered)
+    return {
+        "ok": ok,
+        "chain_ok": chain_ok,
+        "tampered": tampered,
+        "chain_tip": chain_tip,
+        "freeze_hash": freeze_hash,
+        "runs_checked": runs_checked,
+        "issues": issues,
+        "details": {
+            "integrity": vi,
+            "tripwire": tw,
+            "campaigns": campaign_details,
+            "runs": run_details,
+            "final_eval": fe_details,
+        },
     }

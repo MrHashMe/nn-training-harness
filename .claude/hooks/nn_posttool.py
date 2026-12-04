@@ -88,9 +88,15 @@ def main(argv=None) -> int:
     if not res.get("tampered"):
         return 0
 
+    region_changed = list(res.get("region_changed") or [])
     items = ", ".join((res.get("changed") or [])[:5] + [f"{m} (missing)" for m in (res.get("missing") or [])[:3]])
+    what = (
+        "Region-locked file(s) changed outside # EVOLVE-BLOCK"
+        if region_changed and set(region_changed) == set(res.get("changed") or []) and not res.get("missing")
+        else "Frozen, region-locked, or harness file(s) changed outside user approval"
+    )
     msg = (
-        f"NN-TRAINING TRIPWIRE ALERT: Frozen or harness file(s) changed outside user approval after {tool or 'tool call'}: "
+        f"NN-TRAINING TRIPWIRE ALERT: {what} after {tool or 'tool call'}: "
         f"{items}. STOP immediately, do not run compare/final-eval or continue tuning, and ask the user to review the "
         f"diff and run `expctl freeze` (or restore the file) before continuing."
     )

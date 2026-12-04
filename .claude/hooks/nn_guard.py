@@ -251,6 +251,18 @@ UI_CTL = re.compile(
     r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\bui\b"
     r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\bui\b"
     r"|\bnnharness\.webui\b|\bwebui\.py\b)")
+SIGN_CTL = re.compile(
+    r"(?:"
+    + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!sign\b)[^\s;&|]+)?\s+)*sign\b"
+    r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\bsign\b"
+    r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\bsign\b"
+    r"|\bsigning\.py\b[^;&|\n]{0,120}?\bsign\b"
+    r"|\bnnharness\.signing\b[^;&|\n]{0,120}?\bsign\b"
+    r"|\bssh-keygen(?:\.exe)?\b[^;&|\n]{0,200}?-Y\s+sign\b"
+    r"|(?:finalize(?:\.py)?\b|\bnnharness\.finalize\b)[^;&|\n]{0,300}?--sign-key\b"
+    r")|\bnnharness\.signing\b.{0,300}?\bsign_file\s*\("
+    r"|\bsign_file\s*\(",
+    re.S)
 PUBLISH = re.compile(
     r"\b(?:hf|huggingface-cli)\s+(?:upload(?:-large-folder)?|repos?\s+create)\b|\bpush_to_hub\s*\(|\btwine\s+upload\b|"
     r"\bgh\s+(?:repo|release|gist)\s+create\b|\bdocker\s+push\b")
@@ -603,6 +615,9 @@ ALWAYS_HARNESS = (
 CREDENTIAL_PATH = re.compile(
     r"(?:^|/)(?:\.env(?:\.(?!example$|sample$|template$|dist$)[\w.-]+)?$|"
     r"\.(?:ssh|aws)(?:/|$)|\.netrc$|\.cache/huggingface/token$)", re.I)
+SIGNING_KEY_PATH = re.compile(
+    r"(?:^|/)(?:[^\s/]*_ed25519(?:\.key|\.pem)?$|[^\s/]*signing[_-]?key(?:\.key|\.pem)?$)",
+    re.I)
 RUN_MARKERS = ("manifest.json", "result.json", "exit.json", "metrics.jsonl", "pid.json")
 
 
@@ -684,6 +699,13 @@ def py_mod_kind(text):
 def hits_credential(tok, rel):
     for s in (winpath(tok or "").strip("\"'"), winpath(rel or "")):
         if s and CREDENTIAL_PATH.search(s):
+            return s
+    return None
+
+
+def hits_signing_key(tok, rel):
+    for s in (winpath(tok or "").strip("\"'"), winpath(rel or "")):
+        if s and SIGNING_KEY_PATH.search(s):
             return s
     return None
 # A patch changes the files that it names, and the line shows none of them: git apply unless it only checks or
@@ -2861,6 +2883,11 @@ def check_path_tool(ctx: Ctx, tool, ti):
             continue
         raw = ctx.rel(p)
         rel = ctx.canon(raw)
+        skey = hits_signing_key(p, raw) or hits_signing_key(rel, "")
+        if skey:
+            results.append((DENY, f"'{raw}' is a signing private key file; agents may never read or overwrite "
+                                  f"attestation signing keys (verification uses public allowed_signers only)."))
+            continue
         hit = matches(rel, cfg.get("sealed_paths")) or matches(raw, cfg.get("sealed_paths"))
         if hit:
             results.append((DENY, f"'{raw}' is sealed by the nn-training protocol (pattern '{hit}'): final test data "
@@ -3388,8 +3415,16 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
     if pymod == "server":
         results.append((ASK, "Starts a local HTTP server (`python -m http.server`) that can serve project or sealed "
                              "files over the network. Approve only if intended."))
+    skey_hit = next((hits_signing_key(t, rel) for t, rel in resolved if hits_signing_key(t, rel)), None)
+    if skey_hit:
+        results.append((DENY, f"Accesses a signing private key file ('{skey_hit}'). Agents may never read, copy, or "
+                              f"overwrite attestation signing keys (use public allowed_signers to verify)."))
+    elif SIGN_CTL.search(c) or (c != c_noq and SIGN_CTL.search(re.sub(r"['\"]", "", c))):
+        results.append((DENY, "Invoking attestation signing (`nn sign`/`expctl sign`/`signing.py sign`/"
+                              "`ssh-keygen -Y sign`/`--sign-key`) is reserved for the human or external verifier; "
+                              "agents may only verify signatures (`nn verify --signature`)."))
     cred = next((hits_credential(t, rel) for t, rel in resolved if hits_credential(t, rel)), None)
-    if cred:
+    if cred and not skey_hit:
         results.append((ASK, f"Accesses a credential or secret file ('{cred}'). Reading secrets via Bash needs "
                              f"explicit approval (matching the Read deny rules)."))
     if KILL.search(c) or PS_KILL.search(c):
@@ -3630,11 +3665,11 @@ def check_readonly(tool, ti):
             why = why or "starts a network server"
         elif UI_CTL.search(c) and re.search(r"--export\b", c):
             why = why or "writes, moves or deletes files"
-        elif any(hits_credential(t, "") for t in lex(c)):
+        elif any(hits_credential(t, "") or hits_signing_key(t, "") for t in lex(c)):
             why = why or "reads credentials or secrets"
         elif KILL.search(c) or PS_KILL.search(c):
             why = why or "signals processes"
-        elif MUTATING.search(c) or LOOP_CTL.search(c) or FINAL_CTL.search(c) or FREEZE_CTL.search(c) or FINALIZE_PR_CTL.search(c):
+        elif MUTATING.search(c) or LOOP_CTL.search(c) or FINAL_CTL.search(c) or FREEZE_CTL.search(c) or FINALIZE_PR_CTL.search(c) or SIGN_CTL.search(c):
             why = why or "launches or stops work, or changes the repository or environment"
         elif AUDIT_CTL.search(c):
             why = why or "audits the data splits, which is the main session's step and the user's decision"

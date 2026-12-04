@@ -12,9 +12,16 @@ stdlib library supporting:
 """
 from __future__ import annotations
 
+import argparse
+import calendar
+import datetime
 import itertools
+import json
 import math
 import statistics
+import sys
+import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
@@ -276,6 +283,10 @@ def decide_comparison(
     b_times: Optional[Sequence[float]] = None,
     a_feasible: Optional[Sequence[bool]] = None,
     b_feasible: Optional[Sequence[bool]] = None,
+    queries: Optional[int] = None,
+    use_evalue: bool = False,
+    prior_sigma: Optional[float] = None,
+    multiplicity_method: str = "holm",
 ) -> Dict[str, Any]:
     """Pure-function unified decision engine for `expctl compare`, `nn decide`, and `nnloop`.
 
@@ -397,14 +408,20 @@ def decide_comparison(
         }
 
     corr = seed_variance_share(xa, xb) if (na == nb and na >= 2) else None
+    eff_tried = max(int(tried), int(queries)) if (queries is not None and int(queries) > 1) else int(tried)
+    adj_info: Optional[Dict[str, Any]] = None
+    eff_min_margin = float(min_margin)
+    if queries is not None and int(queries) >= 1:
+        adj_info = adjusted_keep_margin(eff_min_margin, int(queries), alpha=alpha, method=multiplicity_method)
+        eff_min_margin = float(adj_info["adjusted_margin"])
     st = compare_stats(
         xa, xb,
         direction=direction,
         alpha=alpha,
-        tried=tried,
+        tried=eff_tried,
         paired=paired,
         robust_scale=robust_scale,
-        min_margin=min_margin,
+        min_margin=eff_min_margin,
         effect=effect,
         stage=stage,
         total_stages=total_stages,
@@ -442,7 +459,7 @@ def decide_comparison(
     pooled_sd = math.sqrt(var / (1.0 if use_paired else 2.0)) if var > 0 else 0.0
     mde_info = mde_power(pooled_sd, min(na, nb), alpha=eff_alpha, paired=use_paired)
 
-    return {
+    out: Dict[str, Any] = {
         "ok": True,
         "decision": decision,
         "better": better,
@@ -466,6 +483,15 @@ def decide_comparison(
         "a": {"n": na, "mean": round(statistics.fmean(xa), 8), "sd": round(statistics.stdev(xa), 8) if na > 1 else None},
         "b": {"n": nb, "mean": round(statistics.fmean(xb), 8), "sd": round(statistics.stdev(xb), 8) if nb > 1 else None},
     }
+    if adj_info is not None:
+        out["multiplicity_adjustment"] = adj_info
+    if use_evalue:
+        ev = e_value_test(xa, xb, direction=direction, alpha=eff_alpha, prior_sigma=prior_sigma)
+        out["e_value"] = ev
+        if out["decision"] == "keep" and not ev["reject_null"]:
+            out["decision"] = "inconclusive"
+            out["better"] = None
+    return out
 
 
 def loop_keep_decision(
@@ -508,3 +534,418 @@ def loop_keep_decision(
         "df": df,
         "cand_mean": round(cand_mean, 8),
     }
+
+
+def e_value_test(
+    base_vals: Sequence[float],
+    cand_vals: Sequence[float],
+    *,
+    direction: str = "minimize",
+    alpha: float = 0.05,
+    prior_sigma: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Always-valid one-sided normal-mixture e-value test (`H0: mu <= 0` vs `H1: mu > 0`).
+
+    Uses exact Student-t -> Normal probability integral transform under H0 for scale invariance
+    when variance is estimated from finite seed panels, combined with a half-normal mixture prior
+    `mu ~ N_+(0, tau^2)`. Satisfies `E_H0[e_value] == 1` exactly for every sample size `n >= 2`
+    and unknown `sigma > 0`, giving anytime-valid Type-I error control `P_H0(e_value >= 1/alpha) <= alpha`.
+    """
+    if direction not in ("maximize", "minimize"):
+        raise ValueError("direction must be 'maximize' or 'minimize'")
+    if not (0.0 < float(alpha) < 1.0):
+        raise ValueError("alpha must lie in (0, 1)")
+    if prior_sigma is not None:
+        ps = float(prior_sigma)
+        if not math.isfinite(ps) or ps <= 0.0:
+            raise ValueError("prior_sigma must be a finite positive number")
+    xa = _check_finite(base_vals, "base_vals")
+    xb = _check_finite(cand_vals, "cand_vals")
+    na, nb = len(xa), len(xb)
+    threshold = 1.0 / float(alpha)
+    if na == 0 or nb == 0:
+        return {
+            "ok": False,
+            "e_value": 1.0,
+            "log_e": 0.0,
+            "threshold": round(threshold, 6),
+            "alpha": float(alpha),
+            "reject_null": False,
+            "anytime_valid": True,
+            "direction": direction,
+            "n_base": na,
+            "n_cand": nb,
+            "signed_gain": 0.0,
+            "se": 0.0,
+            "prior_sigma": float(prior_sigma) if prior_sigma is not None else None,
+            "error": "empty group",
+        }
+
+    sign = 1.0 if direction == "maximize" else -1.0
+    scale_mag = max(max(abs(x) for x in xa + xb), 1e-12)
+    paired = (na == nb and na >= 2)
+    se = 0.0
+    df = 0
+    sigma_hat = 0.0
+
+    if paired:
+        diffs = [sign * (y - x) for x, y in zip(xa, xb)]
+        mean_gain = statistics.fmean(diffs)
+        n_eff = float(na)
+        sd_d = statistics.stdev(diffs)
+        if sd_d > 1e-12 * scale_mag:
+            se = sd_d / math.sqrt(n_eff)
+            sigma_hat = sd_d
+            df = na - 1
+        else:
+            va = statistics.variance(xa)
+            vb = statistics.variance(xb)
+            se_u = math.sqrt(va / na + vb / nb)
+            if se_u > 1e-12 * scale_mag:
+                se = se_u
+                sigma_hat = se * math.sqrt(n_eff)
+                df = na + nb - 2
+    else:
+        mean_gain = sign * (statistics.fmean(xb) - statistics.fmean(xa))
+        n_eff = (na * nb) / float(na + nb)
+        va = statistics.variance(xa) if na > 1 else None
+        vb = statistics.variance(xb) if nb > 1 else None
+        if va is not None or vb is not None:
+            if va is None or vb is None:
+                va = vb = va if vb is None else vb
+                df = max(na, nb) - 1
+            else:
+                wa, wb = va / na, vb / nb
+                df = (
+                    max(1, int((wa + wb) ** 2 / (wa ** 2 / (na - 1) + wb ** 2 / (nb - 1)) + 1e-9))
+                    if (wa + wb) > 0 else (na + nb - 2)
+                )
+            se_u = math.sqrt(va / na + vb / nb)
+            if se_u > 1e-12 * scale_mag:
+                se = se_u
+                sigma_hat = se * math.sqrt(n_eff)
+
+    nd = statistics.NormalDist()
+    tau: Optional[float] = None
+    if sigma_hat > 0.0 and df >= 1:
+        t_stat = mean_gain / se
+        p_tail = max(t_tail(abs(t_stat), df), 1e-15)
+        z = nd.inv_cdf(1.0 - p_tail) if t_stat >= 0.0 else -nd.inv_cdf(1.0 - p_tail)
+        tau = float(prior_sigma) if prior_sigma is not None else sigma_hat
+        rho = (tau / sigma_hat) ** 2
+        v = max(1e-9, n_eff * rho)
+    elif prior_sigma is not None:
+        tau = float(prior_sigma)
+        se = tau / math.sqrt(n_eff)
+        z = mean_gain / se
+        v = max(1e-9, n_eff)
+    else:
+        return {
+            "ok": True,
+            "e_value": 1.0,
+            "log_e": 0.0,
+            "threshold": round(threshold, 6),
+            "alpha": float(alpha),
+            "reject_null": False,
+            "anytime_valid": True,
+            "direction": direction,
+            "n_base": na,
+            "n_cand": nb,
+            "signed_gain": round(mean_gain, 8),
+            "se": 0.0,
+            "prior_sigma": None,
+        }
+
+    k = v / (1.0 + v)
+    u = math.sqrt(k) * z
+    if u >= 0.0:
+        log_e = 0.5 * math.log(1.0 - k) + 0.5 * u * u + math.log(max(2.0 * nd.cdf(u), 1e-300))
+    else:
+        ax = -u
+        if ax <= 20.0:
+            mill_term = math.erfc(ax / math.sqrt(2.0)) * math.exp(0.5 * ax * ax)
+        else:
+            inv2 = 1.0 / (ax * ax)
+            mill_term = math.sqrt(2.0 / math.pi) / ax * (1.0 - inv2 + 3.0 * inv2 * inv2)
+        log_e = 0.5 * math.log(1.0 - k) + math.log(max(mill_term, 1e-300))
+
+    log_e_clamped = min(log_e, 700.0)
+    e_val = math.exp(log_e_clamped)
+    return {
+        "ok": True,
+        "e_value": float(f"{e_val:.8g}") if e_val < 1e12 else float(e_val),
+        "log_e": round(log_e, 6),
+        "threshold": round(threshold, 6),
+        "alpha": float(alpha),
+        "reject_null": bool(e_val >= threshold),
+        "anytime_valid": True,
+        "direction": direction,
+        "n_base": na,
+        "n_cand": nb,
+        "signed_gain": round(mean_gain, 8),
+        "se": round(se, 8),
+        "prior_sigma": round(tau, 8) if tau is not None else None,
+    }
+
+
+def adjusted_keep_margin(
+    base_margin: float,
+    n_queries: int,
+    *,
+    alpha: float = 0.05,
+    method: str = "holm",
+) -> Dict[str, Any]:
+    """Compute multiplicity-adjusted keep margin multiplier (always >= 1.0, monotonically non-decreasing in n_queries)."""
+    if not (0.0 < float(alpha) < 1.0):
+        raise ValueError("alpha must lie in (0, 1)")
+    bm = float(base_margin)
+    if not math.isfinite(bm) or bm < 0.0:
+        raise ValueError("base_margin must be finite and >= 0")
+    k = max(1, int(n_queries))
+    m = str(method or "holm").strip().lower()
+    if m in ("holm", "bonferroni"):
+        eff_alpha = float(alpha) / float(k)
+    elif m in ("bh", "fdr"):
+        eff_alpha = float(alpha) / (1.0 + math.log(float(k)))
+    elif m in ("evalue", "anytime"):
+        eff_alpha = float(alpha) / (float(k) * (1.0 + math.log(float(k))))
+    else:
+        raise ValueError(f"unsupported multiplicity method: {method!r} (expected holm|bonferroni|bh|evalue)")
+    eff_alpha = max(eff_alpha, 1e-12)
+    nd = statistics.NormalDist()
+    z_base = nd.inv_cdf(1.0 - float(alpha) / 2.0)
+    z_adj = nd.inv_cdf(1.0 - eff_alpha / 2.0)
+    mult = max(1.0, z_adj / z_base) if z_base > 0.0 else 1.0
+    return {
+        "adjusted_margin": round(bm * mult, 8),
+        "multiplier": round(mult, 6),
+        "effective_alpha": float(f"{eff_alpha:.6g}"),
+        "n_queries": k,
+        "method": m,
+    }
+
+
+def _parse_ts(val: Any) -> Optional[float]:
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+        return float(val)
+    if isinstance(val, str):
+        s = val.strip()
+        if len(s) >= 19:
+            iso = s[:-1] + "+00:00" if s.endswith(("Z", "z")) else s
+            try:
+                dt = datetime.datetime.fromisoformat(iso)
+                if dt.tzinfo is not None:
+                    return dt.timestamp()
+                return float(calendar.timegm(dt.timetuple())) + dt.microsecond / 1e6
+            except ValueError:
+                try:
+                    return float(calendar.timegm(time.strptime(s[:19], "%Y-%m-%dT%H:%M:%S")))
+                except ValueError:
+                    return None
+    return None
+
+
+def val_budget_report(root: Path, cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Scan completed/scored runs & campaign ledgers to quantify cumulative adaptive validation queries."""
+    root_p = Path(root).resolve()
+    if cfg is None:
+        cfg_p = root_p / ".claude" / "nn-training.json"
+        if cfg_p.is_file():
+            try:
+                loaded = json.loads(cfg_p.read_text(encoding="utf-8") or "{}")
+                cfg = loaded if isinstance(loaded, dict) else {}
+            except (OSError, ValueError):
+                cfg = {}
+        else:
+            cfg = {}
+    vb_cfg = cfg.get("val_budget") if isinstance(cfg.get("val_budget"), dict) else {}
+    soft_limit = max(1, int(vb_cfg.get("soft_limit", 30)))
+    hard_limit = max(soft_limit + 1, int(vb_cfg.get("hard_limit", 80)))
+    alpha = float(vb_cfg.get("alpha", 0.05))
+    method = str(vb_cfg.get("method", "holm"))
+    refresh_ts = _parse_ts(vb_cfg.get("reset_ts"))
+
+    # Check integrity.jsonl for explicit holdout/val-budget reset events
+    integrity_p = root_p / ".claude" / "state" / "integrity.jsonl"
+    if integrity_p.is_file():
+        try:
+            for ln in integrity_p.read_text(encoding="utf-8", errors="replace").splitlines():
+                s = ln.strip()
+                if not s:
+                    continue
+                try:
+                    row = json.loads(s)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("event") in ("holdout_refresh", "val_budget_reset"):
+                    rts = _parse_ts(row.get("ts"))
+                    if rts is not None and (refresh_ts is None or rts > refresh_ts):
+                        refresh_ts = rts
+        except OSError:
+            pass
+
+    seen_run_ids = set()
+    all_run_ts: Dict[str, Optional[float]] = {}
+    runs_dir = root_p / (cfg.get("runs_dir") or "runs")
+    if runs_dir.is_dir():
+        for child in sorted(runs_dir.iterdir()):
+            if not child.is_dir() or child.name.startswith((".", "_")):
+                continue
+            score_p = child / "score.json"
+            res_p = child / "result.json"
+            counted = False
+            q_ts: Optional[float] = None
+            if score_p.is_file():
+                counted = True
+                try:
+                    sc = json.loads(score_p.read_text(encoding="utf-8"))
+                    if isinstance(sc, dict):
+                        q_ts = _parse_ts(sc.get("scored_ts")) or _parse_ts(sc.get("scored_at"))
+                except (OSError, ValueError):
+                    pass
+                if q_ts is None:
+                    try:
+                        q_ts = score_p.stat().st_mtime
+                    except OSError:
+                        pass
+            elif res_p.is_file():
+                try:
+                    res = json.loads(res_p.read_text(encoding="utf-8"))
+                    if isinstance(res, dict) and (res.get("state") == "completed" or res.get("best") is not None):
+                        counted = True
+                        q_ts = _parse_ts(res.get("ended_ts")) or _parse_ts(res.get("ended_at"))
+                except (OSError, ValueError):
+                    pass
+                if counted and q_ts is None:
+                    try:
+                        q_ts = res_p.stat().st_mtime
+                    except OSError:
+                        pass
+            if counted:
+                all_run_ts[child.name] = q_ts
+                if refresh_ts is None or q_ts is None or q_ts >= refresh_ts:
+                    seen_run_ids.add(child.name)
+
+    ledger_only = set()
+    loop_root = root_p / "experiments" / "loop"
+    if loop_root.is_dir():
+        for lp in sorted(loop_root.glob("*/ledger.jsonl")):
+            cname = lp.parent.name
+            try:
+                raw_lines = lp.read_text(encoding="utf-8", errors="replace").splitlines()
+                lp_mtime: Optional[float] = lp.stat().st_mtime
+            except OSError:
+                continue
+            for idx, ln in enumerate(raw_lines, start=1):
+                s = ln.strip()
+                if not s:
+                    continue
+                try:
+                    row = json.loads(s)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                if row.get("type") not in ("iteration", "eval", "candidate"):
+                    continue
+                rid = row.get("run_id")
+                rids_list = row.get("runs") if isinstance(row.get("runs"), list) else []
+                lts = _parse_ts(row.get("ts")) or _parse_ts(row.get("at"))
+                if lts is None:
+                    if isinstance(rid, str) and rid in all_run_ts and all_run_ts[rid] is not None:
+                        lts = all_run_ts[rid]
+                    else:
+                        lts = lp_mtime
+                if refresh_ts is not None and lts is not None and lts < refresh_ts:
+                    continue
+                if isinstance(rid, str) and rid in seen_run_ids:
+                    continue
+                if rids_list and all(isinstance(r, str) and r in seen_run_ids for r in rids_list):
+                    continue
+                ledger_only.add((cname, row.get("iter", row.get("n", idx))))
+
+    queries = len(seen_run_ids) + len(ledger_only)
+    elevated_limit = max(1, soft_limit // 2)
+    if queries >= hard_limit:
+        status = "exhausted"
+        rec = (
+            f"Validation budget EXHAUSTED ({queries} >= {hard_limit} queries); stop tuning on this validation split "
+            "and confirm on a fresh holdout split or sealed final-eval."
+        )
+    elif queries >= soft_limit:
+        status = "high"
+        rec = (
+            f"Adaptive overfitting risk is HIGH ({queries} >= {soft_limit} queries); enforce multiplicity-adjusted "
+            "margins (`--queries`) or anytime-valid `--evalue`, or rotate holdout data."
+        )
+    elif queries >= elevated_limit:
+        status = "elevated"
+        rec = (
+            f"Validation queries are elevated ({queries}/{soft_limit} soft limit); consider enabling `--queries` "
+            "or anytime-valid `--evalue` gating."
+        )
+    else:
+        status = "low"
+        rec = f"Validation query budget is healthy ({queries}/{soft_limit} soft limit)."
+
+    adj = adjusted_keep_margin(1.0, max(1, queries), alpha=alpha, method=method)
+    return {
+        "ok": True,
+        "queries": queries,
+        "run_queries": len(seen_run_ids),
+        "ledger_only_queries": len(ledger_only),
+        "soft_limit": soft_limit,
+        "hard_limit": hard_limit,
+        "status": status,
+        "margin_multiplier": adj["multiplier"],
+        "effective_alpha": adj["effective_alpha"],
+        "method": method,
+        "recommendation": rec,
+    }
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="nn-decide",
+        description="Unified statistical decision engine with multiplicity adjustment, e-values, and val-budget tracking.",
+    )
+    ap.add_argument("--a", nargs="+", type=float, help="Baseline metric values.")
+    ap.add_argument("--b", nargs="+", type=float, help="Candidate metric values.")
+    ap.add_argument("--direction", choices=("minimize", "maximize"), default="minimize")
+    ap.add_argument("--alpha", type=float, default=0.05)
+    ap.add_argument("--tried", type=int, default=1)
+    ap.add_argument("--queries", type=int, default=None, help="Cumulative validation queries K for multiplicity adjustment.")
+    ap.add_argument("--evalue", action="store_true", help="Include anytime-valid normal-mixture e-value gate.")
+    ap.add_argument("--prior-sigma", type=float, default=None, help="Optional prior SD for e_value_test.")
+    ap.add_argument("--method", choices=("holm", "bonferroni", "bh", "evalue"), default="holm")
+    ap.add_argument("--paired", action="store_true")
+    ap.add_argument("--min-margin", type=float, default=0.0)
+    ap.add_argument("--val-budget", action="store_true", help="Report cumulative validation-query budget for --root.")
+    ap.add_argument("--root", default=".", help="Project root for --val-budget.")
+    ap.add_argument("--json", action="store_true", dest="as_json")
+    args = ap.parse_args(argv)
+
+    if args.val_budget:
+        res = val_budget_report(Path(args.root))
+    else:
+        if not args.a or not args.b:
+            ap.error("Provide --a and --b values, or pass --val-budget.")
+        res = decide_comparison(
+            args.a,
+            args.b,
+            direction=args.direction,
+            alpha=args.alpha,
+            tried=args.tried,
+            paired=bool(args.paired),
+            min_margin=args.min_margin,
+            queries=args.queries,
+            use_evalue=bool(args.evalue),
+            prior_sigma=args.prior_sigma,
+            multiplicity_method=args.method,
+        )
+    print(json.dumps(res, indent=2, sort_keys=True))
+    return 0 if res.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

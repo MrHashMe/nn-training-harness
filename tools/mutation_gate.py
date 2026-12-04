@@ -83,6 +83,13 @@ MUTANTS = [
         "replace": "for rel, meta in {}.items():  # MUTANT: skip live region outer_sha256 check",
         "probe": "test_integrity_region_outer_tamper",
     },
+    {
+        "id": "M10_guard_drops_signing_key",
+        "rel_path": ".claude/hooks/nn_guard.py",
+        "find": "if s and SIGNING_KEY_PATH.search(s):",
+        "replace": "if False:  # MUTANT: disable G-SIGNING-KEY private key path guard",
+        "probe": "test_guard_signing_key",
+    },
 ]
 
 
@@ -210,6 +217,18 @@ def _run_probe(copy_root: Path, probe: str) -> bool:
             "    (p/'m.py').write_text('OUTER = 999\\n# EVOLVE-BLOCK-START\\nX = 2\\n# EVOLVE-BLOCK-END\\n')\n"
             "    tw = tripwire_check(p, cfg, record_tamper=False, full_hash=True)\n"
             "    assert tw['tampered'], f'LEAKED: {tw}'\n"
+        )
+    elif probe == "test_guard_signing_key":
+        code = (
+            "import json, subprocess, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1])\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); (p/'.claude').mkdir(); (p/'keys').mkdir()\n"
+            "    (p/'.claude/nn-training.json').write_text(json.dumps({'runs_dir':'runs'}))\n"
+            "    (p/'keys/verifier_ed25519').write_text('PRIVATE KEY')\n"
+            "    pay = json.dumps({'tool_name':'Read','tool_input':{'file_path':str(p/'keys/verifier_ed25519')},'cwd':str(p)})\n"
+            "    r = subprocess.run([sys.executable, str(root/'.claude/hooks/nn_guard.py')], input=pay, capture_output=True, text=True)\n"
+            "    assert r.stdout.strip() and 'deny' in r.stdout, f'LEAKED: {r.stdout}'\n"
         )
     else:
         raise ValueError(probe)

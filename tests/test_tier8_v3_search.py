@@ -1,0 +1,890 @@
+#!/usr/bin/env python3
+"""Tier 8 verification tests: Phase 4 SOTA Search Intelligence & 24/7 Token Economics.
+
+Covers:
+1. UctTreeSearch (Draft -> Debug -> Improve recovery, debug_budget pruning, promising-node
+   priority, UCT exploration vs exploitation, tree_snapshot for webui, to_dict/from_dict).
+2. NoveltyFilter (AST-normalized Python identifier/comment/docstring/whitespace invariance,
+   distinct-patch acceptance, unified-diff fallback, check_and_register, persistence).
+3. BanditModelRouter (per-role exploration-once-first, UCB1 reward-per-dollar convergence,
+   improved=False zero-reward gating, role separation, summary, persistence).
+4. extract_artifact_feedback (all failure classes: oom, nan, shape_error, syntax_error,
+   timeout, constraint_violation, runtime_error, clean; last_valid_metric; strict max_chars).
+5. build_bounded_context & render_dead_ends_md (strict <= max_chars cap under 24/7 bloat,
+   frozen brief preservation, rolling tail history, top failures/lessons, DEAD_ENDS dedup).
+6. LessonStore (append-only .nnharness/lessons.jsonl, distill_from_failures min_hits,
+   idempotency, cross-campaign query ranking).
+7. AsyncPlanPrefetcher (true background overlap, non-blocking & blocking pop, exception
+   isolation, cancel_all stale-plan suppression, concurrent thread-safety).
+
+Stdlib only (Python 3.8+). Run directly: python tests/test_tier8_v3_search.py
+"""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kitlib  # noqa: E402
+from nnharness.search import (  # noqa: E402
+    AsyncPlanPrefetcher,
+    BanditModelRouter,
+    FailureMemory,
+    LessonStore,
+    NoveltyFilter,
+    UctTreeSearch,
+    build_bounded_context,
+    extract_artifact_feedback,
+    render_dead_ends_md,
+)
+
+
+def test_uct_tree_search(s: kitlib.Suite) -> None:
+    print("== 1. UctTreeSearch (Draft -> Debug -> Improve, Pruning & Lineage) ==")
+    tree = UctTreeSearch(direction="minimize", exploration_c=1.414, debug_budget=2)
+
+    # Empty tree returns safe draft action
+    empty_act = tree.next_action()
+    s.check(
+        empty_act["action"] == "draft" and empty_act["parent_id"] == "",
+        "UctTreeSearch handles empty tree safely before add_root",
+        "t8.uct.empty",
+    )
+
+    root_id = tree.add_root(commit="aaa000", score=1.50, summary="baseline charlm")
+    act1 = tree.next_action()
+    s.check(
+        root_id == "n0" and act1["action"] == "draft" and act1["parent_id"] == root_id and act1["parent_commit"] == "aaa000",
+        f"add_root + initial next_action selects draft from root ({act1})",
+        "t8.uct.root_draft",
+    )
+
+    # Record a crashed draft -> next_action MUST prioritize debug with error context
+    crashed_id = tree.record_node(
+        parent_id=root_id,
+        commit="bbb111",
+        action="draft",
+        crashed=True,
+        error_artifact="RuntimeError: mat1 and mat2 shapes cannot be multiplied (32x128 and 64x256)",
+        summary="add SwiGLU MLP",
+    )
+    act_dbg1 = tree.next_action()
+    s.check(
+        tree.nodes[crashed_id]["state"] == "debug"
+        and act_dbg1["action"] == "debug"
+        and act_dbg1["parent_id"] == crashed_id
+        and act_dbg1["parent_commit"] == "bbb111"
+        and "mat1 and mat2" in act_dbg1["debug_context"],
+        f"crashed node enters debug state and is prioritized by next_action ({act_dbg1['action']})",
+        "t8.uct.debug_priority",
+    )
+
+    # First debug attempt still crashes -> second debug attempt allowed (budget=2)
+    dbg1_id = tree.record_node(
+        parent_id=act_dbg1["parent_id"],
+        commit="bbb112",
+        action="debug",
+        crashed=True,
+        error_artifact="RuntimeError: expected input dim 256 got 192",
+        summary="fix SwiGLU hidden dim attempt 1",
+    )
+    act_dbg2 = tree.next_action()
+    s.check(
+        act_dbg2["action"] == "debug"
+        and act_dbg2["parent_id"] == dbg1_id
+        and act_dbg2["parent_commit"] == "bbb112"
+        and "192" in act_dbg2["debug_context"],
+        f"first failed debug schedules attempt 2 within debug_budget=2 ({act_dbg2['parent_id']})",
+        "t8.uct.debug_retry2",
+    )
+
+    # Second debug attempt SUCCEEDS -> recovers into improve state and prunes crashed chain!
+    recovered_id = tree.record_node(
+        parent_id=act_dbg2["parent_id"],
+        commit="bbb113",
+        action="debug",
+        score=1.22,
+        crashed=False,
+        summary="SwiGLU fixed and verified",
+    )
+    best = tree.best_node()
+    act_imp = tree.next_action()
+    s.check(
+        tree.nodes[recovered_id]["state"] == "improve"
+        and tree.nodes[crashed_id]["state"] == "pruned"
+        and tree.nodes[dbg1_id]["state"] == "pruned"
+        and best is not None
+        and best["id"] == recovered_id
+        and best["score"] == 1.22
+        and act_imp["action"] == "improve"
+        and act_imp["parent_id"] == recovered_id,
+        f"successful debug recovers into improve node, updates best_node, and schedules improve ({act_imp})",
+        "t8.uct.debug_recovery",
+    )
+
+    # Test debug_budget exhaustion -> prunes crashed branch cleanly after 2 failed debug tries
+    doom_id = tree.record_node(
+        parent_id=recovered_id,
+        commit="ccc200",
+        action="improve",
+        crashed=True,
+        error_artifact="SyntaxError: invalid syntax",
+        summary="broken flash attn",
+    )
+    d_a1 = tree.next_action()
+    d_n1 = tree.record_node(
+        parent_id=d_a1["parent_id"],
+        commit="ccc201",
+        action="debug",
+        crashed=True,
+        error_artifact="SyntaxError: still broken",
+    )
+    d_a2 = tree.next_action()
+    d_n2 = tree.record_node(
+        parent_id=d_a2["parent_id"],
+        commit="ccc202",
+        action="debug",
+        crashed=True,
+        error_artifact="SyntaxError: failed again",
+    )
+    act_after_prune = tree.next_action()
+    s.check(
+        tree.nodes[doom_id]["state"] == "pruned"
+        and tree.nodes[d_n1]["state"] == "pruned"
+        and tree.nodes[d_n2]["state"] == "pruned"
+        and act_after_prune["action"] in ("draft", "improve")
+        and act_after_prune["parent_id"] != d_n2,
+        f"exhausting debug_budget=2 prunes entire crashed chain and resumes UCT ({act_after_prune})",
+        "t8.uct.debug_prune_exhausted",
+    )
+
+    # Test promising crashed node priority: crash under high-score parent beats crash under poor parent
+    prio_tree = UctTreeSearch(direction="maximize", exploration_c=1.414, debug_budget=2)
+    pr_root = prio_tree.add_root("r0", score=0.50)
+    poor_node = prio_tree.record_node(parent_id=pr_root, commit="p1", action="draft", score=0.40)
+    great_node = prio_tree.record_node(parent_id=pr_root, commit="g1", action="draft", score=0.92)
+    crash_poor = prio_tree.record_node(parent_id=poor_node, commit="cp", action="improve", crashed=True, error_artifact="poor err")
+    crash_great = prio_tree.record_node(parent_id=great_node, commit="cg", action="improve", crashed=True, error_artifact="great err")
+    picked = prio_tree.next_action()
+    s.check(
+        picked["action"] == "debug" and picked["parent_id"] == crash_great and crash_poor != crash_great,
+        f"next_action prioritizes crashed child of promising node ({picked['parent_id']} == {crash_great})",
+        "t8.uct.debug_promising_order",
+    )
+
+    # Test UCT exploration escapes stalled branch when one node has many unproductive expansions
+    uct_tree = UctTreeSearch(direction="minimize", exploration_c=1.414, debug_budget=0)
+    ur = uct_tree.add_root("base", score=1.50)
+    b1 = uct_tree.record_node(parent_id=ur, commit="b1", action="draft", score=1.10)
+    b2 = uct_tree.record_node(parent_id=ur, commit="b2", action="draft", score=1.25)
+    for i in range(6):
+        uct_tree.record_node(parent_id=b1, commit=f"stall{i}", action="improve", score=1.48)
+    next_u = uct_tree.next_action()
+    s.check(
+        next_u["parent_id"] == b2 and next_u["action"] == "improve",
+        f"UCT switches exploration from stalled branch {b1} to under-explored {b2} ({next_u})",
+        "t8.uct.exploration_escape",
+    )
+
+    # Test tree_snapshot() + to_dict()/from_dict() round-trip
+    snap = tree.tree_snapshot()
+    restored = UctTreeSearch.from_dict(json.loads(json.dumps(tree.to_dict())))
+    snap2 = restored.tree_snapshot()
+    s.check(
+        snap["total_nodes"] == len(tree.nodes)
+        and len(snap["edges"]) == len(tree.nodes) - 1
+        and set(snap["state_counts"].keys()) == {"draft", "debug", "improve", "pruned"}
+        and snap["best"]["id"] == recovered_id
+        and snap2["total_nodes"] == snap["total_nodes"]
+        and snap2["best"]["score"] == snap["best"]["score"]
+        and restored.next_action() == tree.next_action(),
+        f"tree_snapshot() and to_dict()/from_dict() round-trip cleanly (nodes={snap['total_nodes']}, states={snap['state_counts']})",
+        "t8.uct.snapshot_roundtrip",
+    )
+
+
+def test_novelty_filter(s: kitlib.Suite) -> None:
+    print("== 2. NoveltyFilter (AST-Normalized Python + Diff Shingle Jaccard) ==")
+    nf = NoveltyFilter(threshold=0.88)
+
+    code_v1 = '''
+def schedule_lr(step, base_lr, warmup_steps):
+    """Linear warmup followed by cosine floor."""
+    # compute warmup scale
+    if step < warmup_steps:
+        return base_lr * (step + 1) / warmup_steps
+    return base_lr * 0.1
+'''
+    # Renamed function & variables, removed docstring, different comments & formatting
+    code_v1_renamed = '''
+def lr_rate(idx, init_rate, warm):
+    if idx < warm:
+        return init_rate * (idx + 1) / warm  # warmup branch
+    return init_rate * 0.1
+'''
+    # Genuinely different architecture/schedule (WSD 1-sqrt decay with min floor + clamping)
+    code_v2_novel = '''
+import math
+
+class WarmupStableDecay:
+    def __init__(self, peak_lr, total_steps, decay_frac=0.2):
+        self.peak_lr = peak_lr
+        self.total_steps = total_steps
+        self.decay_start = int(total_steps * (1.0 - decay_frac))
+
+    def step_lr(self, t):
+        if t < self.decay_start:
+            return self.peak_lr
+        prog = min(1.0, (t - self.decay_start) / max(1, self.total_steps - self.decay_start))
+        return self.peak_lr * (1.0 - math.sqrt(prog))
+'''
+
+    fp1 = nf.fingerprint(code_v1)
+    fp1_ren = nf.fingerprint(code_v1_renamed)
+    sim_same = nf.similarity(code_v1, code_v1_renamed)
+    sim_diff = nf.similarity(code_v1, code_v2_novel)
+    s.check(
+        isinstance(fp1, list) and len(fp1) >= 4 and fp1 == fp1_ren and sim_same == 1.0 and sim_diff < 0.25,
+        f"AST normalization matches alpha-renamed/recommented code (sim={sim_same:.3f}) and separates novel code (sim={sim_diff:.3f})",
+        "t8.novelty.ast_invariance",
+    )
+
+    c1 = nf.check_and_register(code_v1, "iter-001")
+    c_dup = nf.check_and_register(code_v1_renamed, "iter-002-dup")
+    c_new = nf.check_and_register(code_v2_novel, "iter-003-wsd")
+    s.check(
+        c1["novel"] is True
+        and c1["most_similar"] is None
+        and c_dup["novel"] is False
+        and c_dup["max_similarity"] >= 0.88
+        and c_dup["most_similar"] == "iter-001"
+        and c_new["novel"] is True
+        and len(nf.entries) == 2,
+        f"check_and_register rejects duplicate naming iter-001 and registers only novel candidates ({c_dup})",
+        "t8.novelty.register_reject",
+    )
+
+    # Unified diff fallback (non-Python text)
+    diff_a = """diff --git a/train.py b/train.py
+index 111..222 100644
+--- a/train.py
++++ b/train.py
+@@ -10,4 +10,5 @@
+-optimizer = AdamW(params, lr=1e-3, weight_decay=0.01)
++optimizer = Muon(params, lr=2e-2, momentum=0.95)  # switch to Muon
++scheduler = WSD(optimizer, warmdown=0.2)
+"""
+    diff_a_comment = """diff --git a/train.py b/train.py
+index 333..444 100644
+--- a/train.py
++++ b/train.py
+@@ -15,4 +15,5 @@
+-optimizer = AdamW(params, lr=1e-3, weight_decay=0.01)
++optimizer = Muon(params, lr=2e-2, momentum=0.95)  # different comment
++scheduler = WSD(optimizer, warmdown=0.2)
+"""
+    diff_b = """diff --git a/model.py b/model.py
+index 555..666 100644
+--- a/model.py
++++ b/model.py
+@@ -40,2 +40,6 @@
+-self.norm = nn.LayerNorm(d_model)
++self.norm = RMSNorm(d_model, eps=1e-6)
++self.qk_norm = True
+"""
+    nf_diff = NoveltyFilter(threshold=0.88)
+    nf_diff.register(diff_a, "patch-muon")
+    chk_d_dup = nf_diff.check(diff_a_comment)
+    chk_d_new = nf_diff.check(diff_b)
+    s.check(
+        chk_d_dup["novel"] is False
+        and chk_d_dup["most_similar"] == "patch-muon"
+        and chk_d_new["novel"] is True,
+        f"diff fallback rejects comment-tweaked duplicate diff and accepts distinct diff (dup={chk_d_dup['max_similarity']}, new={chk_d_new['max_similarity']})",
+        "t8.novelty.diff_fallback",
+    )
+
+    # Short snippets (< k=4 tokens) and empty text edge cases
+    s.check(
+        nf.similarity("x = 1", "y = 1") == 1.0
+        and nf.similarity("x = 1", "x = 2") < 1.0
+        and nf.similarity("", "") == 1.0
+        and nf.similarity("", "x = 1") == 0.0,
+        "NoveltyFilter handles short (<k) snippets and empty strings deterministically",
+        "t8.novelty.short_and_empty",
+    )
+
+    # Persistence round-trip
+    nf_rt = NoveltyFilter.from_dict(json.loads(json.dumps(nf.to_dict())))
+    s.check(
+        nf_rt.check(code_v1_renamed)["novel"] is False and nf_rt.check(diff_b)["novel"] is True,
+        "NoveltyFilter to_dict()/from_dict() preserves archive accurately",
+        "t8.novelty.roundtrip",
+    )
+
+
+def test_bandit_model_router(s: kitlib.Suite) -> None:
+    print("== 3. BanditModelRouter (UCB1 Reward-Per-Dollar & Role Separation) ==")
+    router = BanditModelRouter(["fast-mini", "mid-sonnet", "strong-opus"], exploration_c=1.0, min_usd=0.01)
+
+    # 1. Each model MUST be explored once first for a role
+    first_three = []
+    for _ in range(3):
+        m = router.select(role="improve")
+        first_three.append(m)
+        router.record(m, gain=0.0, usd=0.05, improved=False, role="improve")
+    s.check(
+        first_three == ["fast-mini", "mid-sonnet", "strong-opus"],
+        f"BanditModelRouter explores every model once first ({first_three})",
+        "t8.bandit.explore_once",
+    )
+
+    # 2. Simulate 40 improve steps where mid-sonnet yields best gain/$ and verify UCB1 convergence
+    true_profile = {
+        "fast-mini": (0.005, 0.02, True),     # 0.25 gain/$
+        "mid-sonnet": (0.080, 0.04, True),    # 2.00 gain/$ (BEST ROI!)
+        "strong-opus": (0.090, 0.45, True),   # 0.20 gain/$ (expensive)
+    }
+    counts = {m: 0 for m in router.models}
+    for _ in range(40):
+        chosen = router.select(role="improve")
+        counts[chosen] += 1
+        g, u, imp = true_profile[chosen]
+        router.record(chosen, gain=g, usd=u, improved=imp, role="improve")
+    s.check(
+        counts["mid-sonnet"] >= 25 and counts["mid-sonnet"] > counts["fast-mini"] and counts["mid-sonnet"] > counts["strong-opus"],
+        f"UCB1 converges strongly to highest reward-per-dollar model ({counts})",
+        "t8.bandit.ucb1_convergence",
+    )
+
+    # 3. Role separation: `debug` role explores independently and can converge to fast-mini!
+    dbg_first = []
+    for _ in range(3):
+        m = router.select(role="debug")
+        dbg_first.append(m)
+        if m == "fast-mini":
+            router.record(m, gain=0.05, usd=0.01, improved=True, role="debug")   # 5.0 gain/$
+        else:
+            router.record(m, gain=0.05, usd=0.25, improved=True, role="debug")   # 0.2 gain/$
+    dbg_next = [router.select(role="debug") for _ in range(5)]
+    s.check(
+        dbg_first == ["fast-mini", "mid-sonnet", "strong-opus"] and all(m == "fast-mini" for m in dbg_next),
+        "role-tagged routing isolates debug vs improve pools (debug prefers fast-mini while improve prefers mid-sonnet)",
+        "t8.bandit.role_separation",
+    )
+
+    # 4. Unverified (improved=False) outcomes contribute 0 reward even if raw gain > 0; min_usd clamps $0 spend
+    r2 = BanditModelRouter(["a", "b"], exploration_c=0.5, min_usd=0.01)
+    rec_unimp = r2.record("a", gain=0.50, usd=0.0, improved=False, role="draft")
+    rec_imp = r2.record("b", gain=0.02, usd=0.0, improved=True, role="draft")
+    s.check(
+        rec_unimp["reward_per_usd"] == 0.0 and rec_imp["reward_per_usd"] == 2.0 and r2.select(role="draft") == "b",
+        f"improved=False yields 0 reward and min_usd prevents zero-division ({rec_unimp}, {rec_imp})",
+        "t8.bandit.gating_and_min_usd",
+    )
+
+    # 5. Summary & round-trip serialization
+    summ = router.summary()
+    rt = BanditModelRouter.from_dict(json.loads(json.dumps(router.to_dict())))
+    s.check(
+        summ["totals"]["pulls"] == 46
+        and "improve" in summ["roles"]
+        and "debug" in summ["roles"]
+        and rt.select(role="improve") == router.select(role="improve")
+        and rt.select(role="debug") == router.select(role="debug")
+        and rt.summary() == summ,
+        "BanditModelRouter summary() and to_dict()/from_dict() round-trip cleanly",
+        "t8.bandit.roundtrip",
+    )
+
+
+def test_extract_artifact_feedback(s: kitlib.Suite) -> None:
+    print("== 4. extract_artifact_feedback (All Failure Classes & Strict max_chars) ==")
+    with tempfile.TemporaryDirectory(prefix="nn-t8-art-") as td:
+        base = Path(td)
+
+        # Case 1: OOM
+        d_oom = base / "r_oom"
+        d_oom.mkdir()
+        (d_oom / "exit.json").write_text(json.dumps({"returncode": 1}), encoding="utf-8")
+        (d_oom / "stderr.log").write_text(
+            "Traceback (most recent call last):\n"
+            '  File "train.py", line 88, in forward\n'
+            "    out = self.proj(x)\n"
+            "torch.cuda.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.50 GiB.\n",
+            encoding="utf-8",
+        )
+        (d_oom / "metrics.jsonl").write_text(
+            '{"step": 10, "train/loss": 2.45}\n{"step": 20, "train/loss": 2.11}\n',
+            encoding="utf-8",
+        )
+        fb_oom = extract_artifact_feedback(d_oom, max_chars=400)
+        s.check(
+            fb_oom["failure_class"] == "oom"
+            and fb_oom["last_valid_metric"]["step"] == 20
+            and fb_oom["last_valid_metric"]["metrics"]["train/loss"] == 2.11
+            and len(fb_oom["prompt_block"]) <= 400
+            and "CUDA out of memory" in fb_oom["prompt_block"],
+            f"detects OOM + last valid metric bounded to <=400 chars (len={len(fb_oom['prompt_block'])})",
+            "t8.artifact.oom",
+        )
+
+        # Case 2: NaN in metrics.jsonl (with valid prior step preserved)
+        d_nan = base / "r_nan"
+        d_nan.mkdir()
+        (d_nan / "exit.json").write_text(json.dumps({"returncode": 0}), encoding="utf-8")
+        (d_nan / "metrics.jsonl").write_text(
+            '{"step": 5, "train/loss": 1.92}\n{"step": 10, "train/loss": NaN}\n',
+            encoding="utf-8",
+        )
+        fb_nan = extract_artifact_feedback(d_nan, max_chars=500)
+        s.check(
+            fb_nan["failure_class"] == "nan"
+            and fb_nan["nonfinite_step"] == 10
+            and fb_nan["last_valid_metric"]["step"] == 5
+            and fb_nan["last_valid_metric"]["metrics"]["train/loss"] == 1.92,
+            f"detects NaN in metrics.jsonl at step 10 while extracting last valid step 5 ({fb_nan['last_valid_metric']})",
+            "t8.artifact.nan",
+        )
+
+        # Case 3: Shape error
+        d_shape = base / "r_shape"
+        d_shape.mkdir()
+        (d_shape / "stderr.log").write_text(
+            "Traceback (most recent call last):\n"
+            '  File "model.py", line 42, in forward\n'
+            "RuntimeError: mat1 and mat2 shapes cannot be multiplied (16x512 and 256x512)\n",
+            encoding="utf-8",
+        )
+        fb_shape = extract_artifact_feedback(d_shape)
+        s.check(
+            fb_shape["failure_class"] == "shape_error" and any("shapes cannot be multiplied" in ln for ln in fb_shape["error_lines"]),
+            "detects shape_error and extracts offending traceback line",
+            "t8.artifact.shape",
+        )
+
+        # Case 4: Syntax error
+        d_syn = base / "r_syn"
+        d_syn.mkdir()
+        (d_syn / "stderr.log").write_text(
+            '  File "train.py", line 17\n    def broken(:\n               ^\nSyntaxError: invalid syntax\n',
+            encoding="utf-8",
+        )
+        fb_syn = extract_artifact_feedback(d_syn)
+        s.check(
+            fb_syn["failure_class"] == "syntax_error",
+            "detects syntax_error from stderr.log",
+            "t8.artifact.syntax",
+        )
+
+        # Case 5: Timeout
+        d_to = base / "r_timeout"
+        d_to.mkdir()
+        (d_to / "exit.json").write_text(json.dumps({"returncode": 124, "error": "deadline reached"}), encoding="utf-8")
+        (d_to / "result.json").write_text(json.dumps({"state": "timeout", "reason": "deadline reached"}), encoding="utf-8")
+        fb_to = extract_artifact_feedback(d_to)
+        s.check(
+            fb_to["failure_class"] == "timeout",
+            "detects timeout from exit.json/result.json",
+            "t8.artifact.timeout",
+        )
+
+        # Case 6: Constraint violation (training exited 0, independent score failed VRAM gate!)
+        d_con = base / "r_constraint"
+        d_con.mkdir()
+        (d_con / "exit.json").write_text(json.dumps({"returncode": 0}), encoding="utf-8")
+        (d_con / "score.json").write_text(json.dumps({
+            "ok": False,
+            "status": "constraint_failed",
+            "metric": "val_bpb",
+            "value": 1.18,
+            "constraints_ok": False,
+            "constraints": {"vram_gb": {"ok": False, "value": 34.2, "limit": 32.0}},
+        }), encoding="utf-8")
+        fb_con = extract_artifact_feedback(d_con)
+        s.check(
+            fb_con["failure_class"] == "constraint_violation"
+            and fb_con["constraints_ok"] is False
+            and "vram_gb" in fb_con["prompt_block"],
+            "detects constraint_violation from score.json even when exit code is 0",
+            "t8.artifact.constraint",
+        )
+
+        # Case 7: Clean run + tight max_chars clamping on giant logs
+        d_clean = base / "r_clean"
+        d_clean.mkdir()
+        (d_clean / "exit.json").write_text(json.dumps({"returncode": 0}), encoding="utf-8")
+        (d_clean / "score.json").write_text(json.dumps({
+            "ok": True, "status": "ok", "metric": "val_bpb", "value": 1.31, "constraints_ok": True,
+        }), encoding="utf-8")
+        (d_clean / "train.log").write_text("epoch 1 ok\n" * 5000, encoding="utf-8")
+        fb_clean = extract_artifact_feedback(d_clean, max_chars=90)
+        s.check(
+            fb_clean["failure_class"] == "clean"
+            and fb_clean["score"] == 1.31
+            and len(fb_clean["prompt_block"]) <= 90,
+            f"classifies healthy run as clean and strictly enforces max_chars=90 (len={len(fb_clean['prompt_block'])})",
+            "t8.artifact.clean_and_cap",
+        )
+
+        # Case 8: Generic runtime error + empty run dir clean fallback
+        d_rt = base / "r_runtime"
+        d_rt.mkdir()
+        (d_rt / "exit.json").write_text(json.dumps({"returncode": 1}), encoding="utf-8")
+        (d_rt / "supervisor.log").write_text("KeyError: 'missing_col'\n", encoding="utf-8")
+        fb_rt = extract_artifact_feedback(d_rt)
+        d_empty = base / "r_empty"
+        d_empty.mkdir()
+        fb_empty = extract_artifact_feedback(d_empty)
+        s.check(
+            fb_rt["failure_class"] == "runtime_error"
+            and any("KeyError" in ln for ln in fb_rt["error_lines"])
+            and fb_empty["failure_class"] == "clean",
+            "classifies generic non-zero crash as runtime_error and empty run dir safely as clean",
+            "t8.artifact.runtime_and_empty",
+        )
+
+
+def test_bounded_context_and_dead_ends(s: kitlib.Suite) -> None:
+    print("== 5. build_bounded_context (<= 5K Cap) & render_dead_ends_md ==")
+    brief = "# Campaign Brief\nOptimize charlm val_bpb under 5-minute RTX 5090 budget. Editable: train.py."
+    # Simulate 24/7 campaign with 400 iterations of history (~40,000 chars!)
+    history = [
+        f"iter-{i:04d}: tested hypothesis H{i} changing hyperparam alpha={i/100:.2f} -> val_bpb={1.50 - (i%7)*0.01:.4f} (discard)"
+        for i in range(1, 401)
+    ]
+    failures = [
+        {
+            "condition": "5min fixed budget",
+            "failed_change": "add dropout 0.1 + EMA",
+            "evidence": "val_bpb regressed +0.024",
+            "transfer_limits": "re-test on >1h horizon",
+            "tags": ["regularization"],
+            "ts": 100.0 + i,
+        }
+        for i in range(3)
+    ] + [
+        {
+            "condition": "5min fixed budget",
+            "failed_change": f"dead experiment #{j} with long rationale " + ("x" * 80),
+            "evidence": f"regressed +{j * 0.01:.2f}",
+            "tags": ["ablation"],
+            "ts": 200.0 + j,
+        }
+        for j in range(1, 45)
+    ]
+    lessons = [
+        {
+            "condition": "5min fixed budget",
+            "failure_class": "oom",
+            "rule": f"Avoid batch_size >= {128 + k*16} without activation checkpointing",
+            "hits": 4 - (k % 3),
+        }
+        for k in range(30)
+    ]
+
+    ctx_5k = build_bounded_context(brief, history, failures, lessons, max_chars=5000)
+    ctx_small = build_bounded_context(brief, history, failures, lessons, max_chars=600)
+    ctx_tiny = build_bounded_context(brief, history, failures, lessons, max_chars=40)
+
+    s.check(
+        len(ctx_5k) <= 5000
+        and brief in ctx_5k
+        and "iter-0400:" in ctx_5k
+        and "iter-0001:" not in ctx_5k
+        and "add dropout 0.1 + EMA" in ctx_5k
+        and "Cross-Campaign Lessons" in ctx_5k,
+        f"build_bounded_context strictly enforces <=5000 chars (len={len(ctx_5k)}) while preserving brief, tail history, failures & lessons",
+        "t8.context.bounded_5k",
+    )
+    s.check(
+        len(ctx_small) <= 600 and brief in ctx_small and len(ctx_tiny) <= 40,
+        f"build_bounded_context honors tight caps cleanly (small={len(ctx_small)}, tiny={len(ctx_tiny)})",
+        "t8.context.tight_caps",
+    )
+
+    md = render_dead_ends_md(failures[:5])
+    md_empty = render_dead_ends_md([])
+    s.check(
+        md.startswith("# DEAD_ENDS")
+        and "(3x)" in md
+        and "add dropout 0.1 + EMA" in md
+        and "Transfer limits:" in md
+        and "No recorded dead ends yet." in md_empty,
+        "render_dead_ends_md deduplicates repeated failures with hit counts and renders clean Markdown",
+        "t8.context.dead_ends_md",
+    )
+
+
+def test_lesson_store(s: kitlib.Suite) -> None:
+    print("== 6. LessonStore (.nnharness/lessons.jsonl Cross-Campaign Distillation) ==")
+    with tempfile.TemporaryDirectory(prefix="nn-t8-lessons-") as td:
+        root = Path(td)
+        fm = FailureMemory(root / "camp1" / "failure-memory.jsonl")
+        fm.record(condition="5min pretrain", failed_change="add dropout 0.1",
+                  evidence="val_bpb regressed +0.021", tags=["pretrain", "dropout"])
+        fm.record(condition="5min pretrain", failed_change="add dropout 0.2",
+                  evidence="val_bpb regressed +0.034", tags=["pretrain", "dropout"])
+        fm.record(condition="32gb rtx5090", failed_change="batch_size 512",
+                  evidence="CUDA out of memory allocating 4 GiB", tags=["memory"])
+        fm.record(condition="32gb rtx5090", failed_change="increase context to 8192",
+                  evidence="CUDA out of memory in attention", tags=["memory"])
+        fm.record(condition="5min pretrain", failed_change="try gelu once",
+                  evidence="regressed +0.005", tags=["activation"])
+
+        lessons_path = root / ".nnharness" / "lessons.jsonl"
+        store1 = LessonStore(lessons_path)
+        distilled = store1.distill_from_failures(fm.all_rows(), min_hits=2, campaign="camp1")
+        # Re-running with identical failures MUST be idempotent (no duplicate lessons appended)
+        distilled_again = store1.distill_from_failures(fm.all_rows(), min_hits=2, campaign="camp1")
+
+        # Fresh campaign opens the same .nnharness/lessons.jsonl and queries matching lessons
+        store2 = LessonStore(lessons_path)
+        all_l = store2.all_rows()
+        q_drop = store2.query("pretrain dropout regularization", tags=["dropout"], limit=5)
+        q_oom = store2.query("rtx5090 memory", tags=["oom"], limit=5)
+
+        s.check(
+            len(distilled) == 2
+            and len(distilled_again) == 0
+            and len(all_l) == 2
+            and not any("gelu" in r["rule"].lower() for r in all_l),
+            f"LessonStore distills recurring patterns (min_hits=2), ignores singletons, and is idempotent ({len(distilled)} lessons)",
+            "t8.lessons.distill",
+        )
+        s.check(
+            len(q_drop) >= 1 and "dropout" in q_drop[0]["rule"].lower() and q_drop[0]["hits"] == 2
+            and len(q_oom) >= 1 and q_oom[0]["failure_class"] == "oom",
+            f"fresh campaign queries distilled cross-campaign lessons accurately (top_drop={q_drop[0]['rule']!r}, top_oom={q_oom[0]['failure_class']!r})",
+            "t8.lessons.cross_campaign_query",
+        )
+
+
+def test_async_plan_prefetcher(s: kitlib.Suite) -> None:
+    print("== 7. AsyncPlanPrefetcher (Overlapped Background Planning & Race Safety) ==")
+    with AsyncPlanPrefetcher(max_workers=2) as pre:
+        started = threading.Event()
+
+        def slow_plan(iter_num: int, label: str):
+            started.set()
+            time.sleep(0.15)
+            return {"iter": iter_num, "hypothesis": label}
+
+        t0 = time.monotonic()
+        ok_sub = pre.submit("iter-2", slow_plan, 2, "try NorMuon")
+        # Simulate GPU training overlapping with planning
+        started.wait(timeout=2.0)
+        early_none = pre.pop("iter-2", timeout=0.0)  # still running -> None, stays registered!
+        time.sleep(0.16)  # GPU work happens concurrently with planning
+        res = pre.pop("iter-2", timeout=2.0)
+        elapsed = time.monotonic() - t0
+        second_pop = pre.pop("iter-2", timeout=0.0)  # already consumed -> None
+
+        s.check(
+            ok_sub
+            and early_none is None
+            and res == {"iter": 2, "hypothesis": "try NorMuon"}
+            and second_pop is None
+            and elapsed < 0.28,
+            f"AsyncPlanPrefetcher overlaps background work cleanly and consumes once (elapsed={elapsed:.3f}s)",
+            "t8.prefetch.overlap",
+        )
+
+        # Exception inside background worker is isolated (never crashes pop)
+        def boom():
+            raise RuntimeError("planner timeout")
+
+        pre.submit("bad", boom)
+        bad_res = pre.pop("bad", timeout=2.0)
+        err_msg = pre.last_error("bad")
+        s.check(
+            bad_res is None and err_msg is not None and "planner timeout" in err_msg,
+            f"background worker exceptions are isolated and captured ({err_msg})",
+            "t8.prefetch.exception_isolation",
+        )
+
+        # cancel_all discards queued & stale plans cleanly and allows subsequent submits
+        gate = threading.Event()
+
+        def blocked_plan(tag: str):
+            gate.wait(timeout=2.0)
+            return {"tag": tag}
+
+        pre.submit("stale-1", blocked_plan, "old-branch")
+        pre.submit("stale-2", blocked_plan, "old-branch-2")
+        pre.cancel_all()
+        gate.set()
+        stale1 = pre.pop("stale-1", timeout=0.1)
+        stale2 = pre.pop("stale-2", timeout=0.1)
+        pre.submit("fresh-1", lambda x: x * 2, 21)
+        fresh = pre.pop("fresh-1", timeout=2.0)
+        s.check(
+            stale1 is None and stale2 is None and fresh == 42,
+            f"cancel_all suppresses stale plans cleanly while keeping prefetcher usable (fresh={fresh})",
+            "t8.prefetch.cancel_all",
+        )
+
+        # Thread-safety stress: concurrent submits and pops from multiple threads
+        errors = []
+
+        def worker(tid: int) -> None:
+            try:
+                for j in range(10):
+                    k = f"t{tid}-k{j}"
+                    pre.submit(k, lambda a, b: a + b, tid, j)
+                    v = pre.pop(k, timeout=2.0)
+                    if v != tid + j:
+                        errors.append(f"{k}: got {v}")
+            except Exception as exc:  # noqa: BLE001
+                errors.append(str(exc))
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(timeout=10.0)
+        s.check(
+            len(errors) == 0,
+            f"concurrent multi-threaded submit/pop completes race-free (errors={errors})",
+            "t8.prefetch.thread_safety",
+        )
+
+
+def test_nnloop_v3_wiring_and_install_mcp(s: kitlib.Suite) -> None:
+    print("== 8. nnloop --topology tree wiring, install.py --mcp & unified nn v3 CLI ==")
+    import json as _json
+    import subprocess as _sub
+
+    KIT, PY = kitlib.KIT, kitlib.PY
+    scripts_dir = str(KIT / ".claude" / "skills" / "nn-training" / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import nnloop  # noqa: E402
+
+    with tempfile.TemporaryDirectory(prefix="nn-t8-int-") as td:
+        proj = Path(td) / "proj"
+        proj.mkdir()
+        _sub.run(["git", "init", "-q", str(proj)], check=True, capture_output=True)
+        _sub.run(["git", "-C", str(proj), "config", "user.name", "t8"], check=True, capture_output=True)
+        _sub.run(["git", "-C", str(proj), "config", "user.email", "t8@localhost"], check=True, capture_output=True)
+        (proj / "train.py").write_text("LR = 1e-3\nprint(LR)\n", encoding="utf-8")
+        _sub.run(["git", "-C", str(proj), "add", "-A"], check=True, capture_output=True)
+        _sub.run(["git", "-C", str(proj), "commit", "-q", "-m", "init"], check=True, capture_output=True)
+        base_sha = _sub.run(["git", "-C", str(proj), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+        # 1. install.py --agents all --mcp vendors all v3 modules + registers strictly read-only MCP across Claude/Cursor/Codex
+        r_inst = _sub.run(
+            [PY, str(KIT / "install.py"), "--target", str(proj), "--agents", "all", "--mcp", "--python-cmd", PY],
+            capture_output=True, text=True, timeout=60,
+        )
+        vendored_v3 = [
+            (proj / ".claude/nnharness" / m).is_file()
+            for m in ("evolve_blocks.py", "alerts.py", "finalize.py", "mcp_server.py", "webui.py")
+        ]
+        cl_mcp = _json.loads((proj / ".mcp.json").read_text(encoding="utf-8")) if (proj / ".mcp.json").is_file() else {}
+        cu_mcp = _json.loads((proj / ".cursor/mcp.json").read_text(encoding="utf-8")) if (proj / ".cursor/mcp.json").is_file() else {}
+        cx_toml = (proj / ".codex/config.toml").read_text(encoding="utf-8") if (proj / ".codex/config.toml").is_file() else ""
+        s.check(
+            r_inst.returncode == 0
+            and all(vendored_v3)
+            and "nn-training" in (cl_mcp.get("mcpServers") or {})
+            and "nn-training" in (cu_mcp.get("mcpServers") or {})
+            and "[mcp_servers.nn_training]" in cx_toml,
+            "install.py --agents all --mcp vendors all 5 v3 modules and registers read-only nn-training MCP in Claude/Cursor/Codex",
+            "t8.int.install_mcp",
+        )
+
+        # 2. nnloop Campaign --topology tree + novelty + bandit router + lesson store + async prefetcher wiring
+        cfg = _json.loads((proj / ".claude/nn-training.json").read_text(encoding="utf-8"))
+        cfg["loop"] = {
+            "task": "lower charlm loss",
+            "train_command": [PY, "train.py"],
+            "eval_command": [PY, "-c", "print(1.0)"],
+            "editable_paths": ["train.py"],
+            "direction": "minimize",
+            "seeds": [1, 2],
+            "run_budget_s": 30,
+        }
+        C = nnloop.Campaign(proj, cfg, "t8tree", None)
+        C.dir.mkdir(parents=True, exist_ok=True)
+        C.st = {
+            "kept_commit": base_sha,
+            "base_commit": base_sha,
+            "start_mean": 1.7,
+            "baseline": {"mean": 1.7, "scores": {"1": 1.7, "2": 1.7}},
+            "margin": 0.01,
+            "tried": [],
+            "topology": "tree",
+            "debug_budget": 2,
+            "novelty_threshold": 0.88,
+            "model_pool": ["fast", "strong"],
+            "async_plan": True,
+            "conditions": {"gpus": []},
+            "counters": {"runs": 0, "elapsed_s": 0.0, "gpu_s": 0.0, "usd": 0.0, "tokens": 0, "sessions": 0},
+            "limits": {"runs": 10},
+        }
+        C._init_search_helpers()
+        try:
+            C.uct_tree.add_root(base_sha, 1.7, summary="base")
+            act = C.uct_tree.next_action()
+            m_sel = C.model_router.select(role=act["action"])
+            wp = C.worker_prompt(tree_ctx=act, prefetched_plan="Try cosine LR")
+            s.check(
+                C.uct_tree is not None
+                and C.novelty is not None
+                and C.model_router is not None
+                and C.lesson_store is not None
+                and C.async_prefetcher is not None
+                and m_sel in ("fast", "strong")
+                and "UCT Tree Search" in wp
+                and "Try cosine LR" in wp,
+                "nnloop Campaign wires UctTreeSearch, NoveltyFilter, BanditModelRouter, LessonStore & AsyncPlanPrefetcher cleanly",
+                "t8.int.nnloop_tree_wiring",
+            )
+        finally:
+            if C.async_prefetcher is not None:
+                C.async_prefetcher.close()
+
+        # 3. Unified `nn` CLI version == 3.0.0 and `nn alerts --json`
+        env = dict(__import__("os").environ, PYTHONPATH=str(KIT / "src"))
+        r_ver = _sub.run([PY, "-m", "nnharness.cli", "--version"], capture_output=True, text=True, env=env, timeout=30)
+        r_al = _sub.run([PY, "-m", "nnharness.cli", "alerts", "--root", str(proj), "--json"], capture_output=True, text=True, env=env, timeout=30)
+        al_j = _json.loads(r_al.stdout) if r_al.returncode == 0 else {}
+        s.check(
+            r_ver.returncode == 0 and "3.0.0" in r_ver.stdout and r_al.returncode == 0 and al_j.get("ok") is True,
+            f"nn CLI reports v3.0.0 ({r_ver.stdout.strip()}) and routes `nn alerts --json` cleanly",
+            "t8.int.cli_v3",
+        )
+
+        # 4. install.py --uninstall cleans up nn-training MCP entries cleanly
+        r_un = _sub.run([PY, str(KIT / "install.py"), "--target", str(proj), "--uninstall"], capture_output=True, text=True, timeout=60)
+        cl_after = _json.loads((proj / ".mcp.json").read_text(encoding="utf-8")) if (proj / ".mcp.json").is_file() else {}
+        cx_after = (proj / ".codex/config.toml").read_text(encoding="utf-8") if (proj / ".codex/config.toml").is_file() else ""
+        s.check(
+            r_un.returncode == 0
+            and "nn-training" not in (cl_after.get("mcpServers") or {})
+            and "[mcp_servers.nn_training]" not in cx_after,
+            "install.py --uninstall cleanly removes nn-training MCP registration from Claude & Codex configs",
+            "t8.int.uninstall_mcp",
+        )
+
+
+def main() -> int:
+    s = kitlib.Suite("tier8_v3_search")
+    test_uct_tree_search(s)
+    test_novelty_filter(s)
+    test_bandit_model_router(s)
+    test_extract_artifact_feedback(s)
+    test_bounded_context_and_dead_ends(s)
+    test_lesson_store(s)
+    test_async_plan_prefetcher(s)
+    test_nnloop_v3_wiring_and_install_mcp(s)
+    return s.summary()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

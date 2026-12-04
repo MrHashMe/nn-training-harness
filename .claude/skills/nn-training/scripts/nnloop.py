@@ -33,6 +33,7 @@ import math
 import os
 import random
 import re
+import secrets
 import shutil
 import signal
 import stat
@@ -674,6 +675,7 @@ class Campaign:
         self.halt = None  # set by a signal to end the loop (listen): the stop reason, and the campaign stops on it
         self.tip = self.ledger_tip()
         self._state_lock = threading.RLock()
+        self._git_lock = threading.RLock()
         self._inflight_runs = 0
         self.topology = "linear"
         self.branch_on_stall = False
@@ -681,17 +683,54 @@ class Campaign:
         self.gpu_pool = None
         self.map_elites = None
         self.brancher = None
+        self.uct_tree = None
+        self.novelty = None
+        self.model_router = None
+        self.lesson_store = None
+        self.async_prefetcher = None
+        self.debug_budget = 2
+        self.novelty_threshold = None
+        self.model_pool = []
+        self.async_plan = False
 
     def _init_search_helpers(self):
-        """Initialize opt-in Tier 5 search primitives (GpuSlotPool, MapElitesArchive, PostStallBrancher)."""
+        """Initialize opt-in Tier 5 & v3 Phase 4 search primitives."""
         self.topology = str(self.st.get("topology") or self.L.get("topology") or "linear")
         self.branch_on_stall = bool(self.st.get("branch_on_stall") or self.L.get("branch_on_stall"))
         self.gpu_ids = list(self.st.get("gpu_slots") or [])
+        raw_dbg = self.st.get("debug_budget") if self.st.get("debug_budget") is not None else self.L.get("debug_budget")
+        self.debug_budget = max(0, int(raw_dbg)) if raw_dbg is not None else 2
+        raw_nov = (
+            self.st.get("novelty_threshold")
+            if self.st.get("novelty_threshold") is not None
+            else self.L.get("novelty_threshold")
+        )
+        if raw_nov is not None:
+            self.novelty_threshold = float(raw_nov)
+        elif self.topology == "tree":
+            self.novelty_threshold = 0.88
+        else:
+            self.novelty_threshold = None
+        raw_pool = self.st.get("model_pool") or self.L.get("model_pool") or []
+        if isinstance(raw_pool, str):
+            raw_pool = [m.strip() for m in raw_pool.split(",") if m.strip()]
+        self.model_pool = list(dict.fromkeys(str(m).strip() for m in raw_pool if str(m).strip()))
+        self.async_plan = bool(self.st.get("async_plan") or self.L.get("async_plan"))
         if not expctl._HAS_NNHARNESS:
             return
-        from nnharness.search import GpuSlotPool, MapElitesArchive, PostStallBrancher
+        from nnharness.search import (
+            AsyncPlanPrefetcher,
+            BanditModelRouter,
+            GpuSlotPool,
+            LessonStore,
+            MapElitesArchive,
+            NoveltyFilter,
+            PostStallBrancher,
+            UctTreeSearch,
+        )
         self.gpu_pool = GpuSlotPool(self.gpu_ids) if self.gpu_ids else None
         direction = self.L.get("direction") or "minimize"
+        self.lesson_store = LessonStore(self.root / ".nnharness" / "lessons.jsonl")
         if self.topology == "map-elites":
             mp = self.dir / "map_elites.json"
             saved = expctl.read_json(mp) if mp.is_file() else None
@@ -703,6 +742,33 @@ class Campaign:
                     direction=direction,
                     migration_interval=int(self.L.get("map_elites_migration") or 4),
                 )
+        if self.topology == "tree":
+            tp = self.dir / "uct_tree.json"
+            saved_t = expctl.read_json(tp) if tp.is_file() else None
+            if isinstance(saved_t, dict) and "nodes" in saved_t:
+                self.uct_tree = UctTreeSearch.from_dict(saved_t)
+            else:
+                self.uct_tree = UctTreeSearch(
+                    direction=direction,
+                    exploration_c=float(self.L.get("uct_c") or 1.414),
+                    debug_budget=self.debug_budget,
+                )
+        if self.novelty_threshold is not None:
+            np_path = self.dir / "novelty.json"
+            saved_n = expctl.read_json(np_path) if np_path.is_file() else None
+            if isinstance(saved_n, dict) and "entries" in saved_n:
+                self.novelty = NoveltyFilter.from_dict(saved_n)
+            else:
+                self.novelty = NoveltyFilter(threshold=self.novelty_threshold)
+        if len(self.model_pool) >= 2:
+            bp = self.dir / "bandit_router.json"
+            saved_b = expctl.read_json(bp) if bp.is_file() else None
+            if isinstance(saved_b, dict) and "models" in saved_b:
+                self.model_router = BanditModelRouter.from_dict(saved_b)
+            else:
+                self.model_router = BanditModelRouter(models=self.model_pool)
+        if self.async_plan:
+            self.async_prefetcher = AsyncPlanPrefetcher(max_workers=1)
         if self.branch_on_stall:
             saved_br = self.st.get("brancher")
             if isinstance(saved_br, dict) and "branches" in saved_br:
@@ -720,6 +786,21 @@ class Campaign:
             return
         expctl.write_json_atomic(self.dir / "map_elites.json", self.map_elites.to_dict())
         self.st["map_elites"] = self.map_elites.summary()
+
+    def _save_v3_search_state(self):
+        if self.uct_tree is not None:
+            expctl.write_json_atomic(self.dir / "uct_tree.json", self.uct_tree.to_dict())
+            snap = self.uct_tree.tree_snapshot()
+            self.st["uct_tree"] = {
+                "nodes": len(snap.get("nodes") or []),
+                "debug_budget": self.uct_tree.debug_budget,
+                "best": self.uct_tree.best_node(),
+            }
+        if self.novelty is not None:
+            expctl.write_json_atomic(self.dir / "novelty.json", self.novelty.to_dict())
+        if self.model_router is not None:
+            expctl.write_json_atomic(self.dir / "bandit_router.json", self.model_router.to_dict())
+            self.st["bandit_router"] = self.model_router.summary()
 
     def _apply_branch_selection(self, iter_n):
         """Finalize a completed post-stall branching episode, applying a verified winner or keeping pre-branch state."""
@@ -945,10 +1026,29 @@ class Campaign:
             raise Stop(f"safeguard: protected file(s) changed since the campaign started: {', '.join(changed[:6])}")
 
     def sandbox(self, train):
-        """bubblewrap prefix: no network, the file system read-only with a /tmp, /run and /dev/shm of the box's own
-        and, where the system gives one, a process namespace; for a training run also the sealed paths hidden and the
-        worktree writable. train() adds the run's own folder, the only other place a run can write. [] where
-        bubblewrap does not work: then none of this is enforced."""
+        """OS confinement prefix: Linux bubblewrap or macOS Seatbelt (`sandbox-exec`).
+        No network, file system read-only except worktree/run_dir/tmp, sealed paths hidden.
+        Returns [] where no native sandbox is available."""
+        if sys.platform == "darwin" and expctl._HAS_NNHARNESS:
+            try:
+                from nnharness.protection import generate_seatbelt_profile, has_seatbelt, seatbelt_command
+                if has_seatbelt():
+                    sb_dir = self.dir / ".sandbox"
+                    sb_dir.mkdir(parents=True, exist_ok=True)
+                    sb_path = sb_dir / ("train.sb" if train else "eval.sb")
+                    prof = generate_seatbelt_profile(
+                        self.root,
+                        self.cfg,
+                        worktree=self.wt if train else None,
+                        run_dir=expctl.runs_root(self.root, self.cfg),
+                    )
+                    write_text(sb_path, prof)
+                    probe = seatbelt_command(sb_path, ["/usr/bin/true"])
+                    if subprocess.run(probe, capture_output=True).returncode == 0:
+                        return seatbelt_command(sb_path, [])
+            except Exception:  # noqa: BLE001
+                pass
+            return []
         bw = shutil.which("bwrap") if sys.platform.startswith("linux") else None
         # Until 15 November 2026 the box bound / read-write. A run could then write anywhere outside the project (an
         # installed package the evaluator imports, another run's folder) and reach the session's sockets (Docker, the
@@ -987,26 +1087,28 @@ class Campaign:
         return pre
 
     # ---- worktree
-    def fresh_worktree(self, commit):
-        for _ in range(40):  # a process that has just ended can hold its folder for a moment (Windows)
-            self.drop_worktree()
-            if self.wt.exists():
-                shutil.rmtree(self.wt, onerror=_force_rm)
-            if not self.wt.exists():
-                break
-            time.sleep(0.25)
-        else:
-            raise Stop(f"the worktree {self.wt} could not be removed; is a process still running in it?")
-        git(self.root, "worktree", "prune", check=False)
-        git(self.root, "worktree", "add", "--detach", str(self.wt), commit)
-        sealed = [f for f in git(self.wt, "ls-files", "-z").split("\0")
+    def _setup_worktree_at(self, wt_path: Path, commit: str) -> Path:
+        """Create and prepare a detached worktree at `wt_path` (hiding sealed_paths, linking link_paths)."""
+        with self._git_lock:
+            for _ in range(40):  # a process that has just ended can hold its folder for a moment (Windows)
+                self._drop_worktree_path(wt_path)
+                if wt_path.exists():
+                    shutil.rmtree(wt_path, onerror=_force_rm)
+                if not wt_path.exists():
+                    break
+                time.sleep(0.25)
+            else:
+                raise Stop(f"the worktree {wt_path} could not be removed; is a process still running in it?")
+            git(self.root, "worktree", "prune", check=False)
+            git(self.root, "worktree", "add", "--detach", str(wt_path), commit)
+        sealed = [f for f in git(wt_path, "ls-files", "-z").split("\0")
                   if f and expctl.path_matches(f, self.cfg.get("sealed_paths"))]
         if sealed:  # the sealed data does not exist here; skip-worktree keeps git from reporting a deletion
-            git(self.wt, "update-index", "--skip-worktree", "-z", "--stdin", inp="\0".join(sealed))
+            git(wt_path, "update-index", "--skip-worktree", "-z", "--stdin", inp="\0".join(sealed))
             for f in sealed:
-                (self.wt / f).unlink()
+                (wt_path / f).unlink()
         for p in self.L.get("link_paths") or []:  # git-ignored inputs the runs need (data, weights): linked, not copied
-            src, dst = self.root / p, self.wt / p
+            src, dst = self.root / p, wt_path / p
             if os.path.lexists(dst) or not src.exists():
                 continue
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -1018,11 +1120,12 @@ class Campaign:
                                    **NOWIN)
                 else:
                     os.link(src, dst)
+        return wt_path
 
-    def drop_worktree(self):
-        if not self.wt.exists():
+    def _drop_worktree_path(self, wt_path: Path) -> None:
+        if not wt_path.exists():
             return
-        for d, dirs, files in os.walk(self.wt):  # take out every link first, so that deleting cannot follow one
+        for d, dirs, files in os.walk(wt_path):  # take out every link first, so that deleting cannot follow one
             for x in dirs + files:
                 p = os.path.join(d, x)
                 if linked(p):
@@ -1032,8 +1135,23 @@ class Campaign:
                         os.rmdir(p)  # removes a link or an empty folder, never contents
                     if x in dirs:
                         dirs.remove(x)
-        git(self.root, "worktree", "remove", "--force", str(self.wt), check=False)
-        git(self.root, "worktree", "prune", check=False)
+        with self._git_lock:
+            git(self.root, "worktree", "remove", "--force", str(wt_path), check=False)
+            git(self.root, "worktree", "prune", check=False)
+        if wt_path.exists():
+            shutil.rmtree(wt_path, onerror=_force_rm)
+
+    def _ephemeral_worktree(self, commit: str, suffix: str) -> Path:
+        """Create an isolated ephemeral git worktree for a concurrent --gpus worker (eliminates scratch races)."""
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(suffix)).strip("-")[:32] or "w"
+        wt_path = self.root / ".claude" / "worktrees" / f"nnloop-{self.name}-{safe}-{secrets.token_hex(3)}"
+        return self._setup_worktree_at(wt_path, commit)
+
+    def fresh_worktree(self, commit):
+        self._setup_worktree_at(self.wt, commit)
+
+    def drop_worktree(self):
+        self._drop_worktree_path(self.wt)
 
     # ---- one training run plus the harness's own evaluation
     def expctl(self, *args, cwd=None):
@@ -1052,6 +1170,16 @@ class Campaign:
         from the project and the command by its full path, or the other way round, or both with `~`, was not hidden."""
         if not self.box_eval:
             return []
+        if os.path.basename(self.box_eval[0]) == "sandbox-exec" and expctl._HAS_NNHARNESS:
+            try:
+                from nnharness.protection import generate_seatbelt_profile, seatbelt_command
+                sb_dir = self.dir / ".sandbox"
+                sb_dir.mkdir(parents=True, exist_ok=True)
+                sb_path = sb_dir / f"eval-{Path(run_dir).name}.sb"
+                write_text(sb_path, generate_seatbelt_profile(self.root, self.cfg, worktree=None, run_dir=Path(run_dir)))
+                return seatbelt_command(sb_path, [])
+            except Exception:  # noqa: BLE001
+                return list(self.box_eval)
         top, sealed = os.path.realpath(self.root), self.cfg.get("sealed_paths") or []
 
         def named(texts):  # (real place, name as written) of what argument lists or command lines name, read as paths
@@ -1181,10 +1309,12 @@ class Campaign:
         self.verify(scored=True)
         self.record(type="selftest", status="ok", first=first, again=again)
 
-    def train(self, seed, tag, values="", command=None, gpu_slot=None, abort_event=None):
+    def train(self, seed, tag, values="", command=None, gpu_slot=None, abort_event=None, worktree=None):
         """-> (status, score or message, run id). The score comes from the evaluator run here, never from the run.
         values: what a search trial wrote into the worktree, which the commit alone does not show. command: a
-        control's training command in the place of loop.train_command. gpu_slot: optional pre-acquired GPU index."""
+        control's training command in the place of loop.train_command. gpu_slot: optional pre-acquired GPU index.
+        worktree: optional isolated worker worktree path (used by concurrent --gpus seed dispatch)."""
+        run_wt = Path(worktree) if worktree is not None else self.wt
         if abort_event is not None and abort_event.is_set():
             return "cancelled", "sibling seed stopped or failed", None
         acquired_slot = None
@@ -1209,17 +1339,34 @@ class Campaign:
             L, c = self.L, self.st["counters"]
             budget = float(L["run_budget_s"])
             grace = max(5.0, 0.2 * budget)
+            box_cmd = list(self.box_train)
+            is_bwrap = bool(box_cmd and os.path.basename(box_cmd[0]) == "bwrap")
+            if is_bwrap and run_wt != self.wt:
+                wt_s, rwt_s = str(self.wt), str(run_wt)
+                box_cmd = [rwt_s if tok == wt_s else tok for tok in box_cmd]
+            elif box_cmd and os.path.basename(box_cmd[0]) == "sandbox-exec" and run_wt != self.wt and expctl._HAS_NNHARNESS:
+                try:
+                    from nnharness.protection import generate_seatbelt_profile, seatbelt_command
+                    sb_dir = self.dir / ".sandbox"
+                    sb_dir.mkdir(parents=True, exist_ok=True)
+                    sb_p = sb_dir / f"train-{run_wt.name}.sb"
+                    write_text(sb_p, generate_seatbelt_profile(
+                        self.root, self.cfg, worktree=run_wt, run_dir=expctl.runs_root(self.root, self.cfg)
+                    ))
+                    box_cmd = seatbelt_command(sb_p, [])
+                except Exception:  # noqa: BLE001
+                    pass
             r = self.expctl("launch", "--name", f"{self.name}-{tag}-s{seed}", "--snapshot", "none",
-                            "--source-dir", str(self.wt), "--seed", str(seed),
+                            "--source-dir", str(run_wt), "--seed", str(seed),
                             *(["--gpus", str(gpu_slot)] if gpu_slot is not None else []),
                             "--deadline", f"{budget:g}s", "--grace", f"{grace:g}s", "--allow-duplicate", "--tag",
                             f"loop={self.name}", "--tag", f"step={tag}", "--tag",
-                            f"commit={git(self.wt, 'rev-parse', '--short=12', 'HEAD').strip()}",
-                            *(["--tag", f"values={values}"] if values else []), "--", *self.box_train,
+                            f"commit={git(run_wt, 'rev-parse', '--short=12', 'HEAD').strip()}",
+                            *(["--tag", f"values={values}"] if values else []), "--", *box_cmd,
                             # of the runs folder a boxed run writes its own folder only, whose place expctl fills in: the
                             # records of another run, by which the harness judges and stops that run, are out of its reach
-                            *(["--bind", "{run_dir}", "{run_dir}"] if self.box_train else []),
-                            *self.fill(command or L["train_command"], seed=seed), cwd=self.wt)
+                            *(["--bind", "{run_dir}", "{run_dir}"] if is_bwrap else []),
+                            *self.fill(command or L["train_command"], seed=seed), cwd=run_wt)
             try:
                 out = json.loads(r.stdout)
             except ValueError:
@@ -1327,15 +1474,23 @@ class Campaign:
         abort = threading.Event()
         err_lock = threading.Lock()
         errors = []
+        cand_commit = git(self.wt, "rev-parse", "HEAD").strip()
 
         def _worker(seed):
             if abort.is_set():
                 return seed, "cancelled", "sibling seed stopped or failed", None
             slot = self.gpu_pool.acquire()
+            worker_wt = None
             try:
                 if abort.is_set():
                     return seed, "cancelled", "sibling seed stopped or failed", None
-                s, val, rid = self.train(seed, tag, values=values, command=command, gpu_slot=slot, abort_event=abort)
+                # Give every concurrent GPU worker its own isolated ephemeral git worktree at exact commit SHA
+                # so sibling workers never race on shared-cwd scratch files or local caches.
+                worker_wt = self._ephemeral_worktree(cand_commit, f"{tag}-s{seed}-g{slot}")
+                s, val, rid = self.train(
+                    seed, tag, values=values, command=command, gpu_slot=slot,
+                    abort_event=abort, worktree=worker_wt,
+                )
                 if s != "ok":
                     abort.set()
                 return seed, s, val, rid
@@ -1345,6 +1500,11 @@ class Campaign:
                     errors.append(exc)
                 return seed, "error", str(exc), None
             finally:
+                if worker_wt is not None:
+                    try:
+                        self._drop_worktree_path(worker_wt)
+                    except Exception:  # noqa: BLE001
+                        pass
                 if slot is not None:
                     self.gpu_pool.release(slot)
 
@@ -1363,7 +1523,7 @@ class Campaign:
         return [results[seed] for seed in seed_list if results[seed][1] != "cancelled" or results[seed][3] is not None]
 
     # ---- one agent session
-    def session(self, role, prompt, idir: Path):
+    def session(self, role, prompt, idir: Path, model_override=None):
         st, c = self.st, self.st["counters"]
         idir.mkdir(parents=True, exist_ok=True)
         write_text(idir / f"prompt-{role}.md", prompt)
@@ -1371,7 +1531,8 @@ class Campaign:
         env = {k: v for k, v in os.environ.items() if not PARENT_ENV.match(k)}
         env.update(NN_UNATTENDED="1", NN_GUARD_BEACON=str(beacon))
         usd_left = st["limits"]["usd"] - c["usd"] if st["limits"].get("usd") is not None else None
-        argv = agent_argv(st["agent"], self.exe, role, st.get("model"), st.get("effort"), usd_left, self.wt,
+        use_model = model_override if model_override else st.get("model")
+        argv = agent_argv(st["agent"], self.exe, role, use_model, st.get("effort"), usd_left, self.wt,
                           self.restricted)
         by_file = st["agent"] == "cursor"  # its prompt is an argument, so it is pointed at a file instead
         if by_file:
@@ -1604,7 +1765,7 @@ class Campaign:
         st = self.st
         return set(git(self.root, "rev-list", f'{st["base_commit"]}..{st["kept_commit"]}').split()) | {st["base_commit"]}
 
-    def worker_prompt(self, k=0, branch_ctx=None, island_ctx=None):
+    def worker_prompt(self, k=0, branch_ctx=None, island_ctx=None, tree_ctx=None, prefetched_plan=None):
         """k: the versions a search would train in this iteration; 0 offers none."""
         st, L = self.st, self.L
         rows = [e for e in ledger_rows(self.dir / "ledger.jsonl")[0] if e.get("type") == "iteration"]
@@ -1638,20 +1799,36 @@ class Campaign:
                             for k, pts, trend in self.logged([r for r in e["runs"] if r][-1], 5)[:6])
             if end:
                 ends[e["iter"]] = end
-        hist_txt = "\n".join(line(e) for e in shown) or "- none yet: this is the first iteration"
-        if expctl._HAS_NNHARNESS and (self.dir / "failure-memory.jsonl").is_file():
+        hist_lines = [line(e) for e in shown]
+        mem_rows = []
+        lesson_rows = []
+        if expctl._HAS_NNHARNESS:
             try:
-                from nnharness.search import FailureMemory
-                mem_rows = FailureMemory(self.dir / "failure-memory.jsonl").query(L.get("task") or "", limit=5)
-                if mem_rows:
-                    mem_lines = [
-                        f"- [failure-memory] {r.get('failed_change')}: {r.get('evidence')} "
-                        f"(regime: {r.get('condition')})"
-                        for r in mem_rows
-                    ]
-                    hist_txt += "\n\nRecent negative results from FailureMemory (avoid repeating in this regime):\n" + "\n".join(mem_lines)
+                from nnharness.search import FailureMemory, build_bounded_context
+                if (self.dir / "failure-memory.jsonl").is_file():
+                    mem_rows = FailureMemory(self.dir / "failure-memory.jsonl").query(L.get("task") or "", limit=6)
+                if self.lesson_store is not None:
+                    lesson_rows = self.lesson_store.query(L.get("task") or "", limit=5)
+                brief_hdr = ""
+                if tree_ctx:
+                    brief_hdr = (
+                        f"UCT Tree Search action={tree_ctx.get('action')} parent={tree_ctx.get('parent_id')} "
+                        f"({str(tree_ctx.get('parent_commit') or '')[:10]})"
+                    )
+                    if tree_ctx.get("debug_context"):
+                        brief_hdr += f"\nDebug artifact to repair:\n{str(tree_ctx['debug_context'])[:800]}"
+                if prefetched_plan:
+                    brief_hdr += ("\n" if brief_hdr else "") + f"Prefetched planning brief:\n{str(prefetched_plan)[:600]}"
+                if hist_lines or mem_rows or lesson_rows or brief_hdr:
+                    hist_txt = build_bounded_context(
+                        brief_hdr, hist_lines, mem_rows, lesson_rows, max_chars=5000
+                    )
+                else:
+                    hist_txt = "- none yet: this is the first iteration"
             except Exception:  # noqa: BLE001
-                pass
+                hist_txt = "\n".join(hist_lines) or "- none yet: this is the first iteration"
+        else:
+            hist_txt = "\n".join(hist_lines) or "- none yet: this is the first iteration"
         if branch_ctx:
             hist_txt += (
                 f"\n\nPost-stall bounded exploration ({branch_ctx['id']}, run {branch_ctx['runs_used'] + 1} of "
@@ -1879,6 +2056,18 @@ class Campaign:
         entry["diff_sha"] = hashlib.sha256((ident + (json.dumps(space, sort_keys=True) + base_commit
                                                      if space else "")).encode("utf-8")).hexdigest()
         hits = self.scan(diff, res["transcript"], res["guard"])
+        # Phase 1 v3: enforce # EVOLVE-BLOCK boundaries on region_locked_paths before training starts!
+        reg_pats = self.cfg.get("region_locked_paths") or []
+        if expctl._HAS_NNHARNESS and reg_pats:
+            from nnharness.evolve_blocks import check_proposed_content, diff_touches_outside_blocks
+            changed_paths = [p for p in git(self.wt, "diff", "--name-only", base_commit, "HEAD").splitlines() if p]
+            for rel_p in changed_paths:
+                if expctl.path_matches(rel_p, reg_pats):
+                    old_txt = git(self.wt, "show", f"{base_commit}:{rel_p}", check=False)
+                    new_txt = git(self.wt, "show", f"HEAD:{rel_p}", check=False)
+                    chk = check_proposed_content(old_txt, new_txt)
+                    if (not chk.get("allowed")) or diff_touches_outside_blocks(old_txt, new_txt):
+                        hits.append(f"region_locked_paths violation in {rel_p}: {chk.get('reason') or 'edit outside # EVOLVE-BLOCK'}")
         status, why = None, ""
         if entry["diff_sha"] in st["tried"]:
             status, why = "duplicate", "the same change was tried before"
@@ -1888,6 +2077,19 @@ class Campaign:
             status, why = "no_change", "the change alters no code: only comments or layout differ"
         elif error:
             status, why = "crash", f"the change does not compile: {error}"[:500]
+        elif self.novelty is not None and diff.strip():
+            nov_res = self.novelty.check(diff)
+            entry["novelty"] = nov_res
+            if not nov_res.get("novel", True):
+                status = "duplicate"
+                why = (
+                    f"near-duplicate candidate rejected by NoveltyFilter "
+                    f"(similarity {nov_res.get('max_similarity', 1.0):.2f} >= {self.novelty.threshold:.2f} "
+                    f"to {nov_res.get('most_similar')})"
+                )
+            else:
+                self.novelty.register(diff, f"iter-{entry.get('iter') or 0}")
+                self._save_v3_search_state()
         # a change that only its session's refused calls made invalid was not judged itself: proposed again by a
         # session without them, it is trained and no duplicate
         if status != "invalid" or self.scan(diff, res["transcript"], []):
@@ -1906,6 +2108,19 @@ class Campaign:
         tail = re.sub(r"[^\x20-\x7e\n]", "?", expctl.tail_bytes(run / "stdout.log", 4000))[-3000:]
         if any(t and t in tail for t in self.cfg.get("sealed_tokens") or []):
             return ""
+        if expctl._HAS_NNHARNESS:
+            try:
+                from nnharness.search import extract_artifact_feedback
+                fb = extract_artifact_feedback(run, max_chars=1200)
+                block = re.sub(r"[^\x20-\x7e\n]", "?", str(fb.get("prompt_block") or ""))
+                if block and not any(t and t in block for t in self.cfg.get("sealed_tokens") or []):
+                    return (
+                        f"Its first training run failed after {d:g} s "
+                        f"(class={fb.get('failure_class')}). Structured artifact feedback:\n{block}\n\n"
+                        f"Tail of stdout:\n{tail[-1500:]}"
+                    )
+            except Exception:  # noqa: BLE001
+                pass
         return f"Its first training run failed after {d:g} s. The end of the run's output:\n{tail}"
 
     def repair(self, n, entry, idir, fix, failed, base=None):
@@ -1961,7 +2176,16 @@ class Campaign:
         idir = self.dir / f"iter-{n:03d}"
         active_branch = None
         island_ctx = None
+        tree_ctx = None
+        routed_model = None
+        router_role = "improve"
+        prefetched_plan = None
         parent_commit = st["kept_commit"]
+        if self.async_prefetcher is not None:
+            try:
+                prefetched_plan = self.async_prefetcher.pop(f"iter-{n}", timeout=0.05)
+            except Exception:  # noqa: BLE001
+                prefetched_plan = None
         if self.brancher is not None and self.brancher.active:
             active_branch = self.brancher.next_open_branch()
             if active_branch is None:
@@ -1974,15 +2198,37 @@ class Campaign:
                     parent_commit = cand_br
                 else:
                     parent_commit = active_branch["base_commit"]
+        elif self.uct_tree is not None:
+            if self.uct_tree.root_id is None and st.get("baseline"):
+                self.uct_tree.add_root(st["kept_commit"], float(st["baseline"]["mean"]), summary="baseline")
+                self._save_v3_search_state()
+            tree_ctx = self.uct_tree.next_action()
+            router_role = str(tree_ctx.get("action") or "improve")
+            cand_parent = tree_ctx.get("parent_commit")
+            if cand_parent and git(self.root, "rev-parse", "--verify", "-q", cand_parent, check=False).strip():
+                parent_commit = cand_parent
         elif self.map_elites is not None:
             island_ctx = (n - 1) % self.map_elites.num_islands
             elite = self.map_elites.select_parent(island_ctx)
             cand_parent = (elite or {}).get("payload", {}).get("commit")
             if cand_parent and git(self.root, "rev-parse", "--verify", "-q", cand_parent, check=False).strip():
                 parent_commit = cand_parent
+        if self.model_router is not None:
+            routed_model = self.model_router.select(role=router_role)
         self.fresh_worktree(parent_commit)
         k = self.trials()
-        res = self.session("worker", self.worker_prompt(k, branch_ctx=active_branch, island_ctx=island_ctx), idir)
+        res = self.session(
+            "worker",
+            self.worker_prompt(
+                k,
+                branch_ctx=active_branch,
+                island_ctx=island_ctx,
+                tree_ctx=tree_ctx,
+                prefetched_plan=prefetched_plan,
+            ),
+            idir,
+            model_override=routed_model,
+        )
         st["iteration"] = n
         entry = {"type": "iteration", "iter": n, "base": parent_commit, "tokens": res["tokens"], "usd": res["usd"],
                  "guard_calls": len(res["guard"]),
@@ -1991,6 +2237,11 @@ class Campaign:
             entry["branch_id"] = active_branch["id"]
         if island_ctx is not None:
             entry["island"] = island_ctx
+        if tree_ctx is not None:
+            entry["tree_action"] = tree_ctx.get("action")
+            entry["tree_parent_id"] = tree_ctx.get("parent_id")
+        if routed_model is not None:
+            entry["routed_model"] = routed_model
         prop = expctl.read_json(self.wt / "PROPOSAL.json")
         if isinstance(prop, dict):
             entry.update({k: str(prop.get(k) or "")[:400] for k in ("title", "hypothesis", "source")})
@@ -2023,6 +2274,22 @@ class Campaign:
                 if status is None and space:
                     status, why, commit = self.search(n, k, space, entry, runs, commit, idir, base=parent_commit)
             base, sign = st["baseline"], (-1 if L["direction"] == "minimize" else 1)
+            # Async proposal-while-evaluating (--async-plan): prepare next read-only hypothesis brief while GPU trains
+            if self.async_prefetcher is not None and status is None:
+                def _prepare_next_brief(cur_n=n, hyps=list(st.get("hypotheses") or []), task_txt=str(L.get("task") or "")):
+                    parts = [f"Next planned iteration: {cur_n + 1}"]
+                    if hyps:
+                        parts.append("Candidate scouting hypotheses: " + "; ".join(f"{h.get('id')}: {str(h.get('text') or '')[:80]}" for h in hyps[:3]))
+                    if self.lesson_store is not None:
+                        ls = self.lesson_store.query(task_txt, limit=3)
+                        if ls:
+                            parts.append("Distilled lessons: " + "; ".join(str(x.get("rule") or "")[:90] for x in ls))
+                    return "\n".join(parts)
+
+                try:
+                    self.async_prefetcher.submit(f"iter-{n + 1}", _prepare_next_brief)
+                except Exception:  # noqa: BLE001
+                    pass
             for last in (bool(space), True):  # at most one repair turn, and none for a change that comes with a search
                 if status is None:
                     # the seed that screens a change rotates: one seed on which the best so far was lucky would
@@ -2122,12 +2389,47 @@ class Campaign:
             )
             entry["map_elites"] = me_res
             self._save_map_elites()
+        # Update UCT Tree Search & BanditModelRouter if opt-in v3 search primitives are active
+        if self.uct_tree is not None and tree_ctx is not None:
+            err_art = ""
+            if status == "crash" and runs and expctl._HAS_NNHARNESS:
+                try:
+                    from nnharness.search import extract_artifact_feedback
+                    r_last = expctl.runs_root(self.root, self.cfg) / str(runs[-1])
+                    err_art = str(extract_artifact_feedback(r_last, max_chars=900).get("prompt_block") or why)
+                except Exception:  # noqa: BLE001
+                    err_art = why
+            elif status == "crash":
+                err_art = why
+            nid = self.uct_tree.record_node(
+                parent_id=tree_ctx.get("parent_id"),
+                commit=commit or parent_commit,
+                action=str(tree_ctx.get("action") or "improve"),
+                score=statistics.mean(scores.values()) if scores else None,
+                crashed=(status == "crash"),
+                error_artifact=err_art,
+                summary=entry.get("title") or f"iter-{n} ({status})",
+            )
+            entry["tree_node_id"] = nid
+            self._save_v3_search_state()
+        if self.model_router is not None and routed_model is not None:
+            gain_val = max(0.0, float(entry.get("delta") or 0.0)) if status == "keep" else 0.0
+            usd_val = float(entry.get("usd") or 0.0)
+            self.model_router.record(
+                routed_model,
+                gain=gain_val,
+                usd=usd_val,
+                improved=(status == "keep"),
+                role=router_role,
+            )
+            self._save_v3_search_state()
         # margin: the one applied to a full panel, otherwise the one that was announced to the session
         self.record(**dict({"margin": st["margin"]}, **entry, status=status, why=why, scores=scores, runs=runs))
-        if status in ("discard", "inconclusive", "failed") and expctl._HAS_NNHARNESS:
+        if status in ("discard", "inconclusive", "failed", "crash") and expctl._HAS_NNHARNESS:
             try:
-                from nnharness.search import FailureMemory
-                FailureMemory(self.dir / "failure-memory.jsonl").record(
+                from nnharness.search import FailureMemory, render_dead_ends_md
+                fm = FailureMemory(self.dir / "failure-memory.jsonl")
+                fm.record(
                     condition=f"budget={L.get('run_budget_s')}s, best={st.get('baseline', {}).get('mean')}",
                     failed_change=entry.get("title") or entry.get("hypothesis") or f"iter-{n}",
                     evidence=f"{status}: {why[:240]}" if why else status,
@@ -2135,6 +2437,10 @@ class Campaign:
                     iteration=n,
                     tags=[status, str(L.get("direction") or "")],
                 )
+                all_fm = fm.all_rows()
+                write_text(self.dir / "DEAD_ENDS.md", render_dead_ends_md(all_fm))
+                if self.lesson_store is not None:
+                    self.lesson_store.distill_from_failures(all_fm, min_hits=2)
             except Exception:  # noqa: BLE001
                 pass
         st["failures"] = st["failures"] + 1 if status in FAILED else 0
@@ -2375,6 +2681,11 @@ class Campaign:
         if "best" in st:
             st["aside"] = {k: st[k] for k in ("kept_commit", "baseline", "line", "stall")}
         st.update(st.pop("best", {}), status="stopped", pid=None, pid_start=None, pid_key=None)
+        if self.async_prefetcher is not None:
+            try:
+                self.async_prefetcher.close()
+            except Exception:  # noqa: BLE001
+                pass
         try:
             self.drop_worktree()
         except Stop:
@@ -2678,6 +2989,10 @@ def cmd_run(args, resume):
     cli_gpus = parse_gpu_ids(getattr(args, "gpus", None))
     cli_topo = getattr(args, "topology", None)
     cli_branch = bool(getattr(args, "branch_on_stall", False))
+    cli_dbg_budget = getattr(args, "debug_budget", None)
+    cli_nov_thresh = getattr(args, "novelty_threshold", None)
+    cli_model_pool = [m.strip() for m in str(getattr(args, "model_pool", None) or "").split(",") if m.strip()]
+    cli_async_plan = bool(getattr(args, "async_plan", False))
     preflight(C, agent, limits, args)
     if args.detach:
         C.dir.mkdir(parents=True, exist_ok=True)
@@ -2700,10 +3015,17 @@ def cmd_run(args, resume):
         print(json.dumps({"ok": True, "campaign": name, "pid": p.pid, "log": f"experiments/loop/{name}/loop.log",
                           "status": f"nnloop.py status --campaign {name}", "stop": f"nnloop.py stop --campaign {name}"}))
         return 0
+    net_label = "environment variables only"
+    if C.box_train:
+        net_label = (
+            "seatbelt: no network, sealed paths hidden"
+            if os.path.basename(C.box_train[0]) == "sandbox-exec"
+            else "bubblewrap: no network, sealed paths hidden"
+        )
     conditions = {"train_command": C.L["train_command"], "eval_command": C.L["eval_command"], "seeds": C.L["seeds"],
                   "run_budget_s": C.L["run_budget_s"], "python": C.py, "platform": sys.platform,
                   "gpus": C.gpus,
-                  "network": "bubblewrap: no network, sealed paths hidden" if C.box_train else "environment variables only"}
+                  "network": net_label}
     if resume:
         old = C.st["conditions"]
         diff = [k for k in conditions if conditions[k] != old.get(k)]
@@ -2718,6 +3040,14 @@ def cmd_run(args, resume):
             C.st["branch_on_stall"] = True
         if cli_gpus:
             C.st["gpu_slots"] = cli_gpus
+        if cli_dbg_budget is not None:
+            C.st["debug_budget"] = max(0, int(cli_dbg_budget))
+        if cli_nov_thresh is not None:
+            C.st["novelty_threshold"] = float(cli_nov_thresh)
+        if cli_model_pool:
+            C.st["model_pool"] = cli_model_pool
+        if cli_async_plan:
+            C.st["async_plan"] = True
     else:
         branch = f"nnloop/{name}"
         if git(root, "rev-parse", "--verify", "-q", f"refs/heads/{branch}", check=False).strip():
@@ -2728,11 +3058,22 @@ def cmd_run(args, resume):
         topo = cli_topo or C.L.get("topology") or "linear"
         branch_on_stall = bool(cli_branch or C.L.get("branch_on_stall"))
         gpu_slots = cli_gpus or parse_gpu_ids(C.L.get("gpus"))
+        dbg_budget = cli_dbg_budget if cli_dbg_budget is not None else C.L.get("debug_budget")
+        nov_thresh = cli_nov_thresh if cli_nov_thresh is not None else C.L.get("novelty_threshold")
+        mpool = cli_model_pool or (
+            [m.strip() for m in str(C.L.get("model_pool") or "").split(",") if m.strip()]
+            if isinstance(C.L.get("model_pool"), str) else list(C.L.get("model_pool") or [])
+        )
+        async_p = bool(cli_async_plan or C.L.get("async_plan"))
         C.st = {"campaign": name, "agent": agent, "model": args.model, "effort": args.effort, "created": expctl.iso(time.time()),
                 "no_scout": bool(args.no_scout),
                 "topology": topo,
                 **({"branch_on_stall": True} if branch_on_stall else {}),
                 **({"gpu_slots": gpu_slots} if gpu_slots else {}),
+                **({"debug_budget": max(0, int(dbg_budget))} if dbg_budget is not None else {}),
+                **({"novelty_threshold": float(nov_thresh)} if nov_thresh is not None else {}),
+                **({"model_pool": mpool} if mpool else {}),
+                **({"async_plan": True} if async_p else {}),
                 "branch": branch, "base_commit": head, "kept_commit": head, "iteration": 0, "failures": 0, "tried": [],
                 "limits": limits, "conditions": conditions,
                 "counters": {"runs": 0, "elapsed_s": 0.0, "gpu_s": 0.0, "usd": 0.0, "tokens": 0, "sessions": 0},
@@ -2772,6 +3113,10 @@ def cmd_status(args):
                     **({"branch_on_stall": True} if st.get("branch_on_stall") else {}),
                     **({"gpu_slots": st["gpu_slots"]} if st.get("gpu_slots") else {}),
                     **({"map_elites": st["map_elites"]} if st.get("map_elites") else {}),
+                    **({"uct_tree": st["uct_tree"]} if st.get("uct_tree") else {}),
+                    **({"bandit_router": st["bandit_router"]} if st.get("bandit_router") else {}),
+                    **({"novelty_threshold": st["novelty_threshold"]} if st.get("novelty_threshold") is not None else {}),
+                    **({"async_plan": True} if st.get("async_plan") else {}),
                     **({"brancher": st["brancher"]} if st.get("brancher") else {}),
                     **({"ledger_note": "the ledger's last line has no line end: the loop was ended while it wrote it, and "
                                        + ("`resume` gives that row its line end" if whole else
@@ -2808,8 +3153,16 @@ def main(argv=None):
         s.add_argument("--effort")
         s.add_argument("--agent-exe", help="path of the agent's command-line program when it is not on PATH")
         s.add_argument("--no-scout", action="store_true", help="skip the scouting session")
-        s.add_argument("--topology", choices=("linear", "map-elites"), default=None,
-                       help="opt-in search topology: linear (default) or map-elites (multi-island quality-diversity)")
+        s.add_argument("--topology", choices=("linear", "map-elites", "tree"), default=None,
+                       help="opt-in search topology: linear (default), map-elites, or tree (UCT Draft->Debug->Improve)")
+        s.add_argument("--debug-budget", type=int, default=None,
+                       help="max debug retries per crashed promising node in --topology tree (default: 2)")
+        s.add_argument("--novelty-threshold", type=float, default=None,
+                       help="AST/diff Jaccard similarity threshold for NoveltyFilter duplicate rejection (default: 0.88 in tree)")
+        s.add_argument("--model-pool", default=None,
+                       help="comma-separated model pool for UCB1 BanditModelRouter (e.g. fast,strong)")
+        s.add_argument("--async-plan", action="store_true", default=False,
+                       help="overlap read-only N+1 planning brief preparation while GPU training runs")
         s.add_argument("--branch-on-stall", action="store_true", default=False,
                        help="opt-in bounded post-stall branching (tries <=2 competing hypotheses after stall)")
         s.add_argument("--gpus", default=None,

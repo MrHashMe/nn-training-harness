@@ -47,6 +47,9 @@ def init_proj(proj: Path):
     proj.mkdir(parents=True, exist_ok=True)
     shutil.copytree(KIT / ".claude", proj / ".claude",
                     ignore=shutil.ignore_patterns("worktrees", "state", "backups", "__pycache__"))
+    if (KIT / "src" / "nnharness").is_dir():
+        shutil.copytree(KIT / "src" / "nnharness", proj / ".claude" / "nnharness",
+                        ignore=shutil.ignore_patterns("__pycache__"))
     (proj / "eval").mkdir()
     (proj / "eval/metrics.py").write_text("def acc():\n    return 1.0\n", encoding="utf-8")
     (proj / "train.py").write_text("print('base')\n", encoding="utf-8")

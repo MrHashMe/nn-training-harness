@@ -45,13 +45,25 @@ import time
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parent
+if (KIT / "src" / "nnharness").is_dir() and str(KIT / "src") not in sys.path:
+    sys.path.insert(0, str(KIT / "src"))
+from nnharness.protection import (  # noqa: E402
+    claude_sandbox_settings,
+    detect_protection_level,
+    generate_airgap_files,
+    protection_banner,
+)
+from nnharness.version import VERSION, kit_commit  # noqa: E402
+
 BEGIN = "<!-- nn-training-harness:begin -->"
 END = "<!-- nn-training-harness:end -->"
 GITIGNORE_MARK = "# nn-training harness"
 COPY_TREES = [".claude/skills/nn-training", ".claude/agents", ".claude/hooks"]
 MANIFEST = ".claude/nn-training.manifest.json"
 AGENTS = ("claude", "codex", "cursor")
-KIT_HOOKS = ("nn_guard.py", "nn_session_status.py")
+OPTIONAL_AGENTS = ("gemini",)
+KNOWN_AGENTS = AGENTS + OPTIONAL_AGENTS
+KIT_HOOKS = ("nn_guard.py", "nn_session_status.py", "nn_posttool.py")
 LOCAL = ".claude/settings.local.json"
 POINTER =("The files of this skill live in `.claude/skills/nn-training/`. Read "
            "`.claude/skills/nn-training/SKILL.md` now and follow it; the `references/` and `scripts/` paths it "
@@ -363,13 +375,16 @@ def codex_hooks(py: str) -> dict:
                 "command": f'{exe_text(unix)} "$(git rev-parse --show-toplevel)/.claude/hooks/{script}"{extra}',
                 "commandWindows": f"{win} .claude\\hooks\\{script}{extra}"}
     return {"PreToolUse": [{"hooks": [h("nn_guard.py", " --agent codex", 20)]}],
+            "PostToolUse": [{"hooks": [h("nn_posttool.py", "", 10)]}],
             "SessionStart": [{"hooks": [h("nn_session_status.py", "", 30)]}]}
 
 
 def cursor_hooks(py: str) -> dict:
     """Cursor runs project hooks from the project root. failClosed: a crashed or timed-out guard blocks."""
     g = {"command": f"{exe_text(py)} .claude/hooks/nn_guard.py --agent cursor", "timeout": 20, "failClosed": True}
+    pt = {"command": f"{exe_text(py)} .claude/hooks/nn_posttool.py --agent cursor", "timeout": 10}
     return {"beforeShellExecution": [g], "beforeReadFile": [g], "preToolUse": [g],
+            "afterFileEdit": [pt],
             "sessionStart": [{"command": f"{exe_text(py)} .claude/hooks/nn_session_status.py --agent cursor",
                               "timeout": 30}]}
 
@@ -582,6 +597,12 @@ def install(plan: Plan, a, agents, py: str, old: dict):
                 data = localize(data.decode("utf-8"), py)
             plan.put(target / src.relative_to(KIT), data, owned=True)
 
+    # Vendor pure-stdlib nnharness package into .claude/nnharness/ (zero external deps, tracked for clean uninstall)
+    pkg_src = KIT / "src" / "nnharness"
+    if pkg_src.is_dir():
+        for src in sorted(p for p in pkg_src.rglob("*") if p.is_file() and "__pycache__" not in p.parts and p.suffix == ".py"):
+            plan.put(target / ".claude" / "nnharness" / src.relative_to(pkg_src), src.read_bytes(), owned=True)
+
     cfg_path = target / ".claude" / "nn-training.json"
     default_cfg = json.loads((KIT / ".claude" / "nn-training.json").read_text(encoding="utf-8"))
     cur = load_json(cfg_path)
@@ -592,6 +613,16 @@ def install(plan: Plan, a, agents, py: str, old: dict):
     if cur and added:  # a list the user may have extended: new protected paths are added, none removed
         cfg["harness_paths"] = cfg.get("harness_paths", []) + added
         plan.note("note", cfg_path, "harness_paths gained: " + ", ".join(added))
+
+    sb_mode = getattr(a, "sandbox", None)
+    if sb_mode == "auto":
+        sb_mode = "container" if os.name == "nt" else "native"
+    if sb_mode == "container":
+        cfg["sandbox"] = {"mode": "container", "profile": ".claude/sandbox/Dockerfile.verifier"}
+        for rel, body in generate_airgap_files().items():
+            plan.put(target / rel, body, owned=True)
+    elif sb_mode == "native":
+        cfg["sandbox"] = {"mode": "native"}
     plan.put(cfg_path, dump(cfg), kind="add-missing-keys")
 
     frag = json.loads((KIT / "settings.fragment.json").read_text(encoding="utf-8"))
@@ -599,6 +630,9 @@ def install(plan: Plan, a, agents, py: str, old: dict):
         sp = target / ".claude" / "settings.json"
         with shape_of(sp):
             merged, notes = merge_settings(load_json(sp), frag, a.statusline, py)
+        if sb_mode == "native":
+            merged["sandbox"] = claude_sandbox_settings(cfg)
+            notes.append("Claude Code native sandbox configured (denyRead sealed paths, denyWrite frozen/kit files)")
         plan.put(sp, dump(merged), kind="merge")
         for n in notes:
             plan.note("note", sp, n)
@@ -625,6 +659,10 @@ def install(plan: Plan, a, agents, py: str, old: dict):
         deny += [r for r in ("Read(.env*)", "Write(.claude/hooks/**)", "Write(.claude/nn-training.json)",
                              "Write(.cursor/hooks.json)") if r not in deny]
         plan.put(cp, dump(cli), kind="merge")
+    if "gemini" in agents:
+        fm, _ = frontmatter((KIT / ".claude/skills/nn-training/SKILL.md").read_text(encoding="utf-8"))
+        plan.put(target / ".agents/skills/nn-training/SKILL.md",
+                 f"---\nname: {fm['name']}\ndescription: {fm['description']}\n---\n\n{POINTER}", owned=True)
     port_agents(plan, agents, py)
 
     mcp = json.loads((KIT / "mcp.json").read_text(encoding="utf-8")).get("mcpServers", {})
@@ -645,11 +683,14 @@ def install(plan: Plan, a, agents, py: str, old: dict):
     hashes = dict(old.get("blocks") or {})
     if agents == ["claude"]:
         hashes["CLAUDE.md"] = put_block(plan, target / "CLAUDE.md", block, hashes.get("CLAUDE.md"))
-    else:  # one copy of the rules: AGENTS.md, which Codex and Cursor read and Claude Code imports
+    else:  # one copy of the rules: AGENTS.md, which Codex, Cursor and Gemini read and Claude Code imports
         hashes["AGENTS.md"] = put_block(plan, target / "AGENTS.md", block, hashes.get("AGENTS.md"))
         if "claude" in agents:
             hashes["CLAUDE.md"] = put_block(plan, target / "CLAUDE.md", "The nn-training harness rules are in "
                                             "AGENTS.md, imported here:\n\n@AGENTS.md", hashes.get("CLAUDE.md"))
+        if "gemini" in agents:
+            hashes["GEMINI.md"] = put_block(plan, target / "GEMINI.md", "The nn-training harness rules are in "
+                                            "AGENTS.md, imported here:\n\n@AGENTS.md", hashes.get("GEMINI.md"))
 
     jp = target / "experiments" / "JOURNAL.md"
     if not jp.exists():
@@ -664,7 +705,8 @@ def install(plan: Plan, a, agents, py: str, old: dict):
             plan.remove(p, "no longer part of the kit")
         elif p.exists():
             plan.note("keep", p, "no longer part of the kit, but edited after install: left in place")
-    plan.put(target / MANIFEST, dump({"installed": time.strftime("%Y-%m-%d"), "python": py, "agents": agents,
+    plan.put(target / MANIFEST, dump({"version": VERSION, "commit": kit_commit(KIT),
+                                      "installed": time.strftime("%Y-%m-%d"), "python": py, "agents": agents,
                                       "blocks": hashes, "files": plan.files}))
     if "claude" in agents:
         guard_elsewhere(plan, frag, py, a.worktrees)
@@ -706,7 +748,7 @@ def uninstall(plan: Plan, old: dict):
             plan.remove(p)
         elif p.exists():
             plan.note("keep", p, "edited after install: left in place")
-    for name in ("CLAUDE.md", "AGENTS.md"):
+    for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
         strip_block(plan, target / name)
     plan.remove(target / MANIFEST)
     if not plan.dry:  # bytecode caches of the removed scripts, then the folders that are empty now
@@ -721,17 +763,27 @@ def uninstall(plan: Plan, old: dict):
 
 def main():
     ap = argparse.ArgumentParser(description="Install, upgrade or remove the nn-training harness.")
-    ap.add_argument("--target", required=True, help="project repository root")
-    ap.add_argument("--agents", help="claude, codex, cursor (comma separated) or all")
+    ap.add_argument("--version", action="store_true", help="print harness version and kit commit, then exit")
+    ap.add_argument("--target", help="project repository root")
+    ap.add_argument("--agents", help="claude, codex, cursor, gemini (comma separated) or all")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--uninstall", action="store_true")
     ap.add_argument("--statusline", action="store_true")
+    ap.add_argument("--sandbox", choices=("native", "container", "auto"),
+                    help="configure OS sandbox: native (Claude Code denyRead/denyWrite on POSIX/WSL2), "
+                         "container (opt-in Docker/Podman air-gap verifier), or auto")
     ap.add_argument("--mcp", action="store_true")
     ap.add_argument("--no-mcp", action="store_true", help=argparse.SUPPRESS)  # the default now; kept for old commands
     ap.add_argument("--runs-dir", default="runs")
     ap.add_argument("--python-cmd")
     ap.add_argument("--worktrees", action="store_true")
     a = ap.parse_args()
+    if a.version:
+        c = kit_commit(KIT)
+        print(f"nn-training-harness {VERSION}" + (f" ({c})" if c else ""))
+        return 0
+    if not a.target:
+        ap.error("--target is required (unless --version is passed)")
     target = Path(a.target).expanduser().resolve()
     if not target.is_dir():
         sys.exit(f"install: target {target} is not a directory")
@@ -743,10 +795,10 @@ def main():
         def run(p):
             uninstall(p, old)
     else:
-        agents = [x.strip() for x in (a.agents or ",".join(old.get("agents") or ["claude"])).split(",") if x.strip()]
-        agents = list(AGENTS) if agents == ["all"] else [x for x in AGENTS if x in agents]
+        raw_agents = [x.strip() for x in (a.agents or ",".join(old.get("agents") or ["claude"])).split(",") if x.strip()]
+        agents = list(AGENTS) if raw_agents == ["all"] else [x for x in KNOWN_AGENTS if x in raw_agents]
         if not agents or (a.agents and len(agents) != len(set(a.agents.replace("all", ",".join(AGENTS)).split(",")))):
-            sys.exit(f"install: --agents takes {', '.join(AGENTS)} or all")
+            sys.exit(f"install: --agents takes {', '.join(KNOWN_AGENTS)} or all")
         py = a.python_cmd or old.get("python") or load_json(target / ".claude/nn-training.json").get("python") \
             or legacy_python(target) or ("python" if os.name == "nt" else "python3")
         check_python(py)
@@ -772,7 +824,9 @@ def main():
         print(f"Backups of {plan.backed_up} changed file(s): {os.path.relpath(plan.backup_dir, target)}")
     if not a.dry_run and not a.uninstall:
         kickoff = (KIT / "KICKOFF_PROMPT.md").as_posix()
-        print(f"\nInstalled for: {', '.join(agents)} (interpreter: {py}). Next: restart the agent in this repository, "
+        pinfo = detect_protection_level(target)
+        print(f"\n{protection_banner(pinfo)}")
+        print(f"Installed nn-training-harness v{VERSION} for: {', '.join(agents)} (interpreter: {py}). Next: restart the agent in this repository, "
               f"run `{exe_text(py)} .claude/skills/nn-training/scripts/expctl.py selftest`, then paste "
               f"`{kickoff}` (it stays in the kit folder; fill in the Project card first).")
     return 0

@@ -94,8 +94,19 @@ def main():
             continue
         active.append((d.name, hb))
     prefix = f"[{model}] " if model else ""
+    badge = ""
+    try:
+        for cand in (root / ".claude", Path(__file__).resolve().parents[2] / "src", root / "src"):
+            if (cand / "nnharness").is_dir() and str(cand) not in sys.path:
+                sys.path.insert(0, str(cand))
+                break
+        from nnharness.protection import detect_protection_level
+        pinfo = detect_protection_level(root, cfg)
+        badge = f"[L{pinfo['level']}" + ("!TAMPER" if pinfo.get("tampered") else "") + "] "
+    except Exception:  # noqa: BLE001
+        pass
     if not active and not stalled:
-        print(f"{prefix}train: idle")
+        print(f"{prefix}{badge}train: idle")
         return 0
     parts = [f"train: {len(active)} running"]
     if active:
@@ -116,7 +127,7 @@ def main():
         parts.append(seg)
     if stalled:
         parts.append(f"{stalled} STALLED")
-    print(prefix + " | ".join(parts))
+    print(prefix + badge + " | ".join(parts))
     return 0
 
 

@@ -1,0 +1,111 @@
+"""Version metadata, schema validation, and path helpers (Python 3.8+, stdlib only)."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
+
+VERSION = "2.0.0"
+SCHEMA_VERSION = 2
+MIN_PYTHON: Tuple[int, int] = (3, 8)
+
+# Agent host versions last checked against the harness hook contracts (drift canary baseline).
+VERIFIED_AGENTS: Dict[str, str] = {
+    "claude": "2.1.x",
+    "codex": "0.1.x",
+    "cursor": "3.27.x",
+    "gemini": "0.1.x",
+}
+
+KNOWN_SCHEMAS: Dict[str, int] = {
+    "expctl.status": 2,
+    "expctl.manifest": 2,
+    "expctl.score": 1,
+    "expctl.claim": 1,
+    "expctl.integrity": 1,
+    "expctl.plan": 1,
+    "expctl.export": 1,
+    "nnloop.state": 2,
+    "nnremote.ledger": 2,
+}
+
+
+class SchemaError(ValueError):
+    """Raised when a record declares a schema version newer or incompatible with this harness."""
+
+
+def parse_schema(value: Any) -> Tuple[Optional[str], Optional[int]]:
+    """Parse 'prefix/vN' or integer schema markers into (prefix, version)."""
+    if value is None:
+        return None, None
+    if isinstance(value, int):
+        return None, value
+    text = str(value).strip()
+    if "/v" in text:
+        prefix, _, ver = text.rpartition("/v")
+        try:
+            return prefix, int(ver)
+        except ValueError:
+            return prefix, None
+    return text, None
+
+
+def check_schema(record: Any, expected_prefix: Optional[str] = None, max_version: Optional[int] = None) -> None:
+    """Reject unknown or future schema versions with an actionable message."""
+    if not isinstance(record, dict) or "schema" not in record or record["schema"] is None:
+        return
+    prefix, ver = parse_schema(record["schema"])
+    if expected_prefix and prefix is not None and prefix != expected_prefix:
+        raise SchemaError(
+            f"Unsupported record schema {record['schema']!r} (expected prefix {expected_prefix!r}). "
+            f"Upgrade nn-training-harness (current {VERSION}) or inspect the file."
+        )
+    limit = max_version if max_version is not None else (
+        KNOWN_SCHEMAS.get(expected_prefix or prefix or "", SCHEMA_VERSION)
+    )
+    if ver is None:
+        raise SchemaError(
+            f"Unrecognized schema version {record['schema']!r} (supported up to v{limit} in harness {VERSION})."
+        )
+    if ver > limit:
+        raise SchemaError(
+            f"Record schema {record['schema']!r} is newer than this harness supports (max v{limit} in {VERSION}). "
+            f"Upgrade the kit before reading or modifying this record."
+        )
+
+
+def kit_commit(root: Optional[Path] = None) -> Optional[str]:
+    """Best-effort short git HEAD SHA of the kit repository, or None outside git."""
+    base = root or Path(__file__).resolve().parents[2]
+    try:
+        r = subprocess.run(
+            ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=" + os.devnull,
+             "-C", str(base), "rev-parse", "--short=12", "HEAD"],
+            capture_output=True, text=True, timeout=10,
+        )
+        return r.stdout.strip() or None if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def find_kit_scripts(anchor: Optional[Path] = None) -> Path:
+    """Locate `.claude/skills/nn-training/scripts` from either `src/nnharness` or `.claude/nnharness`."""
+    here = (anchor or Path(__file__)).resolve()
+    for parent in (here, *here.parents):
+        cand = parent / ".claude" / "skills" / "nn-training" / "scripts"
+        if cand.is_dir():
+            return cand
+        cand2 = parent / "skills" / "nn-training" / "scripts"
+        if cand2.is_dir():
+            return cand2
+    raise FileNotFoundError("Could not locate .claude/skills/nn-training/scripts from " + str(here))
+
+
+def ensure_scripts_on_path(anchor: Optional[Path] = None) -> Path:
+    scripts = find_kit_scripts(anchor)
+    s = str(scripts)
+    if s not in sys.path:
+        sys.path.insert(0, s)
+    return scripts

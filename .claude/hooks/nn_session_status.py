@@ -36,6 +36,15 @@ def main(argv=None):
         cfg = expctl.load_config(root)
         st = expctl.build_status(root, cfg, with_gpu=True)
         lines.append("nn-training harness - live experiment status (authoritative; do not rely on memory of runs):")
+        try:
+            for cand in (root / ".claude", Path(__file__).resolve().parents[2] / "src", root / "src"):
+                if (cand / "nnharness").is_dir() and str(cand) not in sys.path:
+                    sys.path.insert(0, str(cand))
+                    break
+            from nnharness.protection import detect_protection_level, protection_banner
+            lines.append(protection_banner(detect_protection_level(root, cfg)))
+        except Exception:  # noqa: BLE001
+            pass
         lines.append(expctl.brief_text(st))
         prot = []
         if cfg.get("sealed_paths"):

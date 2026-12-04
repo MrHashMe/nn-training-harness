@@ -109,6 +109,58 @@ import time
 import unicodedata
 from pathlib import Path
 
+
+def _bootstrap_nnharness():
+    here = Path(__file__).resolve()
+    for base in (here.parents[3], here.parents[4] / "src"):
+        if (base / "nnharness").is_dir():
+            s = str(base)
+            if s not in sys.path:
+                sys.path.insert(0, s)
+            return True
+    return False
+
+
+_HAS_NNHARNESS = _bootstrap_nnharness()
+if _HAS_NNHARNESS:
+    from nnharness.integrity import (  # noqa: E402
+        append_integrity_event,
+        freeze_state as _nh_freeze,
+        read_tamper as _nh_read_tamper,
+        verify_integrity as _nh_verify,
+        write_claim as _nh_write_claim,
+    )
+    from nnharness.protection import detect_protection_level, protection_banner  # noqa: E402
+    from nnharness.score import score_run as _nh_score_run  # noqa: E402
+    from nnharness.version import VERSION as HARNESS_VERSION  # noqa: E402
+    from nnharness.winjob import JobObject as _WinJobObject  # noqa: E402
+else:
+    HARNESS_VERSION = "2.0.0"
+
+    def _nh_missing(*_a, **_kw):
+        raise RuntimeError("nnharness package not found in .claude/nnharness or src/nnharness; run install.py")
+
+    def _nh_read_tamper(_root):
+        return None
+
+    def append_integrity_event(*_a, **_kw):
+        return None
+
+    def detect_protection_level(_root, _cfg=None):
+        return {"level": 1, "label": "guard only", "platform": sys.platform, "tampered": False, "layers": {}, "caveats": []}
+
+    def protection_banner(info):
+        return f"Protection Level {info.get('level', 1)}/4 [{info.get('platform', sys.platform)}]"
+
+    class _WinJobObject:
+        active = False
+        def __init__(self, *a, **kw): pass
+        def assign_pid(self, pid): return False
+        def terminate(self, code=1): return False
+        def close(self): pass
+
+    _nh_freeze = _nh_verify = _nh_write_claim = _nh_score_run = _nh_missing
+
 SCHEMA_STATUS = "expctl.status/v1"
 SCHEMA_MANIFEST = "expctl.manifest/v1"
 CONFIG_REL = ".claude/nn-training.json"
@@ -1422,11 +1474,17 @@ def list_run_dirs(rdir: Path, limit=None):
 
 
 def metric_for(run_files, cfg):
-    """(value, source, ckpt, step, why_not) for the configured selection metric, without silent fallbacks."""
+    """(value, source, ckpt, step, why_not) for the configured selection metric, without silent fallbacks.
+
+    Prefers an independent evaluator `score.json` over trainer-written `result.json` whenever present and ok.
+    """
     name = (cfg.get("metric") or {}).get("name")
     select = (cfg.get("metric") or {}).get("select", "best")
     if not name:
         return None, None, None, None, "metric.name not configured"
+    sc = run_files.get("score") if isinstance(run_files.get("score"), dict) else None
+    if sc and sc.get("status") == "ok" and sc.get("metric") in (None, name) and is_num(sc.get("value")):
+        return float(sc["value"]), "evaluator", sc.get("checkpoint"), None, None
     res = run_files.get("result") if isinstance(run_files.get("result"), dict) else {}
     src = res or (run_files.get("heartbeat") if isinstance(run_files.get("heartbeat"), dict) else {}) or {}
     if select == "best":
@@ -1629,8 +1687,16 @@ def load_run(root: Path, d: Path, cfg, t: float):
             run["duration_s"] = res["duration_s"]
         if res.get("nonfinite"):
             run["nonfinite"] = res.get("nonfinite")
-    val, src, ckpt, step, why = metric_for({"result": res, "heartbeat": hb}, cfg)
+    sc = _dict_or_none(read_json(d / "score.json"), "score", errors)
+    val, src, ckpt, step, why = metric_for({"score": sc, "result": res, "heartbeat": hb}, cfg)
     run["metric"] = {"value": val, "source": src, "step": step, "ckpt": ckpt, "why_missing": why}
+    if isinstance(sc, dict):
+        run["metric"]["score_status"] = sc.get("status")
+        run["metric"]["constraints_ok"] = sc.get("constraints_ok")
+        if is_num(sc.get("trainer_reported_value")):
+            run["metric"]["trainer_reported_value"] = sc.get("trainer_reported_value")
+        if is_num(sc.get("discrepancy")):
+            run["metric"]["discrepancy"] = sc.get("discrepancy")
     if ckpt:
         cp = Path(ckpt)
         if not cp.is_absolute():
@@ -2617,6 +2683,9 @@ def cmd_supervise(args):
             log.close()
         except OSError:
             pass
+    job = _WinJobObject(kill_on_close=True)
+    if job.active:
+        job.assign_pid(child.pid)
     awake = keep_awake(child.pid)
     # The command runs from here on, so nothing below ends this process before the command has ended: a record of its
     # process that cannot be written now is tried again at each round of the loop below. recorded_ts is this moment,
@@ -2625,6 +2694,7 @@ def cmd_supervise(args):
     pid_rec = {"pid": child.pid, "pgid": child.pid, "supervisor_pid": os.getpid(), "started_at": t0,
                "proc_start": proc_start_time(child.pid), "proc_key": proc_key(child.pid),
                "supervisor_key": proc_key(os.getpid()), "supervisor_start": proc_start_time(os.getpid()),
+               "win32_job": bool(job.active),
                "recorded_ts": now(), **({"keep_awake_pid": awake.pid} if awake else {})}
     recorded = record("pid.json", pid_rec)
     state = {"stop_at": None, "late_at": None, "why": None, "killed": False}  # the two times: time.monotonic()
@@ -2684,7 +2754,12 @@ def cmd_supervise(args):
                 m > state["stop_at"] + kill_after
                 or state["late_at"] is not None and m > state["late_at"] + kill_after_default):
             state["killed"] = True
+            if job.active:
+                job.terminate(1)
             signal_group(child.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+    if job.active:
+        job.terminate(0)
+        job.close()
     if awake:  # it ends with the run by itself; this covers a child that left a process behind under its own pid
         awake.kill()
         awake.wait()
@@ -3352,6 +3427,9 @@ def cmd_compare(args):
     than the run-to-run noise. It reads the runs' records: nothing is run and nothing is written."""
     root = find_root(args.root)
     cfg = load_config(root)
+    if not getattr(args, "allow_tampered", False) and _nh_read_tamper(root) is not None:
+        return fail(2, "Project is marked TAMPERED (a frozen or harness file changed after freeze). "
+                       "Review the diff and run `expctl freeze` before comparing runs.")
     name, direction = (cfg.get("metric") or {}).get("name"), (cfg.get("metric") or {}).get("direction")
     if not name or direction not in ("maximize", "minimize"):
         return fail(2, f"metric.name and metric.direction (maximize or minimize) must be set in {CONFIG_REL}")
@@ -3424,6 +3502,19 @@ def cmd_compare(args):
         warn.append(f"recorded checkpoint is missing on disk for {len(missing_ckpts)} run(s) "
                     f"({', '.join(missing_ckpts[:5])}): the claimed score cannot be independently verified from "
                     f"that artifact")
+    discrepant = [
+        f"{r['run_id']} (trainer={r['metric']['trainer_reported_value']:.4g} vs evaluator={r['metric']['value']:.4g})"
+        for r in a + b
+        if (r.get("metric") or {}).get("source") == "evaluator"
+        and is_num((r.get("metric") or {}).get("discrepancy"))
+        and abs(r["metric"]["discrepancy"]) > 1e-6
+    ]
+    if discrepant:
+        warn.append(f"trainer-reported metric disagreed with independent evaluator score on {len(discrepant)} run(s): "
+                    f"{'; '.join(discrepant[:4])}. Using independent evaluator scores.")
+    if "best" in sources and (cfg.get("metric") or {}).get("select", "best") == "best":
+        warn.append("scores use trainer-selected 'best' checkpoint on the compared split (selection bias risk); "
+                    "run `expctl score <run>` for independent frozen-evaluator scores")
     hashes = sorted({str(r.get("frozen_hash")) for r in a + b})
     for key, lim in (("duration_s", 1.25), ("step", 1.1)):  # an unequal budget is the commonest unfair comparison
         ma, mb = ([statistics.median(x)] if x else [] for x in ([r[key] for r in g if finite(r.get(key)) and r[key] > 0]
@@ -3534,8 +3625,58 @@ def cmd_compare(args):
             "seed_correlation": corr, "by_seed": by_seed,
             "seeds_needed": need, "for_difference": sig(eff) if need else None})
     out.update(left_out=left or None, warnings=warn or None)
+    if getattr(args, "claim", False):
+        cpath = _nh_write_claim(root, cfg, out, meta={"a": args.a, "b": args.b, "alpha": args.alpha, "tried": args.tried},
+                                lock_fn=locked)
+        out["claim_file"] = rel_to(root, cpath)
     print(json.dumps(clean(out), indent=1))
     return 0
+
+
+def cmd_score(args):
+    """Independently score RUN using the frozen evaluator in an isolated process."""
+    root = find_root(args.root)
+    cfg = load_config(root)
+    d = resolve_run(root, cfg, args.run)
+    eval_cmd = shlex.split(args.eval_cmd) if getattr(args, "eval_cmd", None) else None
+    out = _nh_score_run(
+        root, cfg, d,
+        eval_cmd=eval_cmd,
+        timeout_s=float(args.timeout),
+        split=args.split,
+        isolate_handoff=bool(args.isolate),
+        allow_tampered=bool(args.allow_tampered),
+        lock_fn=locked,
+    )
+    print(json.dumps(clean(out), indent=1))
+    return 0 if out.get("ok") else 1
+
+
+def cmd_freeze(args):
+    """Snapshot frozen evaluator + kit/hook files, clear any tamper flag, and record in integrity.jsonl."""
+    root = find_root(args.root)
+    cfg = load_config(root)
+    snap = _nh_freeze(root, cfg, note=args.note or "", lock_fn=locked)
+    pinfo = detect_protection_level(root, cfg)
+    out = {
+        "ok": True,
+        "bundle_hash": snap["bundle_hash"],
+        "file_count": len(snap["files"]),
+        "files": sorted(snap["files"].keys()),
+        "protection_level": pinfo["level"],
+        "protection_banner": protection_banner(pinfo),
+    }
+    print(json.dumps(clean(out), indent=1))
+    return 0
+
+
+def cmd_verify(args):
+    """Verify hash-chained integrity.jsonl, live frozen files, recorded scores, and claim files."""
+    root = find_root(args.root)
+    cfg = load_config(root)
+    out = _nh_verify(root, cfg, target=getattr(args, "target", None))
+    print(json.dumps(clean(out), indent=1))
+    return 0 if out.get("ok") else 1
 
 
 def cmd_hash(args):
@@ -3658,6 +3799,9 @@ def cmd_final_eval(args):
     test split, so the first use is recorded before the command starts and a further one needs a stated reason."""
     root = find_root(args.root)
     cfg = load_config(root)
+    if _nh_read_tamper(root) is not None:
+        return fail(2, "Project is marked TAMPERED (a frozen or harness file changed after freeze). "
+                       "Inspect the diff and run `expctl freeze` before running final-eval.")
     cmds = [re.sub(r"\s+", " ", str(c).strip()) for c in cfg.get("final_eval_commands") or [] if str(c).strip()]
     if not cmds or not 1 <= (args.which or 1) <= len(cmds) or (len(cmds) > 1 and not args.which):
         return fail(2, f"{CONFIG_REL} must hold one final_eval_commands entry, or --which N must name one of several",
@@ -3742,6 +3886,14 @@ def cmd_final_eval(args):
     digest = hashlib.sha256(log.read_bytes()).hexdigest() if log.is_file() else None
     note(event="end", use=use, nonce=nonce, exit_code=code, error=err, seconds=round(now() - t0, 1), output_sha256=digest,
          output_tail=out)
+    try:
+        append_integrity_event(
+            root, "final_eval",
+            {"use": use, "exit_code": code, "output_sha256": digest, "log": rel_to(root, log)},
+            lock_fn=locked,
+        )
+    except OSError:
+        pass
     jpath = root / (cfg.get("journal") or "experiments/JOURNAL.md")
     jpath.parent.mkdir(parents=True, exist_ok=True)
     with open(jpath, "a", encoding="utf-8", newline="\n") as f:
@@ -4134,6 +4286,8 @@ def cmd_selftest(args):
         txt = hooks_text(root, agent)
         where = "project settings" if agent == "claude" else hook_files.get(agent, ("?",))[0]
         add(f"guard hook registered in {where}", "nn_guard.py" in txt, f"{agent}: -> .claude/hooks/nn_guard.py")
+        add(f"tripwire hook registered ({agent})", "nn_posttool.py" in txt,
+            f"{agent}: -> .claude/hooks/nn_posttool.py", required=False)
         add(f"session-status hook registered ({agent})", "nn_session_status.py" in txt,
             f"{agent}: -> .claude/hooks/nn_session_status.py")
     # a session reads the settings of the checkout it starts in, so the seals bind it only where the guard is registered
@@ -4235,7 +4389,16 @@ def cmd_selftest(args):
     add("training code uses runlog", bool(uses and uses.strip()),
         (uses or "").strip()[:200] or "not found yet (Phase 1)", required=False)
     ok = all(c["ok"] for c in checks if c["required"])
-    print(json.dumps(clean({"ok": ok, "root": str(root), "checks": checks}), indent=1))
+    pinfo = detect_protection_level(root, cfg)
+    print(json.dumps(clean({
+        "ok": ok,
+        "version": HARNESS_VERSION,
+        "root": str(root),
+        "protection_level": pinfo["level"],
+        "protection_banner": protection_banner(pinfo),
+        "protection": pinfo,
+        "checks": checks,
+    }), indent=1))
     return 0 if ok else 1
 
 
@@ -4326,7 +4489,29 @@ def main(argv=None):
     s.add_argument("--unpaired", action="store_true",
                    help="compare as independent groups even where both ran the same seeds once each: for a benchmark on "
                         "which the seed does not tie the scores of two versions together")
+    s.add_argument("--claim", action="store_true",
+                   help="write a verifiable claim artifact under runs/_claims/ anchored in integrity.jsonl")
+    s.add_argument("--allow-tampered", action="store_true",
+                   help="override tamper refusal (for diagnostic inspection only)")
     s.set_defaults(fn=cmd_compare)
+
+    s = sub.add_parser("score", help="independently score a run's checkpoint with the frozen evaluator")
+    s.add_argument("run", help="run id, unique prefix/suffix, or 'latest'")
+    s.add_argument("--eval-cmd", help="override evaluator command (supports {python}, {run_dir}, {ckpt}, {split})")
+    s.add_argument("--split", default="val", help="evaluation split label (default: val)")
+    s.add_argument("--timeout", type=float, default=300.0, help="evaluator timeout in seconds (default: 300)")
+    s.add_argument("--isolate", action="store_true",
+                   help="Harbor-style isolated artifact handoff: copy only checkpoint + manifest to a clean temp dir")
+    s.add_argument("--allow-tampered", action="store_true")
+    s.set_defaults(fn=cmd_score)
+
+    s = sub.add_parser("freeze", help="snapshot frozen evaluator + kit/hook hashes and activate Level 2 tripwire")
+    s.add_argument("--note", help="optional protocol note recorded in integrity.jsonl")
+    s.set_defaults(fn=cmd_freeze)
+
+    s = sub.add_parser("verify", help="verify integrity.jsonl hash chain, live frozen files, scores and claim files")
+    s.add_argument("target", nargs="?", help="optional claim file path or name (default: verify all claims)")
+    s.set_defaults(fn=cmd_verify)
 
     s = sub.add_parser("final-eval", help="run the configured final evaluation once, with a receipt (requires user approval)")
     s.add_argument("--again", metavar="REASON", help="reason for a further use; recorded in the receipt and the journal")

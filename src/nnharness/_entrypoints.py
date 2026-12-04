@@ -1,0 +1,32 @@
+"""Thin entrypoints routing `expctl`, `nnloop`, and `nnremote` console scripts to `.claude/` scripts."""
+from __future__ import annotations
+
+import runpy
+import sys
+from pathlib import Path
+from typing import List, Optional
+
+from .version import ensure_scripts_on_path
+
+
+def _run_script(script_name: str, argv: Optional[List[str]] = None) -> int:
+    scripts = ensure_scripts_on_path(Path(__file__))
+    mod_name = script_name[:-3] if script_name.endswith(".py") else script_name
+    mod = __import__(mod_name)
+    fn = getattr(mod, "main", None)
+    if callable(fn):
+        return int(fn(argv if argv is not None else sys.argv[1:]) or 0)
+    runpy.run_path(str(scripts / script_name), run_name="__main__")
+    return 0
+
+
+def expctl_main(argv: Optional[List[str]] = None) -> int:
+    return _run_script("expctl.py", argv)
+
+
+def nnloop_main(argv: Optional[List[str]] = None) -> int:
+    return _run_script("nnloop.py", argv)
+
+
+def nnremote_main(argv: Optional[List[str]] = None) -> int:
+    return _run_script("nnremote.py", argv)

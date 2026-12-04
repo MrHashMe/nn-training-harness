@@ -2031,6 +2031,9 @@ class Campaign:
         (self.dir / "stop.request").unlink(missing_ok=True)
         self.save()
         try:
+            if expctl._nh_read_tamper(self.root) is not None:
+                raise Stop("project is marked TAMPERED (frozen or harness file modified outside approval); "
+                           "inspect the diff and run `expctl freeze` before resuming nnloop")
             self.verify()
             if not st.get("baseline"):  # before the scout: a task that does not run should cost no agent usage
                 self.baseline()

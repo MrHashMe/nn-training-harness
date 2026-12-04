@@ -556,10 +556,14 @@ SQLITE_CLI = re.compile(_GO + r"(?i:sqlite3(?:\.exe)?)" + _WEND + r"(?![^;&|\n]*
 ALWAYS_HARNESS = (
     ".claude/state/guard.log",
     ".claude/state/split-audits.jsonl",
+    ".claude/state/integrity.jsonl",
+    ".claude/state/tamper.json",
     ".claude/nn-training.manifest.json",
     ".claude/state/remote-ledger.jsonl",
     ".claude/state/final-eval/**",
     ".claude/state/frozen-hashes.json",
+    ".claude/nnharness/**",
+    ".claude/hooks/nn_posttool.py",
 )
 CREDENTIAL_PATH = re.compile(
     r"(?:^|/)(?:\.env(?:\.(?!example$|sample$|template$|dist$)[\w.-]+)?$|"

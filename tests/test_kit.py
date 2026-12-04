@@ -145,6 +145,9 @@ def setup(tmp: Path):
     # not what a session leaves in a working checkout: its worktrees are whole copies of the kit, and copied into
     # every test project they slow each test down and put files there that the tests do not expect
     shutil.copytree(KIT / ".claude", proj / ".claude", ignore=shutil.ignore_patterns("worktrees", "state"))
+    if (KIT / "src" / "nnharness").is_dir():
+        shutil.copytree(KIT / "src" / "nnharness", proj / ".claude" / "nnharness",
+                        ignore=shutil.ignore_patterns("__pycache__"))
     (proj / "tools").mkdir()
     shutil.copy(KIT / ".claude/skills/nn-training/scripts/runlog.py", proj / "tools/runlog.py")
     (proj / "train.py").write_text(TRAIN)
@@ -180,6 +183,14 @@ def wait_for(fn, timeout=20, every=0.2):
             return v
         time.sleep(every)
     return None
+
+
+def must_wait(fn, timeout=20, label="wait_for condition", every=0.2):
+    """D13: never silently drop a wait_for() timeout."""
+    v = wait_for(fn, timeout=timeout, every=every)
+    if not v:
+        check(False, f"wait_for timed out after {timeout}s: {label}")
+    return v
 
 
 def state_of(proj, rid):
@@ -598,7 +609,7 @@ def env_tests(tmp):
 
     for i, name in enumerate(("python", "python.exe", "PYTHON") if os.name == "nt" else ("python",)):
         run = jout(kit("launch", "--name", f"bare{i}", "--snapshot", "none", "--", name, "-c", say))
-        wait_for(lambda: (proj / run["run_dir"] / "exit.json").exists(), 30)
+        must_wait(lambda: (proj / run["run_dir"] / "exit.json").exists(), 30, f"bare{i} exit.json")
         check(inside((proj / run["run_dir"] / "stdout.log").read_text(encoding="utf-8", errors="replace"))
               and json.loads((proj / run["run_dir"] / "manifest.json").read_text(encoding="utf-8"))["cmd"] == [name, "-c", say],
               f"a launched `{name} ...` runs in the environment's interpreter, and its record keeps the command as written")
@@ -713,7 +724,7 @@ def env_tests(tmp):
           "relative path with forward slashes and no ending is the file at that path (was: refused, or recorded and not started)")
     for i, name in enumerate((rel2, rel2 + ".exe")):
         run = jout(kit("launch", "--name", f"rel{i}", "--snapshot", "none", "--", name, "-c", say, env=env2))
-        wait_for(lambda: (proj / run["run_dir"] / "exit.json").exists(), 30)
+        must_wait(lambda: (proj / run["run_dir"] / "exit.json").exists(), 30, f"rel{i} exit.json")
         check(inside((proj / run["run_dir"] / "stdout.log").read_text(encoding="utf-8", errors="replace"), proj / "env2")
               and json.loads((proj / run["run_dir"] / "manifest.json").read_text(encoding="utf-8"))["cmd"] == [name, "-c", say],
               f"a launched `{name} ...` is the file at that path too (was: not started), and its record keeps the command as written")
@@ -755,6 +766,29 @@ def near(a, b, tol=1e-9):
 
 def main():
     tmp = Path(tempfile.mkdtemp(prefix="nnkit-"))
+    try:
+        return _main_body(tmp)
+    except BaseException as e:
+        FAILS.append(f"uncaught {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        print("\nRESULT:", f"{len(FAILS)} FAILURES")
+        for f in FAILS:
+            print("  -", f)
+        return 1
+    finally:
+        try:
+            proj_dir = tmp / "proj"
+            if (proj_dir / ".claude/skills/nn-training/scripts/expctl.py").is_file():
+                st = jout(expctl(proj_dir, "status", "--no-gpu"))
+                for a in st.get("active") or []:
+                    expctl(proj_dir, "stop", a["run_id"], "--kill-after", "0s", "--wait", "10s", timeout=20)
+        except Exception:
+            pass
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _main_body(tmp: Path):
     proj = setup(tmp)
     print("project:", proj)
 
@@ -841,7 +875,7 @@ def main():
     def launched(name):  # the frozen files' hash in a new run's record, and the one `expctl hash` prints right after
         d = side / jout(sh(xp + ["launch", "--name", name, "--snapshot", "none", "--allow-duplicate", "--", PY, "-c", "pass"],
                            cwd=side))["run_dir"]
-        wait_for(lambda: (d / "exit.json").exists(), 30)
+        must_wait(lambda: (d / "exit.json").exists(), 30, f"frozen launch {d.name} exit.json")
         return json.loads((d / "manifest.json").read_text()).get("frozen_hash"), jout(sh(xp + ["hash"], cwd=side))["frozen_hash"]
 
     h1, said1 = launched("a")
@@ -993,7 +1027,7 @@ def main():
     # mid-run status
     ok_running = wait_for(lambda: state_of(proj, rid_ok)[0] == "running", 15)
     check(bool(ok_running), "ok-run observed running")
-    wait_for(lambda: any(a.get("step") for a in jout(expctl(proj, "status", "--no-gpu"))["active"] if a["run_id"] == rid_ok), 10)
+    must_wait(lambda: any(a.get("step") for a in jout(expctl(proj, "status", "--no-gpu"))["active"] if a["run_id"] == rid_ok), 10, "ok-run step reported")
     st = jout(expctl(proj, "status", "--no-gpu"))
     act = [a for a in st["active"] if a["run_id"] == rid_ok]
     check(bool(act) and "progress" in act[0], "active entry has progress")
@@ -1086,7 +1120,7 @@ def main():
 
     # graceful stop of a polling run
     long = jout(expctl(proj, "launch", "--name", "long", "--", PY, "train.py", "--steps", "5000", "--sleep", "0.02"))
-    wait_for(lambda: state_of(proj, long["run_id"])[0] == "running", 15)
+    must_wait(lambda: state_of(proj, long["run_id"])[0] == "running", 15, "long run running")
     mac = sys.platform == "darwin"  # there a live run holds off idle sleep with the system's caffeinate
 
     def no_process(pid):  # used on macOS only: signal 0 asks whether the process exists
@@ -1114,7 +1148,7 @@ def main():
     # Elsewhere a stop reads no command line, and the run is stopped by its own process, as before
     way = "supervisor" if sys.platform.startswith("linux") else "process"
     reuse = jout(expctl(proj, "launch", "--name", "reuse", "--", PY, "train.py", "--steps", "5000", "--sleep", "0.02"))
-    wait_for(lambda: state_of(proj, reuse["run_id"])[0] == "running", 15)
+    must_wait(lambda: state_of(proj, reuse["run_id"])[0] == "running", 15, "reuse run running")
     by = subprocess.Popen([PY, "-c", "import time; time.sleep(120)"])
     pjp = proj / reuse["run_dir"] / "pid.json"
     pj = json.loads(pjp.read_text())
@@ -1127,7 +1161,7 @@ def main():
           f"stop leaves a program alone that only has the recorded supervisor's pid ({stp3}, bystander {by.poll()})")
     # the record of an older launch has no start time of the supervisor: the launch's own time stands for it
     old = jout(expctl(proj, "launch", "--name", "oldrec", "--", PY, "train.py", "--steps", "5000", "--sleep", "0.02", "--seed", "7"))
-    wait_for(lambda: state_of(proj, old["run_id"])[0] == "running", 15)
+    must_wait(lambda: state_of(proj, old["run_id"])[0] == "running", 15, "oldrec run running")
     pjp = proj / old["run_dir"] / "pid.json"
     pj = {k: v for k, v in json.loads(pjp.read_text()).items() if k not in ("supervisor_start", "supervisor_key")}
     pjp.write_text(json.dumps(dict(pj, supervisor_pid=by.pid, started_at=pj["started_at"] - 600)))
@@ -1173,7 +1207,7 @@ def main():
                     pass
 
         ddir = wait_for(its_dir, 15)
-        wait_for(lambda: ddir and state_of(proj, ddir.name)[0] == "running", 15)
+        must_wait(lambda: ddir and state_of(proj, ddir.name)[0] == "running", 15, "direct run running")
         stp6 = jout(expctl(proj, "stop", ddir.name, "--wait", "20s", timeout=60)) if ddir else {}
         try:
             ended = direct.wait(20)
@@ -1293,7 +1327,7 @@ def main():
 
     # lost run: SIGKILL supervisor + child
     lost = jout(expctl(proj, "launch", "--name", "lost", "--", PY, "train.py", "--steps", "5000", "--sleep", "0.02"))
-    wait_for(lambda: state_of(proj, lost["run_id"])[0] == "running", 15)
+    must_wait(lambda: state_of(proj, lost["run_id"])[0] == "running", 15, "lost run running")
     pj = json.loads((proj / lost["run_dir"] / "pid.json").read_text())
     hard_kill(pj["supervisor_pid"])
     hard_kill(pj["pid"], tree=True)
@@ -2599,12 +2633,12 @@ def main():
             unproven = json.loads(sh(ctl8 + ["launch", "--name", "unproven", "--snapshot", "none", "--", PY, "-c", slow,
                                              str(proj / "tools")], cwd=tmp / "stopsup").stdout)
             udir = tmp / "stopsup" / unproven["run_dir"]
-            wait_for(lambda: (udir / "heartbeat.json").exists() and (udir / "pid.json").exists(), 15)
+            must_wait(lambda: (udir / "heartbeat.json").exists() and (udir / "pid.json").exists(), 15, "unproven run heartbeat+pid")
             pj8 = {k: v for k, v in json.loads((udir / "pid.json").read_text()).items() if not k.startswith("supervisor")}
             (udir / "pid.json").write_text(json.dumps(pj8))
             stp8 = json.loads(sh(ctl8 + ["stop", unproven["run_id"], "--kill-after", "20s", "--wait", "30s"], cwd=proj,
                                  timeout=90).stdout)
-            wait_for(lambda: (udir / "exit.json").exists(), 15)  # the supervisor writes it a moment after the run's end
+            must_wait(lambda: (udir / "exit.json").exists(), 15, "unproven run exit.json")  # the supervisor writes it a moment after the run's end
             ex8 = json.loads((udir / "exit.json").read_text())
             res8 = json.loads((udir / "result.json").read_text()).get("state")
         except (OSError, ValueError, KeyError) as e:
@@ -2861,7 +2895,7 @@ def main():
     live = jout(expctl(proj, "launch", "--name", "livetree", "--snapshot", "none", "--", PY, "train.py", "--steps", "30000", "--sleep", "0.02", "--seed", "2"))
     dup2 = expctl(proj, "launch", "--name", "guarded-again", "--", PY, "train.py", "--steps", "30000", "--sleep", "0.02")
     check(dup2.returncode == 4, "same command + same source hash refused as duplicate")
-    wait_for(lambda: state_of(proj, active["run_id"])[0] == "running", 15)
+    must_wait(lambda: state_of(proj, active["run_id"])[0] == "running", 15, "active run running")
 
     def guard(tool, ti, env=None, cwd=None):  # ripgrep's configuration file on the machine that runs the tests stays out
         r = guard_sh([PY, str(proj / ".claude/hooks/nn_guard.py")], cwd=proj,

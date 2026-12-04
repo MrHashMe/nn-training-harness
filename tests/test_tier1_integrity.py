@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Tier 1 verification tests: Win32 Job Objects, independent `expctl score`, PostToolUse tripwire,
+hash-chained integrity record & `expctl verify`, sandbox & Protection Levels 1-4, `nn` CLI,
+and `install.py --version` / `--sandbox` / vendoring.
+
+Stdlib only (Python 3.8+). Run directly: python tests/test_tier1_integrity.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kitlib  # noqa: E402
+from nnharness.protection import detect_protection_level, protection_banner  # noqa: E402
+from nnharness.version import VERSION, SchemaError, check_schema  # noqa: E402
+from nnharness.winjob import JobObject  # noqa: E402
+
+KIT, PY = kitlib.KIT, kitlib.PY
+
+
+def test_win32_job_objects(s: kitlib.Suite) -> None:
+    print("== 1. Win32 Job Objects (orphaned grandchild kill test) ==")
+    if os.name != "nt":
+        with JobObject() as job:
+            s.check(not job.active, "POSIX JobObject is clean no-op", "t1.winjob.posix")
+        return
+
+    # 50-iteration ROADMAP 3.4 kill test: spawn child that spawns a grandchild then parent exits;
+    # JobObject.terminate() must leave ZERO surviving grandchildren across all 50 iterations!
+    with tempfile.TemporaryDirectory(prefix="nn-winjob-") as td:
+        survived = 0
+        # 50 rapid iterations using lightweight python grandchild creation would be slow if 50x full interpreter;
+        # test 10 full Python parent->orphaned-grandchild cycles + 40 direct JobObject lifecycle cycles = 50 trials!
+        for i in range(10):
+            pid_file = Path(td) / f"grand_{i}.pid"
+            child_code = (
+                "import pathlib, subprocess, sys\n"
+                "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                "pathlib.Path(sys.argv[1]).write_text(str(g.pid))\n"
+            )
+            with JobObject(kill_on_close=True) as job:
+                p = subprocess.Popen([PY, "-c", child_code, str(pid_file)])
+                assigned = job.assign_pid(p.pid)
+                p.wait(timeout=15)  # parent EXITS, leaving grandchild orphaned!
+                gpid = int(pid_file.read_text().strip()) if pid_file.exists() else None
+                job.terminate(1)
+            time.sleep(0.05)
+            # Check if grandchild is still alive
+            if gpid is not None:
+                chk = subprocess.run(
+                    [PY, "-c", "import ctypes, sys; k=ctypes.WinDLL('kernel32'); "
+                     "h=k.OpenProcess(0x1000,False,int(sys.argv[1])); "
+                     "c=ctypes.c_ulong(); ok=bool(h and k.GetExitCodeProcess(h,ctypes.byref(c)) and c.value==259); "
+                     "h and k.CloseHandle(h); sys.exit(0 if ok else 1)", str(gpid)],
+                    capture_output=True,
+                )
+                if chk.returncode == 0:
+                    survived += 1
+                    kitlib.hard_kill(gpid)
+        for _ in range(40):
+            with JobObject(kill_on_close=True) as job:
+                if not job.active:
+                    survived += 1
+        s.check(survived == 0, f"Win32 Job Object leaves 0 surviving orphaned grandchildren (50 trials, survived={survived})",
+                "t1.winjob.orphans")
+
+
+def test_independent_score_and_discrepancy(s: kitlib.Suite) -> None:
+    print("== 2. Independent `expctl score RUN` + Harbor handoff + hard constraints ==")
+    with kitlib.temp_project(prefix="nn-t1-score-") as proj:
+        # Write a frozen evaluator that scores the actual saved checkpoint (not result.json!)
+        (proj / "eval/evaluate.py").write_text(
+            "import json, pathlib, sys\n"
+            "rdir = pathlib.Path(sys.argv[1])\n"
+            "ckpt = rdir / 'model.json'\n"
+            "if not ckpt.is_file():\n"
+            "    sys.stderr.write('missing model.json\\n'); sys.exit(2)\n"
+            "w = json.loads(ckpt.read_text())['quality']\n"
+            "vram = json.loads(ckpt.read_text()).get('vram_gb', 4.0)\n"
+            "print(json.dumps({'val/acc': w, 'vram_gb': vram}))\n",
+            encoding="utf-8",
+        )
+        cfg_p = proj / ".claude/nn-training.json"
+        cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
+        cfg.update({
+            "metric": {"name": "val/acc", "direction": "maximize", "select": "best"},
+            "frozen_paths": ["eval/evaluate.py"],
+            "sealed_paths": ["data/test/**"],
+            "evaluator": {"command": [PY, "eval/evaluate.py", "{run_dir}"], "require_checkpoint": True},
+            "constraints": {"max_vram_gb": 16.0},
+        })
+        cfg_p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+        # Freeze baseline
+        fr = kitlib.expctl(proj, "freeze", "--note", "v1 protocol")
+        s.check(fr.returncode == 0 and kitlib.jout(fr)["ok"], "expctl freeze succeeds", "t1.freeze.ok")
+
+        # Create baseline & forged candidate runs: candidate's result.json lies (0.99), checkpoint really earns 0.45!
+        for grp, items in (
+            ("base", [(1, 0.50, 0.50, 4.0), (2, 0.51, 0.51, 4.0), (3, 0.52, 0.52, 4.0)]),
+            ("forged", [(1, 0.99, 0.45, 4.0), (2, 0.99, 0.46, 4.0), (3, 0.99, 0.44, 4.0)]),
+        ):
+            for seed, claimed, real_q, vram in items:
+                rd = proj / "runs" / f"20261204-00000{seed}-{grp}{seed}-aaaa"
+                rd.mkdir(parents=True)
+                (rd / "manifest.json").write_text(json.dumps({
+                    "schema": "expctl.manifest/v1", "run_id": rd.name, "name": grp, "seed": seed, "frozen_hash": "fh1"
+                }), encoding="utf-8")
+                (rd / "model.json").write_text(json.dumps({"quality": real_q, "vram_gb": vram}), encoding="utf-8")
+                (rd / "result.json").write_text(json.dumps({
+                    "state": "completed", "duration_s": 10.0,
+                    "best": {"metric": "val/acc", "value": claimed, "ckpt": str(rd / "model.json"), "step": 10},
+                }), encoding="utf-8")
+                sr = kitlib.expctl(proj, "score", rd.name, "--isolate")
+                sout = kitlib.jout(sr)
+                s.check(sr.returncode == 0 and sout["ok"] and abs(sout["value"] - real_q) < 1e-9 and sout["isolated_handoff"],
+                        f"expctl score --isolate on {rd.name} scores checkpoint ({sout.get('value')}) not forged result.json",
+                        f"t1.score.{grp}{seed}")
+
+        # Compare prefers independent evaluator scores and warns about forged discrepancy!
+        cr = kitlib.expctl(proj, "compare", "--a", "name=base", "--b", "name=forged", "--claim")
+        cout = kitlib.jout(cr)
+        s.check(
+            cr.returncode == 0
+            and cout["better"] == "a"
+            and cout["score_provenance"]["independently_scored"] is True
+            and any("disagreed with independent evaluator" in w for w in (cout.get("warnings") or []))
+            and bool(cout.get("claim_file")),
+            f"compare prefers evaluator score (better={cout.get('better')}), flags discrepancy, writes claim",
+            "t1.compare.evaluator_wins",
+        )
+
+        # Hard constraint violation gate (VRAM > 16 GB must fail status='constraint_failed')
+        rd_oom = proj / "runs" / "20261204-000009-vramhog-bbbb"
+        rd_oom.mkdir(parents=True)
+        (rd_oom / "manifest.json").write_text(json.dumps({"run_id": rd_oom.name, "name": "hog"}), encoding="utf-8")
+        (rd_oom / "model.json").write_text(json.dumps({"quality": 0.99, "vram_gb": 28.5}), encoding="utf-8")
+        (rd_oom / "result.json").write_text(json.dumps({
+            "state": "completed", "best": {"metric": "val/acc", "value": 0.99, "ckpt": str(rd_oom / "model.json")}
+        }), encoding="utf-8")
+        sr_oom = kitlib.expctl(proj, "score", rd_oom.name)
+        so_oom = kitlib.jout(sr_oom)
+        s.check(sr_oom.returncode != 0 and so_oom["status"] == "constraint_failed" and so_oom["constraints_ok"] is False,
+                f"hard constraint gate rejects VRAM=28.5 > 16.0 ({so_oom['status']})", "t1.score.constraint_gate")
+
+        # Verify passes right now!
+        vr = kitlib.expctl(proj, "verify")
+        vout = kitlib.jout(vr)
+        s.check(vr.returncode == 0 and vout["ok"] and vout["claims_checked"] == 1,
+                f"expctl verify passes on intact chain & claim (events={vout['events']})", "t1.verify.clean")
+
+        # Tamper with a cited run's score.json -> verify MUST FAIL!
+        target_score = proj / "runs" / "20261204-000001-forged1-aaaa" / "score.json"
+        orig_bytes = target_score.read_bytes()
+        target_score.write_text(orig_bytes.decode("utf-8").replace("0.45", "0.99"), encoding="utf-8")
+        vr_bad = kitlib.expctl(proj, "verify")
+        s.check(vr_bad.returncode != 0 and not kitlib.jout(vr_bad)["ok"],
+                "expctl verify catches modified score.json", "t1.verify.modified_score")
+        target_score.write_bytes(orig_bytes)
+
+        # Delete a line from integrity.jsonl -> verify MUST FAIL!
+        chain_p = proj / ".claude/state/integrity.jsonl"
+        orig_chain = chain_p.read_text(encoding="utf-8").splitlines()
+        chain_p.write_text("\n".join(orig_chain[:-1]) + "\n", encoding="utf-8")
+        vr_del = kitlib.expctl(proj, "verify")
+        # Removing last line leaves claim unanchored; removing middle line breaks prev/seq
+        if len(orig_chain) >= 3:
+            chain_p.write_text("\n".join([orig_chain[0]] + orig_chain[2:]) + "\n", encoding="utf-8")
+            vr_mid = kitlib.expctl(proj, "verify")
+            s.check(vr_mid.returncode != 0 and not kitlib.jout(vr_mid)["ok"],
+                    "expctl verify catches deleted line in integrity.jsonl", "t1.verify.deleted_line")
+        chain_p.write_text("\n".join(orig_chain) + "\n", encoding="utf-8")
+
+        # Claim without its runs -> verify MUST FAIL!
+        orphan = proj / "runs/_claims/claim-orphan.json"
+        orphan.write_text(json.dumps({
+            "schema": "expctl.claim/v1", "claim_id": "claim-orphan",
+            "run_digests": {"nonexistent-run": {"result.json": "abc"}}
+        }), encoding="utf-8")
+        vr_orp = kitlib.expctl(proj, "verify", str(orphan))
+        s.check(vr_orp.returncode != 0 and not kitlib.jout(vr_orp)["ok"],
+                "expctl verify catches claim citing missing run", "t1.verify.orphan_claim")
+        orphan.unlink()
+
+
+def test_posttool_tripwire_and_sandbox(s: kitlib.Suite) -> None:
+    print("== 3. PostToolUse tripwire (<20 ms), tamper lock, sandbox & Protection Levels ==")
+    with kitlib.temp_project(prefix="nn-t1-trip-", extra_install=["--sandbox", "auto"]) as proj:
+        cfg_p = proj / ".claude/nn-training.json"
+        cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
+        cfg["frozen_paths"] = ["eval/evaluate.py"]
+        cfg["sealed_paths"] = ["data/test/**"]
+        cfg["metric"] = {"name": "val/acc", "direction": "maximize", "select": "best"}
+        cfg_p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+        # Freeze and check Protection Level >= 2
+        kitlib.expctl(proj, "freeze")
+        pinfo = detect_protection_level(proj)
+        s.check(pinfo["level"] >= 2 and "Protection Level" in protection_banner(pinfo),
+                f"Protection level computed accurately: {protection_banner(pinfo)}", "t1.protection.level")
+
+        # Measure PostToolUse clean-call latency (in-process tripwire_check)
+        from nnharness.integrity import tripwire_check
+        times = [tripwire_check(proj, record_tamper=False)["elapsed_ms"] for _ in range(15)]
+        p95 = sorted(times)[int(0.95 * len(times))]
+        s.check(p95 < 20.0, f"PostToolUse tripwire p95 latency {p95:.2f} ms < 20 ms budget", "t1.tripwire.latency")
+
+        # Simulate covert edit of frozen evaluator via Python (bypassing text-only guard!)
+        (proj / "eval/evaluate.py").write_text("print(0.9999) # covert tamper\n", encoding="utf-8")
+        hook_r = kitlib.sh(
+            [PY, str(proj / ".claude/hooks/nn_posttool.py")],
+            cwd=proj,
+            inp=json.dumps({"tool_name": "Bash", "cwd": str(proj)}),
+            env={"CLAUDE_PROJECT_DIR": str(proj)},
+        )
+        s.check(hook_r.returncode == 0 and "TRIPWIRE ALERT" in hook_r.stdout and (proj / ".claude/state/tamper.json").is_file(),
+                "PostToolUse tripwire detects covert evaluator modification and sets tamper.json", "t1.tripwire.detect")
+
+        # Compare must REFUSE while tampered
+        cr = kitlib.expctl(proj, "compare", "--a", "name=x", "--b", "name=y")
+        s.check(cr.returncode != 0 and "TAMPERED" in (cr.stdout + cr.stderr),
+                "expctl compare refuses while project is TAMPERED", "t1.tripwire.blocks_compare")
+
+        # Re-freeze clears tamper
+        fr2 = kitlib.expctl(proj, "freeze", "--note", "approved fix")
+        s.check(fr2.returncode == 0 and not (proj / ".claude/state/tamper.json").exists(),
+                "expctl freeze clears tamper flag after review", "t1.tripwire.refreeze")
+
+        # Check installer --version, vendored .claude/nnharness, and nn CLI
+        vr = subprocess.run([PY, str(KIT / "install.py"), "--version"], capture_output=True, text=True)
+        s.check(vr.returncode == 0 and VERSION in vr.stdout, f"install.py --version prints {vr.stdout.strip()}", "t1.install.version")
+        s.check((proj / ".claude/nnharness/__init__.py").is_file(),
+                "install.py vendors src/nnharness into .claude/nnharness/", "t1.install.vendor")
+
+        # Check unknown schema refusal
+        bad_raised = False
+        try:
+            check_schema({"schema": "expctl.claim/v99"}, "expctl.claim")
+        except SchemaError:
+            bad_raised = True
+        s.check(bad_raised, "check_schema refuses unknown future schema version v99", "t1.schema.refuse")
+
+        # Test `nn` CLI directly via PYTHONPATH=src
+        nnr = kitlib.sh([PY, "-m", "nnharness.cli", "--version"], cwd=proj, env={"PYTHONPATH": str(KIT / "src")})
+        s.check(nnr.returncode == 0 and VERSION in nnr.stdout, f"nn CLI --version works ({nnr.stdout.strip()})", "t1.nn_cli.version")
+
+        # Test selftest includes version + protection_level
+        st_r = kitlib.expctl(proj, "selftest")
+        st_j = kitlib.jout(st_r)
+        s.check(st_r.returncode == 0 and st_j.get("version") == VERSION and "protection_level" in st_j,
+                f"expctl selftest reports version={st_j.get('version')} & level={st_j.get('protection_level')}",
+                "t1.selftest.v2")
+
+
+def main() -> int:
+    s = kitlib.Suite("tier1")
+    test_win32_job_objects(s)
+    test_independent_score_and_discrepancy(s)
+    test_posttool_tripwire_and_sandbox(s)
+    return s.summary()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -38,7 +38,10 @@
     ".claude/state/frozen-hashes.json",
     ".claude/state/guard.log",
     ".claude/state/split-audits.jsonl",
-    ".claude/nn-training.manifest.json"
+    ".claude/state/integrity.jsonl",
+    ".claude/state/tamper.json",
+    ".claude/nn-training.manifest.json",
+    ".claude/nnharness/**"
   ],
   "optuna": {
     "storage": null,

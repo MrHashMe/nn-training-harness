@@ -68,6 +68,18 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -c \"import os,runpy;runpy.run_path(os.path.join(os.environ.get('CLAUDE_PROJECT_DIR','.'),'.claude','hooks','nn_posttool.py'),run_name='__main__')\"",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   },
   "statusLine": {

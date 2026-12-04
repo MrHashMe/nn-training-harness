@@ -128,7 +128,13 @@ def _bootstrap_nnharness():
 
 _HAS_NNHARNESS = _bootstrap_nnharness()
 if _HAS_NNHARNESS:
-    from nnharness.decide import decide_comparison as _nh_decide, mde_power as _nh_mde  # noqa: E402
+    from nnharness.decide import (  # noqa: E402
+        compare_stats as _nh_compare_stats,
+        decide_comparison as _nh_decide,
+        mde_power as _nh_mde,
+        t_quant as _nh_t_quant,
+        t_tail as _nh_t_tail,
+    )
     from nnharness.integrity import (  # noqa: E402
         append_integrity_event,
         freeze_state as _nh_freeze,
@@ -3451,6 +3457,8 @@ def cmd_curve(args):
 def t_tail(x, df):
     """P(T > x) for Student's t with a whole number of degrees of freedom (the finite series of Abramowitz and
     Stegun 26.7.3 and 26.7.4)."""
+    if _HAS_NNHARNESS:
+        return _nh_t_tail(x, df)
     th = math.atan(x / math.sqrt(df))
     c, odd = math.cos(th), df % 2
     term = total = (c if odd else 1.0) if df > 1 else 0.0
@@ -3463,6 +3471,8 @@ def t_tail(x, df):
 
 def t_quant(p, df):
     """The x that Student's t with df degrees of freedom exceeds with probability p (p below a half)."""
+    if _HAS_NNHARNESS:
+        return _nh_t_quant(p, df)
     lo, hi = 0.0, 2.0
     while t_tail(hi, df) > p and hi < 1e12:
         hi *= 2
@@ -3607,52 +3617,89 @@ def cmd_compare(args):
             if sum(r.get("seed") is not None for r in rs) > len(seeds) - ("None" in seeds):
                 warn.append(f"a seed occurs more than once in {g}: where the training repeats exactly by seed, such runs "
                             "are one measurement and not several, and the spread is understated")
-        if paired:  # the same seeds on both sides, once each: the differences by seed carry the noise
+        if paired:
             # seeds are matched as text and listed as numbers where they are whole numbers (was: 10 before 2)
             order = sorted(sa, key=lambda s: (0, float(s), s) if re.fullmatch(r"-?\d+", s) else (1, 0.0, s))
-            d = [sb[s] - sa[s] for s in order]
-            diff, df, var = statistics.fmean(d), na - 1, statistics.variance(d)
-            se, how = math.sqrt(var / na), "paired by seed"
-            won = sum((x > 0) == (direction == "maximize") for x in d if x)  # the seeds on which b did better
-            by_seed = {"differences": dict(zip(order, map(sig, d))), "sd": sig(math.sqrt(var)), "b_better": won,
-                       "a_better": sum(1 for x in d if x) - won}
-            if corr is not None and corr < 0.5 and na < 10:
-                warn.append(f"compared seed by seed, yet the two sides' scores hardly move together by seed here (r = "
-                            f"{corr:.2f}, known poorly from {na} seeds). Where the seed does not tie the two sides together, "
-                            "pairing only costs degrees of freedom, and --unpaired compares them as independent groups. "
-                            "Choose by what is known of the benchmark (do repeats of one version move together by seed?), "
-                            "not by which answer you prefer")
-            exact, least = shares([abs(sum(x if m >> i & 1 else -x for i, x in enumerate(d))) for m in range(1 << na)],
-                                  abs(sum(d))) if na <= 16 else (None, None)  # every way to give the differences signs
+            xa_use, xb_use = [sa[s] for s in order], [sb[s] for s in order]
         else:
-            diff = statistics.fmean(xb) - statistics.fmean(xa)
-            va, vb = (statistics.variance(x) if len(x) > 1 else None for x in (xa, xb))
-            if va is None or vb is None:
-                va = vb = va if vb is None else vb
-                df, how = max(na, nb) - 1, ("one run against a group, whose spread stands for both sides (if the "
-                                            "change alters the noise, this is off)")
+            order, xa_use, xb_use = None, xa, xb
+        if _HAS_NNHARNESS:
+            st = _nh_compare_stats(
+                xa_use, xb_use,
+                direction=direction,
+                alpha=args.alpha,
+                tried=args.tried,
+                paired=paired,
+                effect=args.effect,
+            )
+            diff, df, var, se = st["diff"], st["df"], st["var"], st["se"]
+            alpha, same, p, half = st["eff_alpha"], st["same"], st["p"], st["half"]
+            exact, least, better = st["exact_p"], st["exact_p_floor"], st["better"]
+            need, eff = st["seeds_needed"], st["eff_target"]
+            if paired:
+                d = st["diffs"]
+                how = "paired by seed"
+                won = sum((x > 0) == (direction == "maximize") for x in d if x)  # the seeds on which b did better
+                by_seed = {"differences": dict(zip(order, map(sig, d))), "sd": sig(math.sqrt(var)), "b_better": won,
+                           "a_better": sum(1 for x in d if x) - won}
+                if corr is not None and corr < 0.5 and na < 10:
+                    warn.append(f"compared seed by seed, yet the two sides' scores hardly move together by seed here (r = "
+                                f"{corr:.2f}, known poorly from {na} seeds). Where the seed does not tie the two sides together, "
+                                "pairing only costs degrees of freedom, and --unpaired compares them as independent groups. "
+                                "Choose by what is known of the benchmark (do repeats of one version move together by seed?), "
+                                "not by which answer you prefer")
+            elif st["how_kind"] == "single_vs_group":
+                how = ("one run against a group, whose spread stands for both sides (if the "
+                       "change alters the noise, this is off)")
             else:
-                wa, wb = va / na, vb / nb
-                # rounded down, as is usual; the 1e-9 is for equal spreads, whose na + nb - 2 can come out a hair below
-                df = max(1, int((wa + wb) ** 2 / (wa ** 2 / (na - 1) + wb ** 2 / (nb - 1)) + 1e-9)) if wa + wb else na + nb - 2
                 how = "independent groups (Welch's test)" + (
                     ", as --unpaired asks" if match else
                     "" if "None" in sa or "None" in sb else ": the two sides did not run the same seeds once each")
-            se, var, count = math.sqrt(va / na + vb / nb), va + vb, math.comb(na + nb, na)
-            exact, least = shares([abs((sum(xa) + sum(xb) - s) / nb - s / na)  # every way to deal the runs to two groups
-                                   for s in map(sum, itertools.combinations(xa + xb, na))],
-                                  abs(diff)) if count <= 50000 else (None, None)
-        alpha = args.alpha / args.tried
-        same = se <= 1e-9 * max(map(abs, xa + xb))  # the same seeds, and each of them moved by exactly as much
-        if same:  # no spread for a t test: the count of seeds alone speaks, as in the exact test, where only all seeds
-            # one way and all the other way reach this far. It needs 6 seeds to say anything at 0.05
-            se, half, p = 0.0, 0.0, 2 / (1 << na) if abs(diff) > 1e-9 * max(map(abs, xa + xb)) else 1.0
-        else:  # the series tells no tail below some 1e-16 from 0: a p that small is given as 1e-15, which it is below
-            p, half = max(2 * t_tail(abs(diff) / se, df), 1e-15), t_quant(alpha / 2, df) * se
-        better = None if p >= alpha else "b" if (diff > 0) == (direction == "maximize") else "a"
-        z, eff = statistics.NormalDist(), abs(diff if args.effect is None else args.effect)
-        zz = z.inv_cdf(1 - alpha / 2)
-        need = math.ceil((zz + z.inv_cdf(0.8)) ** 2 * var / eff ** 2 + zz ** 2 / (2 if paired else 4)) if eff and se else None
+        else:
+            if paired:  # the same seeds on both sides, once each: the differences by seed carry the noise
+                d = [sb[s] - sa[s] for s in order]
+                diff, df, var = statistics.fmean(d), na - 1, statistics.variance(d)
+                se, how = math.sqrt(var / na), "paired by seed"
+                won = sum((x > 0) == (direction == "maximize") for x in d if x)  # the seeds on which b did better
+                by_seed = {"differences": dict(zip(order, map(sig, d))), "sd": sig(math.sqrt(var)), "b_better": won,
+                           "a_better": sum(1 for x in d if x) - won}
+                if corr is not None and corr < 0.5 and na < 10:
+                    warn.append(f"compared seed by seed, yet the two sides' scores hardly move together by seed here (r = "
+                                f"{corr:.2f}, known poorly from {na} seeds). Where the seed does not tie the two sides together, "
+                                "pairing only costs degrees of freedom, and --unpaired compares them as independent groups. "
+                                "Choose by what is known of the benchmark (do repeats of one version move together by seed?), "
+                                "not by which answer you prefer")
+                exact, least = shares([abs(sum(x if m >> i & 1 else -x for i, x in enumerate(d))) for m in range(1 << na)],
+                                      abs(sum(d))) if na <= 16 else (None, None)  # every way to give the differences signs
+            else:
+                diff = statistics.fmean(xb) - statistics.fmean(xa)
+                va, vb = (statistics.variance(x) if len(x) > 1 else None for x in (xa, xb))
+                if va is None or vb is None:
+                    va = vb = va if vb is None else vb
+                    df, how = max(na, nb) - 1, ("one run against a group, whose spread stands for both sides (if the "
+                                                "change alters the noise, this is off)")
+                else:
+                    wa, wb = va / na, vb / nb
+                    # rounded down, as is usual; the 1e-9 is for equal spreads, whose na + nb - 2 can come out a hair below
+                    df = max(1, int((wa + wb) ** 2 / (wa ** 2 / (na - 1) + wb ** 2 / (nb - 1)) + 1e-9)) if wa + wb else na + nb - 2
+                    how = "independent groups (Welch's test)" + (
+                        ", as --unpaired asks" if match else
+                        "" if "None" in sa or "None" in sb else ": the two sides did not run the same seeds once each")
+                se, var, count = math.sqrt(va / na + vb / nb), va + vb, math.comb(na + nb, na)
+                exact, least = shares([abs((sum(xa) + sum(xb) - s) / nb - s / na)  # every way to deal the runs to two groups
+                                       for s in map(sum, itertools.combinations(xa + xb, na))],
+                                      abs(diff)) if count <= 50000 else (None, None)
+            alpha = args.alpha / args.tried
+            same = se <= 1e-9 * max(map(abs, xa + xb))  # the same seeds, and each of them moved by exactly as much
+            if same:  # no spread for a t test: the count of seeds alone speaks, as in the exact test, where only all seeds
+                # one way and all the other way reach this far. It needs 6 seeds to say anything at 0.05
+                se, half, p = 0.0, 0.0, 2 / (1 << na) if abs(diff) > 1e-9 * max(map(abs, xa + xb)) else 1.0
+            else:  # the series tells no tail below some 1e-16 from 0: a p that small is given as 1e-15, which it is below
+                p, half = max(2 * t_tail(abs(diff) / se, df), 1e-15), t_quant(alpha / 2, df) * se
+            better = None if p >= alpha else "b" if (diff > 0) == (direction == "maximize") else "a"
+            z, eff = statistics.NormalDist(), abs(diff if args.effect is None else args.effect)
+            zz = z.inv_cdf(1 - alpha / 2)
+            need = math.ceil((zz + z.inv_cdf(0.8)) ** 2 * var / eff ** 2 + zz ** 2 / (2 if paired else 4)) if eff and se else None
         span = f"{100 * (1 - alpha):g} % interval {diff - half:.4g} to {diff + half:.4g}, p = {p:.2g}"
         if same:
             moved = f"each of the {na} seeds moved by the same {diff:+.4g} (b - a), exact p = {p:.2g}"

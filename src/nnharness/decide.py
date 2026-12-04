@@ -122,6 +122,124 @@ def staged_alpha_spending(alpha: float, stage: int, total_stages: int = 2,
     return min(alpha, 2.0 * (1.0 - z.cdf(za / math.sqrt(t))))
 
 
+def compare_stats(
+    a: Sequence[float],
+    b: Sequence[float],
+    *,
+    direction: str = "maximize",
+    alpha: float = 0.05,
+    tried: int = 1,
+    paired: bool = False,
+    robust_scale: bool = False,
+    min_margin: float = 0.0,
+    effect: Optional[float] = None,
+    stage: int = 1,
+    total_stages: int = 1,
+) -> Dict[str, Any]:
+    """Shared raw statistical core used by both `decide_comparison` and `expctl compare`.
+
+    Expects pre-validated, non-degenerate groups (at least one group with >= 2 distinct
+    observations). Computes paired-by-seed or Welch / single-vs-group t-test, exact
+    permutation p-values, confidence half-width, verdict (`better`), and sample-size
+    estimate without intermediate rounding drift.
+    """
+    xa = [float(x) for x in a]
+    xb = [float(x) for x in b]
+    na, nb = len(xa), len(xb)
+    sign = 1.0 if direction == "maximize" else -1.0
+    scale_mag = max(max(abs(x) for x in xa + xb), 1e-12)
+
+    eff_alpha = alpha / float(tried)
+    if total_stages > 1:
+        eff_alpha = staged_alpha_spending(eff_alpha, stage, total_stages)
+    eff_alpha = max(eff_alpha, 1e-9)
+
+    use_paired = bool(paired and na == nb and na >= 2)
+
+    def _shares(tot: List[float], seen: float) -> Tuple[float, float]:
+        return (
+            sum(t >= seen * (1.0 - 1e-9) for t in tot) / float(len(tot)),
+            sum(t >= max(tot) * (1.0 - 1e-9) for t in tot) / float(len(tot)),
+        )
+
+    diffs: Optional[List[float]] = None
+    if use_paired:
+        diffs = [y - x for x, y in zip(xa, xb)]
+        diff = statistics.fmean(diffs)
+        var = (effective_sd(diffs, robust=True) ** 2) if robust_scale else statistics.variance(diffs)
+        df = na - 1
+        se = math.sqrt(var / na)
+        how_kind = "paired"
+        exact_p, exact_floor = (
+            _shares([abs(sum(x if (m >> i) & 1 else -x for i, x in enumerate(diffs))) for m in range(1 << na)],
+                    abs(sum(diffs)))
+            if na <= 16 else (None, None)
+        )
+    else:
+        diff = statistics.fmean(xb) - statistics.fmean(xa)
+        va = ((effective_sd(xa, robust=True) ** 2) if robust_scale else statistics.variance(xa)) if na > 1 else None
+        vb = ((effective_sd(xb, robust=True) ** 2) if robust_scale else statistics.variance(xb)) if nb > 1 else None
+        if va is None or vb is None:
+            va = vb = va if vb is None else vb
+            df = max(na, nb) - 1
+            how_kind = "single_vs_group"
+        else:
+            wa, wb = va / na, vb / nb
+            df = max(1, int((wa + wb) ** 2 / (wa ** 2 / (na - 1) + wb ** 2 / (nb - 1)) + 1e-9)) if (wa + wb) > 0 else (na + nb - 2)
+            how_kind = "welch"
+        se = math.sqrt(va / na + vb / nb)
+        var = va + vb
+        comb_count = math.comb(na + nb, na)
+        exact_p, exact_floor = (
+            _shares([abs((sum(xa) + sum(xb) - s) / nb - s / na) for s in map(sum, itertools.combinations(xa + xb, na))],
+                    abs(diff))
+            if comb_count <= 50000 else (None, None)
+        )
+
+    same = se <= 1e-9 * scale_mag
+    if same:
+        se = 0.0
+        half = 0.0
+        p = (2.0 / (1 << na)) if abs(diff) > 1e-9 * scale_mag else 1.0
+    else:
+        p = max(2.0 * t_tail(abs(diff) / se, df), 1e-15)
+        half = t_quant(eff_alpha / 2.0, df) * se
+
+    signed_gain = sign * diff
+    margin = max(half, float(min_margin))
+    beats_stat = (p < eff_alpha) and (abs(diff) >= float(min_margin))
+    better = None if not beats_stat else ("b" if signed_gain > 0 else "a")
+
+    z = statistics.NormalDist()
+    zz = z.inv_cdf(1.0 - eff_alpha / 2.0)
+    eff_target = abs(diff if effect is None else effect)
+    seeds_needed = (
+        math.ceil((zz + z.inv_cdf(0.8)) ** 2 * var / (eff_target ** 2) + zz ** 2 / (2 if use_paired else 4))
+        if (eff_target > 0 and se > 0) else None
+    )
+
+    return {
+        "diff": diff,
+        "signed_gain": signed_gain,
+        "se": se,
+        "df": df,
+        "var": var,
+        "p": p,
+        "half": half,
+        "margin": margin,
+        "eff_alpha": eff_alpha,
+        "same": same,
+        "exact_p": exact_p,
+        "exact_p_floor": exact_floor,
+        "better": better,
+        "seeds_needed": seeds_needed,
+        "eff_target": eff_target,
+        "use_paired": use_paired,
+        "how_kind": how_kind,
+        "diffs": diffs,
+    }
+
+
 def decide_comparison(
     a: Sequence[float],
     b: Sequence[float],
@@ -257,68 +375,39 @@ def decide_comparison(
             "b": {"n": nb, "mean": statistics.fmean(xb), "sd": 0.0},
         }
 
-    # Adjust alpha for multiple testing (--tried) and staged error spending
-    eff_alpha = alpha / float(tried)
-    if total_stages > 1:
-        eff_alpha = staged_alpha_spending(eff_alpha, stage, total_stages)
-    eff_alpha = max(eff_alpha, 1e-9)
-
     corr = seed_variance_share(xa, xb) if (na == nb and na >= 2) else None
-    use_paired = bool(paired and na == nb and na >= 2)
-
-    def _shares(tot: List[float], seen: float) -> Tuple[float, float]:
-        return (
-            sum(t >= seen * (1.0 - 1e-9) for t in tot) / float(len(tot)),
-            sum(t >= max(tot) * (1.0 - 1e-9) for t in tot) / float(len(tot)),
-        )
-
-    if use_paired:
-        diffs = [y - x for x, y in zip(xa, xb)]
-        diff = statistics.fmean(diffs)
-        sd_d = effective_sd(diffs, robust=robust_scale)
-        var = sd_d ** 2
-        df = na - 1
-        se = math.sqrt(var / na)
+    st = compare_stats(
+        xa, xb,
+        direction=direction,
+        alpha=alpha,
+        tried=tried,
+        paired=paired,
+        robust_scale=robust_scale,
+        min_margin=min_margin,
+        effect=effect,
+        stage=stage,
+        total_stages=total_stages,
+    )
+    use_paired = st["use_paired"]
+    diff = st["diff"]
+    signed_gain = st["signed_gain"]
+    se = st["se"]
+    df = st["df"]
+    var = st["var"]
+    p = st["p"]
+    half = st["half"]
+    margin = st["margin"]
+    eff_alpha = st["eff_alpha"]
+    exact_p = st["exact_p"]
+    exact_floor = st["exact_p_floor"]
+    better = st["better"]
+    seeds_needed = st["seeds_needed"]
+    if st["how_kind"] == "paired":
         how = "paired by seed" + (" (robust MAD floor)" if robust_scale else "")
-        exact_p, exact_floor = (
-            _shares([abs(sum(x if (m >> i) & 1 else -x for i, x in enumerate(diffs))) for m in range(1 << na)],
-                    abs(sum(diffs)))
-            if na <= 16 else (None, None)
-        )
+    elif st["how_kind"] == "single_vs_group":
+        how = "single run vs group"
     else:
-        diff = statistics.fmean(xb) - statistics.fmean(xa)
-        sda = effective_sd(xa, robust=robust_scale) if na > 1 else None
-        sdb = effective_sd(xb, robust=robust_scale) if nb > 1 else None
-        va = sda ** 2 if sda is not None else None
-        vb = sdb ** 2 if sdb is not None else None
-        if va is None or vb is None:
-            va = vb = va if vb is None else vb
-            df = max(na, nb) - 1
-            how = "single run vs group"
-        else:
-            wa, wb = va / na, vb / nb
-            df = max(1, int((wa + wb) ** 2 / (wa ** 2 / (na - 1) + wb ** 2 / (nb - 1)) + 1e-9)) if (wa + wb) > 0 else (na + nb - 2)
-            how = "independent groups (Welch)" + (" (robust MAD floor)" if robust_scale else "")
-        se = math.sqrt(va / na + vb / nb)
-        var = va + vb
-        comb_count = math.comb(na + nb, na)
-        exact_p, exact_floor = (
-            _shares([abs((sum(xa) + sum(xb) - s) / nb - s / na) for s in map(sum, itertools.combinations(xa + xb, na))],
-                    abs(diff))
-            if comb_count <= 50000 else (None, None)
-        )
-
-    if se <= 1e-9 * scale_mag:
-        p = (2.0 / (1 << na)) if abs(diff) > 1e-9 * scale_mag else 1.0
-        half = 0.0
-    else:
-        p = max(2.0 * t_tail(abs(diff) / se, df), 1e-15)
-        half = t_quant(eff_alpha / 2.0, df) * se
-
-    signed_gain = sign * diff
-    margin = max(half, float(min_margin))
-    beats_stat = (p < eff_alpha) and (abs(diff) >= float(min_margin))
-    better = None if not beats_stat else ("b" if signed_gain > 0 else "a")
+        how = "independent groups (Welch)" + (" (robust MAD floor)" if robust_scale else "")
 
     if better == "b":
         decision = "keep"
@@ -331,13 +420,6 @@ def decide_comparison(
 
     pooled_sd = math.sqrt(var / (1.0 if use_paired else 2.0)) if var > 0 else 0.0
     mde_info = mde_power(pooled_sd, min(na, nb), alpha=eff_alpha, paired=use_paired)
-    z = statistics.NormalDist()
-    zz = z.inv_cdf(1.0 - eff_alpha / 2.0)
-    eff_target = abs(diff if effect is None else effect)
-    seeds_needed = (
-        math.ceil((zz + z.inv_cdf(0.8)) ** 2 * var / (eff_target ** 2) + zz ** 2 / (2 if use_paired else 4))
-        if eff_target > 0 and var > 0 else None
-    )
 
     return {
         "ok": True,

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import hashlib
 import json
 import math
@@ -37,6 +38,7 @@ import stat
 import statistics
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -97,6 +99,21 @@ class Stop(Exception):
 def fail(msg):
     sys.stderr.write(f"nnloop: {msg}\n")
     sys.exit(2)
+
+
+def parse_gpu_ids(raw):
+    """Parse comma-separated GPU indices (e.g. '0,1') or list of ints into unique non-negative ints."""
+    if raw is None or raw == "":
+        return []
+    items = raw if isinstance(raw, (list, tuple)) else [x.strip() for x in str(raw).split(",") if x.strip()]
+    out = []
+    for item in items:
+        if isinstance(item, bool) or not re.fullmatch(r"\d+", str(item)):
+            fail(f"--gpus expects non-negative comma-separated GPU indices (e.g. 0,1); got {raw!r}")
+        gid = int(item)
+        if gid not in out:
+            out.append(gid)
+    return out
 
 
 # ---------------------------------------------------------------- agent layer (one entry per agent)
@@ -650,6 +667,52 @@ class Campaign:
         self.confirming = False  # True while the confirmation runs use what was held back for them
         self.halt = None  # set by a signal to end the loop (listen): the stop reason, and the campaign stops on it
         self.tip = self.ledger_tip()
+        self._state_lock = threading.RLock()
+        self.topology = "linear"
+        self.branch_on_stall = False
+        self.gpu_ids = []
+        self.gpu_pool = None
+        self.map_elites = None
+        self.brancher = None
+
+    def _init_search_helpers(self):
+        """Initialize opt-in Tier 5 search primitives (GpuSlotPool, MapElitesArchive, PostStallBrancher)."""
+        self.topology = str(self.st.get("topology") or self.L.get("topology") or "linear")
+        self.branch_on_stall = bool(self.st.get("branch_on_stall") or self.L.get("branch_on_stall"))
+        self.gpu_ids = list(self.st.get("gpu_slots") or [])
+        if not expctl._HAS_NNHARNESS:
+            return
+        from nnharness.search import GpuSlotPool, MapElitesArchive, PostStallBrancher
+        self.gpu_pool = GpuSlotPool(self.gpu_ids) if self.gpu_ids else None
+        direction = self.L.get("direction") or "minimize"
+        if self.topology == "map-elites":
+            mp = self.dir / "map_elites.json"
+            saved = expctl.read_json(mp) if mp.is_file() else None
+            if isinstance(saved, dict) and "islands" in saved:
+                self.map_elites = MapElitesArchive.from_dict(saved)
+            else:
+                self.map_elites = MapElitesArchive(
+                    num_islands=int(self.L.get("map_elites_islands") or 3),
+                    direction=direction,
+                    migration_interval=int(self.L.get("map_elites_migration") or 4),
+                )
+        if self.branch_on_stall:
+            saved_br = self.st.get("brancher")
+            if isinstance(saved_br, dict) and "branches" in saved_br:
+                self.brancher = PostStallBrancher.from_dict(saved_br)
+            else:
+                self.brancher = PostStallBrancher(
+                    stall_threshold=int(self.L.get("branch_stall_threshold") or self.L.get("restart_after") or 2),
+                    max_branches=int(self.L.get("max_branches") or 2),
+                    branch_budget_runs=int(self.L.get("branch_budget_runs") or 2),
+                    direction=direction,
+                )
+
+    def _save_map_elites(self):
+        if self.map_elites is None:
+            return
+        expctl.write_json_atomic(self.dir / "map_elites.json", self.map_elites.to_dict())
+        self.st["map_elites"] = self.map_elites.summary()
 
     # ---- state, ledger, limits
     def ledger_tip(self):
@@ -662,25 +725,27 @@ class Campaign:
         # for 0.2 s of every 5 s) adds the step at each save that meets it, and a look at a session or a run in flight
         # that meets it finds the limit reached when less than the step is left of it: either ends a campaign early
         # by as much; count from the process's start instead of from the last save when that matters
-        t, m, c = time.time(), time.monotonic(), self.st["counters"]
-        c["elapsed_s"] = round(c["elapsed_s"] + max(t - self.mark, m - self.tick), 1)
-        self.mark, self.tick = t, m
-        self.st["updated"] = expctl.iso(t)
-        expctl.write_json_atomic(self.dir / "state.json", self.st)
+        with self._state_lock:
+            t, m, c = time.time(), time.monotonic(), self.st["counters"]
+            c["elapsed_s"] = round(c["elapsed_s"] + max(t - self.mark, m - self.tick), 1)
+            self.mark, self.tick = t, m
+            self.st["updated"] = expctl.iso(t)
+            expctl.write_json_atomic(self.dir / "state.json", self.st)
 
     def record(self, **entry):
-        path = self.dir / "ledger.jsonl"
-        n = len(path.read_bytes().splitlines()) if path.is_file() else 0
-        line = json.dumps(expctl.clean(dict(entry, n=n + 1, ts=expctl.iso(time.time()), prev=self.ledger_tip())),
-                          sort_keys=True).encode("utf-8")
-        with open(path, "ab") as f:
-            f.write(line + b"\n")
-            f.flush()
-            try:  # on the disk before the loop acts on the row (since 3 December 2026: a machine that went down
-                os.fsync(f.fileno())  # could take a row with it that the state, which is written so, told of)
-            except OSError:  # a file system without it
-                pass
-        self.tip = hashlib.sha256(line).hexdigest()
+        with self._state_lock:
+            path = self.dir / "ledger.jsonl"
+            n = len(path.read_bytes().splitlines()) if path.is_file() else 0
+            line = json.dumps(expctl.clean(dict(entry, n=n + 1, ts=expctl.iso(time.time()), prev=self.ledger_tip())),
+                              sort_keys=True).encode("utf-8")
+            with open(path, "ab") as f:
+                f.write(line + b"\n")
+                f.flush()
+                try:  # on the disk before the loop acts on the row (since 3 December 2026: a machine that went down
+                    os.fsync(f.fileno())  # could take a row with it that the state, which is written so, told of)
+                except OSError:  # a file system without it
+                    pass
+            self.tip = hashlib.sha256(line).hexdigest()
 
     def mend(self):
         """What a resume does with a ledger whose last line has no end: the loop was ended while it wrote that line
@@ -1070,142 +1135,143 @@ class Campaign:
         self.verify(scored=True)
         self.record(type="selftest", status="ok", first=first, again=again)
 
-    def train(self, seed, tag, values="", command=None):
+    def train(self, seed, tag, values="", command=None, gpu_slot=None):
         """-> (status, score or message, run id). The score comes from the evaluator run here, never from the run.
         values: what a search trial wrote into the worktree, which the commit alone does not show. command: a
-        control's training command in the place of loop.train_command."""
-        self.check(runs=1)
-        self.verify()
-        gpus = self.st["conditions"]["gpus"]
-        if gpu_names() != gpus and gpu_names() != gpus:  # asked twice: one slow nvidia-smi answer is not a change
-            raise Stop("safeguard: the GPUs that nvidia-smi reports changed since the campaign started")
-        L, c = self.L, self.st["counters"]
-        budget = float(L["run_budget_s"])
-        grace = max(5.0, 0.2 * budget)
-        r = self.expctl("launch", "--name", f"{self.name}-{tag}-s{seed}", "--snapshot", "none",
-                        "--source-dir", str(self.wt), "--seed", str(seed),
-                        "--deadline", f"{budget:g}s", "--grace", f"{grace:g}s", "--allow-duplicate", "--tag",
-                        f"loop={self.name}", "--tag", f"step={tag}", "--tag",
-                        f"commit={git(self.wt, 'rev-parse', '--short=12', 'HEAD').strip()}",
-                        *(["--tag", f"values={values}"] if values else []), "--", *self.box_train,
-                        # of the runs folder a boxed run writes its own folder only, whose place expctl fills in: the
-                        # records of another run, by which the harness judges and stops that run, are out of its reach
-                        *(["--bind", "{run_dir}", "{run_dir}"] if self.box_train else []),
-                        *self.fill(command or L["train_command"], seed=seed), cwd=self.wt)
+        control's training command in the place of loop.train_command. gpu_slot: optional pre-acquired GPU index."""
+        acquired_slot = None
+        if gpu_slot is None and self.gpu_pool is not None:
+            acquired_slot = self.gpu_pool.acquire()
+            gpu_slot = acquired_slot
         try:
-            out = json.loads(r.stdout)
-        except ValueError:
-            out = last_json(r.stdout) or {}
-        rid = out.get("run_id")
-        if rid:
-            c["runs"] += 1
-        # Of an error that the launch composed, both ends, the first 180 characters and the last 100: what happened is
-        # in its first words, and a log's line is quoted at its end. With the 15 characters in front the message has
-        # 300 at most, which the worker's prompt shows whole. (Was until 29 November 2026: the last 300 characters. Of
-        # a long error, as the one for a command that may be running, that was the advice and the quoted log without
-        # what had happened, and the prompt cut 15 characters from its end again.) The advice in the middle is what
-        # goes: it is for a caller that launches by hand, and the loop acts on command_may_run by itself, below.
-        # Where the launch gave no answer, the end of what it printed: a traceback names its error last
-        failed = None if out.get("ok") else "launch failed: " + (
-            both_ends(out["error"]) if out.get("error") else str(r.stderr or r.stdout)[-285:])
-        # A launch that failed after its supervisor had opened the run's log says that the command may be running
-        # (command_may_run), with no supervisor to end it at its deadline. The loop then waits out the run's time and
-        # asks for the run's stop, as it does for one that does not end, before it goes on. (Was, for one commit: on at
-        # once, and the next run shared the machine with that command; before 20 November 2026 such a launch said ok,
-        # and the loop waited like this.) No exit record ends that wait: with that supervisor gone, nothing says that
-        # one is true. The wait counts on the monotonic clock, which on Linux and macOS leaves out time asleep (the
-        # command has had its time awake), and against the campaign's GPU time, as if the command had run.
-        # shortcut: with no supervisor left, that stop reaches a process only where status takes the one that the run's
-        # heartbeat names for the run's. It ends that one's tree on Windows after the 20 s. Elsewhere it signals it, and
-        # kills it after the 20 s where it has not ended, with its group where it leads one (since 29 November 2026;
-        # before, the one SIGTERM and no more). Under a wrapper (`uv run`, a script with more steps) that is the
-        # trainer: the wrapper is not ended, and a script goes on with its next step. A run without a heartbeat it
-        # refuses. In the loop's sandbox the command ends with its supervisor (bubblewrap's --die-with-parent), and with
-        # it what it started where the box has a process namespace; without one, a process that the command started
-        # goes on. What does not end stays beside the next run; upgrade when a launch puts a run's processes where a
-        # stop finds them all without the run's supervisor (a job object on Windows, a control group on Linux)
-        if failed and not (out.get("command_may_run") and rid and out.get("run_dir")):
-            # the signal reached the launch too: not the change's failure. (A launch shared the loop's terminal until
-            # 3 December 2026; since then a signal reaches it only where it is sent to more than the loop, see APART.)
-            # shortcut: a launch that such a signal ended after it had started its run's supervisor leaves that run
-            # to its deadline, with no one to stop it; upgrade with a look for the campaign's active runs here
-            if self.halt:
-                raise Stop(self.halt)
-            return "crash", failed, rid
-        run_dir = self.root / out["run_dir"]
-        # A run can write its own folder, an exit record among it. The supervisor that this launch started replaces it by
-        # the true one as its last act, so the run has ended when that process has; and the GPU time is what this loop
-        # counted itself, not the duration a record states (was: an early or made-up record ended the wait, and its
-        # duration, or none for a run that was stopped or did not end, was what counted against the GPU-hours limit)
-        sup, t0, asked = out.get("supervisor_pid"), time.monotonic(), time.time()
-        born, key = expctl.proc_start_time(sup), expctl.proc_key(sup)
+            with self._state_lock:
+                self.check(runs=1)
+                self.verify()
+            gpus = self.st["conditions"]["gpus"]
+            if gpu_names() != gpus and gpu_names() != gpus:  # asked twice: one slow nvidia-smi answer is not a change
+                raise Stop("safeguard: the GPUs that nvidia-smi reports changed since the campaign started")
+            L, c = self.L, self.st["counters"]
+            budget = float(L["run_budget_s"])
+            grace = max(5.0, 0.2 * budget)
+            r = self.expctl("launch", "--name", f"{self.name}-{tag}-s{seed}", "--snapshot", "none",
+                            "--source-dir", str(self.wt), "--seed", str(seed),
+                            *(["--gpus", str(gpu_slot)] if gpu_slot is not None else []),
+                            "--deadline", f"{budget:g}s", "--grace", f"{grace:g}s", "--allow-duplicate", "--tag",
+                            f"loop={self.name}", "--tag", f"step={tag}", "--tag",
+                            f"commit={git(self.wt, 'rev-parse', '--short=12', 'HEAD').strip()}",
+                            *(["--tag", f"values={values}"] if values else []), "--", *self.box_train,
+                            # of the runs folder a boxed run writes its own folder only, whose place expctl fills in: the
+                            # records of another run, by which the harness judges and stops that run, are out of its reach
+                            *(["--bind", "{run_dir}", "{run_dir}"] if self.box_train else []),
+                            *self.fill(command or L["train_command"], seed=seed), cwd=self.wt)
+            try:
+                out = json.loads(r.stdout)
+            except ValueError:
+                out = last_json(r.stdout) or {}
+            rid = out.get("run_id")
+            if rid:
+                with self._state_lock:
+                    c["runs"] += 1
+            failed = None if out.get("ok") else "launch failed: " + (
+                both_ends(out["error"]) if out.get("error") else str(r.stderr or r.stdout)[-285:])
+            if failed and not (out.get("command_may_run") and rid and out.get("run_dir")):
+                if self.halt:
+                    raise Stop(self.halt)
+                return "crash", failed, rid
+            run_dir = self.root / out["run_dir"]
+            sup, t0, asked = out.get("supervisor_pid"), time.monotonic(), time.time()
+            born, key = expctl.proc_start_time(sup), expctl.proc_key(sup)
 
-        # Where the system gave neither for the supervisor (it had ended by then, or it is not this account's to ask),
-        # no process is taken for it and the exit record alone ends the wait. (Was until 29 November 2026: no start time
-        # equalled no start time, so whatever process had the number kept a run that had ended waiting to the end of
-        # its time, and its result read as "the run did not end".) One read that fails is not the last word, though:
-        # while the loop has neither, it asks again, and it takes a start time that is no later than its first asking.
-        # A process that began before then and has the number now had it then too; a later one with the number began
-        # after. (Was, for one commit: asked once, so one read that failed left an exit record, which a run can write
-        # itself, to end the wait while the supervisor lived.)
-        def supervised():  # told from a later process with its number by the key on Linux, elsewhere by the start time
-            nonlocal born, key
-            if not expctl.pid_alive(sup):
-                return False
-            if not key and born is None:
-                began = expctl.proc_start_time(sup)
-                if began is not None and began <= asked:
-                    born, key = began, expctl.proc_key(sup)
-            return expctl.proc_key(sup) == key if key else born is not None and expctl.proc_start_time(sup) == born
+            def supervised():  # told from a later process with its number by the key on Linux, elsewhere by the start time
+                nonlocal born, key
+                if not expctl.pid_alive(sup):
+                    return False
+                if not key and born is None:
+                    began = expctl.proc_start_time(sup)
+                    if began is not None and began <= asked:
+                        born, key = began, expctl.proc_key(sup)
+                return expctl.proc_key(sup) == key if key else born is not None and expctl.proc_start_time(sup) == born
 
-        end = t0 + budget + grace + float(self.cfg.get("kill_after_s") or 120) + 60
-        try:
-            while failed or not (run_dir / "exit.json").exists() or supervised():
-                late = time.monotonic() > end
-                lim = self.cap("hours")
-                up = lim is not None and self.used()["hours"] >= lim
-                if late or self.stopping() or up:
-                    # the harness stops its own run, so no approval is involved: a request first, a kill after 20 s
-                    self.expctl("stop", rid, "--kill-after", "20s", "--wait", "30s")
-                    if late:
-                        return "crash", failed or "the run did not end", rid
-                    self.check(hours_up=up)
-                time.sleep(0.25)
-        except Stop:
-            raise
-        except BaseException:
-            # an interruption or an error of the loop's own while the run was in flight: the run ends with the wait
-            # (was until 3 December 2026: it went on to its deadline, in a worktree that the campaign's end removes)
-            self.expctl("stop", rid, "--kill-after", "20s", "--wait", "30s")
-            raise
+            end = t0 + budget + grace + float(self.cfg.get("kill_after_s") or 120) + 60
+            try:
+                while failed or not (run_dir / "exit.json").exists() or supervised():
+                    late = time.monotonic() > end
+                    lim = self.cap("hours")
+                    up = lim is not None and self.used()["hours"] >= lim
+                    if late or self.stopping() or up:
+                        # the harness stops its own run, so no approval is involved: a request first, a kill after 20 s
+                        self.expctl("stop", rid, "--kill-after", "20s", "--wait", "30s")
+                        if late:
+                            return "crash", failed or "the run did not end", rid
+                        self.check(hours_up=up)
+                    time.sleep(0.25)
+            except Stop:
+                raise
+            except BaseException:
+                self.expctl("stop", rid, "--kill-after", "20s", "--wait", "30s")
+                raise
+            finally:
+                with self._state_lock:
+                    c["gpu_s"] += (time.monotonic() - t0) * (1 if gpu_slot is not None else max(1, len(self.gpus)))
+                    self.save()
+            ex = expctl.read_json(run_dir / "exit.json") or {}
+            if "deadline" in str(ex.get("stopped_for") or ""):
+                return "invalid", f"the run exceeded its {budget:g} s budget and was cut off", rid
+            if ex.get("stopped_for") or (run_dir / "stop.json").exists():
+                raise Stop(f"stop requested: the training run {rid} was stopped from outside the loop, so it was not scored")
+            if ex.get("returncode") != 0:
+                said = expctl.tail_bytes(run_dir / "stdout.log", 600)
+                return "crash", f"training failed: {said[-400:]}{self.ro_hint(said)}", rid
+            e = self.evaluate(run_dir)
+            if e is None:
+                return "crash", "the evaluator timed out", rid
+            with self._state_lock:
+                self.verify(scored=True)
+            res = last_json(e.stdout) or {}
+            expctl.write_json_atomic(run_dir / "loop_eval.json", {"command": L["eval_command"], "returncode": e.returncode,
+                                                                  "result": res, "stderr": e.stderr[-2000:]})
+            score = score_of(e)
+            if score is not None:
+                return "ok", score, rid
+            if res.get("error"):
+                return "invalid", f"the evaluator refused the run: {str(res['error'])[:300]}", rid
+            said = e.stderr or e.stdout
+            return "crash", f"the evaluator failed (exit {e.returncode}): {said[-300:]}{self.ro_hint(said[-2000:])}", rid
         finally:
-            c["gpu_s"] += (time.monotonic() - t0) * max(1, len(self.gpus))
-            self.save()
-        ex = expctl.read_json(run_dir / "exit.json") or {}
-        if "deadline" in str(ex.get("stopped_for") or ""):
-            return "invalid", f"the run exceeded its {budget:g} s budget and was cut off", rid
-        # not the loop's own stop, which ends in check() above. Whatever such a run saved, it was cut short: it has
-        # no score, and its end is not the change's failure. The file is asked too: a trainer that obeys the request
-        # within the supervisor's poll leaves no stopped_for on Windows
-        if ex.get("stopped_for") or (run_dir / "stop.json").exists():
-            raise Stop(f"stop requested: the training run {rid} was stopped from outside the loop, so it was not scored")
-        if ex.get("returncode") != 0:
-            said = expctl.tail_bytes(run_dir / "stdout.log", 600)
-            return "crash", f"training failed: {said[-400:]}{self.ro_hint(said)}", rid
-        e = self.evaluate(run_dir)
-        if e is None:
-            return "crash", "the evaluator timed out", rid
-        self.verify(scored=True)
-        res = last_json(e.stdout) or {}
-        expctl.write_json_atomic(run_dir / "loop_eval.json", {"command": L["eval_command"], "returncode": e.returncode,
-                                                              "result": res, "stderr": e.stderr[-2000:]})
-        score = score_of(e)
-        if score is not None:
-            return "ok", score, rid
-        if res.get("error"):
-            return "invalid", f"the evaluator refused the run: {str(res['error'])[:300]}", rid
-        said = e.stderr or e.stdout
-        return "crash", f"the evaluator failed (exit {e.returncode}): {said[-300:]}{self.ro_hint(said[-2000:])}", rid
+            if acquired_slot is not None and self.gpu_pool is not None:
+                self.gpu_pool.release(acquired_slot)
+
+    def _train_seeds_parallel(self, seeds, tag, values="", command=None):
+        """Train multiple seeds across disjoint GPUs via GpuSlotPool when >=2 GPUs are configured; else sequential."""
+        seed_list = list(seeds)
+        if not seed_list:
+            return []
+        if self.gpu_pool is None or self.gpu_pool.capacity <= 1 or len(seed_list) <= 1:
+            out = []
+            for seed in seed_list:
+                s, val, rid = self.train(seed, tag, values=values, command=command)
+                out.append((seed, s, val, rid))
+                if s != "ok":
+                    break
+            return out
+
+        def _worker(seed):
+            slot = self.gpu_pool.acquire()
+            try:
+                s, val, rid = self.train(seed, tag, values=values, command=command, gpu_slot=slot)
+                return seed, s, val, rid
+            finally:
+                if slot is not None:
+                    self.gpu_pool.release(slot)
+
+        workers = min(self.gpu_pool.capacity, len(seed_list))
+        results = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            fut_map = {ex.submit(_worker, seed): seed for seed in seed_list}
+            for fut in concurrent.futures.as_completed(fut_map):
+                seed, s, val, rid = fut.result()
+                results[seed] = (seed, s, val, rid)
+        return [results[seed] for seed in seed_list]
 
     # ---- one agent session
     def session(self, role, prompt, idir: Path):
@@ -1370,15 +1436,15 @@ class Campaign:
 
     def base_runs(self, seeds):
         """Train the best so far on seeds, each run on the ledger. -> (scores, id of the last run)."""
-        scores = {}
-        for seed in seeds:
-            s, val, rid = self.train(seed, "base")
+        scores, last_rid = {}, None
+        for seed, s, val, rid in self._train_seeds_parallel(seeds, "base"):
             self.record(type="baseline", seed=seed, status=s, score=val if s == "ok" else None,
                         why="" if s == "ok" else val, run=rid)
             if s != "ok":
                 raise Stop(f"the baseline run for seed {seed} failed ({s}): {val}")
             scores[str(seed)] = val
-        return scores, rid
+            last_rid = rid
+        return scores, last_rid
 
     def baseline(self):
         st = self.st
@@ -1394,6 +1460,17 @@ class Campaign:
         env = expctl.read_json(last / "env.json")  # written by RunLog, if used
         st["env_note"] = (f"{sys.platform}; GPUs: {gpu_label(st['conditions']['gpus'], env)}; " + json.dumps(
             {k: env.get(k) for k in ("python", "packages", "torch")} if isinstance(env, dict) else {}))[:1500]
+        if self.map_elites is not None and self.map_elites.insertions == 0:
+            from nnharness.search import code_fingerprint
+            self.map_elites.add(
+                island=0,
+                descriptor=(0, len(scores)),
+                score=st["baseline"]["mean"],
+                code_hash=code_fingerprint(st["base_commit"]),
+                payload={"iter": 0, "commit": st["base_commit"], "title": "baseline",
+                         "mean": st["baseline"]["mean"], "scores": scores},
+            )
+            self._save_map_elites()
         self.save()
 
     def logged(self, rid, points, finds=None):
@@ -1438,7 +1515,7 @@ class Campaign:
         st = self.st
         return set(git(self.root, "rev-list", f'{st["base_commit"]}..{st["kept_commit"]}').split()) | {st["base_commit"]}
 
-    def worker_prompt(self, k=0):
+    def worker_prompt(self, k=0, branch_ctx=None, island_ctx=None):
         """k: the versions a search would train in this iteration; 0 offers none."""
         st, L = self.st, self.L
         rows = [e for e in ledger_rows(self.dir / "ledger.jsonl")[0] if e.get("type") == "iteration"]
@@ -1486,6 +1563,14 @@ class Campaign:
                     hist_txt += "\n\nRecent negative results from FailureMemory (avoid repeating in this regime):\n" + "\n".join(mem_lines)
             except Exception:  # noqa: BLE001
                 pass
+        if branch_ctx:
+            hist_txt += (
+                f"\n\nPost-stall bounded exploration ({branch_ctx['id']}, run {branch_ctx['runs_used'] + 1} of "
+                f"{self.brancher.branch_budget_runs}): focus this iteration on competing hypothesis: "
+                f"{branch_ctx['hypothesis']}"
+            )
+        if island_ctx is not None:
+            hist_txt += f"\n\nMAP-Elites topology: exploring island {island_ctx} (propose a distinct high-performing variant)."
         return WORKER.format(
             task=L["task"], train=" ".join(L["train_command"]), editable=", ".join(L["editable_paths"]),
             budget=f"{float(L['run_budget_s']):g}", best=f'{st["baseline"]["mean"]:.5g}', direction=L["direction"],
@@ -1782,13 +1867,39 @@ class Campaign:
         self.check(runs=len(L["seeds"]))
         n = st["iteration"] + 1
         idir = self.dir / f"iter-{n:03d}"
-        self.fresh_worktree(st["kept_commit"])
+        active_branch = None
+        island_ctx = None
+        parent_commit = st["kept_commit"]
+        if self.brancher is not None and self.brancher.active:
+            active_branch = self.brancher.next_open_branch()
+            if active_branch is None:
+                sel = self.brancher.select_winner(
+                    baseline_mean=float(st.get("branch_base_mean", st["baseline"]["mean"])),
+                    margin=float(st.get("margin") or 0.0),
+                )
+                self.record(type="branch_select", iter=n - 1, **sel)
+                st["brancher"] = self.brancher.to_dict()
+                st["stall"] = 0
+                self.save()
+            else:
+                parent_commit = active_branch["base_commit"]
+        elif self.map_elites is not None:
+            island_ctx = (n - 1) % self.map_elites.num_islands
+            elite = self.map_elites.select_parent(island_ctx)
+            cand_parent = (elite or {}).get("payload", {}).get("commit")
+            if cand_parent and git(self.root, "rev-parse", "--verify", "-q", cand_parent, check=False).strip():
+                parent_commit = cand_parent
+        self.fresh_worktree(parent_commit)
         k = self.trials()
-        res = self.session("worker", self.worker_prompt(k), idir)
+        res = self.session("worker", self.worker_prompt(k, branch_ctx=active_branch, island_ctx=island_ctx), idir)
         st["iteration"] = n
-        entry = {"type": "iteration", "iter": n, "base": st["kept_commit"], "tokens": res["tokens"], "usd": res["usd"],
+        entry = {"type": "iteration", "iter": n, "base": parent_commit, "tokens": res["tokens"], "usd": res["usd"],
                  "guard_calls": len(res["guard"]),
                  "guard_denials": sum(1 for g in res["guard"] if g.get("decision") == "deny")}
+        if active_branch is not None:
+            entry["branch_id"] = active_branch["id"]
+        if island_ctx is not None:
+            entry["island"] = island_ctx
         prop = expctl.read_json(self.wt / "PROPOSAL.json")
         if isinstance(prop, dict):
             entry.update({k: str(prop.get(k) or "")[:400] for k in ("title", "hypothesis", "source")})
@@ -1826,19 +1937,26 @@ class Campaign:
                     # the seed that screens a change rotates: one seed on which the best so far was lucky would
                     # otherwise turn away every change of the line
                     at = (n - 1) % len(L["seeds"])
-                    for i, seed in enumerate(L["seeds"][at:] + L["seeds"][:at]):
-                        s, val, rid = self.train(seed, f"i{n}")
-                        runs.append(rid)
-                        if s != "ok":
-                            status, why = s, val
-                            if i == 0 and val.startswith("training failed"):
-                                fix = self.failure(rid)
-                            break
-                        scores[str(seed)] = val
-                        if i == 0 and sign * (val - base["scores"][str(seed)]) <= 0:
-                            status, why = "discard", (f"on the first seed it scored {val:.5g} against "
-                                                      f"{base['scores'][str(seed)]:.5g} for the best so far (seed {seed})")
-                            break
+                    ordered_seeds = L["seeds"][at:] + L["seeds"][:at]
+                    seed0 = ordered_seeds[0]
+                    s0, val0, rid0 = self.train(seed0, f"i{n}")
+                    runs.append(rid0)
+                    if s0 != "ok":
+                        status, why = s0, val0
+                        if val0.startswith("training failed"):
+                            fix = self.failure(rid0)
+                    else:
+                        scores[str(seed0)] = val0
+                        if sign * (val0 - base["scores"][str(seed0)]) <= 0:
+                            status, why = "discard", (f"on the first seed it scored {val0:.5g} against "
+                                                      f"{base['scores'][str(seed0)]:.5g} for the best so far (seed {seed0})")
+                        else:
+                            for seed, s, val, rid in self._train_seeds_parallel(ordered_seeds[1:], f"i{n}"):
+                                runs.append(rid)
+                                if s != "ok":
+                                    status, why = s, val
+                                    break
+                                scores[str(seed)] = val
                 if last or not fix:
                     break
                 failed, status = why, None  # not decided during the turn: a stop that arrives in it leaves the change open
@@ -1890,6 +2008,22 @@ class Campaign:
                 st["tried"].remove(entry["diff_sha"])  # not decided: proposed again, it is trained and not a duplicate
             self.record(**dict(entry, status="unfinished", why=str(e), scores=scores, runs=runs))
             raise
+        # Update MAP-Elites archive if opt-in topology is active
+        if self.map_elites is not None and scores and commit and status in ("keep", "inconclusive", "discard"):
+            from nnharness.search import code_fingerprint
+            diff_file = idir / "diff.patch"
+            diff_bytes = len(diff_file.read_bytes()) if diff_file.is_file() else 0
+            desc = (min(4, diff_bytes // 250), min(4, len(scores)))
+            me_res = self.map_elites.add(
+                island=island_ctx if island_ctx is not None else ((n - 1) % self.map_elites.num_islands),
+                descriptor=desc,
+                score=statistics.mean(scores.values()),
+                code_hash=entry.get("diff_sha") or code_fingerprint(commit),
+                payload={"iter": n, "commit": commit, "title": entry.get("title") or "",
+                         "mean": statistics.mean(scores.values()), "scores": scores},
+            )
+            entry["map_elites"] = me_res
+            self._save_map_elites()
         # margin: the one applied to a full panel, otherwise the one that was announced to the session
         self.record(**dict({"margin": st["margin"]}, **entry, status=status, why=why, scores=scores, runs=runs))
         if status in ("discard", "inconclusive", "failed") and expctl._HAS_NNHARNESS:
@@ -1908,12 +2042,41 @@ class Campaign:
         st["failures"] = st["failures"] + 1 if status in FAILED else 0
         st["declines"] = st.get("declines", 0) + 1 if status == "declined" else 0
         st["stall"] = 0 if status == "keep" else st.get("stall", 0) + 1
+        # Update PostStallBrancher if opt-in post-stall branching is active
+        if self.brancher is not None:
+            if active_branch is not None:
+                if scores:
+                    self.brancher.record_branch_run(active_branch["id"], statistics.mean(scores.values()), commit=commit)
+                else:
+                    self.brancher.record_branch_failure(active_branch["id"], why or status)
+                if self.brancher.all_complete():
+                    sel = self.brancher.select_winner(
+                        baseline_mean=float(st.get("branch_base_mean", st["baseline"]["mean"])),
+                        margin=float(st.get("margin") or 0.0),
+                    )
+                    self.record(type="branch_select", iter=n, **sel)
+                    st["stall"] = 0
+                st["brancher"] = self.brancher.to_dict()
+            elif self.brancher.should_branch(st["stall"]):
+                tried_h = {str(e.get("source") or "").strip().upper()
+                           for e in ledger_rows(self.dir / "ledger.jsonl")[0]
+                           if e.get("type") == "iteration" and e.get("status") != "unfinished"}
+                hyps = [f"{h['id']}: {h['text']}" for h in st.get("hypotheses") or [] if h["id"] not in tried_h]
+                if len(hyps) < self.brancher.max_branches:
+                    hyps.extend([
+                        "Competing branch 1: orthogonal optimizer/schedule direction from stalled baseline",
+                        "Competing branch 2: orthogonal architecture/regularization direction from stalled baseline",
+                    ])
+                bids = self.brancher.open_branches(st["kept_commit"], hyps[:self.brancher.max_branches])
+                st["branch_base_mean"] = st["baseline"]["mean"]
+                st["brancher"] = self.brancher.to_dict()
+                self.record(type="branch_open", iter=n, base_commit=st["kept_commit"], stall=st["stall"], branches=bids)
         self.save()
         print(f"nnloop: iteration {n}: {status}" + (f" ({why[:160]})" if why else ""), flush=True)
         if st["failures"] >= int(L.get("max_failures") or 3):
             raise Stop(f"repeated failure: the last {st['failures']} iterations gave no usable result (last: {status}: {why[:200]})")
         k = int(L.get("restart_after") or 0)
-        if k and st.get("line") and (st["stall"] >= k or st["declines"] >= 2):
+        if k and st.get("line") and not (self.brancher and self.brancher.active) and (st["stall"] >= k or st["declines"] >= 2):
             self.restart(n)  # a line with nothing left to try is a stall too, as long as there is a commit to go back to
         elif st["declines"] >= 2:
             raise Stop(f"search exhausted: two sessions in a row found no change worth testing (last: {why[:200]})")
@@ -2068,6 +2231,7 @@ class Campaign:
             st["best"] = {"kept_commit": st["kept_commit"], "baseline": st["baseline"], "line": st["line"], "stall": 0}
             st.update(st.pop("aside"))
         st["hold"] = self.pending() and not self.short()
+        self._init_search_helpers()
         (self.dir / "stop.request").unlink(missing_ok=True)
         self.save()
         try:
@@ -2402,12 +2566,15 @@ def cmd_run(args, resume):
         fail(f"campaign '{name}' was started with {C.st['agent']}; a campaign keeps its agent")
     limits = {"runs": args.max_runs, "hours": args.max_hours, "gpu_hours": args.max_gpu_hours, "usd": args.max_usd,
               "tokens": args.max_tokens}
+    cli_gpus = parse_gpu_ids(getattr(args, "gpus", None))
+    cli_topo = getattr(args, "topology", None)
+    cli_branch = bool(getattr(args, "branch_on_stall", False))
     preflight(C, agent, limits, args)
     if args.detach:
         C.dir.mkdir(parents=True, exist_ok=True)
         # the arguments as typed, without --detach in whichever length the parser took it (until 29 November 2026 the
         # full word alone was taken out: --det was handed on, and the loop in the background started a further one)
-        rest = [a for a in sys.argv[1:] if not (len(a) > 2 and "--detach".startswith(a))]
+        rest = [a for a in getattr(args, "_raw_argv", sys.argv[1:]) if not (len(a) > 2 and "--detach".startswith(a))]
         # where the command's name stands: in front of it come the options of every command, as `--root X` or
         # `--root=X`, and then perhaps one bare `--`, which the parser of some Pythons lets pass there (3.12.9 and 3.14
         # did, 3.8, 3.11, 3.12.3 and 3.13.0 did not): behind it nothing is read as an option of every command
@@ -2436,6 +2603,12 @@ def cmd_run(args, resume):
                  f"comparable, so start a new campaign")
         C.st.update(limits=limits, failures=0, declines=0)
         C.st.update({k: v for k, v in (("model", args.model), ("effort", args.effort), ("no_scout", args.no_scout)) if v})
+        if cli_topo:
+            C.st["topology"] = cli_topo
+        if cli_branch:
+            C.st["branch_on_stall"] = True
+        if cli_gpus:
+            C.st["gpu_slots"] = cli_gpus
     else:
         branch = f"nnloop/{name}"
         if git(root, "rev-parse", "--verify", "-q", f"refs/heads/{branch}", check=False).strip():
@@ -2443,8 +2616,14 @@ def cmd_run(args, resume):
         head = git(root, "rev-parse", "HEAD").strip()
         C.dir.mkdir(parents=True, exist_ok=True)
         git(root, "update-ref", f"refs/heads/{branch}", head)
+        topo = cli_topo or C.L.get("topology") or "linear"
+        branch_on_stall = bool(cli_branch or C.L.get("branch_on_stall"))
+        gpu_slots = cli_gpus or parse_gpu_ids(C.L.get("gpus"))
         C.st = {"campaign": name, "agent": agent, "model": args.model, "effort": args.effort, "created": expctl.iso(time.time()),
                 "no_scout": bool(args.no_scout),
+                "topology": topo,
+                **({"branch_on_stall": True} if branch_on_stall else {}),
+                **({"gpu_slots": gpu_slots} if gpu_slots else {}),
                 "branch": branch, "base_commit": head, "kept_commit": head, "iteration": 0, "failures": 0, "tried": [],
                 "limits": limits, "conditions": conditions,
                 "counters": {"runs": 0, "elapsed_s": 0.0, "gpu_s": 0.0, "usd": 0.0, "tokens": 0, "sessions": 0},
@@ -2480,6 +2659,11 @@ def cmd_status(args):
                     "margin": st.get("margin"),
                     "noise": {"sd": math.sqrt(z["ss"] / z["df"]), "df": z["df"]} if z.get("df") else None,
                     "confirm": st.get("confirm"), "ledger_chain_ok": ok,
+                    "topology": st.get("topology") or "linear",
+                    **({"branch_on_stall": True} if st.get("branch_on_stall") else {}),
+                    **({"gpu_slots": st["gpu_slots"]} if st.get("gpu_slots") else {}),
+                    **({"map_elites": st["map_elites"]} if st.get("map_elites") else {}),
+                    **({"brancher": st["brancher"]} if st.get("brancher") else {}),
                     **({"ledger_note": "the ledger's last line has no line end: the loop was ended while it wrote it, and "
                                        + ("`resume` gives that row its line end" if whole else
                                           "`resume` takes that line out")} if cut else {}),
@@ -2515,6 +2699,12 @@ def main(argv=None):
         s.add_argument("--effort")
         s.add_argument("--agent-exe", help="path of the agent's command-line program when it is not on PATH")
         s.add_argument("--no-scout", action="store_true", help="skip the scouting session")
+        s.add_argument("--topology", choices=("linear", "map-elites"), default=None,
+                       help="opt-in search topology: linear (default) or map-elites (multi-island quality-diversity)")
+        s.add_argument("--branch-on-stall", action="store_true", default=False,
+                       help="opt-in bounded post-stall branching (tries <=2 competing hypotheses after stall)")
+        s.add_argument("--gpus", default=None,
+                       help="comma-separated GPU indices for GpuSlotPool parallel seed-panel dispatch (e.g. 0,1)")
         s.add_argument("--in-container", action="store_true",
                        help="you state that nnloop runs in a container with no credentials and restricted network; "
                             "required for an agent that edits unattended only with its approvals bypassed (cursor)")
@@ -2526,7 +2716,9 @@ def main(argv=None):
     s = sub.add_parser("stop")
     s.add_argument("--campaign", required=True)
     s.set_defaults(fn=cmd_stop)
-    args = ap.parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = ap.parse_args(raw_argv)
+    args._raw_argv = raw_argv
     for s in (sys.stdout, sys.stderr):  # a log tail may hold characters the console's code page lacks (Windows)
         if hasattr(s, "reconfigure"):
             s.reconfigure(errors="backslashreplace")

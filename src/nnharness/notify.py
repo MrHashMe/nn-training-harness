@@ -5,7 +5,7 @@ import json
 import os
 import shlex
 import subprocess
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 
 def send_notification(cfg: Dict[str, Any], event: str, payload: Dict[str, Any]) -> Dict[str, Any]:

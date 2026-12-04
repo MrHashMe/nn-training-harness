@@ -127,18 +127,57 @@ class PostStallBrancher:
                 "hypothesis": str(hyp),
                 "runs_used": 0,
                 "scores": [],
+                "commits": [],
+                "best_score": None,
+                "best_commit": None,
                 "status": "open",
             }
             ids.append(bid)
         self.active = True
         return ids
 
-    def record_branch_run(self, branch_id: str, score: float) -> Dict[str, Any]:
+    def next_open_branch(self) -> Optional[Dict[str, Any]]:
+        """Return the open branch with the fewest runs used (round-robin bounded exploration)."""
+        if not self.active:
+            return None
+        open_bs = [b for b in self.branches.values() if b["runs_used"] < self.branch_budget_runs]
+        if not open_bs:
+            return None
+        open_bs.sort(key=lambda b: (b["runs_used"], b["id"]))
+        return open_bs[0]
+
+    def all_complete(self) -> bool:
+        return bool(self.branches) and all(b["runs_used"] >= self.branch_budget_runs for b in self.branches.values())
+
+    def record_branch_run(self, branch_id: str, score: float, commit: Optional[str] = None) -> Dict[str, Any]:
         b = self.branches[branch_id]
         if b["runs_used"] >= self.branch_budget_runs:
             raise RuntimeError(f"{branch_id} exceeded capped exploration budget ({self.branch_budget_runs} runs)")
         b["runs_used"] += 1
-        b["scores"].append(float(score))
+        val = float(score)
+        b["scores"].append(val)
+        if commit:
+            b.setdefault("commits", []).append(commit)
+            cur_best = b.get("best_score")
+            better = (
+                cur_best is None
+                or (val > cur_best if self.direction == "maximize" else val < cur_best)
+            )
+            if better:
+                b["best_score"] = val
+                b["best_commit"] = commit
+        if b["runs_used"] >= self.branch_budget_runs:
+            b["status"] = "budget_complete"
+        return b
+
+    def record_branch_failure(self, branch_id: str, reason: str = "") -> Dict[str, Any]:
+        """Consume one capped branch attempt when an iteration fails without producing a score."""
+        b = self.branches[branch_id]
+        if b["runs_used"] >= self.branch_budget_runs:
+            raise RuntimeError(f"{branch_id} exceeded capped exploration budget ({self.branch_budget_runs} runs)")
+        b["runs_used"] += 1
+        if reason:
+            b.setdefault("failures", []).append(str(reason)[:200])
         if b["runs_used"] >= self.branch_budget_runs:
             b["status"] = "budget_complete"
         return b
@@ -156,8 +195,36 @@ class PostStallBrancher:
                 best_id, best_gain, best_mean = bid, gain, m
         self.active = False
         if best_id is not None and best_gain > margin:
-            return {"decision": "keep_branch", "winner": best_id, "mean": best_mean, "gain": round(best_gain, 6)}
+            return {
+                "decision": "keep_branch",
+                "winner": best_id,
+                "winner_commit": self.branches[best_id].get("best_commit"),
+                "mean": best_mean,
+                "gain": round(best_gain, 6),
+            }
         return {"decision": "revert_all", "winner": None, "best_gain": round(best_gain, 6) if best_id else 0.0}
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "stall_threshold": self.stall_threshold,
+            "max_branches": self.max_branches,
+            "branch_budget_runs": self.branch_budget_runs,
+            "direction": self.direction,
+            "active": self.active,
+            "branches": self.branches,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "PostStallBrancher":
+        obj = cls(
+            stall_threshold=int(data.get("stall_threshold", 3)),
+            max_branches=int(data.get("max_branches", 2)),
+            branch_budget_runs=int(data.get("branch_budget_runs", 6)),
+            direction=str(data.get("direction", "minimize")),
+        )
+        obj.active = bool(data.get("active", False))
+        obj.branches = dict(data.get("branches") or {})
+        return obj
 
 
 # ------------------------------------------------------------------ 3. Multi-Island MAP-Elites Archive
@@ -230,6 +297,14 @@ class MapElitesArchive:
                 moved += 1
         return moved
 
+    def select_parent(self, island: int) -> Optional[Dict[str, Any]]:
+        """Select the top elite from `island`, falling back to the best elite overall."""
+        idx = int(island) % self.num_islands
+        grid = self.islands[idx]
+        if grid:
+            return max(grid.values(), key=lambda e: e["score"] if self.direction == "maximize" else -e["score"])
+        return self.best_overall()
+
     def best_overall(self) -> Optional[Dict[str, Any]]:
         elites = [e for g in self.islands for e in g.values()]
         if not elites:
@@ -244,6 +319,32 @@ class MapElitesArchive:
             "cells_filled_per_island": [len(g) for g in self.islands],
             "best": self.best_overall(),
         }
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "num_islands": self.num_islands,
+            "direction": self.direction,
+            "migration_interval": self.migration_interval,
+            "insertions": self.insertions,
+            "seen_hashes": sorted(self.seen_hashes),
+            "islands": [list(g.values()) for g in self.islands],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "MapElitesArchive":
+        obj = cls(
+            num_islands=int(data.get("num_islands", 3)),
+            direction=str(data.get("direction", "minimize")),
+            migration_interval=int(data.get("migration_interval", 10)),
+        )
+        obj.insertions = int(data.get("insertions", 0))
+        obj.seen_hashes = set(data.get("seen_hashes") or [])
+        raw_islands = data.get("islands") or []
+        for idx, entries in enumerate(raw_islands[:obj.num_islands]):
+            for e in entries:
+                cell = tuple(int(x) for x in e.get("cell") or ())
+                obj.islands[idx][cell] = dict(e)
+        return obj
 
 
 # ------------------------------------------------------------------ 4. Multi-GPU Parallel Slot Pool

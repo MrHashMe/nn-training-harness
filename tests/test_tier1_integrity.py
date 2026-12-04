@@ -178,7 +178,9 @@ def test_independent_score_and_discrepancy(s: kitlib.Suite) -> None:
         orig_chain = chain_p.read_text(encoding="utf-8").splitlines()
         chain_p.write_text("\n".join(orig_chain[:-1]) + "\n", encoding="utf-8")
         vr_del = kitlib.expctl(proj, "verify")
-        # Removing last line leaves claim unanchored; removing middle line breaks prev/seq
+        s.check(vr_del.returncode != 0 and not kitlib.jout(vr_del)["ok"],
+                "expctl verify catches truncated tail line in integrity.jsonl", "t1.verify.truncated_tail")
+        # Removing middle line breaks prev/seq
         if len(orig_chain) >= 3:
             chain_p.write_text("\n".join([orig_chain[0]] + orig_chain[2:]) + "\n", encoding="utf-8")
             vr_mid = kitlib.expctl(proj, "verify")

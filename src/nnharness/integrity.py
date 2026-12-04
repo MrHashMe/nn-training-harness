@@ -18,7 +18,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from .version import VERSION, check_schema
 
@@ -608,20 +608,28 @@ def verify_integrity(root: Path, cfg: Dict[str, Any], target: Optional[str] = No
         rec_check("frozen_files_match_snapshot", tw["ok"],
                   f"changed={tw['changed']} missing={tw['missing']}" if not tw["ok"] else f"{tw['checked']} files verified")
 
-    # 3. Verify score events still match on-disk score.json & checkpoint digests
+    # 3. Verify score events still match on-disk score.json digests AND every on-disk score.json is anchored
     score_mismatches: List[str] = []
+    anchored_scores: Dict[str, str] = {}
     for ev in events:
         if ev.get("event") == "score":
             d = ev.get("data") or {}
             rel = d.get("score_file")
             want = d.get("score_sha256")
             if rel and want:
-                fp = root / rel
-                if not fp.is_file():
-                    score_mismatches.append(f"{rel} missing")
-                elif sha256_file(fp) != want:
-                    score_mismatches.append(f"{rel} modified after scoring")
-    if any(ev.get("event") == "score" for ev in events):
+                anchored_scores[rel] = want
+    for rel, want in sorted(anchored_scores.items()):
+        fp = root / rel
+        if not fp.is_file():
+            score_mismatches.append(f"{rel} missing")
+        elif sha256_file(fp) != want:
+            score_mismatches.append(f"{rel} modified after scoring")
+    if runs_dir.is_dir() and events:
+        for sp in sorted(runs_dir.glob("*/score.json")):
+            rel = sp.relative_to(root).as_posix()
+            if rel not in anchored_scores:
+                score_mismatches.append(f"{rel} not anchored in integrity.jsonl")
+    if anchored_scores or score_mismatches:
         rec_check("recorded_scores_intact", not score_mismatches,
                   "; ".join(score_mismatches[:5]) if score_mismatches else "all recorded score.json digests match")
 

@@ -36,10 +36,47 @@ def validate_nvfp4_four_pillars(cfg: Dict[str, object]) -> Dict[str, object]:
     return {"ok": len(missing) == 0, "missing_pillars": missing}
 
 
+def evaluate_run_artifact(run_dir: Path) -> Dict[str, object]:
+    """Validate an exported pretrain smoke artifact (`artifact.json`) for independent scoring."""
+    art_path = run_dir / "artifact.json"
+    if not art_path.is_file():
+        return {"ok": False, "error": f"missing artifact.json in {run_dir}"}
+    data = json.loads(art_path.read_text(encoding="utf-8"))
+    shapes = data.get("param_shapes") or {}
+    part = partition_params_by_geometry(shapes) if shapes else data.get("partition") or {}
+    nvfp4 = validate_nvfp4_four_pillars(data.get("nvfp4_config") or {})
+    preflight = data.get("preflight") or {}
+    val_bpb = data.get("val_bpb")
+    ok = bool(
+        nvfp4["ok"]
+        and preflight.get("ok") is True
+        and len(part.get("muon_or_normuon") or []) >= 1
+        and len(part.get("adamw") or []) >= 1
+        and isinstance(val_bpb, (int, float))
+        and val_bpb > 0
+    )
+    return {
+        "ok": ok,
+        "val_bpb": round(float(val_bpb), 6) if isinstance(val_bpb, (int, float)) else None,
+        "preflight_ok": bool(preflight.get("ok")),
+        "mutated_tensors": preflight.get("mutated_tensors"),
+        "checked_tensors": preflight.get("checked_tensors"),
+        "nvfp4_ok": bool(nvfp4["ok"]),
+        "muon_2d_count": len(part.get("muon_or_normuon") or []),
+        "adamw_other_count": len(part.get("adamw") or []),
+        "vram_gb": float(data.get("vram_gb") or 0.0),
+    }
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--eval", dest="eval_dir", help="run directory containing artifact.json to evaluate")
     a = ap.parse_args(argv)
+    if a.eval_dir:
+        out = evaluate_run_artifact(Path(a.eval_dir))
+        print(json.dumps(out, indent=2))
+        return 0 if out.get("ok") else 1
     part = partition_params_by_geometry({
         "tok_embeddings.weight": [50257, 768],
         "layers.0.attn.qkv.weight": [2304, 768],

@@ -10,10 +10,8 @@ Stdlib only (Python 3.8+). Run directly: python tests/test_tier3_lifecycle.py
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -241,12 +239,12 @@ def test_lifecycle_cli_and_leak_audit(s: kitlib.Suite) -> None:
         ls_r = kitlib.expctl(proj, "ls", "--state", "completed")
         ls_o = kitlib.jout(ls_r)
         s.check(ls_r.returncode == 0 and ls_o["total_matched"] == 3 and (proj / ".claude/state/run-index.json").is_file(),
-                f"expctl ls returns 3 runs and populates O(1) run-index.json", "t3.cli.ls")
+                "expctl ls returns 3 runs and populates O(1) run-index.json", "t3.cli.ls")
 
         rep_r = kitlib.expctl(proj, "report")
         rep_o = kitlib.jout(rep_r)
         html_txt = (proj / "experiments/REPORT.html").read_text(encoding="utf-8")
-        s.check(rep_r.returncode == 0 and (proj / "experiments/REPORT.md").is_file()
+        s.check(rep_r.returncode == 0 and rep_o.get("ok") and (proj / "experiments/REPORT.md").is_file()
                 and "<table" in html_txt and "http://" not in html_txt and "https://" not in html_txt,
                 "expctl report generates standalone REPORT.md & zero-external-load REPORT.html", "t3.cli.report")
 

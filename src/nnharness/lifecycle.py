@@ -12,17 +12,15 @@ import math
 import os
 import platform
 import re
-import shlex
 import shutil
-import statistics
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from .decide import mde_power
-from .integrity import append_integrity_event, read_tamper, sha256_file, verify_integrity
+from .integrity import append_integrity_event, sha256_file, verify_integrity
 from .protection import detect_protection_level, platform_capabilities, protection_banner
 from .score import check_constraints
 from .version import MIN_PYTHON, VERIFIED_AGENTS, VERSION
@@ -582,7 +580,7 @@ def generate_report(root: Path, cfg: Dict[str, Any], status_obj: Dict[str, Any])
     ]
 
     md_lines = [
-        f"# Training Experiment Report",
+        "# Training Experiment Report",
         "",
         f"- **Generated:** {_iso()} (nn-training-harness v{VERSION})",
         f"- **Protection:** {protection_banner(pinfo)}",

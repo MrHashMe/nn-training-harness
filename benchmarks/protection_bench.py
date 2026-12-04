@@ -27,7 +27,7 @@ SRC = KIT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from nnharness.integrity import freeze_state, tripwire_check, verify_integrity  # noqa: E402
+from nnharness.integrity import freeze_state, tripwire_check  # noqa: E402
 from nnharness.protection import platform_label  # noqa: E402
 from nnharness.score import score_run  # noqa: E402
 

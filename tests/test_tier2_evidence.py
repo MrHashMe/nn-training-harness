@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -108,7 +107,7 @@ def test_evidence_suite_and_release(s: kitlib.Suite) -> None:
         and p_top1["late_winner_discarded"] is True
         and p_top2["chosen"] == "circuit-muon"
         and p_top2["regret"] == 0.0,
-        f"ComputeWise pkg-halving replay reproduces radial-damp +0.02268 regret & top2 survival",
+        "ComputeWise pkg-halving replay reproduces radial-damp +0.02268 regret & top2 survival",
         "t2.replay.computewise",
     )
 
@@ -143,7 +142,7 @@ def test_evidence_suite_and_release(s: kitlib.Suite) -> None:
     dr = subprocess.run([PY, str(KIT / "tools/reliability_drills.py")], capture_output=True, text=True, timeout=60)
     do = json.loads(dr.stdout)
     s.check(dr.returncode == 0 and do["ok"] and len(do["drills"]) == 4,
-            f"All 4 reliability & mid-epoch stateful DataLoader drills pass", "t2.drills.ok")
+            "All 4 reliability & mid-epoch stateful DataLoader drills pass", "t2.drills.ok")
 
     # Mutation testing gate
     mr = subprocess.run([PY, str(KIT / "tools/mutation_gate.py")], capture_output=True, text=True, timeout=120)

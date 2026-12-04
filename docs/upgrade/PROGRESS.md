@@ -2,6 +2,10 @@ If the user says "I am on my Macbook pro, continue the testing": read "The MacBo
 last entry before "Not done, and why". Until that testing has run, the kit is not tested on a MacBook: only
 its tests have run on a Mac, on GitHub's macOS runner. (Added on 3 December 2026, on the user's word.)
 
+A new session that takes the work over starts with docs/upgrade/HANDOVER.md: where things stand, what to read
+in which order, the next work, and what needs the user's word. docs/ARCHITECTURE.md says how the kit works.
+This file stays the working record. (Added on 4 December 2026, on the user's request for a hand-over.)
+
 Read docs/upgrade/PROMPT.md first: it is the task and stays in force (it is kept out of git on purpose). Then
 docs/upgrade/ROUND2.md: the round the user ordered on 12 November 2026 ("Round 2" below says where it stands).
 "Round 3" below is the work after it: three items of the build order, built in a session of its own, and

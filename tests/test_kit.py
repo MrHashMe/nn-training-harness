@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """End-to-end tests for the nn-training harness kit (expctl, runlog, guard, session hook, statusline).
 
-Run from anywhere:  python tests/test_kit.py   (Linux, macOS, native Windows; takes ~2 minutes; uses a temporary
-git repo and short CPU-only fake training runs; Optuna is stubbed so it is not required).
+Run from anywhere:  python tests/test_kit.py   (Linux, macOS, native Windows; 5 to 9 minutes on GitHub's runners;
+uses a temporary git repo and short CPU-only fake training runs; Optuna is stubbed so it is not required).
 """
 import base64
 import hashlib

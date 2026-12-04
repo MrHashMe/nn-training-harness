@@ -148,6 +148,7 @@ its questions and approve the steps that matter: stopping a run, the final test,
 | [The training guide](docs/TRAINING_GUIDE.md) | How to get the best model: measurement, data, the starting model, the tool stack |
 | [The reference](docs/REFERENCE.md) | What gets installed, what works with which agent and platform, upgrading and removing, every known limit |
 | [The procedure](.claude/skills/nn-training/SKILL.md) | What the agent follows: seven phases, a gate after each |
+| [How it works inside](docs/ARCHITECTURE.md) | For changing the kit: its parts, a call through the guard, a run's life, the loop, the tests |
 
 ## Licence
 MIT: [LICENSE](LICENSE). The data of the two practice tasks keeps its own terms. Tiny Shakespeare is in the public

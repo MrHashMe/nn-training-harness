@@ -59,8 +59,9 @@ decision from me. Include whatever of the following exists at that point, in thi
 5. Verification commands you actually ran, with outcomes.
 6. Selected configuration and checkpoint path; the final test result only if it was run under the protocol.
 7. Limitations, open risks, and the next highest-value experiment with its cost estimate.
-8. Exact commands for environment setup, a single training run, the search, status and monitoring, the dashboard,
-   resuming from a checkpoint, and final evaluation, also written into the project's instruction file.
+8. Exact commands for environment setup, a single training run, the search, status and monitoring (and the
+   experiment tracker's dashboard, if the stack has one), resuming from a checkpoint, and final evaluation, also
+   written into the project's instruction file.
 For anything still running: verified progress, run id, pid, checkpoint path, the `expctl` watch and status commands,
 and the command that resumes it from its last checkpoint. Never imply completion.
 </deliverables>

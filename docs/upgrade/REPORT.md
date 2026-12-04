@@ -3456,6 +3456,32 @@ Decision record: `docs/upgrade/LEDGER.md`.
     remote run, what needs your accounts, a purchase or an install (section 9), what points 73 and
     75 leave for you, the plan's further steps, and the scratch. No check fails. This record is read
     by nobody but me.
+85. **Four documents for the next AI and for you: how the kit works, its versions compared and
+    scored, what would make it much better, and a hand-over; three stale sentences corrected**
+    (4 December). On 3 December you asked for a comparison with every earlier version
+    and a score for each, documents from which any AI understands the kit deeply, the top
+    recommendations, a hand-over, and a prompt for the next AI. `docs/ARCHITECTURE.md` says how a
+    tool call, a run, a campaign, a remote run and an install work, checked against the code of
+    `842c482`. `docs/upgrade/VERSIONS.md` compares nine milestones from the 23 October kit to
+    `842c482`, with sizes read from git, check counts from the records and GitHub's logs, and scores
+    by the rubric of 14 November: 23, 39, 51, 56, 59, 66, 70, 71 and 72. The review of 14 November
+    gave nearby commits 32 to 76; the page says why today's scores are lower (faults found later,
+    the pilots, a higher top of the scale). The scores are my judgment, not a measurement.
+    `docs/upgrade/NEXT.md` is the plan of 3 December brought up to date and ranked, with the
+    techniques it rests on and their dates; the plan's own file stays out of git, as before.
+    `docs/upgrade/HANDOVER.md` gives the state, the reading order, the next work, the house rules
+    and what needs your word, and the head of PROGRESS.md points to it. `KICKOFF_PROMPT.md` no
+    longer asks for "the dashboard" as if the kit had one; `docs/REFERENCE.md` gives the tests'
+    time as the six jobs of GitHub's run 47220075220 took it, 15 to 26 minutes, instead of "ten to
+    fifteen"; and the docstring of `tests/test_kit.py` gives that file's time in the twelve jobs of
+    runs 47210497363 and 47220075220, 5 to 9 minutes, instead of "~2 minutes": the documents' part
+    of the plan's D14. An agent with read access alone and no part in this work followed the prompt
+    for the next AI as far as a plan: it named the commit to start from, the open defects and the
+    first item, and its answers to five questions on the kit, taken from the documents, matched the
+    code. Of the ten unclear places it named, eight are repaired (among them an exit code that read
+    as a limit, the count of waits whose result is dropped, which branch to work on, and how to see
+    that a commit's date is in UTC), and two needed no change. The prompt is in my answer, not in a
+    file. No code changed: the one Python file changed in its docstring alone, which no test reads.
 
 ## The reading of the lines with many words that set a variable (21 November 2026): the change had made long loops slow; repaired, at a price on other long lines; its record corrected
 

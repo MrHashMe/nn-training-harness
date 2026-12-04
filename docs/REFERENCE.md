@@ -216,7 +216,8 @@ matching `Read(...)`/`Edit(...)` deny rules for the sealed paths in `.claude/set
 ```bash
 for t in test_runlog_units test_kit test_review_fixes test_ports test_loop test_remote test_benchmarks test_guard_live; do python3 tests/$t.py; done
 ```
-Ten to fifteen minutes, CPU-only fake runs in temporary projects, no network, no accounts, no GPU. Each file prints
+About 15 to 26 minutes for the eight files (GitHub's six jobs on 3 December 2026, run 47220075220; Windows was
+the slowest). CPU-only fake runs in temporary projects, no network, no accounts, no GPU. Each file prints
 `PASS`/`FAIL` lines and `RESULT: ALL PASS`. `test_ports` covers the installer (install, upgrade over the 23 October
 version, uninstall) and the guard's answers for each agent; `test_loop` the loop with a stand-in agent;
 `test_remote` the remote module with stand-in `ssh` and `hf` commands; `test_benchmarks` the two benchmark tasks'

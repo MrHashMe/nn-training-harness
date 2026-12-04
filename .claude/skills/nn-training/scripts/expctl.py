@@ -123,6 +123,7 @@ def _bootstrap_nnharness():
 
 _HAS_NNHARNESS = _bootstrap_nnharness()
 if _HAS_NNHARNESS:
+    from nnharness.decide import decide_comparison as _nh_decide, mde_power as _nh_mde  # noqa: E402
     from nnharness.integrity import (  # noqa: E402
         append_integrity_event,
         freeze_state as _nh_freeze,
@@ -130,6 +131,23 @@ if _HAS_NNHARNESS:
         verify_integrity as _nh_verify,
         write_claim as _nh_write_claim,
     )
+    from nnharness.leak_audit import (  # noqa: E402
+        heldout_label_perturbation_test as _nh_label_leak,
+        near_duplicate_audit as _nh_near_dup,
+        single_column_leak_audit as _nh_col_leak,
+        temporal_split_audit as _nh_time_audit,
+    )
+    from nnharness.lifecycle import (  # noqa: E402
+        create_plan as _nh_plan,
+        detect_accelerators as _nh_accel,
+        export_check as _nh_export_check,
+        generate_report as _nh_report,
+        list_runs_filtered as _nh_ls,
+        run_doctor as _nh_doctor,
+        run_profile as _nh_profile,
+        wrap_run as _nh_wrap,
+    )
+    from nnharness.notify import send_notification as _nh_notify  # noqa: E402
     from nnharness.protection import detect_protection_level, protection_banner  # noqa: E402
     from nnharness.score import score_run as _nh_score_run  # noqa: E402
     from nnharness.version import VERSION as HARNESS_VERSION  # noqa: E402
@@ -146,6 +164,12 @@ else:
     def append_integrity_event(*_a, **_kw):
         return None
 
+    def _nh_notify(*_a, **_kw):
+        return {"sent": False}
+
+    def _nh_accel():
+        return {}
+
     def detect_protection_level(_root, _cfg=None):
         return {"level": 1, "label": "guard only", "platform": sys.platform, "tampered": False, "layers": {}, "caveats": []}
 
@@ -159,7 +183,9 @@ else:
         def terminate(self, code=1): return False
         def close(self): pass
 
-    _nh_freeze = _nh_verify = _nh_write_claim = _nh_score_run = _nh_missing
+    _nh_freeze = _nh_verify = _nh_write_claim = _nh_score_run = _nh_decide = _nh_mde = _nh_missing
+    _nh_plan = _nh_profile = _nh_export_check = _nh_wrap = _nh_ls = _nh_report = _nh_doctor = _nh_missing
+    _nh_near_dup = _nh_col_leak = _nh_time_audit = _nh_label_leak = _nh_missing
 
 SCHEMA_STATUS = "expctl.status/v1"
 SCHEMA_MANIFEST = "expctl.manifest/v1"
@@ -2770,6 +2796,13 @@ def cmd_supervise(args):
     # The record of the end is tried for half a minute: without it a run with no result of its own reads as lost
     for left in range(15, 0, -1):
         if record("exit.json", end):
+            try:
+                proj_root = Path(os.environ.get("EXP_PROJECT_ROOT") or run_dir.parents[1])
+                cfg_n = load_config(proj_root)
+                _nh_notify(cfg_n, "completed" if rc == 0 else "failed",
+                           {"run_id": run_dir.name, "returncode": rc, "duration_s": end["duration_s"]})
+            except Exception:  # noqa: BLE001
+                pass
             return 0
         if left > 1:
             time.sleep(2)
@@ -3633,12 +3666,18 @@ def cmd_compare(args):
     return 0
 
 
+def _split_cmd(text: str):
+    """Cross-platform command splitter preserving Windows backslashes while stripping outer quotes."""
+    parts = shlex.split(text, posix=(os.name != "nt"))
+    return [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in ("'", '"') else p for p in parts]
+
+
 def cmd_score(args):
     """Independently score RUN using the frozen evaluator in an isolated process."""
     root = find_root(args.root)
     cfg = load_config(root)
     d = resolve_run(root, cfg, args.run)
-    eval_cmd = shlex.split(args.eval_cmd) if getattr(args, "eval_cmd", None) else None
+    eval_cmd = _split_cmd(args.eval_cmd) if getattr(args, "eval_cmd", None) else None
     out = _nh_score_run(
         root, cfg, d,
         eval_cmd=eval_cmd,
@@ -3675,6 +3714,150 @@ def cmd_verify(args):
     root = find_root(args.root)
     cfg = load_config(root)
     out = _nh_verify(root, cfg, target=getattr(args, "target", None))
+    print(json.dumps(clean(out), indent=1))
+    return 0 if out.get("ok") else 1
+
+
+def cmd_decide(args):
+    """Unified pure-function decision engine usable by any loop or external workflow."""
+    a_vals = [float(x) for x in args.a.split(",") if x.strip()]
+    b_vals = [float(x) for x in args.b.split(",") if x.strip()]
+    a_times = [float(x) for x in args.a_times.split(",") if x.strip()] if args.a_times else None
+    b_times = [float(x) for x in args.b_times.split(",") if x.strip()] if args.b_times else None
+    out = _nh_decide(
+        a_vals, b_vals,
+        direction=args.direction,
+        alpha=args.alpha,
+        tried=args.tried,
+        paired=bool(args.paired),
+        robust_scale=bool(args.robust),
+        min_margin=args.min_margin,
+        effect=args.effect,
+        stage=args.stage,
+        total_stages=args.total_stages,
+        objective_mode=args.objective,
+        target_quality=args.target_quality,
+        a_times=a_times,
+        b_times=b_times,
+    )
+    print(json.dumps(clean(out), indent=1))
+    return 0
+
+
+def cmd_plan(args):
+    """Stage 1 (FLoRa lifecycle): generate & persist experiments/PLAN.json + PLAN.md with MDE power analysis."""
+    root = find_root(args.root)
+    cfg = load_config(root)
+    seeds = [int(x) for x in args.seeds.split(",") if x.strip()]
+    constraints = {}
+    for item in (args.constraint or []):
+        k, eq, v = item.partition("=")
+        if eq:
+            constraints[k.strip()] = float(v.strip())
+    out = _nh_plan(
+        root, cfg,
+        task=args.task,
+        metric=args.metric or (cfg.get("metric") or {}).get("name") or "val/loss",
+        direction=args.direction or (cfg.get("metric") or {}).get("direction") or "minimize",
+        budget=args.budget,
+        seeds=seeds,
+        baseline_sd=args.baseline_sd,
+        objective_mode=args.objective,
+        target_quality=args.target_quality,
+        constraints=constraints or None,
+        export_contract=args.export_contract,
+    )
+    print(json.dumps(clean(out), indent=1))
+    return 0
+
+
+def cmd_profile(args):
+    """Stage 2 throughput-first profiler wrapper."""
+    root = find_root(args.root)
+    cmd = list(args.cmd or [])
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        return fail(2, "profile requires a command after --")
+    out = _nh_profile(root, cmd, steps=args.steps, timeout_s=args.timeout)
+    print(json.dumps(clean(out), indent=1))
+    return 0 if out.get("ok") else 1
+
+
+def cmd_export_check(args):
+    """Stage 4 (FLoRa lifecycle): fresh-process export reload, numerical parity & constraint gate."""
+    root = find_root(args.root)
+    cfg = load_config(root)
+    d = resolve_run(root, cfg, args.run)
+    vcmd = _split_cmd(args.verify_cmd) if getattr(args, "verify_cmd", None) else None
+    out = _nh_export_check(
+        root, cfg, d,
+        verify_cmd=vcmd,
+        artifact_path=args.artifact,
+        tol=args.tol,
+        timeout_s=args.timeout,
+        lock_fn=locked,
+    )
+    print(json.dumps(clean(out), indent=1))
+    return 0 if out.get("ok") else 1
+
+
+def cmd_wrap(args):
+    """Zero-edit metric adapter: run unmodified HF / Lightning / regex script into a RunLog directory."""
+    root = find_root(args.root)
+    cfg = load_config(root)
+    cmd = list(args.cmd or [])
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        return fail(2, "wrap requires a command after --")
+    out = _nh_wrap(
+        root, cfg,
+        name=args.name,
+        cmd=cmd,
+        fmt=args.format,
+        log_path=args.log_path,
+        pattern=args.pattern,
+        metric=args.metric,
+        direction=args.direction,
+        seed=args.seed,
+    )
+    print(json.dumps(clean(out), indent=1))
+    return 0 if out.get("ok") else 1
+
+
+def cmd_ls(args):
+    """Fast indexed run listing by tag, state, and metric (D12 scalability)."""
+    root = find_root(args.root)
+    cfg = load_config(root)
+    out = _nh_ls(
+        root, cfg, load_run_safe,
+        tag=args.tag,
+        state=args.state,
+        metric_min=args.metric_min,
+        metric_max=args.metric_max,
+        sort_by=args.sort,
+        limit=args.limit,
+    )
+    print(json.dumps(clean(out), indent=1))
+    return 0
+
+
+def cmd_report(args):
+    """Generate standalone experiments/REPORT.md and zero-external-load experiments/REPORT.html."""
+    root = find_root(args.root)
+    cfg = load_config(root)
+    st = build_status(root, cfg, with_gpu=False)
+    out = _nh_report(root, cfg, st)
+    print(json.dumps(clean(out), indent=1))
+    return 0
+
+
+def cmd_doctor(args):
+    """Comprehensive environment, protection level, multi-silicon & lock diagnostic with fix commands."""
+    root = find_root(args.root)
+    cfg = load_config(root)
+    out = _nh_doctor(root, cfg, lock_fn=locked)
     print(json.dumps(clean(out), indent=1))
     return 0 if out.get("ok") else 1
 
@@ -4029,7 +4212,30 @@ def cmd_audit_splits(args):
             out[name]["rows_without_key"] = without
     names = list(sets)
     pairs = [{"splits": [a, b], "shared": len(sets[a] & sets[b])} for i, a in enumerate(names) for b in names[i + 1:]]
-    res = {"ok": not any(p["shared"] for p in pairs), "form": SPLIT_FORM, "key": args.key, "splits": out, "shared": pairs}
+    ok_all = not any(p["shared"] for p in pairs)
+    res = {"ok": ok_all, "form": SPLIT_FORM, "key": args.key, "splits": out, "shared": pairs}
+    split_paths = {name: (root / Path(os.path.expanduser(str(rel)))) for name, rel in splits.items()}
+    if getattr(args, "near_dup", False):
+        nd = _nh_near_dup(split_paths, key=args.key, threshold=float(getattr(args, "near_dup_threshold", 0.85)))
+        res["near_duplicates"] = nd
+        ok_all = ok_all and bool(nd["ok"])
+    if getattr(args, "target_col", None):
+        tr_name = "train" if "train" in split_paths else names[0]
+        cl = _nh_col_leak(split_paths[tr_name], args.target_col, auc_threshold=float(getattr(args, "auc_threshold", 0.90)))
+        res["single_column_leak"] = cl
+        ok_all = ok_all and bool(cl["ok"])
+    if getattr(args, "time_col", None):
+        ta = _nh_time_audit(split_paths, args.time_col)
+        res["temporal_order"] = ta
+        ok_all = ok_all and bool(ta["ok"])
+    if getattr(args, "label_leak_cmd", None):
+        tr_name = "train" if "train" in split_paths else names[0]
+        ho_name = next((k for k in ("val", "dev", "test") if k in split_paths and k != tr_name), names[-1])
+        tcol = getattr(args, "target_col", None) or "y"
+        ll = _nh_label_leak(root, split_paths[tr_name], split_paths[ho_name], tcol, _split_cmd(args.label_leak_cmd))
+        res["heldout_label_perturbation"] = ll
+        ok_all = ok_all and bool(ll["ok"])
+    res["ok"] = ok_all
     rec = root / SPLIT_AUDITS
     rec.parent.mkdir(parents=True, exist_ok=True)
     chained(rec, dict(res, ts=iso(now())))
@@ -4513,6 +4719,77 @@ def main(argv=None):
     s.add_argument("target", nargs="?", help="optional claim file path or name (default: verify all claims)")
     s.set_defaults(fn=cmd_verify)
 
+    s = sub.add_parser("decide", help="unified pure-function statistical decision engine (paired/unpaired, MAD, staged, time-to-quality)")
+    s.add_argument("--a", required=True, help="comma-separated baseline scores")
+    s.add_argument("--b", required=True, help="comma-separated candidate scores")
+    s.add_argument("--direction", choices=("maximize", "minimize"), default="maximize")
+    s.add_argument("--alpha", type=float, default=0.05)
+    s.add_argument("--tried", type=int, default=1)
+    s.add_argument("--paired", action="store_true")
+    s.add_argument("--robust", action="store_true", help="apply MAD robust scale floor for heavy-tailed noise")
+    s.add_argument("--min-margin", type=float, default=0.0)
+    s.add_argument("--effect", type=float)
+    s.add_argument("--stage", type=int, default=1)
+    s.add_argument("--total-stages", type=int, default=1)
+    s.add_argument("--objective", choices=("quality_at_budget", "time_to_quality"), default="quality_at_budget")
+    s.add_argument("--target-quality", type=float)
+    s.add_argument("--a-times", help="comma-separated baseline wall-times (for time_to_quality)")
+    s.add_argument("--b-times", help="comma-separated candidate wall-times (for time_to_quality)")
+    s.set_defaults(fn=cmd_decide)
+
+    s = sub.add_parser("plan", help="Stage 1 (4-stage lifecycle): generate experiments/PLAN.json + PLAN.md with MDE power analysis")
+    s.add_argument("--task", required=True)
+    s.add_argument("--metric")
+    s.add_argument("--direction", choices=("maximize", "minimize"))
+    s.add_argument("--budget", default="5m")
+    s.add_argument("--seeds", default="1,2,3")
+    s.add_argument("--baseline-sd", type=float)
+    s.add_argument("--objective", choices=("quality_at_budget", "time_to_quality"), default="quality_at_budget")
+    s.add_argument("--target-quality", type=float)
+    s.add_argument("--constraint", action="append", help="hard constraint key=value (e.g. max_vram_gb=24)")
+    s.add_argument("--export-contract")
+    s.set_defaults(fn=cmd_plan)
+
+    s = sub.add_parser("profile", help="Stage 2 throughput-first profiler wrapper")
+    s.add_argument("--steps", type=int, default=100)
+    s.add_argument("--timeout", type=float, default=180.0)
+    s.add_argument("cmd", nargs=argparse.REMAINDER)
+    s.set_defaults(fn=cmd_profile)
+
+    s = sub.add_parser("export-check", help="Stage 4 export & deployment integrity gate (fresh reload, numerical parity, constraints)")
+    s.add_argument("run", help="run id, prefix/suffix, or 'latest'")
+    s.add_argument("--artifact", help="explicit artifact path inside run or project")
+    s.add_argument("--verify-cmd", help="custom fresh-process verifier command ({python}, {run_dir}, {artifact})")
+    s.add_argument("--tol", type=float, default=1e-4, help="maximum allowed numerical parity diff (default 1e-4)")
+    s.add_argument("--timeout", type=float, default=180.0)
+    s.set_defaults(fn=cmd_export_check)
+
+    s = sub.add_parser("wrap", help="zero-edit metric adapter for HF Trainer, Lightning CSV, or stdout regex")
+    s.add_argument("--name", required=True)
+    s.add_argument("--format", choices=("hf", "lightning", "regex"), required=True)
+    s.add_argument("--log-path", help="path to trainer_state.json or metrics.csv")
+    s.add_argument("--pattern", help="named-group regex for --format regex")
+    s.add_argument("--metric")
+    s.add_argument("--direction", choices=("maximize", "minimize"))
+    s.add_argument("--seed", type=int)
+    s.add_argument("cmd", nargs=argparse.REMAINDER)
+    s.set_defaults(fn=cmd_wrap)
+
+    s = sub.add_parser("ls", help="fast indexed listing of runs filtered by tag, state, and metric")
+    s.add_argument("--tag", help="key=value or key")
+    s.add_argument("--state")
+    s.add_argument("--metric-min", type=float)
+    s.add_argument("--metric-max", type=float)
+    s.add_argument("--sort", choices=("created", "metric"), default="created")
+    s.add_argument("--limit", type=int, default=50)
+    s.set_defaults(fn=cmd_ls)
+
+    s = sub.add_parser("report", help="generate standalone experiments/REPORT.md and self-contained REPORT.html")
+    s.set_defaults(fn=cmd_report)
+
+    s = sub.add_parser("doctor", help="diagnose Python, hooks, protection level, accelerators, git, disk & file locks")
+    s.set_defaults(fn=cmd_doctor)
+
     s = sub.add_parser("final-eval", help="run the configured final evaluation once, with a receipt (requires user approval)")
     s.add_argument("--again", metavar="REASON", help="reason for a further use; recorded in the receipt and the journal")
     s.add_argument("--which", type=int, metavar="N", help="which final_eval_commands entry (from 1), when several are configured")
@@ -4523,6 +4800,12 @@ def main(argv=None):
                                             "row (requires user approval where the config seals anything)")
     s.add_argument("--key", metavar="FIELD", help="compare only this field of each .jsonl row or this column of each "
                                                   ".csv/.tsv row: the input alone, or a group id")
+    s.add_argument("--near-dup", action="store_true", help="also check 5-gram Jaccard near-duplicates across splits")
+    s.add_argument("--near-dup-threshold", type=float, default=0.85)
+    s.add_argument("--target-col", help="run single-column ROC-AUC leak audit (<0.90) on training split")
+    s.add_argument("--auc-threshold", type=float, default=0.90)
+    s.add_argument("--time-col", help="verify monotonic temporal split ordering (train <= val <= test)")
+    s.add_argument("--label-leak-cmd", help="held-out-label perturbation test command ({train}, {heldout}, {out})")
     s.set_defaults(fn=cmd_audit_splits)
 
     s = sub.add_parser("hash", help="source hash + git state of the working tree")

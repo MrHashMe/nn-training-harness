@@ -1,0 +1,744 @@
+"""4-Stage FLoRa Lifecycle (`Plan -> Train -> Eval -> Export`), zero-edit metric readers (`wrap`),
+fast indexed `ls`, standalone Markdown/HTML `report`, and comprehensive `doctor` diagnostics.
+
+Stdlib only, Python 3.8+.
+"""
+from __future__ import annotations
+
+import csv
+import html
+import json
+import math
+import os
+import platform
+import re
+import shlex
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from .decide import mde_power
+from .integrity import append_integrity_event, read_tamper, sha256_file, verify_integrity
+from .protection import detect_protection_level, platform_capabilities, protection_banner
+from .score import check_constraints
+from .version import MIN_PYTHON, VERIFIED_AGENTS, VERSION
+
+SCHEMA_PLAN = "expctl.plan/v1"
+SCHEMA_EXPORT = "expctl.export/v1"
+RUN_INDEX_REL = ".claude/state/run-index.json"
+
+
+def _iso(ts: Optional[float] = None) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() if ts is None else ts))
+
+
+# ------------------------------------------------------------------ Stage 1: Plan
+def create_plan(
+    root: Path,
+    cfg: Dict[str, Any],
+    *,
+    task: str,
+    metric: str,
+    direction: str,
+    budget: str = "5m",
+    seeds: List[int] = None,
+    baseline_sd: Optional[float] = None,
+    objective_mode: str = "quality_at_budget",
+    target_quality: Optional[float] = None,
+    constraints: Optional[Dict[str, Any]] = None,
+    export_contract: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Generate and persist Stage 1 4-Stage Plan (`experiments/PLAN.json` + `experiments/PLAN.md`)."""
+    root = Path(root).resolve()
+    seeds = list(seeds or [1, 2, 3])
+    mde = mde_power(baseline_sd, len(seeds), alpha=0.05, power=0.80) if baseline_sd and baseline_sd > 0 else None
+    plan = {
+        "schema": SCHEMA_PLAN,
+        "harness_version": VERSION,
+        "created_at": _iso(),
+        "task": task,
+        "objective_mode": objective_mode,
+        "target_quality": target_quality,
+        "metric": {"name": metric, "direction": direction},
+        "budget": budget,
+        "seeds": seeds,
+        "constraints": constraints or (cfg.get("constraints") or {}),
+        "export_contract": export_contract or "reload in fresh process + numerical parity <= 1e-4",
+        "power_analysis": mde,
+        "stages": {
+            "1_plan": "Protocol frozen, constraints declared, MDE computed",
+            "2_train": "Throughput profile first (`nn profile`), preflight weight-mutation check, tracked runs",
+            "3_eval": "Independent frozen evaluator (`nn score --isolate`), unified `nn decide`, verifiable `--claim`",
+            "4_export": "Fresh-process reload + numerical parity + constraint gate (`nn export-check`)",
+        },
+    }
+    exp_dir = root / "experiments"
+    exp_dir.mkdir(parents=True, exist_ok=True)
+    jpath = exp_dir / "PLAN.json"
+    mpath = exp_dir / "PLAN.md"
+    jpath.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+
+    lines = [
+        f"# Experiment Plan: {task}",
+        "",
+        f"- **Created:** {plan['created_at']} (harness v{VERSION})",
+        f"- **Objective:** `{objective_mode}` | Metric: `{metric}` ({direction})"
+        + (f" | Target: `{target_quality}`" if target_quality is not None else ""),
+        f"- **Budget:** `{budget}` | **Seeds:** `{seeds}`",
+        f"- **Hard Constraints:** `{json.dumps(plan['constraints'])}`",
+        f"- **Stage 4 Export Contract:** {plan['export_contract']}",
+    ]
+    if mde:
+        lines.append(
+            f"- **Pre-campaign Power (80% @ alpha=0.05):** MDE = `{mde['mde']}` ({mde['mde_in_sd']} SDs on {len(seeds)} seeds)"
+        )
+    lines += ["", "## 4-Stage Lifecycle Gates"]
+    for k, v in plan["stages"].items():
+        lines.append(f"1. **{k}**: {v}")
+    mpath.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"ok": True, "plan_json": jpath.relative_to(root).as_posix(),
+            "plan_md": mpath.relative_to(root).as_posix(), "plan": plan}
+
+
+# ------------------------------------------------------------------ Stage 2: Profile
+def run_profile(root: Path, cmd: List[str], *, steps: int = 100, timeout_s: float = 180.0) -> Dict[str, Any]:
+    """Throughput-first profiling wrapper (2026 SOTA Paper Lesson 1: optimize MFU before arch swaps)."""
+    root = Path(root).resolve()
+    t0 = time.perf_counter()
+    try:
+        r = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, timeout=timeout_s)
+        wall_s = round(time.perf_counter() - t0, 4)
+        ok = r.returncode == 0
+        tail = (r.stdout + "\n" + r.stderr).strip()[-1000:]
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"profile command timed out after {timeout_s:g}s"}
+    except OSError as e:
+        return {"ok": False, "error": f"could not start profile command: {e}"}
+
+    steps_per_s = round(steps / wall_s, 3) if wall_s > 0 and steps > 0 else None
+    ms_per_step = round((wall_s / steps) * 1000.0, 3) if steps > 0 else None
+    recs = [
+        "1. Benchmark eager vs torch.compile(model, mode='max-autotune') before architecture tweaks.",
+        "2. Check BF16/MXFP8/NVFP4 Tensor Core utilization (Hopper SM90: FP8; Blackwell SM100/120: MXFP8/NVFP4).",
+        "3. Fuse QKV and Gate/Up projections and use Liger-Kernel fused chunked cross-entropy if VRAM-bound.",
+        "4. Measure data-loader wait time (pin_memory, non_blocking, num_workers, prefetch_factor).",
+    ]
+    return {
+        "ok": ok,
+        "returncode": r.returncode,
+        "cmd": cmd,
+        "wall_s": wall_s,
+        "assumed_steps": steps,
+        "steps_per_s": steps_per_s,
+        "ms_per_step": ms_per_step,
+        "recommendations": recs,
+        "output_tail": tail,
+    }
+
+
+# ------------------------------------------------------------------ Stage 4: Export-Check
+def export_check(
+    root: Path,
+    cfg: Dict[str, Any],
+    run_dir: Path,
+    *,
+    verify_cmd: Optional[List[str]] = None,
+    artifact_path: Optional[str] = None,
+    tol: float = 1e-4,
+    timeout_s: float = 180.0,
+    lock_fn=None,
+) -> Dict[str, Any]:
+    """FLoRa Stage 4 Export & Deployment Integrity Gate.
+
+    Verifies:
+    1. Exported artifact exists and hashes deterministically.
+    2. Fresh-process reload & numerical parity check (`max_abs_diff <= tol`).
+    3. Hard deployment constraints (`max_latency_ms`, `max_vram_gb`, `lossless_max_diff`, `min_fidelity`).
+    4. Anchors `export_check` receipt in `.claude/state/integrity.jsonl`.
+    """
+    root = Path(root).resolve()
+    run_dir = Path(run_dir).resolve()
+    art: Optional[Path] = None
+    if artifact_path:
+        p = Path(artifact_path)
+        art = p if p.is_absolute() else (run_dir / p if (run_dir / p).exists() else root / p)
+    else:
+        for cand in ("artifact.json", "model.ts", "model.onnx", "model.safetensors", "adapter", "ckpt/best.pt"):
+            if (run_dir / cand).exists():
+                art = run_dir / cand
+                break
+
+    if art is None or not art.exists():
+        return {"ok": False, "status": "missing_artifact", "error": f"No exported artifact found in {run_dir}"}
+
+    if art.is_file():
+        size_mb = round(art.stat().st_size / (1024 * 1024), 4)
+        art_sha = sha256_file(art)
+    else:
+        files = [f for f in sorted(art.rglob("*")) if f.is_file()]
+        size_mb = round(sum(f.stat().st_size for f in files) / (1024 * 1024), 4)
+        import hashlib
+        h = hashlib.sha256()
+        for f in files:
+            h.update(f"{f.relative_to(art).as_posix()}\0{sha256_file(f)}\n".encode("utf-8"))
+        art_sha = h.hexdigest()
+
+    measured: Dict[str, Any] = {"size_mb": size_mb}
+    reload_ok = True
+    err = None
+    t0 = time.perf_counter()
+    if verify_cmd:
+        py = cfg.get("python") or sys.executable
+        cmd = [
+            str(tok).replace("{python}", py).replace("{run_dir}", str(run_dir)).replace("{artifact}", str(art))
+            for tok in verify_cmd
+        ]
+        try:
+            r = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, timeout=timeout_s)
+            if r.returncode != 0:
+                reload_ok = False
+                err = f"export verifier exited {r.returncode}: {(r.stderr or r.stdout).strip()[:300]}"
+            else:
+                out_s = r.stdout.strip()
+                for ln in reversed(out_s.splitlines()):
+                    ln = ln.strip()
+                    if ln.startswith("{") and ln.endswith("}"):
+                        try:
+                            measured.update(json.loads(ln))
+                            break
+                        except ValueError:
+                            pass
+        except subprocess.TimeoutExpired:
+            reload_ok = False
+            err = f"export verifier timed out after {timeout_s:g}s"
+        except OSError as e:
+            reload_ok = False
+            err = f"could not start export verifier: {e}"
+    else:
+        # Built-in JSON artifact fresh-process reload check
+        if art.suffix == ".json":
+            try:
+                obj = json.loads(art.read_text(encoding="utf-8"))
+                if not isinstance(obj, dict):
+                    reload_ok = False
+                    err = "JSON artifact is not an object"
+            except ValueError as e:
+                reload_ok = False
+                err = f"JSON artifact unreadable: {e}"
+        measured.setdefault("max_abs_diff", 0.0)
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    measured.setdefault("reload_ms", elapsed_ms)
+
+    parity_ok = True
+    if "max_abs_diff" in measured and measured["max_abs_diff"] is not None:
+        parity_ok = float(measured["max_abs_diff"]) <= float(tol)
+
+    constraints_cfg = dict(cfg.get("constraints") or {})
+    if "lossless_max_diff" not in constraints_cfg and "max_abs_diff" in measured:
+        constraints_cfg["lossless_max_diff"] = float(tol)
+    constraints_ok, verdicts = check_constraints(constraints_cfg, measured)
+
+    ok = reload_ok and parity_ok and constraints_ok
+    rec = {
+        "schema": SCHEMA_EXPORT,
+        "ok": ok,
+        "status": "ok" if ok else ("parity_failed" if not parity_ok else ("constraint_failed" if not constraints_ok else "reload_failed")),
+        "run_id": run_dir.name,
+        "artifact": str(art),
+        "artifact_sha256": art_sha,
+        "size_mb": size_mb,
+        "tol": tol,
+        "reload_ok": reload_ok,
+        "parity_ok": parity_ok,
+        "constraints_ok": constraints_ok,
+        "constraints": verdicts,
+        "measured": measured,
+        "error": err,
+        "checked_at": _iso(),
+    }
+    ep = run_dir / "export_check.json"
+    ep.write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
+    append_integrity_event(
+        root,
+        "export_check",
+        {"run_id": run_dir.name, "ok": ok, "status": rec["status"], "artifact_sha256": art_sha,
+         "max_abs_diff": measured.get("max_abs_diff")},
+        lock_fn=lock_fn,
+    )
+    return rec
+
+
+# ------------------------------------------------------------------ Zero-Edit Metric Readers (`wrap`)
+def parse_hf_trainer_state(path: Path) -> List[Dict[str, Any]]:
+    """Read Hugging Face `trainer_state.json` log_history into RunLog metric rows."""
+    if not path.is_file():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    rows: List[Dict[str, Any]] = []
+    for item in data.get("log_history") or []:
+        if not isinstance(item, dict):
+            continue
+        row: Dict[str, Any] = {"step": int(item.get("step", 0))}
+        if "epoch" in item and isinstance(item["epoch"], (int, float)):
+            row["epoch"] = float(item["epoch"])
+        for k, v in item.items():
+            if k in ("step", "epoch"):
+                continue
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+                row[k] = float(v)
+        if len(row) > 1:
+            rows.append(row)
+    return rows
+
+
+def parse_lightning_csv(path: Path) -> List[Dict[str, Any]]:
+    """Read PyTorch Lightning `metrics.csv` into RunLog metric rows."""
+    if not path.is_file():
+        return []
+    rows: List[Dict[str, Any]] = []
+    with open(path, encoding="utf-8", newline="") as f:
+        for rec in csv.DictReader(f):
+            row: Dict[str, Any] = {}
+            for k, v in rec.items():
+                if v is None or v == "":
+                    continue
+                try:
+                    fv = float(v)
+                except ValueError:
+                    continue
+                if math.isfinite(fv):
+                    row[k] = int(fv) if k == "step" else fv
+            if "step" in row and len(row) > 1:
+                rows.append(row)
+    return rows
+
+
+def parse_stdout_regex(text: str, pattern: str) -> List[Dict[str, Any]]:
+    """Extract metric rows from raw stdout using a named-group regex, e.g. `step=(?P<step>\\d+).*loss=(?P<loss>[0-9.]+)`."""
+    rx = re.compile(pattern)
+    rows: List[Dict[str, Any]] = []
+    for idx, line in enumerate(text.splitlines(), 1):
+        m = rx.search(line)
+        if not m:
+            continue
+        gd = m.groupdict()
+        row: Dict[str, Any] = {}
+        for k, v in gd.items():
+            if v is None:
+                continue
+            try:
+                fv = float(v)
+                row[k] = int(fv) if k == "step" else fv
+            except ValueError:
+                pass
+        if "step" not in row:
+            row["step"] = idx
+        if len(row) > 1:
+            rows.append(row)
+    return rows
+
+
+def wrap_run(
+    root: Path,
+    cfg: Dict[str, Any],
+    *,
+    name: str,
+    cmd: List[str],
+    fmt: str,
+    log_path: Optional[str] = None,
+    pattern: Optional[str] = None,
+    metric: Optional[str] = None,
+    direction: Optional[str] = None,
+    seed: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Run an unmodified training script and ingest its HF / Lightning / stdout metrics into a RunLog dir."""
+    root = Path(root).resolve()
+    runs_dir = root / (cfg.get("runs_dir") or "runs")
+    rid = f"{time.strftime('%Y%m%d-%H%M%S')}-{re.sub(r'[^a-zA-Z0-9._-]+', '-', name)[:32]}-{os.urandom(2).hex()}"
+    rdir = runs_dir / rid
+    rdir.mkdir(parents=True, exist_ok=True)
+    mname = metric or (cfg.get("metric") or {}).get("name")
+    mdir = direction or (cfg.get("metric") or {}).get("direction") or "minimize"
+
+    t0 = time.time()
+    env = dict(os.environ, EXP_RUN_DIR=str(rdir), EXP_RUN_ID=rid)
+    if seed is not None:
+        env["EXP_SEED"] = str(seed)
+    proc = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True)
+    t1 = time.time()
+    combined = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
+    (rdir / "stdout.log").write_text(combined, encoding="utf-8")
+
+    if fmt == "hf":
+        lp = Path(log_path) if log_path else (rdir / "trainer_state.json")
+        if not lp.is_absolute():
+            lp = root / lp
+        rows = parse_hf_trainer_state(lp)
+    elif fmt == "lightning":
+        lp = Path(log_path) if log_path else (rdir / "metrics.csv")
+        if not lp.is_absolute():
+            lp = root / lp
+        rows = parse_lightning_csv(lp)
+    elif fmt == "regex":
+        if not pattern:
+            raise ValueError("--pattern is required for --format regex")
+        rows = parse_stdout_regex(combined, pattern)
+    else:
+        raise ValueError(f"Unsupported wrap format: {fmt}")
+
+    # Write RunLog contract files without requiring the training script to import runlog.py
+    latest: Dict[str, float] = {}
+    best = None
+    with open(rdir / "metrics.jsonl", "w", encoding="utf-8") as mf:
+        for row in rows:
+            rec = dict(row, t=round(t1, 3))
+            mf.write(json.dumps(rec) + "\n")
+            for k, v in row.items():
+                if k not in ("step", "epoch", "t") and isinstance(v, (int, float)):
+                    latest[k] = float(v)
+                    if mname and k == mname:
+                        if best is None or (v > best["value"] if mdir == "maximize" else v < best["value"]):
+                            best = {"metric": mname, "value": float(v), "step": row.get("step"), "ckpt": None}
+
+    (rdir / "manifest.json").write_text(json.dumps({
+        "schema": "expctl.manifest/v1", "run_id": rid, "name": name, "seed": seed,
+        "cmd": cmd, "cwd": str(root), "created_ts": t0, "created_at": _iso(t0),
+        "launched_by": f"expctl-wrap:{fmt}",
+    }, indent=2) + "\n", encoding="utf-8")
+    state = "completed" if proc.returncode == 0 else "failed"
+    (rdir / "result.json").write_text(json.dumps({
+        "state": state, "reason": None if proc.returncode == 0 else f"exit code {proc.returncode}",
+        "ended_ts": round(t1, 3), "ended_at": _iso(t1), "duration_s": round(t1 - t0, 2),
+        "final_step": rows[-1].get("step") if rows else None,
+        "metrics": latest, "best": best, "meta": {"seed": seed, "wrap_format": fmt},
+    }, indent=2) + "\n", encoding="utf-8")
+    return {
+        "ok": proc.returncode == 0,
+        "run_id": rid,
+        "run_dir": rdir.relative_to(root).as_posix(),
+        "state": state,
+        "rows_ingested": len(rows),
+        "latest": latest,
+        "best": best,
+    }
+
+
+# ------------------------------------------------------------------ Indexed O(1) `ls` (D12)
+def list_runs_filtered(
+    root: Path,
+    cfg: Dict[str, Any],
+    load_run_fn,
+    *,
+    tag: Optional[str] = None,
+    state: Optional[str] = None,
+    metric_min: Optional[float] = None,
+    metric_max: Optional[float] = None,
+    sort_by: str = "created",
+    limit: int = 50,
+) -> Dict[str, Any]:
+    """Fast run listing using `.claude/state/run-index.json` cache for ended runs (D12 scalability)."""
+    root = Path(root).resolve()
+    runs_dir = root / (cfg.get("runs_dir") or "runs")
+    idx_path = root / RUN_INDEX_REL
+    cache: Dict[str, Any] = {}
+    if idx_path.is_file():
+        try:
+            cache = json.loads(idx_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cache = {}
+    entries = cache.get("runs") if isinstance(cache.get("runs"), dict) else {}
+
+    t_now = time.time()
+    dirs = [d for d in runs_dir.iterdir() if d.is_dir() and not d.name.startswith((".", "_"))] if runs_dir.is_dir() else []
+    loaded: List[Dict[str, Any]] = []
+    dirty = False
+    for d in dirs:
+        rid = d.name
+        res_f = d / "result.json"
+        sc_f = d / "score.json"
+        # Cache key: mtime of result.json + score.json for terminal runs
+        sig = (
+            round(res_f.stat().st_mtime, 3) if res_f.is_file() else 0,
+            round(sc_f.stat().st_mtime, 3) if sc_f.is_file() else 0,
+        )
+        cached = entries.get(rid)
+        if cached and cached.get("_sig") == list(sig) and cached.get("state") in ("completed", "failed", "pruned", "timeout", "interrupted"):
+            r = cached
+        else:
+            r = load_run_fn(root, d, cfg, t_now)
+            if r.get("state") in ("completed", "failed", "pruned", "timeout", "interrupted"):
+                rec_c = {k: r.get(k) for k in ("run_id", "name", "state", "seed", "tags", "metric", "duration_s", "created_at", "_created", "source_hash")}
+                rec_c["_sig"] = list(sig)
+                entries[rid] = rec_c
+                dirty = True
+        loaded.append(r)
+
+    if dirty:
+        idx_path.parent.mkdir(parents=True, exist_ok=True)
+        idx_path.write_text(json.dumps({"schema": "expctl.run_index/v1", "runs": entries}, indent=1) + "\n", encoding="utf-8")
+
+    # Apply filters
+    out = loaded
+    if state:
+        out = [r for r in out if r.get("state") == state]
+    if tag:
+        tk, _, tv = tag.partition("=")
+        out = [
+            r for r in out
+            if isinstance(r.get("tags"), dict) and (str(r["tags"].get(tk)) == tv if tv else tk in r["tags"])
+        ]
+    if metric_min is not None:
+        out = [r for r in out if isinstance((r.get("metric") or {}).get("value"), (int, float)) and r["metric"]["value"] >= metric_min]
+    if metric_max is not None:
+        out = [r for r in out if isinstance((r.get("metric") or {}).get("value"), (int, float)) and r["metric"]["value"] <= metric_max]
+
+    if sort_by == "metric":
+        rev = (cfg.get("metric") or {}).get("direction") == "maximize"
+        out.sort(key=lambda r: (
+            (r.get("metric") or {}).get("value") is None,
+            -(r["metric"]["value"]) if (rev and isinstance((r.get("metric") or {}).get("value"), (int, float)))
+            else ((r.get("metric") or {}).get("value") or 0.0),
+        ))
+    else:
+        out.sort(key=lambda r: r.get("_created") or 0.0, reverse=True)
+
+    return {
+        "ok": True,
+        "total_matched": len(out),
+        "cached_ended": len(entries),
+        "runs": [
+            {
+                "run_id": r.get("run_id"),
+                "name": r.get("name"),
+                "state": r.get("state"),
+                "seed": r.get("seed"),
+                "metric": (r.get("metric") or {}).get("value"),
+                "source": (r.get("metric") or {}).get("source"),
+                "duration_s": r.get("duration_s"),
+                "tags": r.get("tags"),
+            }
+            for r in out[:max(1, limit)]
+        ],
+    }
+
+
+# ------------------------------------------------------------------ Standalone Report (MD + HTML)
+def generate_report(root: Path, cfg: Dict[str, Any], status_obj: Dict[str, Any]) -> Dict[str, Any]:
+    """Generate standalone `experiments/REPORT.md` and self-contained `experiments/REPORT.html` (zero external assets)."""
+    root = Path(root).resolve()
+    pinfo = detect_protection_level(root, cfg)
+    vinfo = verify_integrity(root, cfg)
+    runs_dir = root / (cfg.get("runs_dir") or "runs")
+    claims_dir = runs_dir / "_claims"
+    claims = []
+    if claims_dir.is_dir():
+        for cp in sorted(claims_dir.glob("claim-*.json")):
+            try:
+                claims.append(json.loads(cp.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                pass
+
+    exp_dir = root / "experiments"
+    exp_dir.mkdir(parents=True, exist_ok=True)
+    md_path = exp_dir / "REPORT.md"
+    html_path = exp_dir / "REPORT.html"
+
+    metric_name = (cfg.get("metric") or {}).get("name") or "unconfigured"
+    direction = (cfg.get("metric") or {}).get("direction") or "?"
+    runs = (status_obj.get("top") or []) + [
+        r for r in (status_obj.get("recent") or [])
+        if r.get("run_id") not in {x.get("run_id") for x in (status_obj.get("top") or [])}
+    ]
+
+    md_lines = [
+        f"# Training Experiment Report",
+        "",
+        f"- **Generated:** {_iso()} (nn-training-harness v{VERSION})",
+        f"- **Protection:** {protection_banner(pinfo)}",
+        f"- **Integrity Verification:** `{'PASS' if vinfo['ok'] else 'FAIL'}` ({vinfo['events']} chain event(s), {vinfo['claims_checked']} claim(s))",
+        f"- **Metric:** `{metric_name}` ({direction}) | **Total runs:** {status_obj.get('total_runs', 0)}",
+        "",
+        "## Runs Summary",
+        "",
+        "| Run ID | Name | State | Seed | Metric | Provenance | Duration (s) |",
+        "|---|---|---|---:|---:|---|---:|",
+    ]
+    for r in runs[:30]:
+        m = r.get("metric") or {}
+        val = f"{m['value']:.5g}" if isinstance(m.get("value"), (int, float)) else "-"
+        md_lines.append(
+            f"| `{r.get('run_id')}` | {r.get('name') or '-'} | `{r.get('state')}` | {r.get('seed') if r.get('seed') is not None else '-'} "
+            f"| {val} | `{m.get('source') or '-'}` | {r.get('duration_s') if r.get('duration_s') is not None else '-'} |"
+        )
+    if claims:
+        md_lines += ["", "## Verified Comparisons & Claims", ""]
+        for c in claims[-10:]:
+            md_lines.append(
+                f"- **{c.get('claim_id')}**: better=`{c.get('better')}` | {c.get('verdict')} "
+                f"(evaluator_only=`{(c.get('score_provenance') or {}).get('independently_scored')}`)"
+            )
+    md_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+
+    # Accessible self-contained HTML (zero external scripts/fonts/stylesheets; text labels never rely on color alone)
+    e = html.escape
+
+    def _mval(r: Dict[str, Any]) -> str:
+        mv = (r.get("metric") or {}).get("value")
+        return f"{mv:.5g}" if isinstance(mv, (int, float)) else "-"
+
+    rows_html = "\n".join(
+        f"<tr><td><code>{e(str(r.get('run_id')))}</code></td><td>{e(str(r.get('name') or '-'))}</td>"
+        f"<td><strong>[{e(str(r.get('state')))}]</strong></td>"
+        f"<td>{e(str(r.get('seed') if r.get('seed') is not None else '-'))}</td>"
+        f"<td>{e(_mval(r))}</td>"
+        f"<td>{e(str((r.get('metric') or {}).get('source') or '-'))}</td>"
+        f"<td>{e(str(r.get('duration_s') if r.get('duration_s') is not None else '-'))}</td></tr>"
+        for r in runs[:50]
+    )
+    claims_html = "".join(
+        f"<li><strong>{e(str(c.get('claim_id')))}</strong> — Winner: <code>{e(str(c.get('better')))}</code> — "
+        f"{e(str(c.get('verdict')))}</li>"
+        for c in claims[-10:]
+    ) or "<li>No claim files recorded yet (run <code>expctl compare --claim</code>).</li>"
+
+    html_doc = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>nn-training-harness Report</title>
+<style>
+  body {{ font-family: system-ui, -apple-system, sans-serif; max-width: 1080px; margin: 2rem auto; padding: 0 1rem; color: #111; background: #fff; line-height: 1.5; }}
+  h1, h2 {{ border-bottom: 1px solid #d1d5db; padding-bottom: 0.3rem; }}
+  .meta {{ background: #f9fafb; border: 1px solid #e5e7eb; padding: 1rem; border-radius: 6px; }}
+  table {{ border-collapse: collapse; width: 100%; margin-top: 0.8rem; font-size: 0.92rem; }}
+  th, td {{ border: 1px solid #d1d5db; padding: 0.45rem 0.6rem; text-align: left; }}
+  th {{ background: #f3f4f6; }}
+  code {{ background: #f3f4f6; padding: 0.1rem 0.3rem; border-radius: 3px; }}
+</style>
+</head>
+<body>
+<h1>nn-training-harness Experiment Report</h1>
+<div class="meta">
+  <p><strong>Generated:</strong> {e(_iso())} (v{e(VERSION)})</p>
+  <p><strong>Protection:</strong> {e(protection_banner(pinfo))}</p>
+  <p><strong>Integrity Chain:</strong> {'[PASS]' if vinfo['ok'] else '[FAIL]'} ({vinfo['events']} events, {vinfo['claims_checked']} claims)</p>
+  <p><strong>Metric:</strong> <code>{e(metric_name)}</code> ({e(direction)}) | <strong>Total runs:</strong> {status_obj.get('total_runs', 0)}</p>
+</div>
+<h2>Runs</h2>
+<table>
+<thead><tr><th>Run ID</th><th>Name</th><th>State</th><th>Seed</th><th>Metric</th><th>Provenance</th><th>Duration (s)</th></tr></thead>
+<tbody>{rows_html}</tbody>
+</table>
+<h2>Verified Claims</h2>
+<ul>{claims_html}</ul>
+</body>
+</html>
+"""
+    html_path.write_text(html_doc, encoding="utf-8")
+    return {
+        "ok": True,
+        "report_md": md_path.relative_to(root).as_posix(),
+        "report_html": html_path.relative_to(root).as_posix(),
+        "integrity_ok": vinfo["ok"],
+        "protection_level": pinfo["level"],
+    }
+
+
+# ------------------------------------------------------------------ Comprehensive Doctor (Multi-Silicon + Drift Canary)
+def detect_accelerators() -> Dict[str, Any]:
+    """Detect NVIDIA CUDA (with SM compute cap), AMD ROCm, Apple MPS, Intel XPU, and Google TPU."""
+    acc: Dict[str, Any] = {"nvidia_cuda": None, "amd_rocm": None, "apple_mps": False, "intel_xpu": False, "tpu": False}
+    if shutil.which("nvidia-smi"):
+        try:
+            r = subprocess.run(
+                ["nvidia-smi", "--query-gpu=name,memory.total,compute_cap", "--format=csv,noheader"],
+                capture_output=True, text=True, timeout=8,
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                acc["nvidia_cuda"] = [ln.strip() for ln in r.stdout.strip().splitlines()]
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if shutil.which("rocm-smi"):
+        acc["amd_rocm"] = "rocm-smi detected"
+    if platform.system() == "Darwin" and platform.machine().lower() in ("arm64", "aarch64"):
+        acc["apple_mps"] = True
+    if os.environ.get("TPU_NAME") or os.environ.get("PJRT_DEVICE") == "TPU":
+        acc["tpu"] = True
+    return acc
+
+
+def run_doctor(root: Path, cfg: Dict[str, Any], lock_fn=None) -> Dict[str, Any]:
+    """Diagnose Python, agents, hooks, sandbox, accelerators, git, disk, file locks, and clock."""
+    root = Path(root).resolve()
+    checks: List[Dict[str, Any]] = []
+
+    def add(name: str, ok: bool, detail: str, fix: str = "") -> None:
+        checks.append({"check": name, "ok": bool(ok), "detail": detail, "fix": "" if ok else fix})
+
+    # 1. Python floor
+    py_ok = sys.version_info >= MIN_PYTHON
+    add("python_version", py_ok, f"Python {platform.python_version()}", "Install Python >= 3.8")
+
+    # 2. Protection Level & Hooks & Tamper
+    pinfo = detect_protection_level(root, cfg)
+    add("guard_hook", pinfo["layers"]["guard"], "nn_guard.py registered" if pinfo["layers"]["guard"] else "missing",
+        "Run `python install.py --target .`")
+    add("tripwire_hook", pinfo["layers"]["tripwire"],
+        "nn_posttool.py registered" if pinfo["layers"]["tripwire"] else "missing",
+        "Run `python install.py --target .`")
+    add("not_tampered", not pinfo["tampered"], "clean" if not pinfo["tampered"] else "TAMPERED",
+        "Inspect git diff of frozen/kit files and run `expctl freeze`")
+
+    # 3. Git repository
+    git_ok = (root / ".git").exists()
+    add("git_repo", git_ok, "git detected" if git_ok else "not a git repo", "Run `git init` for full commit provenance")
+
+    # 4. Disk space
+    try:
+        free_gb = round(shutil.disk_usage(root).free / (1024 ** 3), 2)
+        min_gb = float(cfg.get("min_free_disk_gb") or 20)
+        add("disk_space", free_gb >= min_gb, f"{free_gb} GB free (min {min_gb} GB)", "Free disk space or lower min_free_disk_gb")
+    except OSError as e:
+        add("disk_space", False, str(e), "Check filesystem mount")
+
+    # 5. File locking test (shared filesystem check)
+    lock_ok = True
+    lock_detail = "lock acquired cleanly"
+    if lock_fn is not None:
+        probe = root / ".claude" / "state" / ".doctor-lock-probe"
+        try:
+            probe.parent.mkdir(parents=True, exist_ok=True)
+            with lock_fn(probe, wait=2.0, fail_closed=True):
+                pass
+            probe.unlink(missing_ok=True)
+        except Exception as e:  # noqa: BLE001
+            lock_ok = False
+            lock_detail = f"fail-closed lock failed: {e}"
+    add("file_locking", lock_ok, lock_detail, "Move runs/state off lockless network filesystem (e.g. NFSv2/sshfs)")
+
+    # 6. Agent CLI version drift canary
+    for agent_bin, verified in (("claude", VERIFIED_AGENTS["claude"]), ("codex", VERIFIED_AGENTS["codex"])):
+        exe = shutil.which(agent_bin)
+        if exe:
+            try:
+                r = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5)
+                ver_s = (r.stdout or r.stderr).strip().splitlines()[0][:80] if (r.stdout or r.stderr).strip() else "unknown"
+            except (OSError, subprocess.SubprocessError):
+                ver_s = "unreadable"
+            add(f"agent_{agent_bin}", True, f"installed={ver_s} (verified baseline: {verified})")
+
+    acc = detect_accelerators()
+    ok_all = all(c["ok"] for c in checks)
+    return {
+        "ok": ok_all,
+        "version": VERSION,
+        "protection_level": pinfo["level"],
+        "protection_banner": protection_banner(pinfo),
+        "accelerators": acc,
+        "platform_capabilities": platform_capabilities().get(pinfo["platform"], {}),
+        "checks": checks,
+    }

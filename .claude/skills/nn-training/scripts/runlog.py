@@ -57,7 +57,7 @@ import threading
 import time
 from pathlib import Path
 
-__all__ = ["RunLog", "hf_callback", "lightning_callback"]
+__all__ = ["RunLog", "hf_callback", "lightning_callback", "preflight_check", "stateful_resume_check"]
 _RESULT_STATES = ("completed", "failed", "pruned", "timeout", "interrupted", "incomplete")
 _RESERVED = ("t", "step", "epoch")
 
@@ -343,6 +343,8 @@ class RunLog:
         self.best_seen = None
         self.last_ckpt = None
         self.nonfinite = []
+        self.constraints = {}
+        self.loader_state = None
         self.extra = dict(extra or {})
         self._finished = False
         self._stop_observed = False
@@ -490,6 +492,27 @@ class RunLog:
                      "step": self.step if step is None else step, "ckpt": str(ckpt) if ckpt else None}
         self.heartbeat()
 
+    def record_constraints(self, **metrics):
+        """Record hard resource/deployment constraint values (vram_gb, latency_ms, params, max_abs_diff, fidelity)."""
+        if not self.enabled:
+            return
+        for k, v in metrics.items():
+            fv = _to_float(v)
+            if fv is not None:
+                self.constraints[str(k)] = fv
+
+    def record_loader_state(self, *, next_sample_ids=None, step=None, optimizer_digest=None, mode="exact_replay"):
+        """Record mid-epoch DataLoader/optimizer continuity metadata for Codex Rank 8 stateful recovery verification."""
+        if not self.enabled:
+            return
+        self.loader_state = {
+            "mode": str(mode),
+            "step": self.step if step is None else int(step),
+            "next_sample_ids": list(next_sample_ids)[:32] if next_sample_ids is not None else None,
+            "optimizer_digest": str(optimizer_digest) if optimizer_digest is not None else None,
+            "ts": round(time.time(), 3),
+        }
+
     def heartbeat(self, phase=None, **extra):
         if not self.enabled:
             return
@@ -585,6 +608,10 @@ class RunLog:
                "duration_s": round(t - self.t0, 1), "final_step": self.step, "epoch": self.epoch,
                "metrics": final, "best": self.best, "best_seen": self.best_seen, "last_ckpt": self.last_ckpt,
                "nonfinite": self.nonfinite, "meta": self.meta}
+        if self.constraints:
+            res["constraints"] = dict(self.constraints)
+        if self.loader_state is not None:
+            res["loader_state"] = dict(self.loader_state)
         if extra:
             res["extra"] = _jsonable(extra)
         _write_json(self.dir / "result.json", res, tries=40)  # a run must not lose its result to a busy file
@@ -766,3 +793,91 @@ def lightning_callback(rl, every_n_steps=50):
             sync_ckpts(trainer)
 
     return RunLogCallback()
+
+
+# ---------------------------------------------------------------------- preflight & stateful resume checks (2026 SOTA)
+
+def preflight_check(model, optimizer, loss_fn, sample_batch, *, unigram_floor=None,
+                    allow_unused_prefixes=(), strict=True):
+    """Pre-flight weight-mutation and entropy-floor assertion (2026 SOTA Paper Section 3.3 / FLoRa Stage 2).
+
+    Runs 1 forward + backward + optimizer step on `sample_batch` and verifies:
+      1. Loss is finite (no NaN/Inf on step 0).
+      2. 100% of `requires_grad` parameters (excluding `allow_unused_prefixes`) are wired to the
+         optimizer and ACTUALLY MUTATE after step 1 (catches silently frozen or detached layers!).
+      3. Optional LM `unigram_floor`: verifies loss is not absurdly above unigram entropy after warmup.
+    Works with PyTorch models (or any object exposing `.named_parameters()` and `.detach().clone()`).
+    """
+    before = {}
+    total_params = 0
+    trainable_params = 0
+    for name, p in model.named_parameters():
+        n = p.numel() if hasattr(p, "numel") else len(p)
+        total_params += int(n)
+        if getattr(p, "requires_grad", False):
+            trainable_params += int(n)
+            if not any(name.startswith(pref) for pref in allow_unused_prefixes):
+                before[name] = p.detach().clone()
+
+    optimizer.zero_grad()
+    out = model(sample_batch) if not isinstance(sample_batch, tuple) else model(*sample_batch)
+    loss = loss_fn(out, sample_batch) if callable(loss_fn) else out
+    loss_val = _to_float(loss)
+    finite_ok = loss_val is not None and math.isfinite(loss_val)
+    if not finite_ok:
+        report = {"ok": False, "reason": f"non-finite initial loss: {loss_val}", "loss": loss_val,
+                  "total_params": total_params, "trainable_params": trainable_params, "frozen_names": []}
+        if strict:
+            raise AssertionError(report["reason"])
+        return report
+
+    loss.backward()
+    optimizer.step()
+
+    unchanged = []
+    for name, p in model.named_parameters():
+        if name not in before:
+            continue
+        diff = (p.detach() - before[name]).abs().max()
+        if (_to_float(diff) or 0.0) == 0.0:
+            unchanged.append(name)
+
+    floor_ok = True
+    if unigram_floor is not None and loss_val is not None:
+        floor_ok = loss_val <= float(unigram_floor)
+
+    ok = finite_ok and (len(unchanged) == 0) and floor_ok
+    report = {
+        "ok": ok,
+        "loss": loss_val,
+        "finite_ok": finite_ok,
+        "total_params": total_params,
+        "trainable_params": trainable_params,
+        "checked_tensors": len(before),
+        "mutated_tensors": len(before) - len(unchanged),
+        "unchanged_names": unchanged,
+        "unigram_floor": unigram_floor,
+        "unigram_floor_ok": floor_ok,
+    }
+    if strict and not ok:
+        raise AssertionError(
+            f"preflight_check failed: unchanged_tensors={unchanged[:5]}, loss={loss_val}, floor_ok={floor_ok}"
+        )
+    return report
+
+
+def stateful_resume_check(expected_sample_ids, resumed_sample_ids, *,
+                          expected_step=None, resumed_step=None,
+                          expected_opt_digest=None, resumed_opt_digest=None):
+    """Distinguish exact mid-epoch replay (TorchData StatefulDataLoader) from approximate restart (Codex Rank 8)."""
+    ids_match = list(expected_sample_ids) == list(resumed_sample_ids)
+    step_match = (expected_step is None or resumed_step is None or int(expected_step) == int(resumed_step))
+    opt_match = (expected_opt_digest is None or resumed_opt_digest is None or str(expected_opt_digest) == str(resumed_opt_digest))
+    exact = ids_match and step_match and opt_match
+    return {
+        "ok": exact,
+        "mode": "exact_replay" if exact else "approximate_restart",
+        "sample_ids_match": ids_match,
+        "step_match": step_match,
+        "optimizer_match": opt_match,
+    }

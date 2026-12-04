@@ -55,11 +55,10 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     re.M,
 )
 _SECRET_VALUE_RE = re.compile(
-    r"(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|"
+    r"(?:sk-(?:proj-)?[A-Za-z0-9_-]{16,}|gh[po]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|"
+    r"AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|"
     r"hf_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{12,}|Bearer\s+[A-Za-z0-9._-]{16,})"
 )
-_DIFF_GIT_HDR_RE = re.compile(r"^diff --git\s+(?P<a>\"(?:\\.|[^\"])*\"|\S+)\s+(?P<b>\"(?:\\.|[^\"])*\"|\S+)\s*$")
-_DIFF_AB_HDR_RE = re.compile(r"^(?:---|\+\+\+)\s+(?P<p>\"(?:\\.|[^\"])*\"|\S+)")
 _KEPT_STATUSES = frozenset({"keep", "kept", "keep_simpler", "promoted", "approve", "approved"})
 _REJECTED_STATUSES = frozenset({
     "revert", "reverted", "reject", "rejected", "discard", "discarded",
@@ -85,13 +84,75 @@ def _sha256_file(path: Path) -> str:
 
 def _clean_diff_path(raw: str) -> str:
     p = unescape_git_path(raw.strip()).replace("\\", "/")
-    for pref in ("a/", "b/"):
-        if p.startswith(pref):
-            p = p[2:]
-            break
+    if p == "/dev/null":
+        return "/dev/null"
+    if len(p) >= 2 and p[1] == "/" and p[0] in ("a", "b", "i", "w", "c", "o"):
+        p = p[2:]
     while p.startswith("./"):
         p = p[2:]
-    return p
+    return p.lstrip("/")
+
+
+def _scan_quoted_token(s: str) -> Tuple[str, str]:
+    """Scan a leading C-quoted token `\"...\"` and return (quoted_token, rest)."""
+    i = 1
+    n = len(s)
+    while i < n:
+        if s[i] == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if s[i] == '"':
+            i += 1
+            break
+        i += 1
+    return s[:i], s[i:].strip()
+
+
+def _parse_diff_git_paths(header_line: str) -> List[str]:
+    """Parse `diff --git <path_a> <path_b>` preserving spaces, C-quoted names, and mnemonic/noprefix modes."""
+    rest = header_line[len("diff --git "):].strip()
+    if not rest:
+        return []
+    if rest.startswith('"'):
+        tok_a, tail = _scan_quoted_token(rest)
+        return [tok_a, tail] if tail else [tok_a]
+    idx_qb = rest.find(' "')
+    if idx_qb > 0 and rest.endswith('"'):
+        return [rest[:idx_qb].strip(), rest[idx_qb + 1:].strip()]
+    # Exact symmetric same-path check handles arbitrary spaces, mnemonic prefixes, and noprefix
+    if len(rest) % 2 == 1:
+        mid = len(rest) // 2
+        if rest[mid] == " ":
+            left, right = rest[:mid], rest[mid + 1:]
+            for p_a, p_b in (("a/", "b/"), ("i/", "w/"), ("c/", "o/"), ("", "")):
+                if left.startswith(p_a) and right.startswith(p_b) and left[len(p_a):] == right[len(p_b):]:
+                    return [left, right]
+    # Prefix-delimited split (include both first and last split if separator appears inside a path)
+    for sep, pref in ((" b/", "b/"), (" w/", "w/"), (" o/", "o/"), (" c/", "c/")):
+        if sep in rest:
+            out: List[str] = []
+            l1, r1 = rest.split(sep, 1)
+            out.extend([l1.strip(), pref + r1.strip()])
+            l2, r2 = rest.rsplit(sep, 1)
+            if l2 != l1:
+                out.extend([l2.strip(), pref + r2.strip()])
+            return out
+    parts = rest.split()
+    if len(parts) >= 2:
+        return [parts[0], parts[1]]
+    return [rest]
+
+
+def _parse_ab_header_path(line: str) -> str:
+    """Parse `--- <path>[\\t<ts>]` or `+++ <path>[\\t<ts>]` preserving spaces and C-quoted names."""
+    raw = line[4:]
+    stripped = raw.lstrip(" ")
+    if stripped.startswith('"'):
+        tok, _ = _scan_quoted_token(stripped)
+        return tok
+    if "\t" in stripped:
+        stripped = stripped.split("\t", 1)[0]
+    return stripped.strip()
 
 
 def is_sensitive_path(path_str: str, sealed_paths: Sequence[str]) -> bool:
@@ -199,29 +260,51 @@ def scrub_unified_diff(
             return
         kept_blocks.append("\n".join(cur_block))
 
+    def _extract_header_paths(ln: str) -> List[str]:
+        if ln.startswith(("--- ", "+++ ")):
+            return [_parse_ab_header_path(ln)]
+        if ln.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
+            parts = ln.split(" ", 2)
+            if len(parts) == 3 and parts[2].strip():
+                return [parts[2].strip()]
+        if ln.startswith("Binary files ") and ln.endswith(" differ"):
+            body = ln[len("Binary files "):-len(" differ")]
+            if " and " in body:
+                p_left, p_right = body.split(" and ", 1)
+                return [p_left.strip(), p_right.strip()]
+        return []
+
     if in_git_sections:
+        in_hunk = False
         for ln in lines:
-            m = _DIFF_GIT_HDR_RE.match(ln)
-            if m:
+            if ln.startswith("diff --git "):
                 _flush()
                 cur_block = [ln]
-                cur_paths = [m.group("a"), m.group("b")]
+                cur_paths = _parse_diff_git_paths(ln)
+                in_hunk = False
                 continue
-            m_ab = _DIFF_AB_HDR_RE.match(ln)
-            if m_ab:
-                cur_paths.append(m_ab.group("p"))
+            if ln.startswith("@@ "):
+                in_hunk = True
+            elif not in_hunk:
+                cur_paths.extend(_extract_header_paths(ln))
             cur_block.append(ln)
         _flush()
     else:
         # Handle standalone `--- a/...` / `+++ b/...` diffs without `diff --git`
-        for ln in lines:
-            if ln.startswith("--- ") and cur_block:
-                _flush()
-                cur_block = []
-                cur_paths = []
-            m_ab = _DIFF_AB_HDR_RE.match(ln)
-            if m_ab:
-                cur_paths.append(m_ab.group("p"))
+        in_hunk = False
+        n_lines = len(lines)
+        for idx, ln in enumerate(lines):
+            starts_file = ln.startswith("--- ") and (idx + 1 < n_lines) and lines[idx + 1].startswith("+++ ")
+            if starts_file:
+                if cur_block:
+                    _flush()
+                    cur_block = []
+                    cur_paths = []
+                in_hunk = False
+            if ln.startswith("@@ "):
+                in_hunk = True
+            elif not in_hunk:
+                cur_paths.extend(_extract_header_paths(ln))
             cur_block.append(ln)
         _flush()
 
@@ -232,8 +315,15 @@ def scrub_unified_diff(
 def _git_diff_between(root: Path, base_sha: Optional[str], cand_sha: Optional[str], max_chars: int = 16000) -> str:
     if not base_sha or not cand_sha or base_sha == cand_sha:
         return ""
-    out = safe_git(root, "diff", "--no-color", f"{base_sha}..{cand_sha}", timeout=15.0)
-    if not out:
+    rc, out, _ = safe_git(
+        root,
+        "-c", "core.quotepath=false",
+        "-c", "diff.noprefix=false",
+        "-c", "diff.mnemonicPrefix=false",
+        "diff", "--no-color", f"{base_sha}..{cand_sha}",
+        timeout=15.0,
+    )
+    if rc != 0 or not out:
         return ""
     return out[:max_chars]
 
@@ -404,9 +494,8 @@ def _collect_records(
                 if base_score is None:
                     base_score = cur_base_score
 
-                raw_diff = str(
-                    row.get("diff") or row.get("diff_text") or (tr.get("diff_text") if tr else "") or ""
-                )
+                tr_diff = (tr.get("diff") or tr.get("diff_text")) if tr else ""
+                raw_diff = str(row.get("diff") or row.get("diff_text") or tr_diff or "")
                 if not raw_diff and base_commit and commit:
                     raw_diff = _git_diff_between(root, base_commit, commit)
                 clean_diff = scrub_unified_diff(
@@ -470,7 +559,7 @@ def _collect_records(
         base_score = None
         if cand_score is not None and delta is not None:
             base_score = round(cand_score - delta, 6) if default_dir == "maximize" else round(cand_score + delta, 6)
-        raw_diff = str(tr.get("diff_text") or "")
+        raw_diff = str(tr.get("diff") or tr.get("diff_text") or "")
         if not raw_diff and base_commit and commit:
             raw_diff = _git_diff_between(root, base_commit, commit)
         clean_diff = scrub_unified_diff(
@@ -698,7 +787,11 @@ def export_rl_dataset(
 
     root_p = Path(root).resolve()
     cfg_eff = cfg if isinstance(cfg, dict) else load_config(root_p)
-    camp_dir = (root_p / "experiments" / "loop" / campaign) if campaign else None
+    camp_dir: Optional[Path] = None
+    if campaign:
+        cand_loop_dir = root_p / "experiments" / "loop" / campaign
+        if (cand_loop_dir / "ledger.jsonl").is_file():
+            camp_dir = cand_loop_dir
 
     # 1. Fail-closed tamper & cryptographic trajectory verification gate
     tamper = read_tamper(root_p)

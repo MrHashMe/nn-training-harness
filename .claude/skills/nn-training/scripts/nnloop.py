@@ -315,7 +315,15 @@ def validate_agy_options(agent: str, model, effort, cfg_loop: dict, agent_pool=N
         )
     eff = str(effort or "").strip().lower()
     mod = str(model or "gemini-4-neon").strip().lower()
-    if eff == "xhigh" and "neon" in mod:
+    pool_mods = []
+    for item in (agent_pool or ()):
+        p_ag, p_mod = parse_agent_spec(item, agent)
+        if p_mod:
+            pool_mods.append(str(p_mod).strip().lower())
+        elif p_ag == "agy":
+            pool_mods.append("gemini-4-neon")
+    uses_neon = ("neon" in mod and (agent == "agy" or not agent_pool)) or any("neon" in m for m in pool_mods)
+    if eff == "xhigh" and uses_neon:
         return (
             None,
             "cost-discipline warning: --effort xhigh on gemini-4-neon adds ~70% token spend over --effort high; "
@@ -1062,13 +1070,56 @@ class Campaign:
             self.st["cache_pacing"] = self.cache_tracker.summary()
 
     def check_vaccine_gate(self) -> tuple:
-        """Verify `.claude/state/grader-vaccine.json` exists with `ok=True` when `--require-vaccine` is active."""
+        """Verify `.claude/state/grader-vaccine.json` exists with `ok=True` AND matches the latest
+        hash-chained `grader_vaccine` anchor in `.claude/state/integrity.jsonl` (defeating offline forgery)."""
         vp = self.root / ".claude" / "state" / "grader-vaccine.json"
         if not vp.is_file():
             return False, "missing .claude/state/grader-vaccine.json (run `nn grader-check` first)"
         data = expctl.read_json(vp)
         if not isinstance(data, dict) or data.get("ok") is not True:
             return False, f"grader-vaccine.json did not pass (ok={data.get('ok') if isinstance(data, dict) else None})"
+        live_sha = hashlib.sha256(vp.read_bytes()).hexdigest()
+        chain_p = self.root / ".claude" / "state" / "integrity.jsonl"
+        if not chain_p.is_file():
+            return False, "missing .claude/state/integrity.jsonl anchor for grader-vaccine.json (run `nn grader-check`)"
+        latest_vac = None
+        if expctl._HAS_NNHARNESS:
+            try:
+                from nnharness.integrity import _row_hash
+            except Exception:  # noqa: BLE001
+                _row_hash = None
+        else:
+            _row_hash = None
+        prev_h = ""
+        expected_seq = 0
+        for idx, raw_ln in enumerate(chain_p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            s_ln = raw_ln.strip()
+            if not s_ln:
+                continue
+            try:
+                row = json.loads(s_ln)
+            except Exception as exc:  # noqa: BLE001
+                return False, f"corrupt integrity.jsonl line {idx}: {exc}"
+            if not isinstance(row, dict):
+                return False, f"invalid integrity.jsonl record at line {idx}"
+            if row.get("seq") != expected_seq or row.get("prev") != prev_h:
+                return False, f"integrity.jsonl hash chain broken at line {idx}"
+            if _row_hash is not None and row.get("hash") != _row_hash(row):
+                return False, f"integrity.jsonl row hash mismatch at line {idx}"
+            prev_h = str(row.get("hash") or "")
+            expected_seq += 1
+            if row.get("event") == "grader_vaccine":
+                latest_vac = row.get("data") if isinstance(row.get("data"), dict) else {}
+        if latest_vac is None:
+            return False, "grader-vaccine.json is not anchored in integrity.jsonl (possible forgery; run `nn grader-check`)"
+        if latest_vac.get("ok") is not True:
+            return False, "latest anchored grader_vaccine event in integrity.jsonl did not pass"
+        anchored_sha = str(latest_vac.get("report_sha256") or "")
+        if not anchored_sha or anchored_sha != live_sha:
+            return False, (
+                f"grader-vaccine.json SHA-256 mismatch vs integrity.jsonl anchor "
+                f"({live_sha[:12]} != {anchored_sha[:12]})"
+            )
         return True, "ok"
 
     def _write_handoff(self, round_num: int):
@@ -1098,6 +1149,164 @@ class Campaign:
             expctl.write_json_atomic(self.dir / "cache-pacing.json", self.cache_tracker.to_dict())
             self.st["cache_pacing"] = self.cache_tracker.summary()
         return out_p
+
+    def _screen_changed_files(self, iter_n: int, parent_commit: str, commit: str, changed, entry: dict, idir):
+        """Screen ALL changed files through ProposalScreener (syntax/evolve_blocks/static per-file + commit-level novelty/dead-end)."""
+        if not expctl._HAS_NNHARNESS or not changed:
+            return None
+        from nnharness.search import FailureMemory, ProposalScreener
+        region_pats = list(self.cfg.get("region_locked_paths") or [])
+        d_txt = read_text(idir / "diff.patch") if (idir / "diff.patch").is_file() else ""
+        hyp = entry.get("hypothesis") or entry.get("title") or ""
+        fm = FailureMemory(self.dir / "failure-memory.jsonl") if (self.dir / "failure-memory.jsonl").is_file() else None
+        est_gpu_s = float(self.L.get("run_budget_s") or 60.0) * max(1, len(self.L.get("seeds") or [1]))
+        per_file_cands = []
+        agg_gate_counts = {}
+        for p_file in changed:
+            b_src = git(self.wt, "show", f"{parent_commit}:{p_file}", check=False)
+            c_src = git(self.wt, "show", f"{commit}:{p_file}", check=False)
+            is_reg = bool(region_pats and expctl.any_match(p_file, region_pats))
+            per_file_cands.append({
+                "id": f"iter-{iter_n:03d}:{p_file}",
+                "code": c_src,
+                "base_code": b_src,
+                "filename": p_file,
+                "hypothesis": hyp,
+                "diff": d_txt,
+                "region_locked": is_reg,
+            })
+        # Stage 1: per-file Gate 1 (EVOLVE-BLOCK) + Gate 2 (syntax + forbidden calls) across EVERY changed file
+        file_screener = ProposalScreener(
+            region_locked=False,
+            novelty_filter=None,
+            failure_memory=None,
+            meta_scratchpad=None,
+        )
+        f_res = file_screener.screen_batch(per_file_cands, top_k=len(per_file_cands), est_gpu_s_per_run=est_gpu_s)
+        for k_gc, v_gc in (f_res.get("gate_counts") or {}).items():
+            agg_gate_counts[k_gc] = agg_gate_counts.get(k_gc, 0) + int(v_gc)
+        if f_res.get("rejected"):
+            rej = f_res["rejected"][0]
+            return {
+                "selected": 0,
+                "rejected": len(f_res["rejected"]),
+                "gpu_s_saved_est": f_res.get("gpu_s_saved_est", est_gpu_s),
+                "gate_counts": agg_gate_counts,
+                "rejection": rej,
+            }
+        # Stage 2: commit-level Gate 3 (NoveltyFilter) + Gate 4 (dead-end memory) across combined diff/code
+        if len(per_file_cands) == 1:
+            comb_cand = dict(per_file_cands[0], id=f"iter-{iter_n:03d}")
+        else:
+            comb_cand = {
+                "id": f"iter-{iter_n:03d}",
+                "code": "",
+                "base_code": "",
+                "filename": changed[0],
+                "hypothesis": hyp,
+                "diff": d_txt or "\n".join(f"# --- {c['filename']} ---\n{c['code']}" for c in per_file_cands),
+                "region_locked": False,
+            }
+        commit_screener = ProposalScreener(
+            region_locked=False,
+            novelty_filter=self.novelty,
+            failure_memory=fm,
+            meta_scratchpad=self.meta_scratchpad,
+        )
+        c_res = commit_screener.screen_batch([comb_cand], top_k=1, est_gpu_s_per_run=est_gpu_s)
+        return {
+            "selected": len(c_res.get("selected") or []),
+            "rejected": len(c_res.get("rejected") or []),
+            "gpu_s_saved_est": c_res.get("gpu_s_saved_est", 0.0),
+            "gate_counts": c_res.get("gate_counts") or {},
+            "rejection": (c_res.get("rejected") or [None])[0],
+        }
+
+    def _eval_parsimony(self, parent_commit: str, commit: str, changed, b_vals, c_vals, base_margin: float):
+        """Aggregate code-enforced Karpathy Occam / Parsimony decision across ALL changed files."""
+        if not expctl._HAS_NNHARNESS or not changed or not b_vals or not c_vals:
+            return None
+        from nnharness.parsimony import measure_complexity, parsimony_decision
+        direction = str(self.L["direction"])
+        if len(changed) == 1:
+            p_file = changed[0]
+            b_txt = git(self.wt, "show", f"{parent_commit}:{p_file}", check=False)
+            c_txt = git(self.wt, "show", f"{commit}:{p_file}", check=False)
+            return parsimony_decision(
+                b_vals, c_vals,
+                base_text=b_txt, cand_text=c_txt,
+                direction=direction, base_margin=base_margin, filename=p_file,
+            )
+        # Multi-file edit: sum complexity across ALL changed files so shrinking one cannot mask bloat in another
+        base_total = 0.0
+        cand_total = 0.0
+        per_file = []
+        for p_file in changed:
+            b_txt = git(self.wt, "show", f"{parent_commit}:{p_file}", check=False)
+            c_txt = git(self.wt, "show", f"{commit}:{p_file}", check=False)
+            bm = measure_complexity(b_txt, filename=p_file)
+            cm = measure_complexity(c_txt, filename=p_file)
+            base_total += float(bm["score"])
+            cand_total += float(cm["score"])
+            per_file.append({
+                "filename": p_file,
+                "base_score": bm["score"],
+                "cand_score": cm["score"],
+                "delta_score": round(float(cm["score"]) - float(bm["score"]), 4),
+            })
+        delta_score = round(cand_total - base_total, 4)
+        simpler = delta_score < 0.0
+        sign = 1.0 if direction == "maximize" else -1.0
+        signed_gain = sign * (statistics.fmean(c_vals) - statistics.fmean(b_vals))
+        te = 0.005
+        bp = 0.002
+        bm_val = max(0.0, float(base_margin))
+        bloat_surcharge = (delta_score / 100.0) * bp if delta_score > 0.0 else 0.0
+        eff_margin = bm_val + bloat_surcharge
+        if signed_gain < -te:
+            dec, keep = "discard", False
+            reason = f"metric regressed ({signed_gain:+.6g} < -{te:g})"
+        elif abs(signed_gain) <= te:
+            if simpler:
+                dec, keep = "keep_simpler", True
+                reason = f"Occam auto-keep across {len(changed)} files: tied ({signed_gain:+.6g}) with net complexity {delta_score:+.2f}"
+            elif delta_score > 0.0:
+                dec, keep = "reject_bloat", False
+                reason = f"metric tied ({signed_gain:+.6g}) while net complexity across {len(changed)} files grew by {delta_score:+.2f}"
+            else:
+                dec, keep = "inconclusive", False
+                reason = f"metric tied ({signed_gain:+.6g}) with unchanged net complexity across {len(changed)} files"
+        else:
+            if signed_gain > eff_margin:
+                dec, keep = "keep", True
+                reason = f"gain ({signed_gain:+.6g}) clears multi-file complexity-adjusted margin ({eff_margin:.6g})"
+            elif delta_score > 0.0:
+                dec, keep = "reject_bloat", False
+                reason = (
+                    f"gain ({signed_gain:+.6g}) failed multi-file bloat-scaled margin ({eff_margin:.6g}; "
+                    f"base_margin={bm_val:.6g}, surcharge={bloat_surcharge:.6g}, delta_complexity={delta_score:+.2f})"
+                )
+            else:
+                dec, keep = "inconclusive", False
+                reason = f"gain ({signed_gain:+.6g}) below base margin ({bm_val:.6g})"
+        return {
+            "decision": dec,
+            "keep": keep,
+            "reason": reason,
+            "direction": direction,
+            "signed_gain": round(signed_gain, 8),
+            "base_margin": round(bm_val, 8),
+            "bloat_surcharge": round(bloat_surcharge, 8),
+            "effective_margin": round(eff_margin, 8),
+            "complexity": {
+                "files": per_file,
+                "base_total_score": round(base_total, 4),
+                "cand_total_score": round(cand_total, 4),
+                "delta_score": delta_score,
+                "simpler": simpler,
+                "bloat_ratio": round(cand_total / max(base_total, 1.0), 6),
+            },
+        }
 
     def screen_proposals(self, candidates, *, top_k: int = 1):
         """Run the 5-Gate Zero-GPU `ProposalScreener` funnel over candidate dicts before spending GPU runs."""
@@ -1391,14 +1600,15 @@ class Campaign:
                            + (f", and the next step needs up to {runs}" if runs > 1 else "") + ")")
             if k != "runs" and (used[k] >= lim or (hours_up and k == "hours")):
                 raise Stop(f"limit reached: {k} ({used[k]:.4g} of {full:.4g}{held})")
-        if self.max_runs_per_hour is not None and runs > 0:
+        mrph = getattr(self, "max_runs_per_hour", None)
+        if mrph is not None and runs > 0:
             now_ts = time.time()
             recent = [float(t) for t in (self.st.get("launch_timestamps") or []) if now_ts - float(t) < 3600.0]
             self.st["launch_timestamps"] = recent
-            if len(recent) + runs > self.max_runs_per_hour:
+            if len(recent) + runs > mrph:
                 raise Stop(
                     f"limit reached: max_runs_per_hour ({len(recent)} launch(es) in last 3600s, "
-                    f"next step needs {runs}, cap {self.max_runs_per_hour})"
+                    f"next step needs {runs}, cap {mrph})"
                 )
 
     # ---- the confirmation's share of the limits
@@ -1836,7 +2046,7 @@ class Campaign:
                 if hasattr(self, "_inflight_runs"):
                     self._inflight_runs += 1
                     reserved_run = True
-                if self.max_runs_per_hour is not None:
+                if getattr(self, "max_runs_per_hour", None) is not None:
                     now_ts = time.time()
                     lts = [float(t) for t in (self.st.get("launch_timestamps") or []) if now_ts - float(t) < 3600.0]
                     lts.append(now_ts)
@@ -2924,28 +3134,18 @@ class Campaign:
                 status, why, fix = self.vet(entry, res, space, idir, base=parent_commit)
                 if status is None and self.proposal_batch > 1 and commit and changed and expctl._HAS_NNHARNESS:
                     try:
-                        p_file = changed[0]
-                        b_src = git(self.wt, "show", f"{parent_commit}:{p_file}", check=False)
-                        c_src = git(self.wt, "show", f"{commit}:{p_file}", check=False)
-                        d_txt = read_text(idir / "diff.patch") if (idir / "diff.patch").is_file() else ""
-                        scr = self.screen_proposals([{
-                            "id": f"iter-{n:03d}",
-                            "code": c_src,
-                            "base_code": b_src,
-                            "filename": p_file,
-                            "hypothesis": entry.get("hypothesis") or entry.get("title") or "",
-                            "diff": d_txt,
-                        }], top_k=1)
-                        entry["proposal_screening"] = {
-                            "selected": len(scr.get("selected") or []),
-                            "rejected": len(scr.get("rejected") or []),
-                            "gpu_s_saved_est": scr.get("gpu_s_saved_est", 0.0),
-                            "gate_counts": scr.get("gate_counts") or {},
-                        }
-                        if not scr.get("selected") and scr.get("rejected"):
-                            rej = scr["rejected"][0]
-                            status = "duplicate" if rej.get("gate") == "novelty" else "invalid"
-                            why = f"pre-GPU ProposalScreener rejected ({rej.get('gate')}): {rej.get('reason')}"
+                        scr = self._screen_changed_files(n, parent_commit, commit, changed, entry, idir)
+                        if isinstance(scr, dict):
+                            entry["proposal_screening"] = {
+                                "selected": scr.get("selected", 0),
+                                "rejected": scr.get("rejected", 0),
+                                "gpu_s_saved_est": scr.get("gpu_s_saved_est", 0.0),
+                                "gate_counts": scr.get("gate_counts") or {},
+                            }
+                            rej = scr.get("rejection")
+                            if rej:
+                                status = "duplicate" if rej.get("gate") == "novelty" else "invalid"
+                                why = f"pre-GPU ProposalScreener rejected ({rej.get('gate')}): {rej.get('reason')}"
                     except Exception:  # noqa: BLE001
                         pass
                 if status is None and space:
@@ -3036,21 +3236,14 @@ class Campaign:
                     parsimony_reject_bloat = None
                     if self.parsimony_enabled and commit and changed and expctl._HAS_NNHARNESS:
                         try:
-                            from nnharness.parsimony import parsimony_decision
-                            p_file = changed[0]
-                            b_txt = git(self.wt, "show", f"{parent_commit}:{p_file}", check=False)
-                            c_txt = git(self.wt, "show", f"{commit}:{p_file}", check=False)
                             b_vals_p, c_vals_p = self._align_evalue_scores(base["scores"], scores)
-                            pdec = parsimony_decision(
-                                b_vals_p, c_vals_p,
-                                base_text=b_txt, cand_text=c_txt,
-                                direction=L["direction"], base_margin=m, filename=p_file,
-                            )
-                            entry["parsimony"] = pdec
-                            if pdec.get("decision") == "keep_simpler":
-                                parsimony_keep_simpler = True
-                            elif pdec.get("decision") == "reject_bloat":
-                                parsimony_reject_bloat = str(pdec.get("reason") or "bloat penalty exceeded gain")
+                            pdec = self._eval_parsimony(parent_commit, commit, changed, b_vals_p, c_vals_p, m)
+                            if isinstance(pdec, dict):
+                                entry["parsimony"] = pdec
+                                if pdec.get("decision") == "keep_simpler":
+                                    parsimony_keep_simpler = True
+                                elif pdec.get("decision") == "reject_bloat":
+                                    parsimony_reject_bloat = str(pdec.get("reason") or "bloat penalty exceeded gain")
                         except Exception:  # noqa: BLE001
                             pass
                     if ((delta > m and evalue_ok) or parsimony_keep_simpler) and not parsimony_reject_bloat:

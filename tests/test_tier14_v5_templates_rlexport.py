@@ -41,9 +41,10 @@ for _p in (TESTS_DIR, SRC_DIR):
 
 import kitlib  # noqa: E402
 from nnharness.evolve_blocks import diff_touches_outside_blocks, parse_evolve_blocks  # noqa: E402
-from nnharness.rl_export import export_rl_dataset  # noqa: E402
+from nnharness.rl_export import _git_diff_between, export_rl_dataset, scrub_unified_diff  # noqa: E402
 from nnharness.score import _parse_evaluator_output  # noqa: E402
 from nnharness.templates import TEMPLATES, init_template, list_templates  # noqa: E402
+from nnharness.traces import record_iteration_trace  # noqa: E402
 
 
 def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
@@ -503,6 +504,227 @@ def test_rl_export_attested(s: kitlib.Suite) -> None:
             and res_unv.get("ok") is True and res_unv.get("integrity_verified") is False,
             "rl_export refuses fail-closed on tamper.json and broken integrity.jsonl (0 files written) and supports explicit require_verified=False",
             "t14.rl.tamper_refusal",
+        )
+
+        # Regression H1a: real traces.record_iteration_trace() ("diff" key) -> export_rl_dataset()
+        rt_diff_rej = (
+            "diff --git a/train.py b/train.py\n"
+            "--- a/train.py\n"
+            "+++ b/train.py\n"
+            "@@ -1 +1 @@\n"
+            "-lr = 0.01\n"
+            "+lr = 9.0  # diverged_real_trace\n"
+        )
+        rt_diff_keep = (
+            "diff --git a/train.py b/train.py\n"
+            "--- a/train.py\n"
+            "+++ b/train.py\n"
+            "@@ -1 +1 @@\n"
+            "-lr = 0.01\n"
+            "+lr = 0.025  # improved_real_trace\n"
+        )
+        tp1 = record_iteration_trace(
+            proj,
+            campaign="realtrace",
+            iteration=1,
+            commit="aaa11111",
+            verdict="revert",
+            score=2.30,
+            delta=-0.20,
+            diff_text=rt_diff_rej,
+            hypothesis="Test aggressive LR 9.0",
+            failure_class="diverged",
+            cfg=cfg,
+        )
+        tp2 = record_iteration_trace(
+            proj,
+            campaign="realtrace",
+            iteration=2,
+            commit="bbb22222",
+            verdict="keep",
+            score=1.82,
+            delta=0.28,
+            diff_text=rt_diff_keep,
+            hypothesis="Test balanced LR 0.025",
+            failure_class="clean",
+            cfg=cfg,
+        )
+        tp2_json = json.loads(tp2.read_text(encoding="utf-8"))
+        out_rt = proj.parent / "rl_out_realtrace"
+        res_rt = export_rl_dataset(proj, out_rt, format="all", require_verified=True, campaign="realtrace")
+        rt_sft = _read_jsonl(out_rt / "sft.jsonl")
+        rt_dpo = _read_jsonl(out_rt / "dpo.jsonl")
+        rt_rlvr = _read_jsonl(out_rt / "rlvr.jsonl")
+        s.check(
+            tp1.is_file() and tp2.is_file() and "diff" in tp2_json and "diff_text" not in tp2_json
+            and res_rt.get("ok") is True
+            and len(rt_sft) >= 1 and "improved_real_trace" in rt_sft[0]["code_diff"]
+            and len(rt_dpo) >= 1
+            and "improved_real_trace" in rt_dpo[0]["chosen_kept_diff"]
+            and "diverged_real_trace" in rt_dpo[0]["rejected_reverted_diff"]
+            and len(rt_rlvr) >= 2 and all(r["completion_diff"].strip() for r in rt_rlvr),
+            f"Real traces.record_iteration_trace() ('diff' schema) bridges cleanly into SFT ({len(rt_sft)}), DPO ({len(rt_dpo)}), RLVR ({len(rt_rlvr)})",
+            "t14.rl.real_traces_bridge",
+        )
+
+        # Regression H1b: _git_diff_between() unpacks 3-tuple safe_git() cleanly both directly and via ledger fallback
+        train_p = proj / "train.py"
+        orig_train = train_p.read_text(encoding="utf-8") if train_p.is_file() else "lr = 0.01\n"
+        train_p.write_text(orig_train + "\n# git_fallback_marker = 42\n", encoding="utf-8")
+        kitlib.git(proj, "add", "train.py")
+        kitlib.git(proj, "commit", "-q", "-m", "real commit for git diff fallback")
+        cand_sha = kitlib.git(proj, "rev-parse", "HEAD")
+
+        direct_git_diff = _git_diff_between(proj, base_sha, cand_sha)
+        fb_camp_dir = proj / "experiments" / "loop" / "gitfb"
+        fb_camp_dir.mkdir(parents=True)
+        (fb_camp_dir / "state.json").write_text(json.dumps({
+            "name": "gitfb",
+            "metric": "dev/loss",
+            "direction": "minimize",
+            "baseline_commit": base_sha,
+            "baseline_score": 2.10,
+        }, indent=2), encoding="utf-8")
+        (fb_camp_dir / "ledger.jsonl").write_text(_chain_ledger([{
+            "iter": 1, "status": "keep", "base_commit": base_sha, "commit": cand_sha,
+            "baseline": 2.10, "score": 1.88, "independently_scored": True,
+            "hypothesis": "Verify real git diff fallback when ledger omits inline diff",
+        }]), encoding="utf-8")
+
+        out_fb = proj.parent / "rl_out_gitfb"
+        res_fb = export_rl_dataset(proj, out_fb, format="all", require_verified=True, campaign="gitfb")
+        fb_sft = _read_jsonl(out_fb / "sft.jsonl")
+        fb_rlvr = _read_jsonl(out_fb / "rlvr.jsonl")
+        s.check(
+            isinstance(direct_git_diff, str)
+            and "diff --git a/train.py b/train.py" in direct_git_diff
+            and "git_fallback_marker = 42" in direct_git_diff
+            and res_fb.get("ok") is True
+            and len(fb_sft) == 1 and "git_fallback_marker = 42" in fb_sft[0]["code_diff"]
+            and len(fb_rlvr) == 1 and "git_fallback_marker = 42" in fb_rlvr[0]["completion_diff"],
+            "_git_diff_between() and ledger diff fallback extract real git diffs without 3-tuple crash",
+            "t14.rl.git_diff_fallback",
+        )
+
+        # Regression H3: space-in-filename, C-quoted, rename/copy, and standalone ---/+++ scrubbing
+        sealed_p_cfg = ["data/test/**", "data/sealed/**"]
+        tricky_git_diff = (
+            "diff --git a/keys/my signing_key.pem b/keys/my signing_key.pem\n"
+            "--- a/keys/my signing_key.pem\n"
+            "+++ b/keys/my signing_key.pem\n"
+            "@@ -1 +1 @@\n"
+            "+SPACE_KEY_SECRET_1\n"
+            "diff --git a/data/sealed/my test.csv b/data/sealed/my test.csv\n"
+            "--- a/data/sealed/my test.csv\t2026-12-04 00:00:00 +0000\n"
+            "+++ b/data/sealed/my test.csv\t2026-12-04 00:00:00 +0000\n"
+            "@@ -1 +1 @@\n"
+            "+SPACE_SEALED_ROW_2\n"
+            'diff --git "a/data/sealed/my test.csv" "b/data/sealed/my test.csv"\n'
+            '--- "a/data/sealed/my test.csv"\n'
+            '+++ "b/data/sealed/my test.csv"\n'
+            "@@ -1 +1 @@\n"
+            "+CQUOTED_SEALED_ROW_3\n"
+            "diff --git a/train_copy.py b/train_copy.py\n"
+            "similarity index 90%\n"
+            "rename from data/sealed/my test.csv\n"
+            "rename to train_copy.py\n"
+            "--- a/train_copy.py\n"
+            "+++ b/train_copy.py\n"
+            "@@ -1 +1 @@\n"
+            "+RENAME_SEALED_LEAK_4\n"
+            "diff --git a/train_copy2.py b/train_copy2.py\n"
+            "similarity index 90%\n"
+            "copy from keys/my signing_key.pem\n"
+            "copy to train_copy2.py\n"
+            "--- a/train_copy2.py\n"
+            "+++ b/train_copy2.py\n"
+            "@@ -1 +1 @@\n"
+            "+COPY_KEY_LEAK_5\n"
+            "diff --git a/train.py b/train.py\n"
+            "--- a/train.py\n"
+            "+++ b/train.py\n"
+            "@@ -1 +1 @@\n"
+            "-x = 0\n"
+            "+valid_git_change = 888\n"
+        )
+        tricky_standalone_diff = (
+            "--- a/data/sealed/my test.csv\t2026-12-04 00:00:00 +0000\n"
+            "+++ b/data/sealed/my test.csv\t2026-12-04 00:00:00 +0000\n"
+            "@@ -1,2 +1,2 @@\n"
+            "--- inner_dash_line_must_not_split\n"
+            "+STANDALONE_SEALED_LEAK_6\n"
+            "--- a/keys/my signing_key.pem\t2026-12-04 00:00:00 +0000\n"
+            "+++ b/keys/my signing_key.pem\t2026-12-04 00:00:00 +0000\n"
+            "@@ -1 +1 @@\n"
+            "+STANDALONE_KEY_LEAK_7\n"
+            "--- a/train.py\t2026-12-04 00:00:00 +0000\n"
+            "+++ b/train.py\t2026-12-04 00:00:00 +0000\n"
+            "@@ -1 +1 @@\n"
+            "-old = 0\n"
+            "+standalone_valid_change = 777\n"
+        )
+        st_git = {"hunks_dropped": 0, "tokens_redacted": 0, "paths_redacted": 0}
+        cleaned_git = scrub_unified_diff(
+            tricky_git_diff, sealed_paths=sealed_p_cfg, sealed_tokens=cfg["sealed_tokens"], stats=st_git
+        )
+        st_sa = {"hunks_dropped": 0, "tokens_redacted": 0, "paths_redacted": 0}
+        cleaned_sa = scrub_unified_diff(
+            tricky_standalone_diff, sealed_paths=sealed_p_cfg, sealed_tokens=cfg["sealed_tokens"], stats=st_sa
+        )
+
+        # Also verify end-to-end export_rl_dataset() on both tricky diffs
+        h3_camp_dir = proj / "experiments" / "loop" / "h3scrub"
+        h3_camp_dir.mkdir(parents=True)
+        (h3_camp_dir / "state.json").write_text(json.dumps({
+            "name": "h3scrub", "metric": "dev/loss", "direction": "minimize",
+            "baseline_commit": base_sha, "baseline_score": 2.10,
+        }, indent=2), encoding="utf-8")
+        (h3_camp_dir / "ledger.jsonl").write_text(_chain_ledger([
+            {
+                "iter": 1, "status": "keep", "base_commit": base_sha, "commit": "6666ffff",
+                "baseline": 2.10, "score": 1.95, "independently_scored": True,
+                "hypothesis": "Git diff with spaced key/sealed & rename/copy hunks",
+                "diff": tricky_git_diff,
+            },
+            {
+                "iter": 2, "status": "keep", "base_commit": "6666ffff", "commit": "7777aaaa",
+                "baseline": 1.95, "score": 1.85, "independently_scored": True,
+                "hypothesis": "Standalone ---/+++ diff with spaced sealed/key hunks",
+                "diff": tricky_standalone_diff,
+            },
+        ]), encoding="utf-8")
+        out_h3 = proj.parent / "rl_out_h3"
+        res_h3 = export_rl_dataset(proj, out_h3, format="all", require_verified=True, campaign="h3scrub")
+        h3_blob = cleaned_git + "\n" + cleaned_sa + "\n" + "\n".join(
+            (out_h3 / fn).read_text(encoding="utf-8")
+            for fn in ("sft.jsonl", "dpo.jsonl", "rlvr.jsonl", "manifest.json")
+            if (out_h3 / fn).is_file()
+        )
+        h3_forbidden = (
+            "SPACE_KEY_SECRET_1",
+            "SPACE_SEALED_ROW_2",
+            "CQUOTED_SEALED_ROW_3",
+            "RENAME_SEALED_LEAK_4",
+            "COPY_KEY_LEAK_5",
+            "STANDALONE_SEALED_LEAK_6",
+            "STANDALONE_KEY_LEAK_7",
+            "inner_dash_line_must_not_split",
+            "my signing_key.pem",
+            "my test.csv",
+            "data/sealed/",
+        )
+        h3_leaks = [tok for tok in h3_forbidden if tok in h3_blob]
+        s.check(
+            res_h3.get("ok") is True
+            and len(h3_leaks) == 0
+            and st_git["hunks_dropped"] == 5
+            and st_sa["hunks_dropped"] == 2
+            and "valid_git_change = 888" in cleaned_git
+            and "standalone_valid_change = 777" in cleaned_sa
+            and "valid_git_change = 888" in h3_blob
+            and "standalone_valid_change = 777" in h3_blob,
+            f"Space-in-filename, C-quoted, rename/copy & standalone ---/+++ sensitive hunks dropped with 0 leakage (leaks={h3_leaks}, git_dropped={st_git['hunks_dropped']}, sa_dropped={st_sa['hunks_dropped']})",
+            "t14.rl.space_rename_scrubbing",
         )
 
 

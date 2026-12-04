@@ -36,10 +36,37 @@ _INLINE_SECRET_RE = re.compile(
     r"\s*[:=]\s*['\"]?)([^\s'\",;}{]+)",
     re.I,
 )
+_BARE_SECRET_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:"
+    r"sk-(?:proj|svcacct|admin|ant)-[A-Za-z0-9_-]{8,}|"
+    r"sk-[A-Za-z0-9_-]{16,}|"
+    r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{12,}|"
+    r"github_pat_[A-Za-z0-9_]{12,}|"
+    r"(?:AKIA|ASIA)[0-9A-Z]{16}|"
+    r"AIza[0-9A-Za-z_-]{20,}|"
+    r"hf_[A-Za-z0-9]{16,}|"
+    r"xox[baprs]-[0-9A-Za-z-]{10,}"
+    r")(?![A-Za-z0-9_-])"
+)
+_BEARER_SECRET_RE = re.compile(
+    r"(Authorization\s*:\s*Bearer\s+)([^\s'\"`,;}{]{8,})",
+    re.I,
+)
 _SIGNING_KEY_BASENAME_RE = re.compile(
     r"(?:^|/)(?:id_(?:ed25519|rsa|ecdsa|dsa)|[^/]*_ed25519(?:\.pub)?|[^/]*signing[_-]?key[^/]*|allowed_signers|[^/]+\.(?:pem|key|p12|pfx))$",
     re.I,
 )
+_QUOTED_PATH_RE = re.compile(r"""(['"])([^'"\r\n]{1,260}[/\\][^'"\r\n]{1,260})\1""")
+_PATH_TOKEN_RE = re.compile(
+    r"""(?:[A-Za-z]:)?(?:[^\s'"`<>()\[\]{},;:]*/[^\s'"`<>()\[\]{},;:]+|"""
+    r"""[^\s'"`<>()\[\]{},;:]*\\[^\s'"`<>()\[\]{},;:]+|"""
+    r"""(?<![A-Za-z0-9_])\.env(?:\.[A-Za-z0-9._-]+)?)"""
+)
+_MAX_REGEX_PATTERN_LEN = 200
+_MAX_REGEX_DEPTH = 8
+_MAX_REGEX_REPEAT = 100
+_MAX_REGEX_UNBOUNDED = 8
+_MAX_REGEX_WILDCARD_UNBOUNDED = 3
 
 
 def _iso(ts: Optional[float] = None) -> str:
@@ -105,30 +132,87 @@ def _parse_diff_git_paths(header_line: str) -> Tuple[str, str]:
     return _strip_diff_prefix(rest), _strip_diff_prefix(rest)
 
 
+def _path_or_suffix_sensitive(raw_path: str, cfg: Optional[Dict[str, Any]] = None) -> bool:
+    norm = unescape_git_path(str(raw_path or "").strip()).replace("\\", "/")
+    if len(norm) >= 2 and norm[1] == ":" and norm[0].isalpha():
+        norm = norm[2:]
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.lstrip("/")
+    if not norm:
+        return False
+    if path_is_sensitive_for_trace(norm, cfg):
+        return True
+    parts = [p for p in norm.split("/") if p]
+    for i in range(1, len(parts)):
+        sub = "/".join(parts[i:])
+        if path_is_sensitive_for_trace(sub, cfg):
+            return True
+    return False
+
+
+def _scrub_sealed_paths_in_text(text: str, cfg: Optional[Dict[str, Any]] = None) -> str:
+    def _repl_quoted(m: Any) -> str:
+        q, inner = m.group(1), m.group(2)
+        if _path_or_suffix_sensitive(inner, cfg):
+            return f"{q}[REDACTED_SEALED_PATH]{q}"
+        return m.group(0)
+
+    def _repl_tok(m: Any) -> str:
+        tok = m.group(0)
+        core = tok
+        trail = ""
+        if not core.lower().startswith(".env") and core.endswith("."):
+            core = tok.rstrip(".")
+            trail = tok[len(core):]
+        if core and _path_or_suffix_sensitive(core, cfg):
+            return "[REDACTED_SEALED_PATH]" + trail
+        return tok
+
+    out = _QUOTED_PATH_RE.sub(_repl_quoted, text)
+    return _PATH_TOKEN_RE.sub(_repl_tok, out)
+
+
+def _extract_unified_hdr_path(line: str) -> str:
+    raw_p = line[4:].strip()
+    if "\t" in raw_p and not raw_p.startswith('"'):
+        raw_p = raw_p.split("\t", 1)[0].strip()
+    return _strip_diff_prefix(raw_p)
+
+
 def scrub_trace_text(text: str, cfg: Optional[Dict[str, Any]] = None) -> str:
-    """Scrub private keys, inline credentials, and configured `sealed_tokens` from trace text."""
+    """Scrub private keys, inline/bare credentials, sealed tokens (literal + env), and literal sealed paths."""
     out = str(text or "")
     if not out:
         return ""
     out = _PRIVATE_KEY_BLOCK_RE.sub("[REDACTED_PRIVATE_KEY]", out)
+    out = _BEARER_SECRET_RE.sub(r"\1[REDACTED_SECRET]", out)
     out = _INLINE_SECRET_RE.sub(r"\1[REDACTED_SECRET]", out)
+    out = _BARE_SECRET_RE.sub("[REDACTED_SECRET]", out)
     for tok in ((cfg or {}).get("sealed_tokens") or []):
-        ts = str(tok or "")
-        if ts and ts in out:
+        ts = str(tok or "").strip()
+        if not ts:
+            continue
+        env_val = os.environ.get(ts)
+        if env_val and len(env_val) >= 4 and env_val in out:
+            out = out.replace(env_val, "[REDACTED_SEALED_TOKEN]")
+        if ts in out:
             out = out.replace(ts, "[REDACTED_SEALED_TOKEN]")
+    out = _scrub_sealed_paths_in_text(out, cfg)
     return out
 
 
 def scrub_diff_text(diff_text: str, cfg: Optional[Dict[str, Any]] = None) -> Tuple[str, int]:
-    """Strip any unified diff hunks touching `sealed_paths`, `.env*`, or signing keys, then redact secrets."""
+    """Strip any unified diff hunks (git or standalone `--- `/`+++ `) touching sealed paths, `.env*`, or signing keys."""
     raw = str(diff_text or "")
     if not raw:
         return "", 0
-    if "diff --git " not in raw:
-        return scrub_trace_text(raw, cfg), 0
 
+    lines = raw.splitlines()
     kept: List[str] = []
     cur: List[str] = []
+    cur_has_git_hdr = False
+    cur_has_minus_hdr = False
     cur_sensitive = False
     redacted_count = 0
 
@@ -141,23 +225,38 @@ def scrub_diff_text(diff_text: str, cfg: Optional[Dict[str, Any]] = None) -> Tup
         else:
             kept.append("\n".join(cur))
 
-    for ln in raw.splitlines():
+    n_lines = len(lines)
+    for idx, ln in enumerate(lines):
+        next_ln = lines[idx + 1] if (idx + 1) < n_lines else ""
         if ln.startswith("diff --git "):
             _flush()
             cur = [ln]
+            cur_has_git_hdr = True
+            cur_has_minus_hdr = False
             p1, p2 = _parse_diff_git_paths(ln)
             cur_sensitive = path_is_sensitive_for_trace(p1, cfg) or path_is_sensitive_for_trace(p2, cfg)
+        elif ln.startswith("--- ") and (next_ln.startswith("+++ ") or (not cur and next_ln.startswith("@@ "))):
+            if (not cur_has_git_hdr) or cur_has_minus_hdr:
+                _flush()
+                cur = [ln]
+                cur_has_git_hdr = False
+                cur_has_minus_hdr = True
+                cur_sensitive = False
+            else:
+                cur_has_minus_hdr = True
+                cur.append(ln)
+            if path_is_sensitive_for_trace(_extract_unified_hdr_path(ln), cfg):
+                cur_sensitive = True
+        elif ln.startswith("+++ ") and (cur_has_git_hdr or cur_has_minus_hdr):
+            if path_is_sensitive_for_trace(_extract_unified_hdr_path(ln), cfg):
+                cur_sensitive = True
+            cur.append(ln)
+        elif ln.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
+            rp = ln.split(" ", 2)[2].strip()
+            if path_is_sensitive_for_trace(rp, cfg):
+                cur_sensitive = True
+            cur.append(ln)
         else:
-            if ln.startswith(("--- ", "+++ ")):
-                raw_p = ln[4:].strip()
-                if "\t" in raw_p and not raw_p.startswith('"'):
-                    raw_p = raw_p.split("\t", 1)[0].strip()
-                if path_is_sensitive_for_trace(_strip_diff_prefix(raw_p), cfg):
-                    cur_sensitive = True
-            elif ln.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
-                rp = ln.split(" ", 2)[2].strip()
-                if path_is_sensitive_for_trace(rp, cfg):
-                    cur_sensitive = True
             cur.append(ln)
     _flush()
 
@@ -246,6 +345,244 @@ def record_iteration_trace(
     return trace_path
 
 
+def _parse_quantifier(pattern: str, pos: int) -> Tuple[Optional[Tuple[int, Optional[int]]], int]:
+    """Parse regex quantifier at `pos` -> `((min_rep, max_rep_or_None), next_pos)`."""
+    n = len(pattern)
+    if pos >= n:
+        return None, pos
+    ch = pattern[pos]
+    if ch == "*":
+        end = pos + 1
+        q = (0, None)
+    elif ch == "+":
+        end = pos + 1
+        q = (1, None)
+    elif ch == "?":
+        end = pos + 1
+        q = (0, 1)
+    elif ch == "{":
+        m = re.match(r"\{(\d+)(?:,(\d*))?\}", pattern[pos:])
+        if not m:
+            return None, pos
+        lo = int(m.group(1))
+        hi_s = m.group(2)
+        if hi_s is None:
+            hi: Optional[int] = lo
+        elif hi_s == "":
+            hi = None
+        else:
+            hi = int(hi_s)
+        if lo > _MAX_REGEX_REPEAT or (hi is not None and hi > _MAX_REGEX_REPEAT):
+            raise ValueError(f"regex repeat bound exceeds safety cap ({_MAX_REGEX_REPEAT}): {m.group(0)!r}")
+        end = pos + m.end()
+        q = (lo, hi)
+    else:
+        return None, pos
+    # Optional lazy modifier `?`
+    if end < n and pattern[end] == "?":
+        end += 1
+    return q, end
+
+
+def _compile_safe_regex(pattern: str) -> Any:
+    """Validate and compile a trace-search regex fail-closed against catastrophic backtracking (ReDoS)."""
+    if len(pattern) > _MAX_REGEX_PATTERN_LEN:
+        raise ValueError(f"regex pattern exceeds {_MAX_REGEX_PATTERN_LEN} character safety limit")
+    try:
+        compiled = re.compile(pattern, re.I)
+    except re.error as e:
+        raise ValueError(f"invalid regex pattern {pattern!r}: {e}")
+
+    n = len(pattern)
+    stats = {"unbounded": 0, "wildcard_unbounded": 0}
+
+    def _scan_expr(start: int, depth: int) -> Tuple[int, bool, List[Tuple[bool, Optional[str], bool]]]:
+        """Parse an alternation sequence until `)` or end-of-string.
+
+        Returns `(next_pos, has_any_quantifier, branch_summaries)` where each branch summary is
+        `(is_pure_literal, first_char_lower, can_be_empty)`.
+        """
+        if depth > _MAX_REGEX_DEPTH:
+            raise ValueError(f"regex group nesting exceeds safety depth {_MAX_REGEX_DEPTH}")
+        i = start
+        expr_has_quant = False
+        branches: List[Tuple[bool, Optional[str], bool]] = []
+
+        branch_pure_lit = True
+        branch_first: Optional[str] = None
+        branch_can_empty = True
+        prev_unbounded_atom: Optional[str] = None
+
+        def _finish_branch() -> None:
+            nonlocal branch_pure_lit, branch_first, branch_can_empty, prev_unbounded_atom
+            branches.append((branch_pure_lit, branch_first, branch_can_empty))
+            branch_pure_lit = True
+            branch_first = None
+            branch_can_empty = True
+            prev_unbounded_atom = None
+
+        while i < n:
+            ch = pattern[i]
+            if ch == ")":
+                if depth == 0:
+                    raise ValueError(f"unmatched ')' in regex pattern {pattern!r}")
+                _finish_branch()
+                return i + 1, expr_has_quant, branches
+            if ch == "|":
+                _finish_branch()
+                i += 1
+                continue
+
+            atom_kind = "lit"
+            atom_sig = ""
+            atom_can_empty = False
+            inner_has_quant = False
+            inner_branches: List[Tuple[bool, Optional[str], bool]] = []
+            lit_ch: Optional[str] = None
+
+            if ch == "\\":
+                if i + 1 >= n:
+                    raise ValueError("dangling escape in regex pattern")
+                nxt = pattern[i + 1]
+                if nxt.isdigit() and nxt != "0":
+                    raise ValueError("regex backreferences (\\1..\\9) are disallowed for safety")
+                if nxt in ("b", "B", "A", "Z"):
+                    atom_kind = "anchor"
+                    atom_can_empty = True
+                elif nxt in ("s", "S", "d", "D", "w", "W"):
+                    atom_kind = "class"
+                    atom_sig = "\\" + nxt
+                else:
+                    atom_kind = "lit"
+                    lit_ch = nxt.lower()
+                    atom_sig = lit_ch
+                i += 2
+            elif ch == "[":
+                j = i + 1
+                if j < n and pattern[j] == "^":
+                    j += 1
+                if j < n and pattern[j] == "]":
+                    j += 1
+                while j < n:
+                    if pattern[j] == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if pattern[j] == "]":
+                        j += 1
+                        break
+                    j += 1
+                cls_body = pattern[i:j]
+                is_wild_cls = any(pair in cls_body for pair in ("\\s\\S", "\\S\\s", "\\w\\W", "\\W\\w", "\\d\\D", "\\D\\d"))
+                atom_kind = "wild" if is_wild_cls else "class"
+                atom_sig = cls_body
+                i = j
+            elif ch == ".":
+                atom_kind = "wild"
+                atom_sig = "."
+                i += 1
+            elif ch in ("^", "$"):
+                atom_kind = "anchor"
+                atom_can_empty = True
+                i += 1
+            elif ch == "(":
+                j = i + 1
+                if j < n and pattern[j] == "?":
+                    if pattern.startswith("(?P=", i):
+                        raise ValueError("regex named backreferences are disallowed for safety")
+                    if pattern.startswith(("(?=", "(?!", "(?<=", "(?<!"), i):
+                        raise ValueError("regex lookarounds are disallowed in trace search for ReDoS safety")
+                    if pattern.startswith("(?:", i):
+                        j = i + 3
+                    elif pattern.startswith("(?P<", i):
+                        gt = pattern.find(">", i + 4)
+                        if gt < 0:
+                            raise ValueError("unclosed named group in regex")
+                        j = gt + 1
+                    else:
+                        # Inline flags like (?i) or (?i:...)
+                        m_fl = re.match(r"\(\?[aiLmsux]+(?:-[imsx]+)?([:)])", pattern[i:])
+                        if not m_fl:
+                            raise ValueError(f"unsupported regex group construct near {pattern[i:i+8]!r}")
+                        if m_fl.group(1) == ")":
+                            i += m_fl.end()
+                            continue
+                        j = i + m_fl.end()
+                end_grp, inner_has_quant, inner_branches = _scan_expr(j, depth + 1)
+                atom_kind = "group"
+                atom_sig = pattern[i:end_grp]
+                atom_can_empty = any(b[2] for b in inner_branches)
+                i = end_grp
+            elif ch in ("*", "+", "?"):
+                raise ValueError(f"unexpected quantifier {ch!r} in regex")
+            else:
+                atom_kind = "lit"
+                lit_ch = ch.lower()
+                atom_sig = lit_ch
+                i += 1
+
+            q, next_i = _parse_quantifier(pattern, i)
+            i = next_i
+
+            if q is not None:
+                lo, hi = q
+                expr_has_quant = True
+                is_repeating = (hi is None) or (hi > 1)
+                is_unbounded = (hi is None) or (hi - lo >= 2)
+                if hi is None:
+                    stats["unbounded"] += 1
+                    if stats["unbounded"] > _MAX_REGEX_UNBOUNDED:
+                        raise ValueError(f"regex exceeds max {_MAX_REGEX_UNBOUNDED} unbounded quantifiers (ReDoS guard)")
+                    if atom_kind == "wild":
+                        stats["wildcard_unbounded"] += 1
+                        if stats["wildcard_unbounded"] > _MAX_REGEX_WILDCARD_UNBOUNDED:
+                            raise ValueError("regex has too many unbounded wildcards (ReDoS guard)")
+
+                if atom_kind == "group" and is_repeating:
+                    if inner_has_quant:
+                        raise ValueError("nested quantifiers inside a repeated group are disallowed (ReDoS guard)")
+                    if atom_can_empty:
+                        raise ValueError("repeating a potentially empty group is disallowed (ReDoS guard)")
+                    if len(inner_branches) > 1:
+                        seen_firsts = set()
+                        for is_lit, fch, can_emp in inner_branches:
+                            if (not is_lit) or can_emp or (fch is None) or (fch in seen_firsts):
+                                raise ValueError("overlapping quantified alternation is disallowed (ReDoS guard)")
+                            seen_firsts.add(fch)
+
+                if is_unbounded:
+                    if prev_unbounded_atom is not None:
+                        if (
+                            prev_unbounded_atom in (".", "class", "wild")
+                            or atom_kind in ("class", "wild", "group")
+                            or prev_unbounded_atom == atom_sig
+                        ):
+                            raise ValueError("adjacent overlapping unbounded quantifiers are disallowed (ReDoS guard)")
+                    prev_unbounded_atom = "wild" if atom_kind == "wild" else ("class" if atom_kind == "class" else atom_sig)
+                else:
+                    prev_unbounded_atom = None
+
+                if lo == 0:
+                    atom_can_empty = True
+                branch_pure_lit = False
+            else:
+                if inner_has_quant:
+                    expr_has_quant = True
+                if atom_kind != "anchor":
+                    prev_unbounded_atom = None
+                if atom_kind == "lit" and lit_ch is not None:
+                    if branch_first is None:
+                        branch_first = lit_ch
+                elif atom_kind != "anchor":
+                    branch_pure_lit = False
+
+            if not atom_can_empty:
+                branch_can_empty = False
+
+        _finish_branch()
+        return i, expr_has_quant, branches
+
+    _scan_expr(0, 0)
+    return compiled
 def _extract_snippet(blob: str, needle_pos: int, max_chars: int) -> str:
     if not blob:
         return ""
@@ -300,10 +637,7 @@ def search_traces(
     rx = None
     q_str = str(query or "").strip()
     if regex and q_str:
-        try:
-            rx = re.compile(q_str, re.I)
-        except re.error as e:
-            raise ValueError(f"invalid regex pattern {q_str!r}: {e}")
+        rx = _compile_safe_regex(q_str)
 
     docs: List[Dict[str, Any]] = []
     for tf in target_files:

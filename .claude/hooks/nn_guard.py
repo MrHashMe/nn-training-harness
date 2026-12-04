@@ -626,12 +626,18 @@ ALWAYS_HARNESS = (
     ".claude/state/split-audits.jsonl",
     ".claude/state/integrity.jsonl",
     ".claude/state/tamper.json",
+    ".claude/state/grader-vaccine.json",
+    ".claude/state/grader-vaccine.json.sig",
     ".claude/nn-training.manifest.json",
     ".claude/state/remote-ledger.jsonl",
     ".claude/state/final-eval/**",
     ".claude/state/frozen-hashes.json",
     ".claude/nnharness/**",
     ".claude/hooks/nn_posttool.py",
+    ".agent/hooks.json",
+    ".agent/mcp.json",
+    ".agent/rules/**",
+    ".agents/skills/nn-training/**",
 )
 CREDENTIAL_PATH = re.compile(
     r"(?:^|/)(?:\.env(?:\.(?!example$|sample$|template$|dist$)[\w.-]+)?$|"
@@ -3718,6 +3724,8 @@ def nobody_to_ask(payload, agent):
         return "Codex hooks cannot ask"
     if agent == "cursor":
         return "a Cursor hook cannot tell whether a person would see the question"
+    if agent == "agy":
+        return "Antigravity (agy) hooks cannot ask interactively"
     if os.environ.get("NN_UNATTENDED") == "1":
         return "this session runs unattended (NN_UNATTENDED=1)"
     # auto mode is not in this list: Claude Code still shows the person a prompt that a hook forces

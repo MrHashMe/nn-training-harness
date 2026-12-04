@@ -10,6 +10,7 @@ independent score, checks hard resource/lossless constraints, and anchors the re
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import math
 import os
@@ -36,14 +37,65 @@ SECRET_ENV_RE = re.compile(
 
 _MAX_VISUAL_ARTIFACT_BYTES = 25 * 1024 * 1024
 _MAX_SVG_BYTES = 5 * 1024 * 1024
-_SVG_DANGEROUS_RE = re.compile(
-    r"(?:<\s*(?:script|foreignobject|iframe|embed|object|applet|meta|link|base)\b|"
-    r"\bon[a-z]+\s*=|"
-    r"(?:javascript|vbscript|livescript)\s*:|"
-    r"data\s*:\s*text/html|"
-    r"<!ENTITY\b)",
+_SVG_UNSAFE_TAGS = (
+    r"script|foreignobject|iframe|embed|object|applet|meta|link|base|"
+    r"animate[a-z0-9_-]*|set|use|handler|style|image|feimage|"
+    r"audio|video|canvas|form|input|button|textarea|select|frame|frameset|discard"
+)
+_SVG_RAW_DANGEROUS_RE = re.compile(
+    r"(?:"
+    r"<!(?:DOCTYPE|ENTITY)\b|"
+    r"<\?(?!xml\b)|"
+    r"<\s*(?:[a-z0-9_-]+:)?(?:" + _SVG_UNSAFE_TAGS + r"|a)\b|"
+    r"\bon[a-z0-9_-]+\s*=|"
+    r"(?:javascript|vbscript|livescript|mocha|file)\s*:|"
+    r"data\s*:\s*(?:text/|application/|image/svg|multipart/)|"
+    r"@import\b|"
+    r"(?:xlink:)?(?:href|src|action|formaction|poster|background)\s*=\s*['\"]?\s*(?:https?:|//|data:|javascript:|vbscript:)|"
+    r"\burl\s*\(\s*['\"]?\s*(?:https?:|//|data:|javascript:|vbscript:)|"
+    r"(?:xlink:)?(?:href|src|style|values|from|to|action|formaction)\s*=\s*(?:\"[^\"]*&#[^\"]*\"|'[^']*&#[^']*')|"
+    r"\burl\s*\([^)]*&#[^)]*\)|"
+    r"\bstyle\s*=\s*(?:\"[^\"]*(?:url\s*\(|expression\s*\(|@import|javascript:|behavior\s*:)[^\"]*\"|"
+    r"'[^']*(?:url\s*\(|expression\s*\(|@import|javascript:|behavior\s*:)[^']*')"
+    r")",
     re.I,
 )
+_SVG_UNESCAPED_DANGEROUS_RE = re.compile(
+    r"(?:"
+    r"<!(?:DOCTYPE|ENTITY)\b|"
+    r"<\?(?!xml\b)|"
+    r"<\s*(?:[a-z0-9_-]+:)?(?:" + _SVG_UNSAFE_TAGS + r")\b|"
+    r"<\s*(?:[a-z0-9_-]+:)?a(?:\s|>|/)|"
+    r"\bon[a-z0-9_-]+\s*=|"
+    r"(?:javascript|vbscript|livescript|mocha|file)\s*:|"
+    r"data\s*:\s*(?:text/|application/|image/svg|multipart/)|"
+    r"@import\b|"
+    r"(?:xlink:)?(?:href|src|action|formaction|poster|background)\s*=\s*['\"]?\s*(?:https?:|//|data:|javascript:|vbscript:)|"
+    r"\burl\s*\(\s*['\"]?\s*(?:https?:|//|data:|javascript:|vbscript:)|"
+    r"\bexpression\s*\("
+    r")",
+    re.I,
+)
+_SVG_DANGEROUS_RE = _SVG_RAW_DANGEROUS_RE
+_ASCII_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def _validate_svg_safety(text: str) -> Optional[str]:
+    """Return an error message if SVG text contains any active XSS, XXE, entity-smuggled, or external-URI vector."""
+    if _SVG_RAW_DANGEROUS_RE.search(text):
+        return "SVG rejected: contains active script, animation/use/style/link element, event handler, DTD/entity, or unsafe URI"
+    cur = text
+    for _ in range(2):
+        nxt = html.unescape(cur)
+        if _SVG_UNESCAPED_DANGEROUS_RE.search(nxt):
+            return "SVG rejected: contains entity-encoded active script, event handler, DTD/entity, or unsafe URI"
+        compact = _ASCII_CTRL_RE.sub("", nxt)
+        if _SVG_UNESCAPED_DANGEROUS_RE.search(compact):
+            return "SVG rejected: contains control-char obfuscated script or unsafe URI"
+        if nxt == cur:
+            break
+        cur = nxt
+    return None
 
 
 def _is_real_num(v: Any) -> bool:
@@ -291,8 +343,9 @@ def _sniff_visual_mime(path: Path) -> Tuple[Optional[str], Optional[str], Option
             return None, None, "SVG is not valid UTF-8"
         if not re.search(r"<\s*svg\b", text, re.I):
             return None, None, "file does not contain an <svg> element"
-        if _SVG_DANGEROUS_RE.search(text):
-            return None, None, "SVG rejected: contains active script, event handler, or unsafe URI/entity"
+        svg_err = _validate_svg_safety(text)
+        if svg_err:
+            return None, None, svg_err
         return "image/svg+xml", "svg", None
 
     return None, None, "unsupported or unrecognized visual artifact magic bytes"

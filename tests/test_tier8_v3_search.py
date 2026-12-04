@@ -1073,6 +1073,9 @@ def test_nnloop_v3_wiring_and_install_mcp(s: kitlib.Suite) -> None:
         gem_cmd = nnloop.agent_argv("gemini", "gemini", "worker", "gemini-4-neon", None, None, proj, False)
         err_tb, warn_tb = nnloop.validate_agy_options("agy", "gemini-4-neon", "high", {"thinking_budget": 1024})
         err_xh, warn_xh = nnloop.validate_agy_options("agy", "gemini-4-neon", "xhigh", {})
+        err_xh_pool, warn_xh_pool = nnloop.validate_agy_options(
+            "claude", "gpt-5", "xhigh", {}, agent_pool=["agy:gemini-4-neon", "codex"]
+        )
         parsed_agy = nnloop.parse_agy(
             _json.dumps({"type": "result", "result": "ok", "total_cost_usd": 0.12, "usage": {"input_tokens": 5000, "cached_input_tokens": 4500, "output_tokens": 200}}) + "\n"
         )
@@ -1082,9 +1085,10 @@ def test_nnloop_v3_wiring_and_install_mcp(s: kitlib.Suite) -> None:
             and gem_cmd[:2] == ["gemini", "-p"] and "-m" in gem_cmd
             and err_tb is not None and "thinking_budget" in err_tb
             and err_xh is None and warn_xh is not None and "70%" in warn_xh
+            and err_xh_pool is None and warn_xh_pool is not None and "70%" in warn_xh_pool
             and parsed_agy["ok"] is True and parsed_agy["cached_tokens"] == 4500 and abs(parsed_agy["usd"] - 0.12) < 1e-6
             and parsed_gem["ok"] is True and parsed_gem["tokens"] == 350,
-            "nnloop supports --agent agy & gemini, rejects deprecated thinking_budget fail-closed, and warns on neon xhigh cost",
+            "nnloop supports --agent agy & gemini, rejects deprecated thinking_budget fail-closed, and warns on neon xhigh (incl. agent_pool)",
             "t8.int.v5_agy_gemini",
         )
 
@@ -1115,8 +1119,17 @@ def test_nnloop_v3_wiring_and_install_mcp(s: kitlib.Suite) -> None:
         C_v5._init_search_helpers()
         v_ok0, _ = C_v5.check_vaccine_gate()
         (proj / ".claude" / "state").mkdir(parents=True, exist_ok=True)
-        (proj / ".claude" / "state" / "grader-vaccine.json").write_text(_json.dumps({"ok": True}), encoding="utf-8")
+        # Forged grader-vaccine.json WITHOUT an integrity.jsonl anchor MUST fail closed (C1-loop)
+        vp_test = proj / ".claude" / "state" / "grader-vaccine.json"
+        vp_test.write_text(_json.dumps({"ok": True}), encoding="utf-8")
+        v_ok_forged, _ = C_v5.check_vaccine_gate()
+        # Properly anchored grader-vaccine.json passes, and 1-byte tamper afterward fails closed
+        import hashlib as _hashlib
+        from nnharness.integrity import append_integrity_event
+        append_integrity_event(proj, "grader_vaccine", {"ok": True, "report_sha256": _hashlib.sha256(vp_test.read_bytes()).hexdigest()})
         v_ok1, _ = C_v5.check_vaccine_gate()
+        vp_test.write_text(_json.dumps({"ok": True, "tampered": 1}), encoding="utf-8")
+        v_ok_tampered, _ = C_v5.check_vaccine_gate()
         # Rate-limit check: 2 recent launches block runs=1, expired >3600s launches pass
         import time as _time
         now_t = _time.time()
@@ -1144,19 +1157,47 @@ def test_nnloop_v3_wiring_and_install_mcp(s: kitlib.Suite) -> None:
         from nnharness.traces import record_iteration_trace, search_traces
         record_iteration_trace(proj, campaign="t8v5", iteration=1, commit=base_sha, verdict="keep", score=1.55, delta=0.15, hypothesis="fused AdamW", cfg=cfg)
         tr_hits = search_traces(proj, query="fused AdamW", campaign="t8v5", cfg=cfg)
+        # Multi-file ProposalScreener & --parsimony regression (M1: shrinking a.py cannot mask syntax error or bloat in b.py)
+        mf_wt = Path(td) / "mf_repo"
+        mf_wt.mkdir()
+        _sub.run(["git", "init", "-q"], cwd=mf_wt, check=True)
+        _sub.run(["git", "config", "user.email", "t@t"], cwd=mf_wt, check=True)
+        _sub.run(["git", "config", "user.name", "t"], cwd=mf_wt, check=True)
+        (mf_wt / "a.py").write_text("def a(x):\n    y = x + 1\n    z = y * 2\n    return z\n", encoding="utf-8")
+        (mf_wt / "b.py").write_text("def b(x):\n    return x\n", encoding="utf-8")
+        _sub.run(["git", "add", "a.py", "b.py"], cwd=mf_wt, check=True)
+        _sub.run(["git", "commit", "-q", "-m", "base"], cwd=mf_wt, check=True)
+        mf_base = _sub.check_output(["git", "rev-parse", "HEAD"], cwd=mf_wt, text=True).strip()
+        # Commit 1: a.py shrinks, b.py has syntax error -> _screen_changed_files MUST reject!
+        (mf_wt / "a.py").write_text("def a(x):\n    return (x + 1) * 2\n", encoding="utf-8")
+        (mf_wt / "b.py").write_text("def b(x:\n    return x\n", encoding="utf-8")
+        _sub.run(["git", "commit", "-q", "-am", "syn_err_b"], cwd=mf_wt, check=True)
+        mf_syn = _sub.check_output(["git", "rev-parse", "HEAD"], cwd=mf_wt, text=True).strip()
+        # Commit 2: a.py shrinks by 2 lines, b.py adds 40 bloated helpers -> _eval_parsimony MUST reject_bloat!
+        (mf_wt / "b.py").write_text("def b(x):\n    return x\n" + "\n".join(f"def h_{i}(v):\n    return v + {i} if v > 0 else v - {i}" for i in range(40)) + "\n", encoding="utf-8")
+        _sub.run(["git", "commit", "-q", "-am", "bloat_b"], cwd=mf_wt, check=True)
+        mf_bloat = _sub.check_output(["git", "rev-parse", "HEAD"], cwd=mf_wt, text=True).strip()
+        old_wt = C_v5.wt
+        C_v5.wt = mf_wt
+        mf_scr = C_v5._screen_changed_files(1, mf_base, mf_syn, ["a.py", "b.py"], {"title": "multi"}, C_v5.dir)
+        mf_par = C_v5._eval_parsimony(mf_base, mf_bloat, ["a.py", "b.py"], [1.0, 1.0], [1.0, 1.0], 0.005)
+        C_v5.wt = old_wt
+
         s.check(
             C_v5.ada_evolve is not None
             and C_v5.meta_scratchpad is not None
             and C_v5.agent_router is not None
             and C_v5.cache_tracker is not None
-            and v_ok0 is False and v_ok1 is True
+            and v_ok0 is False and v_ok_forged is False and v_ok1 is True and v_ok_tampered is False
             and rate_blocked is True
             and (C_v5.dir / "WIN_PATTERNS.md").is_file()
             and ho_p.is_file() and len(ho_lines) <= 15
             and "<<<UNTRUSTED_DATA_" in wp_v5 and "\u202e" not in wp_v5 and "AdaEvolve topology" in wp_v5
             and len(scr_res["selected"]) == 1 and scr_res["selected"][0]["id"] == "good_1"
+            and mf_scr is not None and mf_scr.get("rejection") is not None and mf_scr["rejection"].get("gate") == "syntax"
+            and mf_par is not None and mf_par.get("decision") == "reject_bloat" and mf_par["complexity"]["delta_score"] > 100
             and len(tr_hits.get("matches") or []) >= 1,
-            "v5.0.0 nnloop wires ada-evolve, agent-pool, max-runs-per-hour, vaccine gate, HANDOFF<=15, WIN_PATTERNS, CSPRNG fencing, ProposalScreener & traces",
+            "v5.0.0 nnloop wires ada-evolve, agent-pool, max-runs-per-hour, integrity-anchored vaccine gate, multi-file screener/parsimony, HANDOFF<=15, WIN_PATTERNS, CSPRNG fencing & traces",
             "t8.int.v5_nnloop_superpowers",
         )
 

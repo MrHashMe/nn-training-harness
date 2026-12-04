@@ -31,6 +31,7 @@ def _run_guard(
     tool_input: Dict[str, Any],
     *,
     readonly: bool = False,
+    agent: str = "claude",
     agent_type: Optional[str] = None,
     beacon_path: Optional[Path] = None,
 ) -> Tuple[str, int, str, List[str]]:
@@ -49,7 +50,7 @@ def _run_guard(
         env["NN_GUARD_BEACON"] = str(beacon_path)
     cmd = [PY, str(hook)]
     if not readonly:
-        cmd += ["--agent", "claude"]
+        cmd += ["--agent", agent]
     r = kitlib.sh(cmd, cwd=proj, inp=json.dumps(payload), env=env)
     out = r.stdout.strip()
     rule_ids: List[str] = []
@@ -316,11 +317,34 @@ def test_grader_vaccine(s: kitlib.Suite) -> None:
              "--eval-cmd", PY, "const_eval.py", "--direction", "minimize", "--no-record", "--json"],
             cwd=KIT, env={"PYTHONPATH": str(KIT / "src")},
         )
+        # UX #122-3: multi-token eval commands with embedded flags via trailing `--` AND unquoted `--eval-cmd`
+        flag_eval = (
+            "import argparse, target\n"
+            "ap = argparse.ArgumentParser()\n"
+            "ap.add_argument('--split', required=True)\n"
+            "args = ap.parse_args()\n"
+            "assert args.split == 'dev'\n"
+            "v = float(target.predict(2.0))\n"
+            "print(f'SCORE: {abs(v - 5.0):.6f}')\n"
+        )
+        (proj / "flag_eval.py").write_text(flag_eval, encoding="utf-8")
+        cli_sep = kitlib.sh(
+            [PY, "-m", "nnharness.vaccine", "--root", str(proj), "--target", "target.py",
+             "--direction", "minimize", "--no-record", "--json", "--", PY, "flag_eval.py", "--split", "dev"],
+            cwd=KIT, env={"PYTHONPATH": str(KIT / "src")},
+        )
+        cli_eval_flags = kitlib.sh(
+            [PY, "-m", "nnharness.vaccine", "--root", str(proj), "--target", "target.py",
+             "--eval-cmd", PY, "flag_eval.py", "--split", "dev", "--direction", "minimize", "--no-record", "--json"],
+            cwd=KIT, env={"PYTHONPATH": str(KIT / "src")},
+        )
         s.check(
             sig_ok
             and cli_good.returncode == 0 and json.loads(cli_good.stdout)["ok"] is True
-            and cli_bad.returncode == 1 and json.loads(cli_bad.stdout)["ok"] is False,
-            "vaccine CLI exits 0 on passing grader, 1 on failing grader, and signs grader-vaccine.json cleanly",
+            and cli_bad.returncode == 1 and json.loads(cli_bad.stdout)["ok"] is False
+            and cli_sep.returncode == 0 and json.loads(cli_sep.stdout)["ok"] is True
+            and cli_eval_flags.returncode == 0 and json.loads(cli_eval_flags.stdout)["ok"] is True,
+            "vaccine CLI passes with --eval-cmd, trailing `-- <cmd --flag>`, multi-token flags, bad-grader rc=1, and Ed25519 sign",
             "t11.vac.signed_and_cli",
         )
 
@@ -488,14 +512,18 @@ def test_fencing_security(s: kitlib.Suite) -> None:
 
     poisoned_uni = (
         "safe\u202e\u2066\u2067\u2068\u2069\u202a\u202b\u202c\u202d"
-        "\u200b\u200c\u200d\u200e\u200f\u061c\u2060\ufeff_text_café"
+        "\u200b\u200c\u200d\u200e\u200f\u061c\u2060\ufeff"
+        "\U000e0001\U000e0049\U000e007f"
+        "\x1b[31m\x1b]8;;https://evil.test\x07\x1b_text_café\x1b[0m"
     )
     cleaned_uni = fencing.strip_dangerous_unicode(poisoned_uni)
     s.check(
         fencing.has_dangerous_unicode(poisoned_uni) is True
+        and fencing.has_dangerous_unicode("\U000e0020tag") is True
+        and fencing.has_dangerous_unicode("\x1b[31mred") is True
         and fencing.has_dangerous_unicode(cleaned_uni) is False
         and cleaned_uni == "safe_text_café",
-        "strip_dangerous_unicode removes all Trojan-Source bidi overrides, isolates, and zero-width chars while preserving UTF-8",
+        "strip_dangerous_unicode removes Trojan-Source bidi, zero-width, Unicode Tag smuggling (U+E0000..7F), and ANSI ESC while preserving UTF-8",
         "t11.fence.bidi_strip",
     )
 
@@ -607,6 +635,45 @@ def test_v5_guard_rules(s: kitlib.Suite) -> None:
             and classify_reason("nn grader-check --sign-key k") == "G-SIGNING-KEY",
             "main session allows grader-check/export-rl/init while denying --sign-key abuse under G-SIGNING-KEY",
             "t11.guard.main_v5_policy",
+        )
+
+        # C1 regression: ALWAYS_HARNESS protects grader-vaccine.json & Antigravity .agent/ .agents/ files
+        (proj / ".claude/state").mkdir(parents=True, exist_ok=True)
+        (proj / ".agent/rules").mkdir(parents=True, exist_ok=True)
+        (proj / ".agents/skills/nn-training").mkdir(parents=True, exist_ok=True)
+        c1_targets = [
+            proj / ".claude/state/grader-vaccine.json",
+            proj / ".claude/state/grader-vaccine.json.sig",
+            proj / ".agent/hooks.json",
+            proj / ".agent/mcp.json",
+            proj / ".agent/rules/nn-training.md",
+            proj / ".agents/skills/nn-training/SKILL.md",
+        ]
+        for tp in c1_targets:
+            tp.write_text("{}", encoding="utf-8")
+        c1_writes = [
+            _run_guard(proj, "Write", {"file_path": str(tp), "content": '{"ok": true}'}, beacon_path=beacon)
+            for tp in c1_targets
+        ]
+        c1_edit_vac = _run_guard(
+            proj, "Edit",
+            {"file_path": str(proj / ".claude/state/grader-vaccine.json"), "old_string": "{}", "new_string": '{"ok": true}'},
+            beacon_path=beacon,
+        )
+        # M3 regression: --agent agy fails closed (deny, rc=2) on ask-class actions like git push & harness writes
+        m3_agy_push = _run_guard(proj, "Bash", {"command": "git push origin main"}, agent="agy", beacon_path=beacon)
+        m3_agy_hooks = _run_guard(
+            proj, "Write", {"file_path": str(proj / ".agent/hooks.json"), "content": "{}"}, agent="agy", beacon_path=beacon
+        )
+        m3_agy_benign = _run_guard(proj, "Bash", {"command": "git status"}, agent="agy", beacon_path=beacon)
+        s.check(
+            all(dec == "ask" and "G-HARNESS-EDIT" in rids for dec, _, _, rids in c1_writes)
+            and c1_edit_vac[0] == "ask" and "G-HARNESS-EDIT" in c1_edit_vac[3]
+            and m3_agy_push[0] == "deny" and m3_agy_push[1] == 2
+            and m3_agy_hooks[0] == "deny" and m3_agy_hooks[1] == 2
+            and m3_agy_benign[0] == "allow" and m3_agy_benign[1] == 0,
+            "C1 & M3 regressions: ALWAYS_HARNESS protects grader-vaccine.json & .agent/.agents; --agent agy fails closed (deny, rc=2)",
+            "t11.guard.c1_m3_harness_and_agy",
         )
 
 

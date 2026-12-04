@@ -685,6 +685,29 @@ def run_grader_vaccine(
     return report
 
 
+_CLI_VALUE_FLAGS = frozenset({
+    "--root",
+    "--target",
+    "--direction",
+    "--metric-regex",
+    "--cache-ttl-s",
+    "--max-spread",
+    "--min-drop",
+    "--timeout-s",
+    "--sign-key",
+})
+_CLI_BOOL_FLAGS = frozenset({"--no-record", "--json", "-h", "--help"})
+
+
+def _is_vaccine_flag(tok: str) -> bool:
+    if tok in _CLI_VALUE_FLAGS or tok in _CLI_BOOL_FLAGS:
+        return True
+    if "=" in tok:
+        head = tok.split("=", 1)[0]
+        return head in _CLI_VALUE_FLAGS
+    return False
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(
         prog="nn grader-check",
@@ -694,9 +717,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--target", required=True, help="Relative path to target file under optimization.")
     ap.add_argument(
         "--eval-cmd",
-        required=True,
+        required=False,
+        default=None,
         nargs="+",
-        help="Evaluator command (tokens or single quoted command string).",
+        help="Evaluator command (tokens, quoted string, or pass trailing `-- <cmd...>`).",
     )
     ap.add_argument("--direction", choices=("minimize", "maximize"), default="minimize")
     ap.add_argument("--metric-regex", default=None, help="Optional regex with capture group for metric extraction.")
@@ -707,9 +731,32 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--no-record", action="store_true", help="Skip writing grader-vaccine.json / integrity.jsonl.")
     ap.add_argument("--sign-key", default=None, help="Optional OpenSSH private key to sign grader-vaccine.json.")
     ap.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report.")
-    args = ap.parse_args(argv)
 
-    cmd = args.eval_cmd
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    extracted_cmd: Optional[List[str]] = None
+    if "--" in raw_argv:
+        sep = raw_argv.index("--")
+        opt_argv = raw_argv[:sep]
+        extracted_cmd = raw_argv[sep + 1 :]
+        args = ap.parse_args(opt_argv)
+        if args.eval_cmd and extracted_cmd:
+            ap.error("Pass either --eval-cmd or trailing `-- <cmd...>`, not both.")
+        cmd = extracted_cmd if extracted_cmd else (args.eval_cmd or [])
+    elif "--eval-cmd" in raw_argv:
+        idx = raw_argv.index("--eval-cmd")
+        end = idx + 1
+        while end < len(raw_argv) and not _is_vaccine_flag(raw_argv[end]):
+            end += 1
+        extracted_cmd = raw_argv[idx + 1 : end]
+        opt_argv = raw_argv[:idx] + raw_argv[end:]
+        args = ap.parse_args(opt_argv)
+        cmd = extracted_cmd
+    else:
+        args = ap.parse_args(raw_argv)
+        cmd = list(args.eval_cmd or [])
+
+    if not cmd:
+        ap.error("Provide the evaluator command via `-- <cmd...>` or `--eval-cmd <cmd...>`.")
     if len(cmd) == 1 and (" " in cmd[0] or "\t" in cmd[0]):
         cmd = _split_cmd_string(cmd[0])
 

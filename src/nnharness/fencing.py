@@ -10,9 +10,14 @@ import re
 import secrets
 from typing import Optional, Sequence, Tuple
 
-# Trojan-Source bidi overrides/isolates/marks (CVE-2021-42574) + invisible zero-width/BOM chars
+# Trojan-Source bidi overrides/isolates/marks (CVE-2021-42574), invisible zero-width/BOM chars,
+# and Unicode Tag smuggling characters (U+E0000..U+E007F)
 _DANGEROUS_UNICODE_RE = re.compile(
-    r"[\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]"
+    r"[\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\U000e0000-\U000e007f]"
+)
+# ANSI CSI/OSC terminal escape sequences + bare ESC bytes
+_ANSI_ESC_RE = re.compile(
+    r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b"
 )
 _VALID_NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 _TRIPLE_LT_RE = re.compile(r"<{3,}")
@@ -27,13 +32,15 @@ def new_fence_nonce() -> str:
 
 
 def has_dangerous_unicode(text: str) -> bool:
-    """Return True if text contains bidi overrides, isolates, or invisible zero-width characters."""
-    return bool(_DANGEROUS_UNICODE_RE.search(str(text)))
+    """Return True if text contains bidi overrides, zero-width chars, Unicode tags, or ANSI ESC."""
+    s = str(text)
+    return bool(_DANGEROUS_UNICODE_RE.search(s) or _ANSI_ESC_RE.search(s))
 
 
 def strip_dangerous_unicode(text: str) -> str:
-    """Strip Trojan-Source bidi overrides/isolates/marks and zero-width/BOM spoofing characters."""
-    return _DANGEROUS_UNICODE_RE.sub("", str(text))
+    """Strip Trojan-Source bidi overrides, zero-width/BOM, Unicode Tag smuggling, and ANSI ESC."""
+    s = _ANSI_ESC_RE.sub("", str(text))
+    return _DANGEROUS_UNICODE_RE.sub("", s)
 
 
 def _sanitize_source(source: str) -> str:

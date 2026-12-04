@@ -21,6 +21,7 @@ import re
 import struct
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 import zlib
@@ -445,6 +446,113 @@ def test_traces_and_mcp_v5(s: kitlib.Suite) -> None:
             "t12.mcp.zero_writes",
         )
 
+        # 2c. H2 Regression: standalone unified diff (no `diff --git`), bare secrets, env sealed_tokens, literal sealed paths
+        cfg_h2 = dict(cfg)
+        cfg_h2["sealed_paths"] = ["data/test/**", "data/sealed/**", "eval/**"]
+        cfg_h2["sealed_tokens"] = ["CANARY_SECRET_V5_TOKEN", "NN_TEST_V5_SEALED_ENV"]
+        cfg_p.write_text(json.dumps(cfg_h2, indent=2), encoding="utf-8")
+
+        os.environ["NN_TEST_V5_SEALED_ENV"] = "ENV_SUPER_SECRET_VALUE_777"
+        try:
+            standalone_diff = "\n".join([
+                "--- a/data/sealed/holdout.json",
+                "+++ b/data/sealed/holdout.json",
+                "@@ -1 +1 @@",
+                "+secret_label_standalone_999",
+                "--- a/train.py",
+                "+++ b/train.py",
+                "@@ -1 +1 @@",
+                "+LR = 2e-4  # safe standalone hunk",
+            ])
+            bare_secrets_out = "\n".join([
+                "bare openai sk-proj-baresecret123456 and sk-abcdef0123456789abcd",
+                "bare gh ghp_1234567890abcdef gho_1234567890abcdef github_pat_11ABCDEF1234567890",
+                "bare aws AKIAIOSFODNN7EXAMPLE and gcp AIzaSyA12345678901234567890abcd",
+                "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.supersecret",
+                "live env val ENV_SUPER_SECRET_VALUE_777",
+                "Opened data/sealed/holdout.json and /tmp/proj/data/test/labels.csv and .env.production",
+            ])
+            p3 = mod_traces.record_iteration_trace(
+                proj,
+                campaign="h2-camp",
+                iteration=3,
+                commit="3333cccc",
+                verdict="discard",
+                failure_class="runtime_error",
+                hypothesis="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa! ReDoS target trace",
+                diff_text=standalone_diff,
+                stdout_tail=bare_secrets_out,
+                stderr_tail="traceback in 'data/sealed/my test.csv' using sk-proj-stderrsecret99",
+                cfg=cfg_h2,
+            )
+            raw3 = p3.read_text(encoding="utf-8")
+            obj3 = json.loads(raw3)
+            s.check(
+                obj3["redacted_files_count"] == 1
+                and "safe standalone hunk" in obj3["diff"]
+                and "secret_label_standalone_999" not in raw3
+                and "sk-proj-baresecret123456" not in raw3
+                and "sk-abcdef0123456789abcd" not in raw3
+                and "ghp_1234567890abcdef" not in raw3
+                and "gho_1234567890abcdef" not in raw3
+                and "github_pat_11ABCDEF1234567890" not in raw3
+                and "AKIAIOSFODNN7EXAMPLE" not in raw3
+                and "AIzaSyA12345678901234567890abcd" not in raw3
+                and "eyJhbGciOiJIUzI1NiJ9.supersecret" not in raw3
+                and "ENV_SUPER_SECRET_VALUE_777" not in raw3
+                and "data/sealed/holdout.json" not in raw3
+                and "data/test/labels.csv" not in raw3
+                and ".env.production" not in raw3
+                and "data/sealed/my test.csv" not in raw3
+                and "sk-proj-stderrsecret99" not in raw3
+                and "[REDACTED_SECRET]" in raw3
+                and "[REDACTED_SEALED_PATH]" in raw3
+                and "[REDACTED_SEALED_TOKEN]" in raw3,
+                "H2: standalone unified diffs drop sealed hunks; bare secrets, env sealed_tokens, and literal sealed paths scrubbed",
+                "t12.traces.h2_standalone_diff_and_secrets",
+            )
+
+            # 2d. H2 Regression: ReDoS guard rejects catastrophic regexes fail-closed in <0.1s (direct & via MCP)
+            redos_patterns = [
+                "(a+)+b",
+                "(a*)*b",
+                "(.+)+b",
+                "(a|aa)+b",
+                "(?:[a-z]+)+$",
+                "(a)\\1+",
+                ".*.*.*.*!$",
+                "a" * 201,
+            ]
+            t0 = time.monotonic()
+            all_blocked_direct = True
+            all_blocked_mcp = True
+            for pat in redos_patterns:
+                try:
+                    mod_traces.search_traces(proj, query=pat, regex=True, campaign="h2-camp", cfg=cfg_h2)
+                    all_blocked_direct = False
+                except ValueError:
+                    pass
+                mcp_r = mod_mcp.handle_request(proj, {
+                    "jsonrpc": "2.0",
+                    "id": 99,
+                    "method": "tools/call",
+                    "params": {"name": "nn_search_traces", "arguments": {"query": pat, "regex": True, "campaign": "h2-camp"}},
+                })
+                if not ("error" in mcp_r and mcp_r["error"]["code"] == -32602):
+                    all_blocked_mcp = False
+            redos_elapsed = time.monotonic() - t0
+            safe_rx = mod_traces.search_traces(proj, query=r"safe\s+standalone\s+hunk", regex=True, campaign="h2-camp", cfg=cfg_h2)
+            s.check(
+                all_blocked_direct
+                and all_blocked_mcp
+                and redos_elapsed < 0.5
+                and safe_rx["total_matched"] == 1,
+                f"H2: ReDoS guard rejected all {len(redos_patterns)} catastrophic regexes fail-closed (-32602) in {redos_elapsed:.3f}s while keeping safe regex working",
+                "t12.traces.h2_redos_guard",
+            )
+        finally:
+            os.environ.pop("NN_TEST_V5_SEALED_ENV", None)
+
 
 # ------------------------------------------------------------------ 3. Visual Artifacts & Sandboxed WebUI
 
@@ -695,6 +803,62 @@ def test_visual_artifacts_and_webui(s: kitlib.Suite) -> None:
             and sc_disk["visual_artifacts"][0]["sha256"] == hashlib.sha256(png_after).hexdigest(),
             "score_run() auto-registers valid evaluator visual_artifacts into score.json while filtering malicious SVGs",
             "t12.visual.score_run_e2e",
+        )
+
+        # 3e. C2 Regression: close ALL 5 v3-verifier SVG XSS/XXE/external-URI bypasses + bonus vectors while preserving clean geometric SVGs
+        c2_bypasses = {
+            "c2_entity_js.svg": '<svg xmlns="http://www.w3.org/2000/svg"><a href="&#106;avascript:alert(1)"><rect width="10" height="10"/></a></svg>',
+            "c2_animate_hex.svg": '<svg xmlns="http://www.w3.org/2000/svg"><a href="#"><animate attributeName="href" values="&#x6a;avascript:alert(1)"/></a></svg>',
+            "c2_use_data_svg.svg": '<svg xmlns="http://www.w3.org/2000/svg"><use href="data:image/svg+xml;base64,PHN2Zy8+#x"/></svg>',
+            "c2_style_import.svg": '<svg xmlns="http://www.w3.org/2000/svg"><style>@import url("https://evil.com/leak");</style></svg>',
+            "c2_doctype_dtd.svg": '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "https://evil.com/x.dtd"><svg xmlns="http://www.w3.org/2000/svg"/>',
+            "c2_double_entity.svg": '<svg xmlns="http://www.w3.org/2000/svg"><rect values="&amp;#106;avascript:alert(1)"/></svg>',
+            "c2_ctrl_js.svg": '<svg xmlns="http://www.w3.org/2000/svg"><rect href="java&#9;script:alert(1)"/></svg>',
+            "c2_set_elem.svg": '<svg xmlns="http://www.w3.org/2000/svg"><set attributeName="onbegin" to="alert(1)"/></svg>',
+            "c2_image_ext.svg": '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.com/px.png"/></svg>',
+            "c2_xml_stylesheet.svg": '<?xml-stylesheet href="https://evil.com/x.xsl"?><svg xmlns="http://www.w3.org/2000/svg"/>',
+            "c2_inline_style_url.svg": '<svg xmlns="http://www.w3.org/2000/svg"><rect style="background:url(https://evil.com/leak)"/></svg>',
+        }
+        rejected_all = True
+        for fname, content in c2_bypasses.items():
+            (r3 / fname).write_text(content, encoding="utf-8")
+            rp, rec, err = mod_score.validate_visual_artifact(r3, proj, fname, cfg=cfg)
+            if rp is not None or rec is not None or not err:
+                rejected_all = False
+
+        legit_svgs = {
+            "page_preview.svg": (
+                '<svg xmlns="http://www.w3.org/2000/svg" width="360" height="120" viewBox="0 0 360 120">'
+                '<rect width="360" height="120" rx="8" fill="#0f172a"/>'
+                '<text x="20" y="34" fill="#f8fafc" font-family="sans-serif" font-size="14">Landing Page</text>'
+                '<text x="20" y="58" fill="#94a3b8" font-family="sans-serif" font-size="12">'
+                'score=0.750 | checks=6/8 | bytes=1024</text>'
+                '<rect x="20" y="76" width="210" height="14" rx="4" fill="#22c55e"/>'
+                '</svg>\n'
+            ),
+            "geom_grad.svg": (
+                '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">'
+                '<defs><linearGradient id="g"><stop offset="0%" stop-color="#38bdf8"/>'
+                '<stop offset="100%" stop-color="#22c55e"/></linearGradient></defs>'
+                '<rect width="120" height="80" fill="url(#g)"/>'
+                '<circle cx="40" cy="40" r="12" fill="#fff"/>'
+                '<line x1="0" y1="0" x2="120" y2="80" stroke="#000"/>'
+                '<path d="M10 10 L50 50 Z" stroke="#000"/>'
+                '<text x="5" y="75">x &lt; a</text>'
+                '</svg>'
+            ),
+        }
+        accepted_legit = True
+        for fname, content in legit_svgs.items():
+            (r3 / fname).write_text(content, encoding="utf-8")
+            rp, rec, err = mod_score.validate_visual_artifact(r3, proj, fname, cfg=cfg)
+            if rp is None or rec is None or err is not None or rec.get("mime") != "image/svg+xml":
+                accepted_legit = False
+
+        s.check(
+            rejected_all and accepted_legit,
+            f"C2: rejected all {len(c2_bypasses)} SVG XSS/XXE/entity/style/external-URI bypasses while passing {len(legit_svgs)} clean geometric SVGs",
+            "t12.visual.c2_svg_hardening",
         )
 
 

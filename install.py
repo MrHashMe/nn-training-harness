@@ -668,10 +668,18 @@ def install(plan: Plan, a, agents, py: str, old: dict):
     cfg = fill_missing(json.loads(json.dumps(cur)), default_cfg) if cur else dict(default_cfg, runs_dir=a.runs_dir)
     if a.python_cmd or not cfg.get("python"):
         cfg["python"] = py.replace("\\", "/")  # shown in suggested commands, which must also work in Git Bash
-    added = [p for p in default_cfg["harness_paths"] if p not in cfg.get("harness_paths", [])]
-    if cur and added:  # a list the user may have extended: new protected paths are added, none removed
-        cfg["harness_paths"] = cfg.get("harness_paths", []) + added
-        plan.note("note", cfg_path, "harness_paths gained: " + ", ".join(added))
+    must_harness = list(default_cfg["harness_paths"]) + [
+        ".agent/hooks.json",
+        ".agent/mcp.json",
+        ".agent/rules/**",
+        ".agents/skills/nn-training/**",
+        ".claude/state/grader-vaccine.json",
+    ]
+    added = [p for p in dict.fromkeys(must_harness) if p not in cfg.get("harness_paths", [])]
+    if added:  # a list the user may have extended: new protected paths are added, none removed
+        cfg["harness_paths"] = list(cfg.get("harness_paths", [])) + added
+        if cur:
+            plan.note("note", cfg_path, "harness_paths gained: " + ", ".join(added))
 
     sb_mode = getattr(a, "sandbox", None)
     if sb_mode == "auto":
@@ -903,8 +911,15 @@ def main():
             uninstall(p, old)
     else:
         raw_agents = [x.strip() for x in (a.agents or ",".join(old.get("agents") or ["claude"])).split(",") if x.strip()]
-        agents = list(AGENTS) if raw_agents == ["all"] else [x for x in KNOWN_AGENTS if x in raw_agents]
-        if not agents or (a.agents and len(agents) != len(set(a.agents.replace("all", ",".join(AGENTS)).split(",")))):
+        expanded_raw = []
+        for tok in raw_agents:
+            if tok == "all":
+                expanded_raw.extend(AGENTS)
+            else:
+                expanded_raw.append(tok)
+        unknown_agents = [x for x in expanded_raw if x not in KNOWN_AGENTS]
+        agents = [x for x in KNOWN_AGENTS if x in expanded_raw]
+        if not agents or unknown_agents:
             sys.exit(f"install: --agents takes {', '.join(KNOWN_AGENTS)} or all")
         py = a.python_cmd or old.get("python") or load_json(target / ".claude/nn-training.json").get("python") \
             or legacy_python(target) or ("python" if os.name == "nt" else "python3")

@@ -50,6 +50,9 @@ ALWAYS_TRIPWIRE_FILES = (
     ".claude/sandbox/run_verifier.sh",
     ".codex/hooks.json",
     ".cursor/hooks.json",
+    ".agent/hooks.json",
+    ".agent/mcp.json",
+    ".agent/rules/nn-training.md",
 )
 
 

@@ -28,7 +28,7 @@ In this skill, `expctl` means `python3 .claude/skills/nn-training/scripts/expctl
 | Pure-function decision check | `expctl decide --a <vals> --b <vals> --direction <max|min>` |
 | Verify hash chain, frozen files & claims | `expctl verify [claim]` |
 | Stage 4 Export reload & numerical parity | `expctl export-check <run> [--verify-cmd "..."] --tol 1e-4` |
-| Graceful stop / Resume (stop needs OK) | `expctl stop <run> --wait 60s` · `expctl resume <run>` |
+| Graceful stop / Resume (stop needs OK) | `expctl stop <run> --wait 60s` (set shell `timeout` to `kill_after_s` plus 3 minutes, which is 5 minutes with the default `kill_after_s` (120 s by default, and for a configured 0) — `timeout` 300000 — or pass a shorter `--kill-after`) · `expctl resume <run>` |
 | Leakage, near-dup, AUC & label-perturbation | `expctl audit-splits [--key F] [--near-dup] [--target-col Y] [--time-col T] [--label-leak-cmd "..."]` |
 | Single-use test evaluation (needs OK) | `expctl final-eval [-- ARGS]` |
 | Environment, multi-silicon & fast paths | `expctl env --python <py> [--probe]` · `expctl hash` |

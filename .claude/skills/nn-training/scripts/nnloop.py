@@ -284,12 +284,22 @@ def literal(pattern):
 finder_file = expctl.finder_file
 
 
+RUNTIME_STATE_LOGS = frozenset({
+    expctl.FROZEN_KEPT,
+    ".claude/state/guard.log",
+    ".claude/state/guard.log.1",
+    ".claude/state/integrity.jsonl",
+    ".claude/state/run-index.json",
+    ".claude/state/tamper.json",
+})
+
+
 def protected_files(root, pats, runs_rel):
-    """The files that the patterns name, found as expctl finds the frozen files for its hash; without the hashes
-    that expctl keeps of large frozen files, a harness file that a launch may write (by the filesystem's rule for
-    case: a pattern `.CLAUDE/**` names it so)."""
+    """The files that the patterns name, found as expctl finds the frozen files for its hash; without append-only
+    runtime state files that the harness/guard itself legitimately updates during a campaign (still guarded against
+    agent edits by nn_guard.py)."""
     return [f for f in expctl.files_matching(root, pats, runs_rel)
-            if (f.lower() if expctl.NOCASE else f) != expctl.FROZEN_KEPT]
+            if (f.lower() if expctl.NOCASE else f) not in RUNTIME_STATE_LOGS]
 
 
 def tool_inputs(text):

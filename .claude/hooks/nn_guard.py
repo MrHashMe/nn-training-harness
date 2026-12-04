@@ -703,6 +703,55 @@ TREE_VERBS = re.compile(
 # into the line)
 FIND_DELETES = re.compile(r"\b(?i:find)\b[^;&|]*?\s-delete\b")
 FED = re.compile(r"\b(?i:find)\b[^;&|]*?\s-(?:exec|execdir|ok|okdir)\s|\|\s*(?:xargs|while)\b|\$\(|<\(|`")
+_FED_NON_FIND = re.compile(r"\|\s*(?:xargs|while)\b|\$\(|<\(|`")
+_FIND_EXEC_CLAUSE = re.compile(r"\s-(?:exec|execdir|ok|okdir)\s+([^;&|\n]+?)\s+\+(?=[\s;&|)]|$)")
+
+
+def _find_exec_cp_only_reads(c_noq: str, flat: str) -> bool:
+    """True when the ONLY fed mass-edit is `find ... -exec cp ... {} ... <dest> +` where `{}` is
+    strictly a source (never the destination or `-t`/`--target-directory` target). The destination
+    itself is still checked by TREE_VERBS and the normal write rules."""
+    if _FED_NON_FIND.search(c_noq):
+        return False
+    hits = [m.group(0).strip().lower() for m in MASS_EDIT.finditer(flat)]
+    if not hits or any(h != "cp" for h in hits):
+        return False
+    clauses = list(_FIND_EXEC_CLAUSE.finditer(c_noq))
+    if not clauses:
+        return False
+    for m in clauses:
+        toks = lex(m.group(1))
+        if not toks or toks[0].rsplit("/", 1)[-1].lower() != "cp":
+            return False
+        pos, has_target_flag, target_has_brace, skip_val = [], False, False, False
+        for t in toks[1:]:
+            if skip_val:
+                if "{}" in t:
+                    target_has_brace = True
+                skip_val = False
+                continue
+            if t in ("-t", "--target-directory"):
+                has_target_flag, skip_val = True, True
+                continue
+            if t.startswith("--target-directory=") or (t.startswith("-t") and len(t) > 2):
+                has_target_flag = True
+                if "{}" in t:
+                    target_has_brace = True
+                continue
+            if t in ("-S", "--suffix"):
+                skip_val = True
+                continue
+            if t.startswith("-"):
+                continue
+            pos.append(t)
+        if target_has_brace:
+            return False
+        if has_target_flag:
+            if not pos:
+                return False
+        elif len(pos) < 2 or "{}" in pos[-1]:
+            return False
+    return True
 # PowerShell's way: a pipe hands the files that a search found to the command that changes them, which may stand
 # anywhere in the block that takes them (| % { $t = gc $_; Set-Content $_ $t }), and foreach (...) { } does the same
 _PS_EDIT = (r"(?:Remove-Item|Clear-Content|Set-Content|Add-Content|Out-File|Move-Item|Rename-Item|Copy-Item|ri|rm|del|"
@@ -3100,8 +3149,9 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
         whole += [(rel, (), None) for t, rel in resolved
                   if rel and rel != "." and rel[:1] != "/" and ":" not in rel and t not in went
                   and not (t == "eval" and lx.count("eval") <= own)]
-    if FIND_DELETES.search(c_noq) or (FED.search(c_noq) and (MASS_EDIT.search(flat) or LOOP_OUT.search(c))) \
-            or PS_FED.search(c_noq):
+    if FIND_DELETES.search(c_noq) or (
+            FED.search(c_noq) and ((MASS_EDIT.search(flat) and not _find_exec_cp_only_reads(c_noq, flat))
+                                   or LOOP_OUT.search(c))) or PS_FED.search(c_noq):
         whole += [(ctx.rel(b), globs, typ) for b, globs, typ in walked]
     n = len(whole)  # from here on: what a formatter is given, which gets its own words (ROUTINE)
     # a formatter's own arguments, or the folder it runs in
@@ -3495,7 +3545,7 @@ def respond(root, payload, fmt, agent, calls, results, unreadable=False, t0=None
     reasons = [r for k, r in results if k == decision]
     rule_ids, rid_routine = _classify_rule_ids(reasons)
     reason = "nn-training guard: " + " | ".join(dict.fromkeys(reasons))
-    routine = decision == ASK and (rid_routine or all(r.startswith(ROUTINE) for r in reasons))
+    routine = decision == ASK and (rid_routine if rule_ids else all(r.startswith(ROUTINE) for r in reasons))
     if decision == ASK:
         why = nobody_to_ask(payload, agent)
         if why:

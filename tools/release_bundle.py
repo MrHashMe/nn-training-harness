@@ -64,7 +64,12 @@ def collect_files() -> List[Path]:
             out.append(p)
         elif p.is_dir():
             for f in sorted(p.rglob("*")):
-                if f.is_file() and "__pycache__" not in f.parts and ".claude/state" not in f.as_posix():
+                pos = f.relative_to(KIT).as_posix()
+                if (f.is_file()
+                        and "__pycache__" not in f.parts
+                        and f.suffix not in (".pyc", ".pyo")
+                        and not pos.startswith(".claude/state/")
+                        and not pos.startswith("docs/upgrade/")):
                     out.append(f)
     return sorted(set(out))
 

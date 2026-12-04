@@ -28,7 +28,7 @@ Wording makes behaviour likely, not certain. Every hard guarantee was moved into
 
 | Artifact | Before (Lines / Est. Tokens) | After (Lines / Est. Tokens) | Delta |
 |---|---:|---:|---:|
-| `.claude/skills/nn-training/SKILL.md` | 213 / 5,219 | 76 / 2,265 | **-64% lines, -57% tokens** |
+| `.claude/skills/nn-training/SKILL.md` | 213 / 5,219 | 76 / 2,317 | **-64% lines, -56% tokens** |
 | `KICKOFF_PROMPT.md` | 69 / 1,189 | 50 / 1,084 | **-28% lines, -9% tokens** |
 | `instructions-block.md` | 16 / 728 | 16 / 680 | **-7% tokens** |
 | `.claude/agents/experiment-reviewer.md` | 56 / 988 | 41 / 852 | **-27% lines, -14% tokens** |

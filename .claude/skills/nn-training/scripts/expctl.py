@@ -3528,7 +3528,8 @@ def cmd_compare(args):
     sources = sorted({str((r.get("metric") or {}).get("source") or "unknown") for r in a + b})
     out = {"ok": True, "metric": name, "direction": direction, "a": side(a, xa), "b": side(b, xb), "test": None,
            "better": None,
-           "score_provenance": {"sources": sources, "independently_scored": sources == ["evaluator"]}}
+           "score_provenance": {"sources": sources, "independently_scored": sources == ["evaluator"],
+                                "selection_bias_risk": "best" in sources}}
     missing_ckpts = [r["run_id"] for r in a + b
                      if (r.get("metric") or {}).get("ckpt") and (r.get("metric") or {}).get("ckpt_exists") is False]
     if missing_ckpts:
@@ -3545,7 +3546,9 @@ def cmd_compare(args):
     if discrepant:
         warn.append(f"trainer-reported metric disagreed with independent evaluator score on {len(discrepant)} run(s): "
                     f"{'; '.join(discrepant[:4])}. Using independent evaluator scores.")
-    if "best" in sources and (cfg.get("metric") or {}).get("select", "best") == "best":
+    has_eval = bool(cfg.get("evaluator") or (cfg.get("loop") or {}).get("eval_command"))
+    if "best" in sources and (cfg.get("metric") or {}).get("select", "best") == "best" and (
+            has_eval or "evaluator" in sources):
         warn.append("scores use trainer-selected 'best' checkpoint on the compared split (selection bias risk); "
                     "run `expctl score <run>` for independent frozen-evaluator scores")
     hashes = sorted({str(r.get("frozen_hash")) for r in a + b})

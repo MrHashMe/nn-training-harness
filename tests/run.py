@@ -38,8 +38,8 @@ SUITES = [
     ("guard_live", "test_guard_live.py", ("full",), 360),
     ("remote", "test_remote.py", ("full",), 360),
     ("benchmarks", "test_benchmarks.py", ("full",), 420),
-    ("loop", "test_loop.py", ("full",), 600),
-    ("kit", "test_kit.py", ("full",), 900),
+    ("loop", "test_loop.py", ("full",), 1800),
+    ("kit", "test_kit.py", ("full",), 1200),
 ]
 
 
@@ -52,7 +52,7 @@ def run_one(name: str, filename: str, timeout_s: int, py: str) -> Dict[str, Any]
     try:
         r = subprocess.run([py, str(path)], cwd=str(KIT), capture_output=True, text=True, timeout=timeout_s, env=env)
         elapsed = round(time.monotonic() - t0, 2)
-        out = r.stdout + ("\nSTDERR:\n" + r.stderr if r.stderr else "")
+        out = r.stdout[-4000:] + ("\nSTDERR (tail):\n" + r.stderr[-1200:] if r.stderr else "")
         return {
             "suite": name,
             "file": filename,

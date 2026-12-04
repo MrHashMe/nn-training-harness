@@ -15,7 +15,7 @@ import platform
 import re
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 LEVEL_NAMES = {
     0: "unprotected (guard hook not registered)",
@@ -489,42 +489,80 @@ def generate_seatbelt_profile(
     if worktree is not None and Path(worktree).resolve() != root_p.resolve():
         bases.append(Path(worktree))
 
+    def _add_read_deny(rule: str) -> None:
+        if rule not in seen_rd:
+            seen_rd.add(rule)
+            read_denies.append(rule)
+
+    def _split_glob_prefix(norm_pat: str) -> Tuple[str, str]:
+        """Split a normalized path pattern into (literal_prefix_dir, wildcard_tail)."""
+        leading_slash = norm_pat.startswith("/")
+        parts = [p for p in norm_pat.split("/") if p]
+        lit_parts: List[str] = []
+        for idx, part in enumerate(parts):
+            if any(ch in part for ch in "*?["):
+                prefix = ("/" if leading_slash else "") + "/".join(lit_parts)
+                tail = "/".join(parts[idx:])
+                return prefix, tail
+            lit_parts.append(part)
+        prefix = ("/" if leading_slash else "") + "/".join(lit_parts)
+        return prefix, ""
+
+    def _deny_abs_pattern(abs_pat: str) -> None:
+        clean_p = abs_pat[:-3].rstrip("/") if abs_pat.endswith("/**") else abs_pat.rstrip("/")
+        if not any(ch in clean_p for ch in "*?["):
+            for v in _sb_abs_variants(clean_p):
+                _add_read_deny(f'    (subpath "{_sb_escape(v)}")')
+            return
+        prefix, tail = _split_glob_prefix(clean_p)
+        if prefix and prefix != "/":
+            for v in _sb_abs_variants(prefix):
+                ere = _glob_to_sb_ere(v, tail)
+                _add_read_deny(f'    (regex #"{_sb_regex_escape(ere)}")')
+        else:
+            ere = _glob_to_sb_ere("/", clean_p[1:] if clean_p.startswith("/") else clean_p)
+            _add_read_deny(f'    (regex #"{_sb_regex_escape(ere)}")')
+
     sealed_patterns = list(cfg.get("sealed_paths") or [])
     for pat in sealed_patterns:
         pat_s = _strip_rel_prefix(pat)
         if not pat_s:
             continue
+        if pat_s == "~" or pat_s.startswith("~/"):
+            pat_s = os.path.expanduser(pat_s).replace("\\", "/")
         is_abs = pat_s.startswith("/") or bool(re.match(r"^[A-Za-z]:/", pat_s))
         if is_abs:
-            clean_p = pat_s[:-3].rstrip("/") if pat_s.endswith("/**") else pat_s.rstrip("/")
-            if not any(ch in clean_p for ch in "*?["):
-                for v in _sb_abs_variants(clean_p):
-                    rule = f'    (subpath "{_sb_escape(v)}")'
-                    if rule not in seen_rd:
-                        seen_rd.add(rule)
-                        read_denies.append(rule)
-            else:
-                ere = _glob_to_sb_ere("/", clean_p[1:] if clean_p.startswith("/") else clean_p)
-                rule = f'    (regex #"{_sb_regex_escape(ere)}")'
-                if rule not in seen_rd:
-                    seen_rd.add(rule)
-                    read_denies.append(rule)
+            _deny_abs_pattern(pat_s)
             continue
 
+        prefix_rel, tail_rel = _split_glob_prefix(pat_s[:-3].rstrip("/") if pat_s.endswith("/**") else pat_s.rstrip("/"))
         for base in bases:
             for bv in _sb_path_variants(base):
                 if pat_s.endswith("/**") and not any(ch in pat_s[:-3] for ch in "*?["):
                     target_s = bv.rstrip("/") + "/" + pat_s[:-3].rstrip("/")
-                    rule = f'    (subpath "{_sb_escape(target_s)}")'
+                    _add_read_deny(f'    (subpath "{_sb_escape(target_s)}")')
                 elif not any(ch in pat_s for ch in "*?["):
                     target_s = bv.rstrip("/") + "/" + pat_s.rstrip("/")
-                    rule = f'    (subpath "{_sb_escape(target_s)}")'
+                    _add_read_deny(f'    (subpath "{_sb_escape(target_s)}")')
                 else:
                     ere = _glob_to_sb_ere(bv, pat_s)
-                    rule = f'    (regex #"{_sb_regex_escape(ere)}")'
-                if rule not in seen_rd:
-                    seen_rd.add(rule)
-                    read_denies.append(rule)
+                    _add_read_deny(f'    (regex #"{_sb_regex_escape(ere)}")')
+            # Resolve relative `..` traversals and symlinks (e.g. `blobs/far -> /private/var/tmp/...`)
+            if prefix_rel:
+                cand = base / prefix_rel
+                if ".." in prefix_rel.split("/") or cand.exists() or cand.is_symlink():
+                    try:
+                        real_target = os.path.realpath(cand).replace("\\", "/")
+                    except OSError:
+                        real_target = ""
+                    if real_target:
+                        if not tail_rel or tail_rel == "**":
+                            for v in _sb_abs_variants(real_target):
+                                _add_read_deny(f'    (subpath "{_sb_escape(v)}")')
+                        else:
+                            for v in _sb_abs_variants(real_target):
+                                ere = _glob_to_sb_ere(v, tail_rel)
+                                _add_read_deny(f'    (regex #"{_sb_regex_escape(ere)}")')
 
     # Always deny reading .env and .env.* secret files
     for base in bases:

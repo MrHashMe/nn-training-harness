@@ -4,29 +4,51 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nnharness"
-version = "3.0.0"
-description = "Integrity, experiment control, independent verification, and SOTA ML workflow harness for AI coding agents (stdlib only)."
+version = "4.0.0"
+description = "Integrity, experiment control, independent verification, and SOTA ML workflow harness for AI coding agents (pure Python 3.8+ stdlib)."
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.8"
 dependencies = []
-keywords = ["machine-learning", "deep-learning", "training", "harness", "reproducibility", "evaluation", "agents"]
+keywords = [
+    "machine-learning",
+    "deep-learning",
+    "training",
+    "harness",
+    "reproducibility",
+    "evaluation",
+    "agents",
+    "mcp",
+    "attestation",
+    "pareto",
+]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.8",
     "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Testing",
 ]
+
+[project.urls]
+Homepage = "https://github.com/MrHashMe/nn-training-harness"
+Repository = "https://github.com/MrHashMe/nn-training-harness"
+Issues = "https://github.com/MrHashMe/nn-training-harness/issues"
+Changelog = "https://github.com/MrHashMe/nn-training-harness/blob/main/CHANGELOG.md"
 
 [project.scripts]
 nn = "nnharness.cli:main"
+nnharness = "nnharness.cli:main"
 expctl = "nnharness._entrypoints:expctl_main"
 nnloop = "nnharness._entrypoints:nnloop_main"
 nnremote = "nnharness._entrypoints:nnremote_main"

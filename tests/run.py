@@ -37,6 +37,7 @@ SUITES = [
     ("tier7_v3_control", "test_tier7_v3_control.py", ("quick", "full"), 240),
     ("tier8_v3_search", "test_tier8_v3_search.py", ("quick", "full"), 240),
     ("tier9_v3_scale", "test_tier9_v3_scale.py", ("quick", "full"), 240),
+    ("tier10_v4_epistemic_signing", "test_tier10_v4_epistemic_signing.py", ("quick", "full"), 240),
     ("review_fixes", "test_review_fixes.py", ("quick", "full"), 240),
     ("ports", "test_ports.py", ("quick", "full"), 300),
     ("guard_live", "test_guard_live.py", ("full",), 360),

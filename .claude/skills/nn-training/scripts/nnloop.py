@@ -692,9 +692,13 @@ class Campaign:
         self.novelty_threshold = None
         self.model_pool = []
         self.async_plan = False
+        self.pareto = None
+        self.safe_halving = None
+        self.safe_halving_enabled = False
+        self.evalue_gate = False
 
     def _init_search_helpers(self):
-        """Initialize opt-in Tier 5 & v3 Phase 4 search primitives."""
+        """Initialize opt-in Tier 5, v3 Phase 4 & v4 Frontier search primitives."""
         self.topology = str(self.st.get("topology") or self.L.get("topology") or "linear")
         self.branch_on_stall = bool(self.st.get("branch_on_stall") or self.L.get("branch_on_stall"))
         self.gpu_ids = list(self.st.get("gpu_slots") or [])
@@ -716,6 +720,8 @@ class Campaign:
             raw_pool = [m.strip() for m in raw_pool.split(",") if m.strip()]
         self.model_pool = list(dict.fromkeys(str(m).strip() for m in raw_pool if str(m).strip()))
         self.async_plan = bool(self.st.get("async_plan") or self.L.get("async_plan"))
+        self.safe_halving_enabled = bool(self.st.get("safe_halving") or self.L.get("safe_halving"))
+        self.evalue_gate = bool(self.st.get("evalue_gate") or self.L.get("evalue_gate"))
         if not expctl._HAS_NNHARNESS:
             return
         from nnharness.search import (
@@ -725,7 +731,9 @@ class Campaign:
             LessonStore,
             MapElitesArchive,
             NoveltyFilter,
+            ParetoArchive,
             PostStallBrancher,
+            SafeHalvingScheduler,
             UctTreeSearch,
         )
         self.gpu_pool = GpuSlotPool(self.gpu_ids) if self.gpu_ids else None
@@ -752,6 +760,33 @@ class Campaign:
                     direction=direction,
                     exploration_c=float(self.L.get("uct_c") or 1.414),
                     debug_budget=self.debug_budget,
+                )
+        if self.topology == "pareto":
+            pp = self.dir / "pareto_archive.json"
+            saved_p = expctl.read_json(pp) if pp.is_file() else None
+            if isinstance(saved_p, dict) and "objectives" in saved_p:
+                self.pareto = ParetoArchive.from_dict(saved_p)
+            else:
+                raw_objs = self.L.get("pareto_objectives")
+                if isinstance(raw_objs, list) and raw_objs:
+                    objs = [(str(o[0]), str(o[1])) for o in raw_objs if isinstance(o, (list, tuple)) and len(o) == 2]
+                else:
+                    mname = str((self.cfg.get("metric") or {}).get("name") or "score")
+                    objs = [(mname, direction), ("wall_s", "minimize")]
+                self.pareto = ParetoArchive(objectives=objs)
+        if self.safe_halving_enabled:
+            sp = self.dir / "safe_halving.json"
+            saved_s = expctl.read_json(sp) if sp.is_file() else None
+            if isinstance(saved_s, dict) and "rungs" in saved_s:
+                self.safe_halving = SafeHalvingScheduler.from_dict(saved_s)
+            else:
+                raw_rungs = self.L.get("halving_rungs") or [1, 2]
+                rungs = [int(r) for r in raw_rungs] if isinstance(raw_rungs, (list, tuple)) else [1, 2]
+                self.safe_halving = SafeHalvingScheduler(
+                    rungs=rungs,
+                    keep_top_k=max(2, int(self.L.get("halving_keep_top_k") or 2)),
+                    keep_fraction=float(self.L.get("halving_keep_fraction") or 0.5),
+                    direction=direction,
                 )
         if self.novelty_threshold is not None:
             np_path = self.dir / "novelty.json"
@@ -801,6 +836,121 @@ class Campaign:
         if self.model_router is not None:
             expctl.write_json_atomic(self.dir / "bandit_router.json", self.model_router.to_dict())
             self.st["bandit_router"] = self.model_router.summary()
+        if self.pareto is not None:
+            expctl.write_json_atomic(self.dir / "pareto_archive.json", self.pareto.to_dict())
+            self.st["pareto"] = {
+                "frontier_size": len(self.pareto.frontier()),
+                "hypervolume": round(self.pareto.hypervolume(), 6),
+                "objectives": [[n, d] for n, d in self.pareto.objectives],
+            }
+        if self.safe_halving is not None:
+            expctl.write_json_atomic(self.dir / "safe_halving.json", self.safe_halving.to_dict())
+            self.st["safe_halving"] = {
+                "rungs": list(self.safe_halving.rungs),
+                "keep_top_k": self.safe_halving.keep_top_k,
+            }
+
+    def _pareto_metrics_for(self, primary_score: float, run_ids: list) -> dict:
+        """Build objective metric dict for ParetoArchive from primary score and run artifacts."""
+        if self.pareto is None:
+            return {}
+        mname = self.pareto.objectives[0][0]
+        vals = {mname: float(primary_score)}
+        rroot = expctl.runs_root(self.root, self.cfg)
+        wall_vals = []
+        extra = {}
+        for rid in (run_ids or []):
+            if not rid:
+                continue
+            rd = rroot / str(rid)
+            ex = expctl.read_json(rd / "exit.json") or {}
+            if expctl.is_num(ex.get("duration_s")):
+                wall_vals.append(float(ex["duration_s"]))
+            for fn in ("score.json", "result.json"):
+                obj = expctl.read_json(rd / fn) or {}
+                if isinstance(obj, dict):
+                    for k, v in obj.items():
+                        if expctl.is_num(v):
+                            extra.setdefault(k, []).append(float(v))
+                    if isinstance(obj.get("extra"), dict):
+                        for k, v in obj["extra"].items():
+                            if expctl.is_num(v):
+                                extra.setdefault(k, []).append(float(v))
+        avg_wall = statistics.mean(wall_vals) if wall_vals else float(self.L.get("run_budget_s") or 1.0)
+        for name, _ in self.pareto.objectives[1:]:
+            if name in extra and extra[name]:
+                vals[name] = statistics.mean(extra[name])
+            elif name == "wall_s":
+                vals[name] = avg_wall
+            else:
+                vals[name] = avg_wall
+        return vals
+
+    def _seed_pareto_baseline(self):
+        if self.pareto is None or self.pareto.frontier() or not self.st.get("baseline"):
+            return
+        b = self.st["baseline"]
+        mets = self._pareto_metrics_for(float(b["mean"]), [b.get("run")] if b.get("run") else [])
+        self.pareto.add(
+            "baseline",
+            mets,
+            payload={"iter": 0, "commit": self.st["base_commit"], "title": "baseline", "mean": float(b["mean"])},
+        )
+        self._save_v3_search_state()
+
+    def _poll_human_controls(self):
+        """Poll opt-in human-only interactive control files written by `nn ui --interactive`:
+        `pause.request`, `human_hints.jsonl`, and `pinned_candidate.json`.
+        Returns (new_hints: list[str], pinned_commit: str | None)."""
+        pfile = self.dir / "pause.request"
+        if pfile.is_file():
+            self.st["status"] = "paused"
+            self.save()
+            while pfile.is_file():
+                if self.stopping():
+                    self.check()
+                time.sleep(0.25)
+            self.st["status"] = "running"
+            self.save()
+
+        hints = []
+        hfile = self.dir / "human_hints.jsonl"
+        if hfile.is_file():
+            try:
+                raw_lines = [ln.strip() for ln in hfile.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+                seen_n = int(self.st.get("hints_seen") or 0)
+                if len(raw_lines) > seen_n:
+                    sealed_toks = [t for t in (self.cfg.get("sealed_tokens") or []) if t]
+                    for ln in raw_lines[seen_n:]:
+                        try:
+                            row = json.loads(ln)
+                        except ValueError:
+                            continue
+                        txt = str(row.get("text") or "").strip() if isinstance(row, dict) else ""
+                        txt = re.sub(r"[^\x20-\x7e]", "?", txt)[:400]
+                        if txt and not any(t in txt for t in sealed_toks):
+                            hints.append(txt)
+                    self.st["hints_seen"] = len(raw_lines)
+                    if "counters" in self.st:
+                        self.save()
+            except OSError:
+                pass
+
+        pinned_commit = None
+        pin_file = self.dir / "pinned_candidate.json"
+        if pin_file.is_file():
+            rec = expctl.read_json(pin_file)
+            if isinstance(rec, dict):
+                pts = float(rec.get("pinned_ts") or 0.0)
+                cand = str(rec.get("commit") or "").strip()
+                if cand and pts > float(self.st.get("pinned_consumed_ts") or 0.0):
+                    resolved = git(self.root, "rev-parse", "--verify", "-q", cand, check=False).strip()
+                    if resolved:
+                        pinned_commit = resolved
+                        self.st["pinned_consumed_ts"] = pts
+                        if "counters" in self.st:
+                            self.save()
+        return hints, pinned_commit
 
     def _apply_branch_selection(self, iter_n):
         """Finalize a completed post-stall branching episode, applying a verified winner or keeping pre-branch state."""
@@ -1194,23 +1344,14 @@ class Campaign:
         return [x.replace("{python}", self.py).replace("{seed}", str(seed)).replace("{run_dir}", str(run_dir)) for x in xs]
 
     def eval_box(self, run_dir):
-        """The evaluator's box where bubblewrap works: no network, and the project read-only except the folder it
-        scores and loop.eval_writable. Sealed data that only a final evaluation command names is hidden from it: the
-        place it really lies in decides, by whatever spelling the command and the sealed pattern name it (`../held`, a
-        full path, `~`, a link). Until 15 November 2026 the two spellings were compared, so data that the pattern named
-        from the project and the command by its full path, or the other way round, or both with `~`, was not hidden."""
+        """The evaluator's box where bubblewrap or macOS Seatbelt works: no network, and the project read-only except
+        the folder it scores and loop.eval_writable. Sealed data that only a final evaluation command names is hidden
+        from it: the place it really lies in decides, by whatever spelling the command and the sealed pattern name it
+        (`../held`, a full path, `~`, a link). Until 15 November 2026 the two spellings were compared, so data that the
+        pattern named from the project and the command by its full path, or the other way round, or both with `~`, was
+        not hidden."""
         if not self.box_eval:
             return []
-        if os.path.basename(self.box_eval[0]) == "sandbox-exec" and expctl._HAS_NNHARNESS:
-            try:
-                from nnharness.protection import generate_seatbelt_profile, seatbelt_command
-                sb_dir = self.dir / ".sandbox"
-                sb_dir.mkdir(parents=True, exist_ok=True)
-                sb_path = sb_dir / f"eval-{Path(run_dir).name}.sb"
-                write_text(sb_path, generate_seatbelt_profile(self.root, self.cfg, worktree=None, run_dir=Path(run_dir)))
-                return seatbelt_command(sb_path, [])
-            except Exception:  # noqa: BLE001
-                return list(self.box_eval)
         top, sealed = os.path.realpath(self.root), self.cfg.get("sealed_paths") or []
 
         def named(texts):  # (real place, name as written) of what argument lists or command lines name, read as paths
@@ -1220,21 +1361,51 @@ class Campaign:
 
         # what the loop's own evaluator names stays readable; the project folder, or one above it, names nothing
         mine = [e for e, _ in named(self.L["eval_command"]) if not (top + "/").startswith(e.rstrip("/") + "/")]
-        pre, links = self.box_eval + ["--ro-bind", str(self.root), str(self.root)], expctl.sealed_links(self.root, sealed)
-        for p, t in named(self.cfg.get("final_eval_commands") or []):
+        links = expctl.sealed_links(self.root, sealed)
+        hide_paths = [
+            p for p, t in named(self.cfg.get("final_eval_commands") or [])
             if (os.path.exists(p) and any(expctl.path_matches(n, sealed) for n in expctl.places(self.root, p, t, links))
-                    and not any((p + "/").startswith(e + "/") or (e + "/").startswith(p + "/") for e in mine)):
-                pre += ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/dev/null", p]
-        for w in [run_dir] + [self.root / x for x in self.L.get("eval_writable") or []]:
-            if os.path.exists(w):
-                pre += ["--bind", str(w), str(w)]
+                and not any((p + "/").startswith(e + "/") or (e + "/").startswith(p + "/") for e in mine))
+        ]
+        writables = [Path(w) for w in [run_dir] + [self.root / x for x in self.L.get("eval_writable") or []] if os.path.exists(w)]
+
+        if os.path.basename(self.box_eval[0]) == "sandbox-exec" and expctl._HAS_NNHARNESS:
+            try:
+                from nnharness.protection import _sb_escape, _sb_path_variants, generate_seatbelt_profile, seatbelt_command
+                sb_dir = self.dir / ".sandbox"
+                sb_dir.mkdir(parents=True, exist_ok=True)
+                sb_path = sb_dir / f"eval-{Path(run_dir).name}.sb"
+                # Hide ONLY final-eval-only sealed paths so the loop's own evaluator can score on its split
+                eval_cfg = dict(self.cfg, sealed_paths=hide_paths)
+                prof = generate_seatbelt_profile(self.root, eval_cfg, worktree=None, run_dir=Path(run_dir))
+                extra_w = []
+                for w in writables[1:]:
+                    op = "literal" if w.is_file() else "subpath"
+                    for v in _sb_path_variants(w):
+                        extra_w.append(f'    ({op} "{_sb_escape(v)}")')
+                if extra_w:
+                    rule = ";; Loop eval_writable paths\n(allow file-write*\n" + "\n".join(extra_w) + "\n)\n\n"
+                    marker = ";; Protect harness state"
+                    prof = prof.replace(marker, rule + marker, 1) if marker in prof else (prof + "\n" + rule)
+                write_text(sb_path, prof)
+                return seatbelt_command(sb_path, [])
+            except Exception:  # noqa: BLE001
+                return list(self.box_eval)
+
+        pre = self.box_eval + ["--ro-bind", str(self.root), str(self.root)]
+        for p in hide_paths:
+            pre += ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/dev/null", p]
+        for w in writables:
+            pre += ["--bind", str(w), str(w)]
         return pre
 
     def ro_hint(self, text):
         """For a failure that the sandbox's read-only file system caused, where the failing program may write."""
         return (" (the loop's sandbox: a run writes only its worktree, its own run folder and /tmp, the evaluator only the "
                 "folder it scores, loop.eval_writable and /tmp; see references/loop.md)"
-                if self.box_eval and ("Read-only file system" in text or "[Errno 30]" in text) else "")
+                if self.box_eval and any(m in text for m in (
+                    "Read-only file system", "[Errno 30]", "Operation not permitted", "[Errno 1]"
+                )) else "")
 
     def evaluate(self, run_dir):
         """The frozen evaluator on one folder, started by the harness itself; None when it timed out."""
@@ -1753,6 +1924,8 @@ class Campaign:
                          "mean": st["baseline"]["mean"], "scores": scores},
             )
             self._save_map_elites()
+        if self.pareto is not None:
+            self._seed_pareto_baseline()
         self.save()
 
     def logged(self, rid, points, finds=None):
@@ -1797,7 +1970,17 @@ class Campaign:
         st = self.st
         return set(git(self.root, "rev-list", f'{st["base_commit"]}..{st["kept_commit"]}').split()) | {st["base_commit"]}
 
-    def worker_prompt(self, k=0, branch_ctx=None, island_ctx=None, tree_ctx=None, prefetched_plan=None):
+    def worker_prompt(
+        self,
+        k=0,
+        branch_ctx=None,
+        island_ctx=None,
+        tree_ctx=None,
+        prefetched_plan=None,
+        pareto_ctx=None,
+        human_hints=None,
+        val_budget_note="",
+    ):
         """k: the versions a search would train in this iteration; 0 offers none."""
         st, L = self.st, self.L
         rows = [e for e in ledger_rows(self.dir / "ledger.jsonl")[0] if e.get("type") == "iteration"]
@@ -1869,6 +2052,16 @@ class Campaign:
             )
         if island_ctx is not None:
             hist_txt += f"\n\nMAP-Elites topology: exploring island {island_ctx} (propose a distinct high-performing variant)."
+        if pareto_ctx is not None:
+            pm = ", ".join(f"{mk}={mv:.4g}" for mk, mv in (pareto_ctx.get("metrics") or {}).items())
+            hist_txt += (
+                f"\n\nPareto frontier topology: expanding sparse frontier parent {pareto_ctx.get('item_id')} "
+                f"({pm}; crowding={pareto_ctx.get('crowding_distance')})."
+            )
+        if human_hints:
+            hist_txt += "\n\nHuman operator hints (from interactive dashboard):\n" + "\n".join(f"- {h}" for h in human_hints[:5])
+        if val_budget_note:
+            hist_txt += f"\n\nValidation budget alert: {val_budget_note}"
         return WORKER.format(
             task=L["task"], train=" ".join(L["train_command"]), editable=", ".join(L["editable_paths"]),
             budget=f"{float(L['run_budget_s']):g}", best=f'{st["baseline"]["mean"]:.5g}', direction=L["direction"],
@@ -2203,22 +2396,40 @@ class Campaign:
 
     def iteration(self):
         st, L = self.st, self.L
+        human_hints, pinned_commit = self._poll_human_controls()
         self.check(runs=len(L["seeds"]))
         n = st["iteration"] + 1
         idir = self.dir / f"iter-{n:03d}"
         active_branch = None
         island_ctx = None
         tree_ctx = None
+        pareto_ctx = None
         routed_model = None
         router_role = "improve"
         prefetched_plan = None
+        val_budget_info = None
+        val_budget_note = ""
         parent_commit = st["kept_commit"]
+        if expctl._HAS_NNHARNESS and self.evalue_gate:
+            try:
+                from nnharness.decide import val_budget_report
+                val_budget_info = val_budget_report(self.root, self.cfg)
+                st["val_budget"] = {
+                    k: val_budget_info.get(k)
+                    for k in ("queries", "status", "margin_multiplier", "soft_limit", "hard_limit")
+                }
+                if val_budget_info.get("status") in ("high", "exhausted"):
+                    val_budget_note = str(val_budget_info.get("recommendation") or "")[:300]
+            except Exception:  # noqa: BLE001
+                val_budget_info = None
         if self.async_prefetcher is not None:
             try:
                 prefetched_plan = self.async_prefetcher.pop(f"iter-{n}", timeout=0.05)
             except Exception:  # noqa: BLE001
                 prefetched_plan = None
-        if self.brancher is not None and self.brancher.active:
+        if pinned_commit:
+            parent_commit = pinned_commit
+        elif self.brancher is not None and self.brancher.active:
             active_branch = self.brancher.next_open_branch()
             if active_branch is None:
                 self._apply_branch_selection(n - 1)
@@ -2239,6 +2450,13 @@ class Campaign:
             cand_parent = tree_ctx.get("parent_commit")
             if cand_parent and git(self.root, "rev-parse", "--verify", "-q", cand_parent, check=False).strip():
                 parent_commit = cand_parent
+        elif self.pareto is not None:
+            if not self.pareto.frontier() and st.get("baseline"):
+                self._seed_pareto_baseline()
+            pareto_ctx = self.pareto.select_parent()
+            cand_parent = (pareto_ctx or {}).get("payload", {}).get("commit")
+            if cand_parent and git(self.root, "rev-parse", "--verify", "-q", cand_parent, check=False).strip():
+                parent_commit = cand_parent
         elif self.map_elites is not None:
             island_ctx = (n - 1) % self.map_elites.num_islands
             elite = self.map_elites.select_parent(island_ctx)
@@ -2257,6 +2475,9 @@ class Campaign:
                 island_ctx=island_ctx,
                 tree_ctx=tree_ctx,
                 prefetched_plan=prefetched_plan,
+                pareto_ctx=pareto_ctx,
+                human_hints=human_hints,
+                val_budget_note=val_budget_note,
             ),
             idir,
             model_override=routed_model,
@@ -2265,6 +2486,12 @@ class Campaign:
         entry = {"type": "iteration", "iter": n, "base": parent_commit, "tokens": res["tokens"], "usd": res["usd"],
                  "guard_calls": len(res["guard"]),
                  "guard_denials": sum(1 for g in res["guard"] if g.get("decision") == "deny")}
+        if pinned_commit:
+            entry["pinned_parent"] = pinned_commit
+        if human_hints:
+            entry["human_hints"] = human_hints[:5]
+        if pareto_ctx is not None:
+            entry["pareto_parent_id"] = pareto_ctx.get("item_id")
         if active_branch is not None:
             entry["branch_id"] = active_branch["id"]
         if island_ctx is not None:
@@ -2371,8 +2598,24 @@ class Campaign:
                     entry["margin"] = m = self.margin(nc=len(scores), nb=len(base["scores"]) if again else None,
                                                       mult=STRICTER if again else 1.0, rest=rest,
                                                       own=statistics.variance(scores.values()))
+                    if self.evalue_gate and isinstance(val_budget_info, dict):
+                        vb_mult = max(1.0, float(val_budget_info.get("margin_multiplier") or 1.0))
+                        if vb_mult > 1.0:
+                            entry["margin"] = m = m * vb_mult
                     on = f" on {len(scores)} seeds" if again else ""
-                    if delta > m:
+                    evalue_ok = True
+                    if self.evalue_gate and delta > m and expctl._HAS_NNHARNESS:
+                        try:
+                            from nnharness.decide import e_value_test
+                            b_vals = [float(base["scores"][k_s]) for k_s in base["scores"]]
+                            c_vals = [float(scores[k_s]) for k_s in scores]
+                            if len(b_vals) >= 2 and len(c_vals) >= 2:
+                                ev = e_value_test(b_vals, c_vals, direction=L["direction"], alpha=0.05)
+                                entry["e_value"] = ev
+                                evalue_ok = bool(ev.get("reject_null"))
+                        except Exception:  # noqa: BLE001
+                            evalue_ok = True
+                    if delta > m and evalue_ok:
                         self.verify(again=True)  # before a keep the files over BIG are read in full
                         if active_branch is not None:
                             # Hold adoption until all competing post-stall branches complete so branches compare fairly
@@ -2423,6 +2666,26 @@ class Campaign:
             )
             entry["map_elites"] = me_res
             self._save_map_elites()
+        # Update ParetoArchive & SafeHalvingScheduler if opt-in v4 frontier primitives are active
+        if self.pareto is not None and scores and commit and status in ("keep", "branch_candidate", "inconclusive", "discard"):
+            p_mets = self._pareto_metrics_for(statistics.mean(scores.values()), runs)
+            entry["pareto"] = self.pareto.add(
+                f"iter-{n:03d}",
+                p_mets,
+                payload={"iter": n, "commit": commit, "title": entry.get("title") or "",
+                         "mean": statistics.mean(scores.values()), "scores": scores},
+            )
+            self._save_v3_search_state()
+        if self.safe_halving is not None and scores and commit and status in ("keep", "branch_candidate", "inconclusive", "discard"):
+            rung = self.safe_halving.rungs[-1] if len(scores) >= len(L["seeds"]) else self.safe_halving.rungs[0]
+            self.safe_halving.register(
+                f"iter-{n:03d}",
+                rung=rung,
+                score=statistics.mean(scores.values()),
+                cost_s=float(L.get("run_budget_s") or 0.0) * len(scores),
+            )
+            entry["safe_halving"] = self.safe_halving.decide_rung(rung)
+            self._save_v3_search_state()
         # Update UCT Tree Search & BanditModelRouter if opt-in v3 search primitives are active
         if self.uct_tree is not None and tree_ctx is not None and status not in ("duplicate", "no_change", "invalid", "declined", "agent_error"):
             err_art = ""
@@ -3027,6 +3290,8 @@ def cmd_run(args, resume):
     cli_nov_thresh = getattr(args, "novelty_threshold", None)
     cli_model_pool = [m.strip() for m in str(getattr(args, "model_pool", None) or "").split(",") if m.strip()]
     cli_async_plan = bool(getattr(args, "async_plan", False))
+    cli_safe_halving = bool(getattr(args, "safe_halving", False))
+    cli_evalue_gate = bool(getattr(args, "evalue_gate", False))
     preflight(C, agent, limits, args)
     if args.detach:
         C.dir.mkdir(parents=True, exist_ok=True)
@@ -3082,6 +3347,10 @@ def cmd_run(args, resume):
             C.st["model_pool"] = cli_model_pool
         if cli_async_plan:
             C.st["async_plan"] = True
+        if cli_safe_halving:
+            C.st["safe_halving"] = True
+        if cli_evalue_gate:
+            C.st["evalue_gate"] = True
     else:
         branch = f"nnloop/{name}"
         if git(root, "rev-parse", "--verify", "-q", f"refs/heads/{branch}", check=False).strip():
@@ -3099,6 +3368,8 @@ def cmd_run(args, resume):
             if isinstance(C.L.get("model_pool"), str) else list(C.L.get("model_pool") or [])
         )
         async_p = bool(cli_async_plan or C.L.get("async_plan"))
+        safe_h = bool(cli_safe_halving or C.L.get("safe_halving"))
+        ev_gate = bool(cli_evalue_gate or C.L.get("evalue_gate"))
         C.st = {"campaign": name, "agent": agent, "model": args.model, "effort": args.effort, "created": expctl.iso(time.time()),
                 "no_scout": bool(args.no_scout),
                 "topology": topo,
@@ -3108,6 +3379,8 @@ def cmd_run(args, resume):
                 **({"novelty_threshold": float(nov_thresh)} if nov_thresh is not None else {}),
                 **({"model_pool": mpool} if mpool else {}),
                 **({"async_plan": True} if async_p else {}),
+                **({"safe_halving": True} if safe_h else {}),
+                **({"evalue_gate": True} if ev_gate else {}),
                 "branch": branch, "base_commit": head, "kept_commit": head, "iteration": 0, "failures": 0, "tried": [],
                 "limits": limits, "conditions": conditions,
                 "counters": {"runs": 0, "elapsed_s": 0.0, "gpu_s": 0.0, "usd": 0.0, "tokens": 0, "sessions": 0},
@@ -3151,6 +3424,10 @@ def cmd_status(args):
                     **({"bandit_router": st["bandit_router"]} if st.get("bandit_router") else {}),
                     **({"novelty_threshold": st["novelty_threshold"]} if st.get("novelty_threshold") is not None else {}),
                     **({"async_plan": True} if st.get("async_plan") else {}),
+                    **({"pareto": st["pareto"]} if st.get("pareto") else {}),
+                    **({"safe_halving": st["safe_halving"]} if st.get("safe_halving") else {}),
+                    **({"evalue_gate": True} if st.get("evalue_gate") else {}),
+                    **({"val_budget": st["val_budget"]} if st.get("val_budget") else {}),
                     **({"brancher": st["brancher"]} if st.get("brancher") else {}),
                     **({"ledger_note": "the ledger's last line has no line end: the loop was ended while it wrote it, and "
                                        + ("`resume` gives that row its line end" if whole else
@@ -3187,8 +3464,8 @@ def main(argv=None):
         s.add_argument("--effort")
         s.add_argument("--agent-exe", help="path of the agent's command-line program when it is not on PATH")
         s.add_argument("--no-scout", action="store_true", help="skip the scouting session")
-        s.add_argument("--topology", choices=("linear", "map-elites", "tree"), default=None,
-                       help="opt-in search topology: linear (default), map-elites, or tree (UCT Draft->Debug->Improve)")
+        s.add_argument("--topology", choices=("linear", "map-elites", "tree", "pareto"), default=None,
+                       help="opt-in search topology: linear (default), map-elites, tree (UCT), or pareto (multi-objective)")
         s.add_argument("--tree-debug-budget", dest="debug_budget", type=int, default=None,
                        help="max debug retries per crashed promising node in --topology tree (default: 2)")
         s.add_argument("--novelty-threshold", type=float, default=None,
@@ -3197,6 +3474,10 @@ def main(argv=None):
                        help="comma-separated model pool for UCB1 BanditModelRouter (e.g. fast,strong)")
         s.add_argument("--async-plan", action="store_true", default=False,
                        help="overlap read-only N+1 planning brief preparation while GPU training runs")
+        s.add_argument("--safe-halving", action="store_true", default=False,
+                       help="opt-in ComputeWise-safe Top-K (>=2) successive halving scheduler")
+        s.add_argument("--evalue-gate", action="store_true", default=False,
+                       help="opt-in anytime-valid e-value keep gate with automatic val-budget margin adjustment")
         s.add_argument("--branch-on-stall", action="store_true", default=False,
                        help="opt-in bounded post-stall branching (tries <=2 competing hypotheses after stall)")
         s.add_argument("--gpus", default=None,

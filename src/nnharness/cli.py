@@ -33,7 +33,9 @@ from ._entrypoints import (
     mcp_main,
     nnloop_main,
     nnremote_main,
+    signing_main,
     ui_main,
+    val_budget_main,
 )
 from .version import VERSION, kit_commit
 
@@ -44,18 +46,21 @@ Usage:
 
 Core experiment control (expctl):
   status | launch | watch | stop | resume | curve | compare | ls
-  score | freeze | verify [--trajectory] | decide | final-eval | audit-splits
+  score | freeze | verify [--trajectory|--signature] | decide [--queries|--evalue]
+  val-budget | sign [keygen|sign|verify] | final-eval | audit-splits
   plan | profile | export-check | wrap | report | doctor | demo
   hash | env | selftest
 
-v3 Control plane, delivery & live dashboard:
-  nn alerts [args...]    -> structured run/campaign health & tamper alert scan
-  nn finalize [args...]  -> verified clean branch, attestation.json & draft PR
+Control plane, delivery & live dashboard:
+  nn alerts [args...]    -> structured run/campaign health, val-budget & tamper alert scan
+  nn finalize [args...]  -> verified clean branch, signed attestation.json & draft PR
+  nn sign [args...]      -> zero-dep OpenSSH Ed25519 keygen / sign / verify
+  nn val-budget [args..] -> adaptive overfitting validation-query budget & margin report
   nn mcp [--root PATH]   -> strictly read-only JSON-RPC 2.0 MCP stdio server
-  nn ui [args...]        -> zero-dep live SSE local dashboard & offline HTML export
+  nn ui [args...]        -> zero-dep live SSE local dashboard (--interactive / --export)
 
 Controllers & setup:
-  nn loop <args...>      -> nnloop (unattended campaign controller: linear|map-elites|tree)
+  nn loop <args...>      -> nnloop (linear|map-elites|tree|pareto, --safe-halving, --evalue-gate)
   nn remote <args...>    -> nnremote (remote GPU & no-daemon Slurm controller)
   nn install <args...>   -> install.py (install / upgrade / sandbox / --mcp / uninstall)
   nn --version           -> print version and commit
@@ -93,6 +98,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return mcp_main(rest)
     if cmd == "ui":
         return ui_main(rest)
+    if cmd == "sign":
+        return signing_main(rest)
+    if cmd == "val-budget":
+        return val_budget_main(rest)
     if cmd == "install":
         inst = _find_root_file("install.py")
         if not inst:

@@ -3778,15 +3778,78 @@ def cmd_freeze(args):
 
 
 def cmd_verify(args):
-    """Verify hash-chained integrity.jsonl, live frozen files, scores, claims, or full trajectory."""
+    """Verify hash-chained integrity.jsonl, live frozen files, scores, claims, trajectory, or OpenSSH signature."""
     root = find_root(args.root)
     cfg = load_config(root)
+    sig_arg = getattr(args, "signature", None)
+    allowed_arg = getattr(args, "allowed_signers", None)
+    sig_out = None
+    if sig_arg or allowed_arg:
+        if not _HAS_NNHARNESS:
+            return fail(2, "nnharness.signing unavailable; run install.py")
+        from nnharness.signing import DEFAULT_IDENTITY, DEFAULT_NAMESPACE, verify_signature
+        if not sig_arg or not allowed_arg:
+            return fail(2, "verify --signature requires both --signature and --allowed-signers")
+        sig_p = Path(sig_arg)
+        if not sig_p.is_absolute():
+            sig_p = (root / sig_p).resolve()
+        if getattr(args, "target", None):
+            target_p = Path(args.target)
+            if not target_p.is_absolute():
+                target_p = (root / target_p).resolve()
+        elif sig_p.name.endswith(".sig"):
+            target_p = sig_p.with_name(sig_p.name[:-4])
+        else:
+            return fail(2, "verify --signature requires a target file or a .sig path matching <file>.sig")
+        as_p = Path(allowed_arg)
+        if not as_p.is_absolute():
+            as_p = (root / as_p).resolve()
+        sig_out = verify_signature(
+            target_p,
+            sig_p,
+            as_p,
+            identity=getattr(args, "signer_identity", None) or DEFAULT_IDENTITY,
+            namespace=getattr(args, "namespace", None) or DEFAULT_NAMESPACE,
+        )
+        if not getattr(args, "trajectory", False):
+            print(json.dumps(clean(sig_out), indent=1))
+            return 0 if sig_out.get("ok") and sig_out.get("verified") else 1
+
     if getattr(args, "trajectory", False):
         camp = Path(args.campaign) if getattr(args, "campaign", None) else None
         out = _nh_verify_trajectory(root, campaign_dir=camp, run_id=getattr(args, "run", None), cfg=cfg)
+        if sig_out is not None:
+            out["signature"] = sig_out
+            if not (sig_out.get("ok") and sig_out.get("verified")):
+                out["ok"] = False
         print(json.dumps(clean(out), indent=1))
         return 0 if out.get("ok") else 1
     out = _nh_verify(root, cfg, target=getattr(args, "target", None))
+    print(json.dumps(clean(out), indent=1))
+    return 0 if out.get("ok") else 1
+
+
+def cmd_sign(args):
+    """Zero-dependency OpenSSH Ed25519 attestation signing & verification (`keygen|sign|verify`)."""
+    if not _HAS_NNHARNESS:
+        return fail(2, "nnharness.signing unavailable; run install.py")
+    from nnharness.signing import main as _signing_main
+
+    rest = list(getattr(args, "sign_args", None) or [])
+    if rest and rest[0] == "--":
+        rest = rest[1:]
+    return int(_signing_main(rest) or 0)
+
+
+def cmd_val_budget(args):
+    """Report cumulative adaptive validation queries and multiplicity-adjusted margin multiplier."""
+    if not _HAS_NNHARNESS:
+        return fail(2, "nnharness.decide unavailable; run install.py")
+    from nnharness.decide import val_budget_report
+
+    root = find_root(args.root)
+    cfg = load_config(root)
+    out = val_budget_report(root, cfg)
     print(json.dumps(clean(out), indent=1))
     return 0 if out.get("ok") else 1
 
@@ -3832,6 +3895,12 @@ def cmd_finalize(args):
         argv.append("--dry-run")
     if getattr(args, "allow_unconfirmed", False):
         argv.append("--allow-unconfirmed")
+    if getattr(args, "sign_key", None):
+        argv += ["--sign-key", args.sign_key]
+    if getattr(args, "allowed_signers", None):
+        argv += ["--allowed-signers", args.allowed_signers]
+    if getattr(args, "signer_identity", None):
+        argv += ["--signer-identity", args.signer_identity]
     if getattr(args, "as_json", False):
         argv.append("--json")
     return int(_finalize_main(argv) or 0)
@@ -3859,6 +3928,8 @@ def cmd_ui(args):
         argv += ["--export", args.export]
     if getattr(args, "open_browser", False):
         argv.append("--open")
+    if getattr(args, "interactive", False):
+        argv.append("--interactive")
     if getattr(args, "verbose", False):
         argv.append("--verbose")
     return int(_ui_main(argv) or 0)
@@ -3893,6 +3964,10 @@ def cmd_decide(args):
         target_quality=args.target_quality,
         a_times=a_times,
         b_times=b_times,
+        queries=getattr(args, "queries", None),
+        use_evalue=bool(getattr(args, "evalue", False)),
+        prior_sigma=getattr(args, "prior_sigma", None),
+        multiplicity_method=getattr(args, "multiplicity_method", "holm"),
     )
     print(json.dumps(clean(out), indent=1))
     return 0
@@ -4874,16 +4949,30 @@ def main(argv=None):
     s.add_argument("--note", help="optional protocol note recorded in integrity.jsonl")
     s.set_defaults(fn=cmd_freeze)
 
-    s = sub.add_parser("verify", help="verify integrity.jsonl hash chain, live frozen files, scores, claims or full trajectory")
-    s.add_argument("target", nargs="?", help="optional claim file path or name (default: verify all claims)")
+    s = sub.add_parser("verify", help="verify integrity.jsonl hash chain, live frozen files, scores, claims, trajectory or OpenSSH signature")
+    s.add_argument("target", nargs="?", help="optional claim/attestation file path or name (default: verify all claims)")
     s.add_argument("--trajectory", action="store_true",
                    help="verify full end-to-end cryptographic trajectory (freeze -> integrity -> ledger -> runs/scores -> final-eval)")
     s.add_argument("--campaign", help="optional campaign directory for --trajectory")
     s.add_argument("--run", help="optional single run id for --trajectory")
+    s.add_argument("--signature", "-s", help="optional OpenSSH .sig signature file to verify")
+    s.add_argument("--allowed-signers", help="OpenSSH allowed_signers file for --signature verification")
+    s.add_argument("--signer-identity", "--identity", dest="signer_identity", default="verifier@nnharness",
+                   help="expected OpenSSH signer identity (default: verifier@nnharness)")
+    s.add_argument("--namespace", default="nnharness.attestation/v1",
+                   help="expected OpenSSH signing namespace (default: nnharness.attestation/v1)")
     s.add_argument("--json", action="store_true", dest="as_json", help="JSON output (default)")
     s.set_defaults(fn=cmd_verify)
 
-    s = sub.add_parser("alerts", help="scan runs, campaigns, integrity chain and spend caps for structured health alerts")
+    s = sub.add_parser("sign", add_help=False, help="zero-dep OpenSSH Ed25519 attestation signing (keygen|sign|verify)")
+    s.add_argument("sign_args", nargs=argparse.REMAINDER, help="subcommand and flags forwarded to nnharness.signing")
+    s.set_defaults(fn=cmd_sign)
+
+    s = sub.add_parser("val-budget", help="report cumulative adaptive validation query budget and multiplicity margin multiplier")
+    s.add_argument("--json", action="store_true", dest="as_json", help="emit JSON output (default)")
+    s.set_defaults(fn=cmd_val_budget)
+
+    s = sub.add_parser("alerts", help="scan runs, campaigns, integrity chain, val-budget and spend caps for structured health alerts")
     s.add_argument("--run", help="limit alert scan to a single run id")
     s.add_argument("--json", action="store_true", dest="as_json", help="emit structured JSON")
     s.add_argument("--fail-on-critical", action="store_true", help="exit 1 if any critical alert is present")
@@ -4898,6 +4987,9 @@ def main(argv=None):
     s.add_argument("--create-pr", action="store_true", help="open a draft PR via `gh pr create --draft` (gated by G-FINALIZE-PR)")
     s.add_argument("--dry-run", action="store_true", help="generate attestation & PR_SUMMARY.md without mutating git branches")
     s.add_argument("--allow-unconfirmed", action="store_true", help="allow finalizing without full confirmation panel")
+    s.add_argument("--sign-key", help="optional OpenSSH Ed25519 private key to sign attestation.json")
+    s.add_argument("--allowed-signers", help="optional OpenSSH allowed_signers file to verify signature")
+    s.add_argument("--signer-identity", default="verifier@nnharness", help="OpenSSH signer identity (default: verifier@nnharness)")
     s.add_argument("--json", action="store_true", dest="as_json", help="emit JSON output")
     s.set_defaults(fn=cmd_finalize)
 
@@ -4909,15 +5001,20 @@ def main(argv=None):
     s.add_argument("--port", type=int, default=8765, help="port (0 for free ephemeral port; default: 8765)")
     s.add_argument("--export", help="export a frozen standalone offline HTML artifact and exit")
     s.add_argument("--open", action="store_true", dest="open_browser", help="open dashboard in default browser")
+    s.add_argument("--interactive", action="store_true", help="opt-in human-only interactive controls protected by memory-only Bearer token")
     s.add_argument("--verbose", action="store_true", help="log HTTP requests to stderr")
     s.set_defaults(fn=cmd_ui)
 
-    s = sub.add_parser("decide", help="unified pure-function statistical decision engine (paired/unpaired, MAD, staged, time-to-quality)")
+    s = sub.add_parser("decide", help="unified pure-function statistical decision engine (paired/unpaired, MAD, e-values, multiplicity, staged, time-to-quality)")
     s.add_argument("--a", required=True, help="comma-separated baseline scores")
     s.add_argument("--b", required=True, help="comma-separated candidate scores")
     s.add_argument("--direction", choices=("maximize", "minimize", "max", "min"), default="maximize")
     s.add_argument("--alpha", type=float, default=0.05)
     s.add_argument("--tried", type=int, default=1)
+    s.add_argument("--queries", type=int, default=None, help="cumulative adaptive validation queries for multiplicity margin adjustment")
+    s.add_argument("--evalue", action="store_true", help="also evaluate anytime-valid normal-mixture e-value gate")
+    s.add_argument("--prior-sigma", type=float, default=None, help="optional prior_sigma for e-value mixture")
+    s.add_argument("--multiplicity-method", choices=("holm", "bonferroni", "bh", "evalue"), default="holm")
     s.add_argument("--paired", action="store_true")
     s.add_argument("--robust", action="store_true", help="apply MAD robust scale floor for heavy-tailed noise")
     s.add_argument("--min-margin", type=float, default=0.0)

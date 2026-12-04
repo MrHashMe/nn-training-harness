@@ -58,3 +58,26 @@ def ui_main(argv: Optional[List[str]] = None) -> int:
     from .webui import main as _main
 
     return int(_main(argv) or 0)
+
+
+def signing_main(argv: Optional[List[str]] = None) -> int:
+    from .signing import main as _main
+
+    return int(_main(argv) or 0)
+
+
+def val_budget_main(argv: Optional[List[str]] = None) -> int:
+    import argparse
+    import json
+    from .decide import val_budget_report
+
+    ap = argparse.ArgumentParser(
+        prog="nn val-budget",
+        description="Report cumulative adaptive validation query budget and multiplicity margin multiplier.",
+    )
+    ap.add_argument("--root", default=".", help="Project root directory (default: .)")
+    ap.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output (default)")
+    args = ap.parse_args(argv)
+    out = val_budget_report(Path(args.root).resolve())
+    print(json.dumps(out, indent=2, sort_keys=True))
+    return 0 if out.get("ok") else 1

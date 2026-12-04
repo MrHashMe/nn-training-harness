@@ -1,4 +1,4 @@
-# Recipes & Zero-Edit Integration Guide (`nn-training-harness` v3.0.0)
+# Recipes & Zero-Edit Integration Guide (`nn-training-harness` v4.0.0)
 
 Start in 60 seconds without modifying your training code, or adopt one of the 8 isolated opt-in `uv` SOTA ML & interop recipe packs (keeping the harness core 100% Python 3.8+ standard library with zero dependencies).
 
@@ -80,7 +80,7 @@ Each pack carries its own isolated `pyproject.toml`, `nn-training.task.json`, ru
 | **3. FLoRa Floodgates** | `recipes/flora-floodgates/` | FLoRa (`arXiv:2611.33896`) Looped Multi-Token Predictor · 4-Stage Plan→Train→Eval→Export + lossless parity gate |
 | **4. Autoresearch Compat** | `recipes/autoresearch/` | Pinned `karpathy/autoresearch` (`228791fb`) · seed propagation, dual clocks, trusted factory + logit `val_bpb` verifier |
 | **5. Tabular & Time-Series** | `recipes/tabular-ts/` | AutoGluon v1.6 `extreme` / Chronos-2 / GBDT Triad / AIDE ML · GroupKFold `<0.90` AUC & label-perturbation leak audit · TabPFN-3.5 NC-weight license guard |
-| **6. GEPA Prompt Compiler** | `recipes/gepa/` | DSPy v3.5.0 GEPA Pareto reflective evolution + RLM + `prompt-proof` optimizer handoff |
+| **6. GEPA Prompt Compiler** | `recipes/gepa/` | DSPy v3.5.0 GEPA Pareto reflective evolution + RLM + pure-stdlib `export_traces.py` stratified trace exporter + `prompt-proof` optimizer handoff |
 | **7. AutoKernel & MAP-Elites** | `recipes/autokernel/` | RightNow AutoKernel / Triton v3.9 / TileLang v0.1.15 / OpenEvolve v0.4.1 / ShinkaEvolve multi-island MAP-Elites + 5-stage correctness bench |
 | **8. Harbor & Cloud Sandboxes** | `recipes/harbor/` | Bidirectional Harbor / Terminal-Bench (`task.toml` / `task.yaml`) ↔ `nn-training.task.json` converter + air-gapped Docker runner & Modal/Daytona blueprints |
 
@@ -88,3 +88,5 @@ Each pack carries its own isolated `pyproject.toml`, `nn-training.task.json`, ru
 
 - **SQLite / Trackio Bridge (`tools/sync_trackio.py`):** Ingests `runs/*/manifest.json`, `metrics.jsonl`, `score.json`, and `result.json` idempotently into a pure-stdlib `runs/metrics.sqlite` warehouse (`--push-trackio` lazy-imports `trackio` only on demand).
 - **Sub-File `# EVOLVE-BLOCK` Monorepo Support:** Add `# EVOLVE-BLOCK-START[:name]` / `# EVOLVE-BLOCK-END` (or `//` in CUDA/C++) inside files listed under `region_locked_paths` so agents evolve only approved regions while outer scaffolding stays cryptographically frozen.
+- **Reusable GitHub Verification Action (`.github/actions/verify-ml-pr`):** Drop into any ML repo workflow to verify trajectory hash chains, tamper state, and optional OpenSSH Ed25519 attestation signatures on every PR.
+- **Cross-Model Calibration (`docs/MODEL_PROFILES.md`):** Practical `--model-pool` pairings and caching/reasoning guidance for Claude, Codex, and Gemini.

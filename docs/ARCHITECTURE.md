@@ -35,21 +35,30 @@ gives coding agents (Claude Code, Codex, Cursor, or Gemini):
 - **4-Stage SOTA Lifecycle (`Plan -> Train -> Eval -> Export`)** (`nnharness.lifecycle`, `nn` CLI):
   `nn plan` (MDE power analysis) -> `nn profile` + `runlog.preflight_check()` + `nn launch`/`nn wrap`
   -> `nn score --isolate` + `nn compare --claim` + `nn verify` -> `nn export-check` + `nn report`.
-- **Unified Statistical Decision Engine** (`nnharness.decide`, `expctl compare`, `nn decide`,
-  `nnloop`, `tools/sim_decide.py`): shared paired/Welch t-test, exact permutation test, MAD robust
-  scale, multiple-testing (`--tried`), staged error spending, MDE, and quality-at-budget +
-  time-to-quality objectives.
+- **Unified Statistical Decision & Epistemic Defense Engine** (`nnharness.decide`, `expctl compare`,
+  `nn decide`, `nn val-budget`, `nnloop`, `tools/sim_decide.py`): shared paired/Welch t-test, exact
+  permutation test, MAD robust scale, anytime-valid normal-mixture `e_value_test()`, multiplicity-adjusted
+  keep margins (`adjusted_keep_margin()`), cumulative adaptive validation query tracking
+  (`val_budget_report()`), staged error spending, MDE, and quality-at-budget + time-to-quality objectives.
 - **Unattended Research Loop (`nnloop`)**: code-governed campaign controller with default linear
   ratchet plus opt-in `--topology map-elites` (`MapElitesArchive`), `--topology tree`
-  (`UctTreeSearch` Draft→Debug→Improve with `--tree-debug-budget`), AST/diff `NoveltyFilter`
-  (`--novelty-threshold`), UCB1 `BanditModelRouter` (`--model-pool`), `--async-plan`
-  (`AsyncPlanPrefetcher`), `--branch-on-stall` (`PostStallBrancher`), per-worker isolated
-  ephemeral `git worktree` `--gpus` (`GpuSlotPool`), constant-size 5K-char context + `DEAD_ENDS.md`,
-  and cross-campaign `LessonStore` (`.nnharness/lessons.jsonl`).
-- **Control Plane & Verified Delivery**: `nn alerts` (structured NaN/divergence/throughput/stagnation/budget/tamper
-  health alerts), `nn finalize` (fail-closed trajectory verification, clean branch + `PR_SUMMARY.md` +
-  `attestation.json`, draft-only PR gated by `G-FINALIZE-PR`), strictly read-only `nn mcp` (8 JSON-RPC 2.0
-  stdio tools), and zero-dep `nn ui` (`127.0.0.1` SSE + inline SVG dashboard + offline `--export` HTML).
+  (`UctTreeSearch` Draft→Debug→Improve with `--tree-debug-budget`), `--topology pareto`
+  (`ParetoArchive` exact 2D/3D hypervolume + crowding-distance parent selection), `--safe-halving`
+  (`SafeHalvingScheduler` ComputeWise-safe Top-K >= 2 halving), `--evalue-gate` (anytime-valid e-value
+  + `val_budget` margin scaling), AST/diff `NoveltyFilter` (`--novelty-threshold`), UCB1
+  `BanditModelRouter` (`--model-pool`), `--async-plan` (`AsyncPlanPrefetcher`), `--branch-on-stall`
+  (`PostStallBrancher`), per-worker isolated ephemeral `git worktree` `--gpus` (`GpuSlotPool`),
+  human-only interactive steering (`pause.request`, `human_hints.jsonl`, `pinned_candidate.json`),
+  constant-size 5K-char context + `DEAD_ENDS.md`, and cross-campaign `LessonStore`.
+- **Control Plane, Zero-Trust Signing & Verified Delivery**: `nn sign` (`nnharness.signing` zero-dep
+  OpenSSH Ed25519 keygen/sign/verify guarded by `G-SIGNING-KEY`), `nn alerts` (structured
+  NaN/divergence/throughput/stagnation/budget/val-budget/tamper alerts), `nn finalize` (fail-closed
+  trajectory verification, clean branch + `PR_SUMMARY.md` + optional Ed25519-signed `attestation.json`,
+  draft-only PR gated by `G-FINALIZE-PR`), strictly read-only `nn mcp` (8 JSON-RPC 2.0 stdio tools),
+  zero-dep `nn ui` (`127.0.0.1` read-only SSE + opt-in `--interactive` memory-only Bearer-token human
+  controls + offline `--export` HTML), `nnharness.notify` two-way HITL payloads (Generic/Slack/Discord/Telegram),
+  reusable GitHub Action `.github/actions/verify-ml-pr`, PyPI Trusted Publishing `.github/workflows/release.yml`,
+  and `.claude-plugin/` marketplace manifests.
 - **Remote & HPC Execution (`nnremote`)**: SSH, Hugging Face Jobs, and no-daemon **Slurm** HPC
   (`sbatch`/`squeue`/`scancel`/`sacct` with `--dependency=afterany` segment chaining) under a shared
   cross-worktree spending cap (`<git-common-dir>/nn-training-remote-ledger.jsonl`), idempotent
@@ -66,7 +75,7 @@ gives coding agents (Claude Code, Codex, Cursor, or Gemini):
 
 | In this repository | In an installed target |
 |---|---|
-| `src/nnharness/` (19 pure-stdlib modules) | `.claude/nnharness/` (vendored with `owned=True` in manifest) |
+| `src/nnharness/` (20 pure-stdlib modules, incl. `signing.py`) | `.claude/nnharness/` (vendored with `owned=True` in manifest) |
 | `.claude/hooks/` (5 files, incl. `nn_posttool.py`) | same paths, registered in agent hook settings |
 | `.claude/agents/` (2 read-only subagents) | same paths, ported to Codex/Cursor/Gemini formats as selected |
 | `.claude/skills/nn-training/` (`SKILL.md`, 15 references, 4 scripts, journal template) | same paths; `.md` files receive configured Python command; `.agents/skills/nn-training/` pointer for Codex/Gemini |
@@ -82,7 +91,7 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 
 ## 3. Module Map
 
-### 3.1 Core Stdlib Package (`src/nnharness/` — 19 modules)
+### 3.1 Core Stdlib Package (`src/nnharness/` — 20 modules)
 
 | Module | Responsibility | Key symbols |
 |---|---|---|

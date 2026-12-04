@@ -3,6 +3,20 @@
 All notable changes to `nn-training-harness` are documented here.
 Historical per-round upgrade diaries prior to v2.0.0 are frozen under `docs/upgrade/REPORT.md` and `docs/upgrade/PROGRESS.md`.
 
+## [4.0.0] — 2026-12-04 (`feat/v4-sota`)
+
+### Adaptive-Overfitting Defense & Zero-Trust Ed25519 Signing
+- **Always-Valid E-Values & Validation Budget Tracking (`nnharness.decide`, `nn val-budget`, `expctl decide --queries --evalue`):** Exact scale-invariant one-sided normal-mixture `e_value_test()` (`E_H0[E] == 1`), monotonic multiplicity-adjusted margins (`adjusted_keep_margin()` supporting `holm`, `bonferroni`, `bh`, `evalue`), and cumulative `val_budget_report()` with `VAL_BUDGET_HIGH` / `VAL_BUDGET_EXHAUSTED` alerts (`alerts.py`), MCP `nn_status` surfacing, and opt-in `nnloop --evalue-gate`.
+- **Zero-Trust OpenSSH Ed25519 Attestation Signing (`nnharness.signing`, `nn sign`, `expctl verify --signature`, `nn finalize --sign-key`):** Pure-stdlib `ssh-keygen -Y sign` / `verify` working across Windows OpenSSH, Linux, and macOS (raw-byte stdin verification avoids CRLF drift). Guarded by `G-SIGNING-KEY` (`nn_guard.py`, 204/204 golden master cases, 10/10 mutation gate `M10_guard_drops_signing_key`).
+
+### Multi-Objective Pareto Frontier & ComputeWise-Safe Top-K Halving
+- **Exact 2D/3D Hypervolume `ParetoArchive` (`nnharness.search`, `nnloop --topology pareto`):** Non-dominated frontier archive with sweep-line 2D & z-slice 3D exact hypervolume (+ deterministic seeded MC for >3D), crowding-distance visit-aware parent selection, and Section C real GPU benchmark in `benchmarks/run_v3_gpu_bench.py`.
+- **ComputeWise-Safe `SafeHalvingScheduler` (`nnharness.search`, `nnloop --safe-halving`, `tools/replay_scheduler.py --verify-safe-halving`):** Enforces `min(n, max(keep_top_k, ceil(n * keep_fraction)))` (`keep_top_k >= 2`), preserving late winner `circuit-muon` on ComputeWise `pkg-halving` (`0.0` regret vs `+0.02268` for `keep_top_k=1`) while saving `36.1%` compute.
+
+### Interactive Human-Only Control Plane, CI Action, PyPI Packaging & Ecosystem
+- **Opt-In Human-Only Interactive Dashboard (`nn ui --interactive`) & Two-Way HITL Webhooks (`nnharness.notify`):** Keeps `nn ui` 100% read-only by default (`POST` → `405`); opt-in `--interactive` guards `POST /api/control` (`pause`/`resume`/`stop`/`inject_hint`/`pin_candidate`) with a memory-only 256-bit CSPRNG Bearer token + strict loopback `Host`/`Origin` validation, polled live by `nnloop`. `notify.build_hitl_payload()` formats structured approval cards for Generic, Slack Block Kit, Discord Embeds, and Telegram inline keyboards.
+- **CI Action, Release Workflow, Plugin Marketplace & GEPA Exporter:** Added `.github/actions/verify-ml-pr/action.yml` (self-tested in `tests.yml`), `.github/workflows/release.yml` (sdist/wheel + `release_bundle.py` + GitHub Release + gated PyPI OIDC Trusted Publishing), `.claude-plugin/{plugin,marketplace}.json`, `nnharness` + `nn` `uvx`/PyPI console entrypoints (`pyproject.toml`), `recipes/gepa/export_traces.py`, and `docs/MODEL_PROFILES.md`.
+
 ## [3.0.0] — 2026-12-04 (`feat/v3-sota`)
 
 ### Phase 1: Integrity, Isolation & Region Locks

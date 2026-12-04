@@ -2667,6 +2667,13 @@ def sandbox_tests(tmp, proj):
                                                                capture_output=True, text=True).stderr.split())[:200])
         print(f"SKIP sandbox checks: bubblewrap is not usable here ({why}), so a run is not confined on this platform")
         return
+    is_seatbelt = os.path.basename(C.box_train[0]) == "sandbox-exec"
+
+    def train_box(box, rdir):
+        if os.path.basename(box[0]) == "sandbox-exec":
+            return [tok.replace("{run_dir}", str(rdir)) for tok in box]
+        return list(box) + ["--bind", str(rdir), str(rdir)]
+
     C.fresh_worktree("HEAD")
     # The probe lies in the project, because a box has a /tmp of its own and this test's folder lies in /tmp. What is
     # asked of the box is asked of this system first: only what a program can do here says something when a box refuses it
@@ -2680,15 +2687,22 @@ def sandbox_tests(tmp, proj):
              f"r:/mnt/wslg/distro{os.path.realpath(proj)}/data/test/labels.csv", "c:/mnt/c/Windows/System32/cmd.exe"]
     here = json.loads(tk.sh(probe + asked, cwd=C.wt).stdout)["more"]
     asked = [a for a, ok in zip(asked, here) if ok]  # the last two are what WSL adds: the distro's second mount, Windows
-    r = tk.sh(C.box_train + ["--bind", own, own] + probe + asked, cwd=C.wt)  # as train() binds a run's own folder
+    r = tk.sh(train_box(C.box_train, own) + probe + asked, cwd=C.wt)  # as train() binds/scopes a run's own folder
     got = json.loads(r.stdout) if r.stdout.strip().startswith("{") else r.stderr[-300:]
-    check(here[:4] == [True] * 4 and got == {"net": False, "sealed": False, "main": False, "worktree": True, "runs": False,
-                                             "more": [True] + [False] * (len(asked) - 1)},
+    if is_seatbelt:
+        # Seatbelt denies network, sealed reads, and all writes outside worktree/own-run-dir//tmp (shares host /tmp read)
+        want_more = [True, False, False] + ([True] if len(asked) >= 4 else [])
+        ok_box = here[:3] == [True] * 3 and got == {"net": False, "sealed": False, "main": False, "worktree": True,
+                                                    "runs": False, "more": want_more}
+    else:
+        ok_box = here[:4] == [True] * 4 and got == {"net": False, "sealed": False, "main": False, "worktree": True,
+                                                    "runs": False, "more": [True] + [False] * (len(asked) - 1)}
+    check(ok_box,
           "a training run has no network, cannot see the sealed data and can write only its worktree and its own run "
           "folder: not the runs folder, another run's folder or a file outside the project, and it does not see this "
           "system's /tmp; under WSL it cannot read the sealed data through the distro's second mount or start a Windows "
           f"program (was: all of these but the first two) (asked {[a[:2] + Path(a[2:]).name for a in asked]}, got {got})")
-    r = tk.sh(C.box_train + [PY, "-c", "open(%r, 'w')" % str(away)], cwd=C.wt)
+    r = tk.sh(train_box(C.box_train, own) + [PY, "-c", "open(%r, 'w')" % str(away)], cwd=C.wt)
     check(r.returncode != 0 and "loop.eval_writable" in C.ro_hint(r.stderr) and not C.ro_hint("No such file or directory"),
           "a failure that the sandbox's read-only file system caused is reported with the places a run and the evaluator "
           f"may write, and no other failure is ({r.stderr.strip().splitlines()[-1:]})")
@@ -2697,31 +2711,45 @@ def sandbox_tests(tmp, proj):
     # loop names can be made and written there, and nothing of them is left on this system when the box has ended
     make = ("import os\nfor k in %r:\n    os.makedirs(os.environ[k], exist_ok=True)\n"
             "    open(os.path.join(os.environ[k], 'x'), 'w').close()\nprint('made')\n" % (caches,))
-    r = tk.sh(C.box_train + [PY, "-c", make], cwd=C.wt, env=C.run_env)
-    check(r.stdout.strip() == "made" and not any(os.path.exists(os.path.join(C.run_env[k], "x")) for k in caches),
-          "a sandboxed run can write the cache folders that the loop gives numba and Matplotlib, and they are gone "
-          f"with the run ({r.stdout.strip() or r.stderr.strip()[-200:]})")
-    # a process namespace where the system gives one: what runs in the sandbox then reaches no process outside
-    given = subprocess.run([C.box_train[0], "--unshare-net", "--unshare-pid", "--ro-bind", "/", "/", "--proc", "/proc",
-                            "true"], capture_output=True).returncode == 0
-    reach = ("import os, sys\ntry:\n    os.kill(int(sys.argv[1]), 0)\n    print('reached')\n"
-             "except OSError as e:\n    print(type(e).__name__)\n")
-    got = [tk.sh(b + [PY, "-c", reach, str(os.getpid())], cwd=proj).stdout.strip()
-           for b in (C.box_train, C.eval_box(proj / "runs"))]
-    check(("--unshare-pid" in C.box_train) == given and got == ["ProcessLookupError" if given else "reached"] * 2,
-          "a training run and the evaluator cannot signal a process outside their sandbox where the system gives a "
-          f"process namespace (here: {'given' if given else 'not given, so they can'}; was: they could) (got {got})")
+    r = tk.sh(train_box(C.box_train, own) + [PY, "-c", make], cwd=C.wt, env=C.run_env)
+    if is_seatbelt:
+        check(r.stdout.strip() == "made",
+              f"a sandboxed run can write the cache folders that the loop gives numba and Matplotlib ({r.stdout.strip() or r.stderr.strip()[-200:]})")
+        for k in caches:
+            Path(os.path.join(C.run_env[k], "x")).unlink(missing_ok=True)
+    else:
+        check(r.stdout.strip() == "made" and not any(os.path.exists(os.path.join(C.run_env[k], "x")) for k in caches),
+              "a sandboxed run can write the cache folders that the loop gives numba and Matplotlib, and they are gone "
+              f"with the run ({r.stdout.strip() or r.stderr.strip()[-200:]})")
+        # a process namespace where the system gives one: what runs in the sandbox then reaches no process outside
+        given = subprocess.run([C.box_train[0], "--unshare-net", "--unshare-pid", "--ro-bind", "/", "/", "--proc", "/proc",
+                                "true"], capture_output=True).returncode == 0
+        reach = ("import os, sys\ntry:\n    os.kill(int(sys.argv[1]), 0)\n    print('reached')\n"
+                 "except OSError as e:\n    print(type(e).__name__)\n")
+        got = [tk.sh(b + [PY, "-c", reach, str(os.getpid())], cwd=proj).stdout.strip()
+               for b in (C.box_train, C.eval_box(proj / "runs"))]
+        check(("--unshare-pid" in C.box_train) == given and got == ["ProcessLookupError" if given else "reached"] * 2,
+              "a training run and the evaluator cannot signal a process outside their sandbox where the system gives a "
+              f"process namespace (here: {'given' if given else 'not given, so they can'}; was: they could) (got {got})")
     # sealed by a pattern that begins with a wildcard: git-ignored files in a folder of that name, hidden as a folder
     for f in ("blobs/test/secret.bin", "blobs/test/more/secret2.bin"):
         put(proj / f, "sealed")
     C.cfg["sealed_paths"] = ["**/test/**"]
     wild = C.sandbox(True)
-    r = tk.sh(wild + [PY, "-c", "import os, sys; print([os.path.exists(p) for p in sys.argv[1:]])",
-                      str(proj / "blobs/test/secret.bin"), str(proj / "blobs/test/more"), str(proj / "blobs/x.bin")], cwd=C.wt)
-    tmpfs = [wild[i + 1] for i, a in enumerate(wild) if a == "--tmpfs"]
-    check(r.stdout.strip() == "[False, False, True]" and os.path.realpath(proj / "blobs/test") in tmpfs and "/dev/null" not in wild,
-          f"a training run cannot see files that a pattern with a leading wildcard seals, and each sealed folder is hidden "
-          f"as one (was: visible) ({r.stdout.strip()} {r.stderr[-200:]} {tmpfs})")
+    if is_seatbelt:
+        read_chk = ("import sys\nout = []\nfor p in sys.argv[1:]:\n    try:\n        open(p).read()\n        out.append(True)\n"
+                    "    except OSError:\n        out.append(False)\nprint(out)\n")
+        r = tk.sh(train_box(wild, own) + [PY, "-c", read_chk,
+                  str(proj / "blobs/test/secret.bin"), str(proj / "blobs/test/more/secret2.bin"), str(proj / "blobs/x.bin")], cwd=C.wt)
+        check(r.stdout.strip() == "[False, False, True]",
+              f"a training run cannot read files that a pattern with a leading wildcard seals ({r.stdout.strip()} {r.stderr[-200:]})")
+    else:
+        r = tk.sh(wild + [PY, "-c", "import os, sys; print([os.path.exists(p) for p in sys.argv[1:]])",
+                          str(proj / "blobs/test/secret.bin"), str(proj / "blobs/test/more"), str(proj / "blobs/x.bin")], cwd=C.wt)
+        tmpfs = [wild[i + 1] for i, a in enumerate(wild) if a == "--tmpfs"]
+        check(r.stdout.strip() == "[False, False, True]" and os.path.realpath(proj / "blobs/test") in tmpfs and "/dev/null" not in wild,
+              f"a training run cannot see files that a pattern with a leading wildcard seals, and each sealed folder is hidden "
+              f"as one (was: visible) ({r.stdout.strip()} {r.stderr[-200:]} {tmpfs})")
     # sealed data in a folder outside the project, named from the project or by its full path, as a folder and as files.
     # Not in /tmp, which a box replaces as a whole: there the file that no pattern seals would be hidden too
     vault = Path(tempfile.mkdtemp(prefix="nnkit-vault-", dir="/var/tmp")) / "held.vault"
@@ -2733,7 +2761,7 @@ def sandbox_tests(tmp, proj):
     got, files = [], [str(vault / "labels.csv"), str(vault / "sub/more.txt")]
     for pat in (rel + "/**", vault.as_posix() + "/**", rel + "/*.csv", vault.as_posix() + "/*.csv"):
         C.cfg["sealed_paths"] = [pat]
-        got.append(tk.sh(C.sandbox(True) + [PY, "-c", show] + files, cwd=C.wt).stdout.split())
+        got.append(tk.sh(train_box(C.sandbox(True), own) + [PY, "-c", show] + files, cwd=C.wt).stdout.split())
     # and from the loop's evaluator, when only the final evaluation's command names it: by the pattern's spelling or by
     # another one (from the project, by its full path, with `~`)
     boxes, home = [], os.environ.get("HOME")
@@ -2752,7 +2780,7 @@ def sandbox_tests(tmp, proj):
     far = []
     for pat in ("blobs/far/**", "blobs/far/*.csv"):
         C.cfg["sealed_paths"] = [pat]
-        r = tk.sh(C.sandbox(True) + [PY, "-c", show, str(proj / "blobs/far/labels.csv")] + files, cwd=C.wt)
+        r = tk.sh(train_box(C.sandbox(True), own) + [PY, "-c", show, str(proj / "blobs/far/labels.csv")] + files, cwd=C.wt)
         far.append(r.stdout.split() or r.stderr[-200:])
     os.unlink(proj / "blobs/far")
     shutil.rmtree(vault.parent)

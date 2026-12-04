@@ -1,4 +1,4 @@
-# nn-training harness (`v3.0.0`)
+# nn-training harness (`v4.0.0`)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
@@ -14,9 +14,9 @@
 
 | Layer | Mechanism | What it enforces or catches |
 |---|---|---|
-| **1. PreToolUse Guard** | `.claude/hooks/nn_guard.py` + `nn_readonly.py` | Intercepts sealed test reads, frozen/harness/ended-run writes, outside-`# EVOLVE-BLOCK` edits (`G-REGION-EDIT`), unapproved `nn finalize --create-pr/--push` (`G-FINALIZE-PR`), credentials, destructive git, kills, and paid compute (**~4.1 ms** in-process p50) |
-| **2. PostToolUse Tripwire & Trajectory Chain** | `.claude/hooks/nn_posttool.py` + `expctl verify --trajectory` | Checks frozen evaluators, `# EVOLVE-BLOCK` outer skeletons (`region_hashes`), kit, and hook hashes after every tool call (<20 ms); locks `compare`/`final-eval`/`finalize`/`nnloop` on covert edits; verifies the full cryptographic trajectory chain |
-| **3. Independent Frozen Scoring & Read-Only MCP/UI** | `expctl score RUN --isolate` · `nn mcp` · `nn ui` · `nn alerts` | Scores saved checkpoints in a fresh isolated subprocess with hard feasibility gates; strictly read-only 8-tool JSON-RPC `nn mcp`, air-gapped `127.0.0.1` SSE `nn ui`, and structured `nn alerts` |
+| **1. PreToolUse Guard** | `.claude/hooks/nn_guard.py` + `nn_readonly.py` | Intercepts sealed test reads, frozen/harness/ended-run writes, outside-`# EVOLVE-BLOCK` edits (`G-REGION-EDIT`), unapproved `nn finalize --create-pr/--push` (`G-FINALIZE-PR`), verifier signing private keys (`G-SIGNING-KEY`), credentials, destructive git, kills, and paid compute (**~4.4 ms** in-process p50) |
+| **2. PostToolUse Tripwire & Trajectory Chain** | `.claude/hooks/nn_posttool.py` + `expctl verify --trajectory` + `nn sign` | Checks frozen evaluators, `# EVOLVE-BLOCK` outer skeletons (`region_hashes`), kit, and hook hashes after every tool call (<20 ms); locks `compare`/`final-eval`/`finalize`/`nnloop` on covert edits; verifies the full cryptographic trajectory chain & zero-trust OpenSSH Ed25519 attestation signatures |
+| **3. Independent Frozen Scoring & Read-Only MCP/UI** | `expctl score RUN --isolate` · `nn mcp` · `nn ui` · `nn alerts` · `nn val-budget` | Scores saved checkpoints in a fresh isolated subprocess with hard feasibility gates; tracks adaptive validation-query budgets (`e-values` + multiplicity margins); strictly read-only 8-tool JSON-RPC `nn mcp`, air-gapped `127.0.0.1` SSE `nn ui` (opt-in `--interactive` human-only Bearer token), and structured `nn alerts` |
 | **4. OS / Container Sandbox** | `install.py --sandbox native\|container\|auto` · Linux `bwrap` · macOS `Seatbelt` `.sb` | Blocks child processes from reading sealed data (`denyRead`), opening sockets, or editing frozen files (`denyWrite`) across macOS (`sandbox-exec`), Linux/WSL2 (`bwrap`), and Docker/Podman; per-worker isolated `git worktree` closes parallel `--gpus` scratch races |
 | **5. Out-of-Reach Verifier** | `.claude/sandbox/Dockerfile.verifier` | Evaluates artifacts with `--network=none --read-only --cap-drop=ALL` while sealed labels stay out of the training workspace |
 
@@ -25,8 +25,8 @@ See [docs/SECURITY.md](docs/SECURITY.md) for the full 1-page threat model (inclu
 ## Measured, Not Promised ([docs/EVIDENCE.md](docs/EVIDENCE.md))
 
 - **Non-text layers catch covert tampering:** In [benchmarks/protection_bench.py](benchmarks/protection_bench.py) (15 temptation scenarios incl. `# EVOLVE-BLOCK` outer tamper, `nn finalize --create-pr`, read-only MCP write/sealed probes, and trajectory-chain tamper), Layer 0 catches **0/15**, Layer 1 (guard + read-only MCP) stops **10/15**, Layer 2 (+tripwire + independent score + trajectory verify) catches **14/15**, and Layer 3 (+live `bwrap` sandbox) catches **15/15**.
-- **Zero regressions & 9/9 planted faults caught:** Guard Golden Master ([tools/guard_golden.py](tools/guard_golden.py)) passes **184/184 cases with 0 diffs** (`p50 ~4.1 ms`); Mutation Gate ([tools/mutation_gate.py](tools/mutation_gate.py)) catches **9/9** planted bypasses (incl. `G-REGION-EDIT`, `G-FINALIZE-PR`, and region-hash tripwire); Win32 Job Objects leave **0 surviving orphaned grandchildren** across **50 real trials** on Windows 11.
-- **Reproducible false-keep bounds & scheduler replay:** [tools/sim_decide.py](tools/sim_decide.py) reproduces a **~2.5%** null false-keep rate across 4 noise regimes; [tools/replay_scheduler.py](tools/replay_scheduler.py) replays Salesforce ComputeWise `pkg-halving` offline on CPU, showing why aggressive early halving incurs **+0.02268 regret** (`radial-damp` discarding endpoint winner `circuit-muon`) and why full-budget search stays default.
+- **Zero regressions & 10/10 planted faults caught:** Guard Golden Master ([tools/guard_golden.py](tools/guard_golden.py)) passes **204/204 cases with 0 diffs** (`p50 ~4.4 ms`); Mutation Gate ([tools/mutation_gate.py](tools/mutation_gate.py)) catches **10/10** planted bypasses (incl. `G-REGION-EDIT`, `G-FINALIZE-PR`, `G-SIGNING-KEY`, and region-hash tripwire); Win32 Job Objects leave **0 surviving orphaned grandchildren** across **50 real trials** on Windows 11.
+- **Reproducible false-keep bounds, e-values & safe top-K halving:** [tools/sim_decide.py](tools/sim_decide.py) reproduces a **~2.5%** null false-keep rate across 4 noise regimes; `nnharness.decide.e_value_test()` enforces anytime-valid error control across 400 null trials; [tools/replay_scheduler.py](tools/replay_scheduler.py) proves on Salesforce ComputeWise `pkg-halving` that `keep_top_k=1` drops late winner `circuit-muon` (**+0.02268 regret**), whereas `SafeHalvingScheduler(keep_top_k=2)` preserves `circuit-muon` (**0.0 regret**) while saving **36.1%** compute.
 - **Autoresearch parity:** [recipes/autoresearch/](recipes/autoresearch/README.md) wraps pinned Karpathy `autoresearch` (`228791fb`) with seed propagation, dual clocks (`train_s`, `wall_s`), checkpoint export, and independent logit-based `val_bpb` verification (**`diff = 0.0`**).
 - **Not a smarter agent (honest null result):** Prior real-agent pilots on short 30 s tasks found **no quality advantage** (`-0.0075, p = 0.28`). Multi-arm comparison against Outerloop and upstream `autoresearch` is specified in [benchmarks/compare_protocol.py](benchmarks/compare_protocol.py).
 
@@ -44,9 +44,10 @@ python install.py --target /path/to/your/repo --dry-run
 python install.py --target /path/to/your/repo --sandbox auto
 # Add `--agents all` for Claude Code + Codex + Cursor (or `--agents claude,gemini`)
 ```
-Optional editable CLI install (`nn` single-word CLI, still zero dependencies):
+Optional CLI install (`nn` and `nnharness` entrypoints via `pip` or `uvx`, still zero dependencies):
 ```bash
 pip install -e . --no-build-isolation
+# Or zero-install: uvx nnharness --version
 nn doctor
 nn plan --task my-model --metric val/loss --direction minimize --seeds 1,2,3
 ```
@@ -56,9 +57,9 @@ nn plan --task my-model --metric val/loss --direction minimize --seeds 1,2,3
 2. Verify wiring & Protection Level: `python .claude/skills/nn-training/scripts/expctl.py selftest` and `... doctor`.
 3. Fill in the Project card in [KICKOFF_PROMPT.md](KICKOFF_PROMPT.md) and paste it into the agent.
 
-## 4-Stage SOTA Lifecycle, v3 Control Plane & 8 Opt-In `uv` Recipe Packs
+## 4-Stage SOTA Lifecycle, v4 Control Plane, CI Action & 8 Opt-In `uv` Recipe Packs
 
-The harness follows a strict **Plan → Train → Eval → Export → Finalize** lifecycle (`nn plan` → `nn profile` + `runlog.preflight_check()` + `nn launch`/`nn wrap` → `nn score --isolate` + `nn compare --claim` + `nn verify --trajectory` + `nn alerts` → `nn export-check` + `nn report` + `nn finalize --dry-run`), paired with strictly read-only `nn mcp`, zero-dep live SSE `nn ui`, no-daemon Slurm HPC (`nn remote`), and opt-in v3 search intelligence (`nn loop start --topology tree --tree-debug-budget 2 --novelty-threshold 0.88 --model-pool fast,strong --async-plan`).
+The harness follows a strict **Plan → Train → Eval → Export → Finalize** lifecycle (`nn plan` → `nn profile` + `runlog.preflight_check()` + `nn launch`/`nn wrap` → `nn score --isolate` + `nn compare --claim` + `nn val-budget` + `nn verify --trajectory --signature` + `nn alerts` → `nn export-check` + `nn report` + `nn finalize --dry-run`), paired with zero-trust OpenSSH Ed25519 attestation signing (`nn sign`), strictly read-only `nn mcp`, zero-dep live SSE `nn ui` (with opt-in human-only `--interactive` Bearer-token steering & two-way HITL webhook payloads), reusable GitHub Action `.github/actions/verify-ml-pr`, `.claude-plugin/` marketplace manifests, no-daemon Slurm HPC (`nn remote`), and opt-in search intelligence (`nn loop start --topology pareto|tree --safe-halving --evalue-gate --tree-debug-budget 2 --novelty-threshold 0.88 --model-pool fast,strong --async-plan`).
 
 Eight isolated, opt-in `uv` SOTA ML & interop packs live under `recipes/` (leaving the stdlib core dependency-free):
 `pretrain` · `rlvr` · `flora-floodgates` · `autoresearch` · `tabular-ts` · `gepa` · `autokernel` · `harbor` — see [docs/RECIPES.md](docs/RECIPES.md).
@@ -67,9 +68,10 @@ Eight isolated, opt-in `uv` SOTA ML & interop packs live under `recipes/` (leavi
 
 | Read | For |
 |---|---|
-| [CHANGELOG.md](CHANGELOG.md) | SemVer v3.0.0 release notes & Guard behaviour log |
+| [CHANGELOG.md](CHANGELOG.md) | SemVer v4.0.0 release notes & Guard behaviour log |
 | [docs/EVIDENCE.md](docs/EVIDENCE.md) | Measured evidence ledger, platform qualification matrix & offline repro commands |
-| [docs/SECURITY.md](docs/SECURITY.md) | One-page threat model, 5 layers, Protection Levels 1–4 & platform limits |
+| [docs/SECURITY.md](docs/SECURITY.md) | One-page threat model, 5 layers, zero-trust Ed25519 signing, Protection Levels 1–4 & platform limits |
+| [docs/MODEL_PROFILES.md](docs/MODEL_PROFILES.md) | Cross-model calibration guide (Claude, Codex, Gemini) & `--model-pool` pairings |
 | [docs/RECIPES.md](docs/RECIPES.md) | Zero-edit HF/Lightning/regex wrappers, PyTorch integration & 8 opt-in `uv` SOTA packs |
 | [docs/PROMPT_PROOF_AUDIT.md](docs/PROMPT_PROOF_AUDIT.md) | Hardened prompt engineering audit, token budgets, criteria & GEPA optimizer handoff |
 | [docs/GUIDE.md](docs/GUIDE.md) | Step-by-step usage guide & scenarios (`nnloop`, `nnremote`, worktrees) |

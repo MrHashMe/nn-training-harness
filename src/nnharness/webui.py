@@ -8,17 +8,20 @@ Hard invariants:
 - Strictly sealed-path safe (never exposes `sealed_paths`, `.env*`, or `sealed_tokens`).
 
 Endpoints:
-  GET /                    Self-contained dark/light inline-SVG dashboard
-  GET /api/state           Protection Level, integrity chain, spend/ROI, active alerts
-  GET /api/runs            Ranked runs, downsampled curves, Pareto frontier, evaluator deltas
-  GET /api/lineage         Linear / branch-on-stall / MAP-Elites / UCT tree + FailureMemory/DEAD_ENDS
-  GET /api/diff?a=..&b=..  Bounded sealed-path-safe unified diff between two runs/commits
-  GET /api/events          Server-Sent Events (`text/event-stream`) emitting `event: state`
-                           (supports `?once=1` for instant deterministic testing)
+  GET /                             Self-contained dark/light inline-SVG dashboard
+  GET /api/state                    Protection Level, integrity chain, spend/ROI, cache pacing, alerts
+  GET /api/runs                     Ranked runs, downsampled curves, Pareto frontier, visual artifacts
+  GET /api/lineage                  Linear / branch-on-stall / MAP-Elites / UCT tree + FailureMemory/DEAD_ENDS
+  GET /api/diff?a=..&b=..           Bounded sealed-path-safe unified diff between two runs/commits
+  GET /api/artifact/<run>/<file>    Sandboxed allowlisted visual artifact (PNG/JPEG/WebP/sanitized SVG)
+  GET /api/events                   Server-Sent Events (`text/event-stream`) emitting `event: state`
+                                    (supports `?once=1` for instant deterministic testing)
 """
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import hmac
 import html
 import json
@@ -53,6 +56,7 @@ from .mcp_server import (
     query_failure_memory_and_lessons,
 )
 from .protection import detect_protection_level, protection_banner
+from .score import validate_visual_artifact
 from .version import VERSION
 
 
@@ -324,6 +328,7 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
         },
         "roi": roi,
         "val_budget": alerts_res.get("val_budget"),
+        "cache_pacing": alerts_res.get("cache_pacing"),
         "campaigns": campaigns,
         "alerts": {
             "count": alerts_res["alert_count"],
@@ -562,7 +567,7 @@ _DASHBOARD_TEMPLATE = r"""<!doctype html>
   main { max-width: 1440px; margin: 0 auto; padding: 16px 20px 40px; display: grid; gap: 16px; }
   #alert-banner { display: none; border-radius: 8px; padding: 12px 14px; border: 1px solid var(--warn); background: rgba(245,158,11,0.12); }
   #alert-banner.crit { border-color: var(--crit); background: rgba(239,68,68,0.14); }
-  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
   .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 16px; }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
   .card h2 { margin: 0 0 10px; font-size: 0.96rem; display: flex; justify-content: space-between; align-items: center; color: var(--text); }
@@ -594,6 +599,11 @@ _DASHBOARD_TEMPLATE = r"""<!doctype html>
   .badge.draft, .badge.info { color: var(--info); border-color: var(--info); }
   .dead-list { max-height: 280px; overflow: auto; display: grid; gap: 8px; }
   .dead-item { background: var(--surface2); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-size: 0.82rem; }
+  .vis-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; margin-top: 8px; }
+  .vis-col { background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: grid; gap: 10px; align-content: start; }
+  .vis-card { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; display: grid; gap: 6px; }
+  .vis-img { max-width: 100%; max-height: 280px; object-fit: contain; border-radius: 4px; background: var(--surface); display: block; margin: 0 auto; }
+  .vis-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; font-size: 0.76rem; font-family: var(--mono); color: var(--muted); }
 </style>
 </head>
 <body>
@@ -634,6 +644,12 @@ _DASHBOARD_TEMPLATE = r"""<!doctype html>
       <h2><span>Compute &amp; ROI</span></h2>
       <div class="kpi" id="kpi-roi">-</div>
       <div class="muted" id="kpi-roi-sub">0 GPU-h | 0 tokens</div>
+    </div>
+    <div class="card" id="card-cache-pacing">
+      <h2><span>Prompt Cache Pacing</span><span class="muted" id="kpi-cache-ttl">idle</span></h2>
+      <div class="kpi" id="kpi-cache-hit">-</div>
+      <div class="meter"><span id="cache-hit-bar" style="width:0%"></span></div>
+      <div class="muted" id="kpi-cache-sub">No cache pacing telemetry yet</div>
     </div>
   </section>
 
@@ -698,6 +714,24 @@ _DASHBOARD_TEMPLATE = r"""<!doctype html>
     <div class="card">
       <h2><span>FailureMemory &amp; DEAD_ENDS</span><span class="muted" id="dead-meta"></span></h2>
       <div class="dead-list" id="dead-list"></div>
+    </div>
+  </section>
+
+  <section class="card" id="visual-compare-panel">
+    <h2>
+      <span>Visual Acceptance (Before vs. After)</span>
+      <span class="muted" id="vis-meta">No registered visual artifacts yet</span>
+    </h2>
+    <div class="controls">
+      <label class="muted" for="vis-before">Before:</label>
+      <select id="vis-before"></select>
+      <label class="muted" for="vis-after">After:</label>
+      <select id="vis-after"></select>
+      <span class="muted" id="vis-delta"></span>
+    </div>
+    <div class="vis-grid">
+      <div class="vis-col" id="vis-col-before"></div>
+      <div class="vis-col" id="vis-col-after"></div>
     </div>
   </section>
 
@@ -848,6 +882,25 @@ _DASHBOARD_TEMPLATE = r"""<!doctype html>
 
     $("kpi-roi").textContent = roi.gain_per_usd != null ? (fmtNum(roi.gain_per_usd, 4) + " / $") : (roi.verified_gain ? ("+" + fmtNum(roi.verified_gain, 4)) : "-");
     $("kpi-roi-sub").textContent = Number(roi.total_gpu_hours || 0).toFixed(2) + " GPU-h | " + String(roi.total_tokens || 0) + " tokens";
+
+    // Prompt Cache Pacing gauge
+    const cp = st.cache_pacing || null;
+    const cBar = $("cache-hit-bar");
+    if (cp && Number(cp.total_turns || 0) > 0) {
+      const hitPct = Math.round(Number(cp.overall_cache_hit_ratio || 0) * 1000) / 10;
+      const breaches = Number(cp.ttl_breaches || 0);
+      $("kpi-cache-hit").textContent = hitPct.toFixed(1) + "%";
+      $("kpi-cache-ttl").textContent = breaches + " TTL breach(es)";
+      cBar.style.width = Math.min(100, Math.max(0, Math.round(hitPct))) + "%";
+      cBar.className = (breaches > 0 || hitPct < 60) ? "crit" : (hitPct < 80 ? "warn" : "");
+      $("kpi-cache-sub").textContent = "Saved $" + Number(cp.total_saved_usd || 0).toFixed(4) + " | Penalty $" + Number(cp.total_miss_penalty_usd || 0).toFixed(4);
+    } else {
+      $("kpi-cache-hit").textContent = "-";
+      $("kpi-cache-ttl").textContent = "idle";
+      cBar.style.width = "0%";
+      cBar.className = "";
+      $("kpi-cache-sub").textContent = "No cache pacing telemetry yet";
+    }
   }
 
   function renderCurves(runsPayload) {
@@ -1006,7 +1059,125 @@ _DASHBOARD_TEMPLATE = r"""<!doctype html>
       selB.value = prevB || runs[0].run_id;
     }
     renderCurves(runsPayload);
+    renderVisualCompare(runsPayload);
   }
+
+  function artifactSrcUrl(runId, filename) {
+    const key = String(runId) + "/" + String(filename);
+    if (STATIC_SNAPSHOT && STATIC_SNAPSHOT.static_artifacts && typeof STATIC_SNAPSHOT.static_artifacts[key] === "string") {
+      const uri = STATIC_SNAPSHOT.static_artifacts[key];
+      if (uri.startsWith("data:image/")) return uri;
+      return "";
+    }
+    if (STATIC_SNAPSHOT) return "";
+    const encodedRel = String(filename).split("/").map(encodeURIComponent).join("/");
+    return "/api/artifact/" + encodeURIComponent(String(runId)) + "/" + encodedRel;
+  }
+
+  function renderVisualColumn(colEl, label, run) {
+    clearEl(colEl);
+    const hdr = document.createElement("div");
+    hdr.style.display = "flex";
+    hdr.style.justifyContent = "space-between";
+    hdr.style.alignItems = "center";
+    const strong = document.createElement("strong");
+    strong.textContent = label + ": " + (run ? run.run_id : "-");
+    hdr.appendChild(strong);
+    const sc = document.createElement("span");
+    sc.className = "badge " + (run && run.independently_scored ? "ok" : "info");
+    sc.textContent = (run && run.metric_value != null) ? ("score " + fmtNum(run.metric_value, 6)) : "unscored";
+    hdr.appendChild(sc);
+    colEl.appendChild(hdr);
+
+    const arts = (run && Array.isArray(run.visual_artifacts)) ? run.visual_artifacts : [];
+    if (arts.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = "No registered visual artifacts for this run.";
+      colEl.appendChild(empty);
+      return;
+    }
+    for (const art of arts) {
+      const card = document.createElement("div");
+      card.className = "vis-card";
+      const src = artifactSrcUrl(run.run_id, art.filename);
+      if (src) {
+        const img = document.createElement("img");
+        img.className = "vis-img";
+        img.src = src;
+        img.alt = String(run.run_id) + " / " + String(art.filename);
+        img.loading = "lazy";
+        card.appendChild(img);
+      } else {
+        const na = document.createElement("div");
+        na.className = "muted";
+        na.textContent = "Artifact preview unavailable in static export (exceeded inline size cap).";
+        card.appendChild(na);
+      }
+      const meta = document.createElement("div");
+      meta.className = "vis-meta";
+      const fn = document.createElement("span");
+      fn.textContent = String(art.filename || "");
+      const info = document.createElement("span");
+      const shaShort = art.sha256 ? String(art.sha256).slice(0, 12) : "n/a";
+      const bytesTxt = (art.size_bytes != null) ? (String(art.size_bytes) + " B") : "";
+      info.textContent = String(art.mime || "") + " | " + bytesTxt + " | sha256:" + shaShort;
+      meta.appendChild(fn);
+      meta.appendChild(info);
+      card.appendChild(meta);
+      colEl.appendChild(card);
+    }
+  }
+
+  function renderVisualCompare(runsPayload) {
+    const selB = $("vis-before");
+    const selA = $("vis-after");
+    const meta = $("vis-meta");
+    const deltaEl = $("vis-delta");
+    const colB = $("vis-col-before");
+    const colA = $("vis-col-after");
+    if (!selB || !selA) return;
+    const allRuns = (runsPayload && Array.isArray(runsPayload.runs)) ? runsPayload.runs : [];
+    const visRuns = allRuns.filter((r) => Array.isArray(r.visual_artifacts) && r.visual_artifacts.length > 0);
+    const prevB = selB.value, prevA = selA.value;
+    clearEl(selB); clearEl(selA);
+    if (visRuns.length === 0) {
+      meta.textContent = "No registered visual artifacts yet";
+      deltaEl.textContent = "";
+      renderVisualColumn(colB, "Before", null);
+      renderVisualColumn(colA, "After", null);
+      return;
+    }
+    meta.textContent = visRuns.length + " run(s) with verified visual artifacts";
+    for (const r of visRuns) {
+      const o1 = document.createElement("option");
+      o1.value = r.run_id;
+      o1.textContent = r.run_id + " (" + r.visual_artifacts.length + ")";
+      const o2 = document.createElement("option");
+      o2.value = r.run_id;
+      o2.textContent = r.run_id + " (" + r.visual_artifacts.length + ")";
+      selB.appendChild(o1);
+      selA.appendChild(o2);
+    }
+    const ids = visRuns.map((r) => r.run_id);
+    selB.value = ids.includes(prevB) ? prevB : visRuns[visRuns.length - 1].run_id;
+    selA.value = ids.includes(prevA) ? prevA : visRuns[0].run_id;
+
+    const byId = {};
+    for (const r of visRuns) byId[r.run_id] = r;
+    const beforeRun = byId[selB.value] || visRuns[visRuns.length - 1];
+    const afterRun = byId[selA.value] || visRuns[0];
+    renderVisualColumn(colB, "Before", beforeRun);
+    renderVisualColumn(colA, "After", afterRun);
+    if (beforeRun && afterRun && typeof beforeRun.metric_value === "number" && typeof afterRun.metric_value === "number") {
+      const d = afterRun.metric_value - beforeRun.metric_value;
+      deltaEl.textContent = "Verified metric delta (After - Before): " + (d >= 0 ? "+" : "") + fmtNum(d, 5);
+    } else {
+      deltaEl.textContent = "";
+    }
+  }
+  $("vis-before").addEventListener("change", () => renderVisualCompare(curRuns));
+  $("vis-after").addEventListener("change", () => renderVisualCompare(curRuns));
 
   function renderLineage(lin) {
     if (!lin) return;
@@ -1294,16 +1465,141 @@ def render_dashboard_html(
     )
 
 
+_MAX_STATIC_ARTIFACT_BYTES = 2 * 1024 * 1024
+_MAX_STATIC_TOTAL_BYTES = 12 * 1024 * 1024
+
+
+def _resolve_registered_visual_artifact(
+    root: Path,
+    cfg: Dict[str, Any],
+    raw_run_id: str,
+    raw_rel: str,
+    *,
+    url_encoded: bool = True,
+) -> Tuple[int, Optional[str], Optional[bytes], Optional[str]]:
+    """Strictly resolve and verify an allowlisted visual artifact for `GET /api/artifact/<run_id>/<filename>`.
+
+    Enforces:
+    - Path traversal / null-byte / backslash / encoded-slash rejection (400)
+    - Strict allowlist against `runs/<run_id>/score.json["visual_artifacts"]` (404 if unregistered)
+    - On-disk magic-byte, symlink-escape, sealed-path, and SVG XSS validation via `validate_visual_artifact` (403/404)
+    - Constant-time SHA-256 verification against registered digest (403 on tamper)
+    """
+    if url_encoded:
+        raw_r_low = raw_run_id.lower()
+        raw_f_low = raw_rel.lower()
+        if "%2f" in raw_r_low or "%5c" in raw_r_low or "%00" in raw_r_low or "%5c" in raw_f_low or "%00" in raw_f_low:
+            return HTTPStatus.BAD_REQUEST, None, None, "Encoded path separator or null byte rejected"
+        run_id = urllib.parse.unquote(raw_run_id)
+        rel_filename = urllib.parse.unquote(raw_rel)
+    else:
+        run_id = raw_run_id
+        rel_filename = raw_rel
+    if (
+        not run_id
+        or run_id in (".", "..")
+        or run_id.startswith(".")
+        or "/" in run_id
+        or "\\" in run_id
+        or ".." in run_id
+        or "\x00" in run_id
+    ):
+        return HTTPStatus.BAD_REQUEST, None, None, f"Invalid run_id rejected: {run_id!r}"
+    if (
+        not rel_filename
+        or rel_filename.startswith("/")
+        or "\\" in rel_filename
+        or "\x00" in rel_filename
+    ):
+        return HTTPStatus.BAD_REQUEST, None, None, f"Invalid artifact path rejected: {rel_filename!r}"
+    segs = rel_filename.split("/")
+    if any(seg in ("", ".", "..") for seg in segs):
+        return HTTPStatus.BAD_REQUEST, None, None, f"Path traversal rejected: {rel_filename!r}"
+
+    root_res = Path(root).resolve()
+    runs_dir = (root_res / (cfg.get("runs_dir") or "runs")).resolve()
+    rdir = (runs_dir / run_id).resolve()
+    if rdir.parent != runs_dir:
+        return HTTPStatus.BAD_REQUEST, None, None, f"Run directory escapes runs_dir: {run_id!r}"
+    if not rdir.is_dir():
+        return HTTPStatus.NOT_FOUND, None, None, f"Run not found: {run_id!r}"
+
+    score_data = read_json_safe(rdir / "score.json")
+    reg_list = score_data.get("visual_artifacts") if isinstance(score_data, dict) else None
+    if not isinstance(reg_list, list):
+        return HTTPStatus.NOT_FOUND, None, None, f"No visual artifacts registered for run {run_id!r}"
+
+    reg_entry: Optional[Dict[str, Any]] = None
+    for item in reg_list:
+        if isinstance(item, dict) and str(item.get("filename") or "").replace("\\", "/") == rel_filename:
+            reg_entry = item
+            break
+    if reg_entry is None:
+        return HTTPStatus.NOT_FOUND, None, None, f"Artifact {rel_filename!r} is not registered in score.json"
+
+    real_path, rec, err = validate_visual_artifact(rdir, root_res, rel_filename, cfg=cfg)
+    if err or real_path is None or rec is None:
+        cand = rdir / rel_filename
+        if not cand.exists() and not cand.is_symlink():
+            return HTTPStatus.NOT_FOUND, None, None, err or "Artifact file missing"
+        return HTTPStatus.FORBIDDEN, None, None, err or "Artifact failed security validation"
+
+    try:
+        raw_bytes = real_path.read_bytes()
+    except OSError as e:
+        return HTTPStatus.NOT_FOUND, None, None, f"Could not read artifact: {e}"
+
+    actual_sha = hashlib.sha256(raw_bytes).hexdigest()
+    if not hmac.compare_digest(actual_sha, str(rec.get("sha256") or "")):
+        return HTTPStatus.FORBIDDEN, None, None, "Artifact changed concurrently during verification"
+
+    expected_sha = str(reg_entry.get("sha256") or "").strip().lower()
+    if expected_sha and not hmac.compare_digest(actual_sha.lower(), expected_sha):
+        return HTTPStatus.FORBIDDEN, None, None, "Visual artifact SHA-256 digest mismatch (tampered on disk)"
+
+    return HTTPStatus.OK, str(rec["mime"]), raw_bytes, None
+
+
+def _collect_static_visual_artifacts(root: Path, cfg: Dict[str, Any], runs: List[Dict[str, Any]]) -> Dict[str, str]:
+    """Embed allowlisted, verified visual artifacts as base64 data URIs for air-gapped static HTML export."""
+    out: Dict[str, str] = {}
+    total_bytes = 0
+    for r in runs:
+        rid = str(r.get("run_id") or "")
+        arts = r.get("visual_artifacts")
+        if not rid or not isinstance(arts, list):
+            continue
+        for item in arts:
+            if not isinstance(item, dict):
+                continue
+            fname = str(item.get("filename") or "")
+            if not fname:
+                continue
+            status, mime, body, err = _resolve_registered_visual_artifact(root, cfg, rid, fname, url_encoded=False)
+            if status != HTTPStatus.OK or not mime or body is None or err:
+                continue
+            if len(body) > _MAX_STATIC_ARTIFACT_BYTES or (total_bytes + len(body)) > _MAX_STATIC_TOTAL_BYTES:
+                continue
+            b64 = base64.b64encode(body).decode("ascii")
+            out[f"{rid}/{fname}"] = f"data:{mime};base64,{b64}"
+            total_bytes += len(body)
+    return out
+
+
 def export_static_html(root: Path, out_path: Path) -> Dict[str, Any]:
     """Export a frozen, self-contained offline HTML dashboard artifact to `out_path`."""
     root = Path(root).resolve()
+    cfg = load_config(root)
     out_p = Path(out_path)
     if not out_p.is_absolute():
         out_p = (root / out_p).resolve()
+    runs_payload = collect_runs_payload(root)
+    static_artifacts = _collect_static_visual_artifacts(root, cfg, runs_payload.get("runs") or [])
     snapshot = {
         "state": collect_dashboard_state(root),
-        "runs": collect_runs_payload(root),
+        "runs": runs_payload,
         "lineage": collect_lineage_payload(root),
+        "static_artifacts": static_artifacts,
     }
     html_doc = render_dashboard_html(root, static_snapshot=snapshot)
     out_p.parent.mkdir(parents=True, exist_ok=True)
@@ -1314,6 +1610,7 @@ def export_static_html(root: Path, out_path: Path) -> Dict[str, Any]:
         "bytes": len(html_doc.encode("utf-8")),
         "runs": snapshot["runs"]["total_runs"],
         "alerts": snapshot["state"]["alerts"]["count"],
+        "embedded_artifacts": len(static_artifacts),
     }
 
 
@@ -1561,6 +1858,19 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         data = (json.dumps(obj, indent=2, default=str) + "\n").encode("utf-8")
         self._send_bytes(status, "application/json; charset=utf-8", data, extra_headers=extra_headers)
 
+    def _send_sandboxed_artifact(self, content_type: str, body: bytes) -> None:
+        """Send an allowlisted visual artifact with strict sandboxed CSP (`default-src 'none'; sandbox`)."""
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
     def _check_host_header(self) -> bool:
         bound_host = getattr(self.server, "bound_host", "127.0.0.1")
         if not _is_allowed_host_header(self.headers.get("Host"), bound_host=bound_host):
@@ -1685,6 +1995,20 @@ class _DashboardHandler(BaseHTTPRequestHandler):
 
         if route == "/api/events":
             self._handle_sse(root, qs)
+            return
+
+        if route.startswith("/api/artifact/"):
+            suffix = route[len("/api/artifact/"):]
+            if "/" not in suffix:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Expected /api/artifact/<run_id>/<filename>"})
+                return
+            raw_run_id, raw_rel = suffix.split("/", 1)
+            cfg = load_config(root)
+            status_code, mime, body_bytes, err = _resolve_registered_visual_artifact(root, cfg, raw_run_id, raw_rel)
+            if status_code != HTTPStatus.OK or not mime or body_bytes is None:
+                self._send_json(status_code, {"ok": False, "error": err or "Artifact unavailable"})
+                return
+            self._send_sandboxed_artifact(mime, body_bytes)
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown endpoint: {route}"})

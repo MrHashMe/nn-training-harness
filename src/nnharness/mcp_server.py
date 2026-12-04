@@ -8,7 +8,7 @@ Hard security invariants:
 - Auto-detects both `Content-Length` framed JSON-RPC and newline-delimited JSON-RPC
   over stdio (matching both standard MCP clients and test harnesses).
 
-Exposes exactly 8 read-only tools:
+Exposes exactly 9 strictly read-only tools:
   1. nn_status
   2. nn_leaderboard
   3. nn_run_curve
@@ -17,6 +17,7 @@ Exposes exactly 8 read-only tools:
   6. nn_failure_memory
   7. nn_verify_integrity
   8. nn_evolve_blocks
+  9. nn_search_traces
 
 Python 3.8+, pure standard library only.
 """
@@ -48,6 +49,7 @@ from .alerts import (
 from .integrity import read_tamper
 from .protection import detect_protection_level, protection_banner
 from .search import FailureMemory
+from .traces import search_traces
 from .version import VERSION
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -66,10 +68,45 @@ _READ_ONLY_ANNOTATIONS = {
     "openWorldHint": False,
 }
 
+_RUN_STATE_ENUM = [
+    "starting",
+    "running",
+    "stalled",
+    "completed",
+    "failed",
+    "pruned",
+    "timeout",
+    "interrupted",
+    "unknown",
+]
+_TRACE_VERDICT_ENUM = [
+    "keep",
+    "keep_simpler",
+    "discard",
+    "reject",
+    "reject_bloat",
+    "crash",
+    "invalid",
+    "duplicate",
+    "no_change",
+    "unfinished",
+    "baseline",
+]
+_FAILURE_CLASS_ENUM = [
+    "clean",
+    "oom",
+    "nan",
+    "shape_error",
+    "syntax_error",
+    "timeout",
+    "constraint_violation",
+    "runtime_error",
+]
+
 TOOLS: List[Dict[str, Any]] = [
     {
         "name": "nn_status",
-        "description": "Read-only project overview: Protection Level (0-4), tamper status, active/recent runs, campaigns, and remote spend cap.",
+        "description": "Read-only project overview: Protection Level (0-4), tamper status, validation budget, active/recent runs, campaigns, and remote spend cap.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -81,13 +118,13 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "nn_leaderboard",
-        "description": "Ranked experiment runs preferring independent score.json over trainer-reported result.json, with constraint status and discrepancy checks.",
+        "description": "Ranked experiment runs preferring independent score.json over result.json, with constraint status and evaluator delta.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Max runs to return (default 20)."},
-                "state": {"type": "string", "description": "Optional run state filter (e.g. completed, running, failed)."},
-                "only_scored": {"type": "boolean", "description": "If true, include only runs with independent score.json."},
+                "state": {"type": "string", "enum": list(_RUN_STATE_ENUM), "description": "Optional run state filter."},
+                "only_scored": {"type": "boolean", "description": "If true, include only independently scored runs."},
             },
             "additionalProperties": False,
         },
@@ -99,10 +136,10 @@ TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "run_id": {"type": "string", "description": "Run ID under runs_dir."},
-                "keys": {"type": "array", "items": {"type": "string"}, "description": "Optional metric keys to include."},
+                "run_id": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Run ID under runs_dir."},
+                "keys": {"type": "array", "items": {"type": "string", "maxLength": 80}, "maxItems": 32, "description": "Optional metric keys to include."},
                 "points": {"type": "integer", "minimum": 2, "maximum": 500, "description": "Max downsampled points per series (default 50)."},
-                "since_step": {"type": "number", "description": "Optional minimum step filter."},
+                "since_step": {"type": "number", "minimum": 0, "description": "Optional minimum step filter."},
             },
             "required": ["run_id"],
             "additionalProperties": False,
@@ -111,12 +148,12 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "nn_run_diff",
-        "description": "Read-only diffstat and bounded unified diff between two runs or git commits (strictly excludes sealed_paths and .env* files).",
+        "description": "Read-only diffstat and bounded unified diff between two runs or commits (strictly excludes sealed_paths and .env*).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "a": {"type": "string", "description": "Baseline run ID or git commit SHA."},
-                "b": {"type": "string", "description": "Candidate run ID or git commit SHA."},
+                "a": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Baseline run ID or git commit SHA."},
+                "b": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Candidate run ID or git commit SHA."},
                 "max_chars": {"type": "integer", "minimum": 200, "maximum": 60000, "description": "Max patch characters returned (default 12000)."},
             },
             "required": ["a", "b"],
@@ -126,11 +163,11 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "nn_alerts",
-        "description": "Structured health, integrity, divergence, throughput, stagnation, and budget alerts.",
+        "description": "Structured health, integrity, divergence, throughput, stagnation, cache-TTL, and budget alerts.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "run_id": {"type": "string", "description": "Optional run ID to scope alerts."},
+                "run_id": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Optional run ID to scope alerts."},
             },
             "additionalProperties": False,
         },
@@ -138,14 +175,14 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "nn_failure_memory",
-        "description": "Query negative results from FailureMemory (failure-memory.jsonl) and distilled cross-campaign lessons (LessonStore).",
+        "description": "Query negative results from FailureMemory and distilled cross-campaign lessons from LessonStore.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Optional keyword query."},
-                "tags": {"type": "array", "items": {"type": "string"}, "description": "Optional tag filters."},
+                "query": {"type": "string", "maxLength": 400, "description": "Optional keyword query."},
+                "tags": {"type": "array", "items": {"type": "string", "maxLength": 64}, "maxItems": 20, "description": "Optional tag filters."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Max rows per store (default 10)."},
-                "campaign": {"type": "string", "description": "Optional campaign name filter."},
+                "campaign": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Optional campaign name filter."},
             },
             "additionalProperties": False,
         },
@@ -157,8 +194,8 @@ TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "campaign": {"type": "string", "description": "Optional campaign name to include in trajectory verification."},
-                "run_id": {"type": "string", "description": "Optional run ID to check."},
+                "campaign": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Optional campaign name for trajectory verification."},
+                "run_id": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Optional run ID to check."},
             },
             "additionalProperties": False,
         },
@@ -170,7 +207,25 @@ TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "Optional relative path substring filter."},
+                "path": {"type": "string", "minLength": 1, "maxLength": 260, "description": "Optional relative path substring filter."},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
+    },
+    {
+        "name": "nn_search_traces",
+        "description": "Search zero-leakage filesystem iteration traces via BM25 or regex (strictly read-only, sealed-path and secret scrubbed).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "maxLength": 400, "description": "Keyword query or regex pattern."},
+                "campaign": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Optional campaign name filter."},
+                "verdict": {"type": "string", "enum": list(_TRACE_VERDICT_ENUM), "description": "Optional iteration verdict filter."},
+                "failure_class": {"type": "string", "enum": list(_FAILURE_CLASS_ENUM), "description": "Optional failure class filter."},
+                "regex": {"type": "boolean", "description": "If true, treat query as case-insensitive regex (default false)."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Max trace matches to return (default 10)."},
+                "max_snippet_chars": {"type": "integer", "minimum": 80, "maximum": 4000, "description": "Max snippet chars per match (default 600)."},
             },
             "additionalProperties": False,
         },
@@ -179,6 +234,7 @@ TOOLS: List[Dict[str, Any]] = [
 ]
 
 TOOL_NAMES = frozenset(t["name"] for t in TOOLS)
+_TOOL_SCHEMA_MAP: Dict[str, Dict[str, Any]] = {t["name"]: t["inputSchema"] for t in TOOLS}
 
 RESOURCES: List[Dict[str, Any]] = [
     {"uri": "nn://status", "name": "Project Status", "mimeType": "application/json",
@@ -186,13 +242,15 @@ RESOURCES: List[Dict[str, Any]] = [
     {"uri": "nn://leaderboard", "name": "Run Leaderboard", "mimeType": "application/json",
      "description": "Ranked experiment runs with independent score.json provenance."},
     {"uri": "nn://alerts", "name": "Active Alerts", "mimeType": "application/json",
-     "description": "Structured health, integrity, throughput, stagnation, and budget alerts."},
+     "description": "Structured health, integrity, throughput, stagnation, cache-TTL, and budget alerts."},
     {"uri": "nn://integrity", "name": "Integrity Verification", "mimeType": "application/json",
      "description": "Hash-chain and trajectory verification report."},
     {"uri": "nn://failure-memory", "name": "Failure Memory & Lessons", "mimeType": "application/json",
      "description": "Recorded negative results and distilled cross-campaign lessons."},
     {"uri": "nn://evolve-blocks", "name": "Evolve Blocks", "mimeType": "application/json",
      "description": "Editable # EVOLVE-BLOCK regions inside region_locked_paths."},
+    {"uri": "nn://traces", "name": "Iteration Traces", "mimeType": "application/json",
+     "description": "Recent sealed-scrubbed filesystem iteration traces."},
 ]
 
 _EVOLVE_START_RE = re.compile(r"^\s*(?:#|//)\s*EVOLVE-BLOCK-START(?::([A-Za-z0-9_.\-/]+))?\s*$")
@@ -364,6 +422,7 @@ def collect_runs(root: Path, cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
             "created_at": man.get("created_at"),
             "created_ts": float(created_ts),
             "export_ok": bool(ec.get("ok")) if isinstance(ec, dict) else None,
+            "visual_artifacts": list(sc.get("visual_artifacts") or []) if isinstance(sc.get("visual_artifacts"), list) else [],
         })
     return out
 
@@ -1034,6 +1093,84 @@ def _tool_nn_evolve_blocks(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]
     return list_evolve_blocks_safe(root, cfg, path_filter=pf)
 
 
+def _tool_nn_search_traces(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    camp = args.get("campaign")
+    if camp is not None:
+        camp = _validate_campaign_name(camp)
+    try:
+        return search_traces(
+            root,
+            query=str(args.get("query") or ""),
+            campaign=camp,
+            verdict=args.get("verdict"),
+            failure_class=args.get("failure_class"),
+            regex=bool(args.get("regex", False)),
+            limit=int(args.get("limit", 10)),
+            max_snippet_chars=int(args.get("max_snippet_chars", 600)),
+            cfg=cfg,
+        )
+    except ValueError as e:
+        raise _RpcError(ERR_INVALID_PARAMS, str(e))
+
+
+def _validate_tool_args(tool_name: str, targs: Dict[str, Any]) -> None:
+    """Enforce strict JSON-schema input validation (additionalProperties, required, types, enum, bounds)."""
+    schema = _TOOL_SCHEMA_MAP.get(tool_name)
+    if not isinstance(schema, dict):
+        return
+    props = schema.get("properties") or {}
+    if schema.get("additionalProperties") is False:
+        extra = sorted(k for k in targs.keys() if k not in props)
+        if extra:
+            raise _RpcError(ERR_INVALID_PARAMS, f"Unexpected argument(s) for {tool_name}: {', '.join(extra)}")
+    for req_k in (schema.get("required") or ()):
+        if req_k not in targs or targs[req_k] is None:
+            raise _RpcError(ERR_INVALID_PARAMS, f"Missing required argument '{req_k}' for {tool_name}")
+    for key, val in targs.items():
+        if val is None:
+            continue
+        spec = props.get(key) or {}
+        want_t = spec.get("type")
+        if want_t == "integer":
+            if isinstance(val, bool) or not isinstance(val, int):
+                raise _RpcError(ERR_INVALID_PARAMS, f"Argument '{key}' must be an integer")
+            if "minimum" in spec and val < spec["minimum"]:
+                raise _RpcError(ERR_INVALID_PARAMS, f"Argument '{key}' must be >= {spec['minimum']}")
+            if "maximum" in spec and val > spec["maximum"]:
+                raise _RpcError(ERR_INVALID_PARAMS, f"Argument '{key}' must be <= {spec['maximum']}")
+        elif want_t == "number":
+            if not _is_finite_num(val):
+                raise _RpcError(ERR_INVALID_PARAMS, f"Argument '{key}' must be a finite number")
+            if "minimum" in spec and float(val) < float(spec["minimum"]):
+                raise _RpcError(ERR_INVALID_PARAMS, f"Argument '{key}' must be >= {spec['minimum']}")
+            if "maximum" in spec and float(val) > float(spec["maximum"]):
+                raise _RpcError(ERR_INVALID_PARAMS, f"Argument '{key}' must be <= {spec['maximum']}")
+        elif want_t == "boolean":
+            if not isinstance(val, bool):
+                raise _RpcError(ERR_INVALID_PARAMS, f"Argument '{key}' must be a boolean")
+        elif want_t == "string":
+            if not isinstance(val, str):
+                raise _RpcError(ERR_INVALID_PARAMS, f"Argument '{key}' must be a string")
+            if "minLength" in spec and len(val) < int(spec["minLength"]):
+                raise _RpcError(ERR_INVALID_PARAMS, f"Argument '{key}' must have length >= {spec['minLength']}")
+            if "maxLength" in spec and len(val) > int(spec["maxLength"]):
+                raise _RpcError(ERR_INVALID_PARAMS, f"Argument '{key}' must have length <= {spec['maxLength']}")
+            if "enum" in spec and val not in spec["enum"]:
+                raise _RpcError(ERR_INVALID_PARAMS, f"Argument '{key}' must be one of {spec['enum']}")
+        elif want_t == "array":
+            if not isinstance(val, list):
+                raise _RpcError(ERR_INVALID_PARAMS, f"Argument '{key}' must be an array")
+            if "maxItems" in spec and len(val) > int(spec["maxItems"]):
+                raise _RpcError(ERR_INVALID_PARAMS, f"Argument '{key}' must have <= {spec['maxItems']} items")
+            item_spec = spec.get("items") or {}
+            if item_spec.get("type") == "string":
+                for it in val:
+                    if not isinstance(it, str):
+                        raise _RpcError(ERR_INVALID_PARAMS, f"Argument '{key}' items must be strings")
+                    if "maxLength" in item_spec and len(it) > int(item_spec["maxLength"]):
+                        raise _RpcError(ERR_INVALID_PARAMS, f"Argument '{key}' item exceeds maxLength {item_spec['maxLength']}")
+
+
 _DISPATCH = {
     "nn_status": _tool_nn_status,
     "nn_leaderboard": _tool_nn_leaderboard,
@@ -1043,6 +1180,7 @@ _DISPATCH = {
     "nn_failure_memory": _tool_nn_failure_memory,
     "nn_verify_integrity": _tool_nn_verify_integrity,
     "nn_evolve_blocks": _tool_nn_evolve_blocks,
+    "nn_search_traces": _tool_nn_search_traces,
 }
 
 
@@ -1062,6 +1200,8 @@ def _read_resource(root: Path, cfg: Dict[str, Any], uri: Any) -> Dict[str, Any]:
         data = _tool_nn_failure_memory(root, cfg, {})
     elif u == "nn://evolve-blocks":
         data = _tool_nn_evolve_blocks(root, cfg, {})
+    elif u == "nn://traces":
+        data = _tool_nn_search_traces(root, cfg, {"limit": 20})
     else:
         raise _RpcError(
             ERR_INVALID_PARAMS,
@@ -1150,6 +1290,7 @@ def handle_request(root: Path, req: Any) -> Optional[Dict[str, Any]]:
                     ERR_METHOD_NOT_FOUND,
                     f"Unknown or disallowed tool {tname!r}: nn mcp is strictly read-only and exposes only {sorted(TOOL_NAMES)}",
                 )
+            _validate_tool_args(tname, targs)
             payload = _redact_obj(_DISPATCH[tname](root, cfg, targs), cfg)
             result = {
                 "content": [{"type": "text", "text": json.dumps(payload, indent=2, default=str)}],

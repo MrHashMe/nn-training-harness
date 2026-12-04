@@ -586,11 +586,11 @@ def test_mcp_server(s: kitlib.Suite) -> None:
             len(nd_resps) == 5
             and nd_resps[0]["result"]["serverInfo"]["readOnly"] is True
             and nd_resps[1]["result"] == {}
-            and len(tools_list) == 8
+            and len(tools_list) == 9
             and all(t["annotations"]["readOnlyHint"] is True and t["annotations"]["destructiveHint"] is False for t in tools_list)
             and len(nd_resps[3]["result"]["resources"]) >= 6
             and nd_resps[4]["result"]["contents"][0]["uri"] == "nn://status",
-            "NDJSON stdio round-trip: initialize, silent notification, ping, 8 read-only tools, resources/list+read",
+            "NDJSON stdio round-trip: initialize, silent notification, ping, 9 read-only tools, resources/list+read",
             "t7.mcp.ndjson_protocol",
         )
 

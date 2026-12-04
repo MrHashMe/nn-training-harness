@@ -1065,6 +1065,58 @@ def scan_alerts(
                 val_budget,
             ))
 
+    # 6. Prompt-Cache-TTL & Compaction Risk Alerts (`CACHE_TTL_EXCEEDED` / `CACHE_COMPACTION_RISK`)
+    cache_pacing: Dict[str, Any] = {
+        "ok": True,
+        "campaigns": [],
+        "campaign_count": 0,
+        "total_turns": 0,
+        "ttl_breaches": 0,
+        "overall_cache_hit_ratio": 0.0,
+        "total_saved_usd": 0.0,
+        "total_miss_penalty_usd": 0.0,
+        "ttl_exceeded_campaigns": [],
+        "compaction_risk_campaigns": [],
+    }
+    try:
+        from .cache_pacing import analyze_campaign_cache
+        cache_pacing = analyze_campaign_cache(root, cfg)
+    except Exception:  # noqa: BLE001
+        pass
+
+    if run_id is None:
+        ttl_breaches = int(cache_pacing.get("ttl_breaches") or 0)
+        if ttl_breaches > 0:
+            ttl_camps = list(cache_pacing.get("ttl_exceeded_campaigns") or [])
+            pen_usd = float(cache_pacing.get("total_miss_penalty_usd") or 0.0)
+            alerts.append(_make_alert(
+                "CACHE_TTL_EXCEEDED",
+                "warning",
+                None,
+                f"Prompt-cache TTL exceeded {ttl_breaches} time(s) across {', '.join(ttl_camps) or 'campaign'} "
+                f"(est. miss penalty ${pen_usd:.4f}; keep eval_s < {cache_pacing.get('recommended_max_eval_s', 260.0)}s)",
+                {
+                    "ttl_breaches": ttl_breaches,
+                    "campaigns": ttl_camps,
+                    "total_miss_penalty_usd": round(pen_usd, 6),
+                    "overall_cache_hit_ratio": cache_pacing.get("overall_cache_hit_ratio", 0.0),
+                    "recommended_max_eval_s": cache_pacing.get("recommended_max_eval_s", 260.0),
+                },
+            ))
+        comp_camps = list(cache_pacing.get("compaction_risk_campaigns") or [])
+        if comp_camps:
+            alerts.append(_make_alert(
+                "CACHE_COMPACTION_RISK",
+                "warning",
+                None,
+                f"Session approaching context-compaction boundary on {', '.join(comp_camps)}; "
+                f"rotate cleanly via staged HANDOFF.md to preserve prompt-cache efficiency",
+                {
+                    "campaigns": comp_camps,
+                    "recommended_action": "rotate session with staged <=15-line HANDOFF.md",
+                },
+            ))
+
     counts_sev = {s: 0 for s in SEVERITIES}
     counts_code: Dict[str, int] = {}
     for a in alerts:
@@ -1084,6 +1136,7 @@ def scan_alerts(
         "scanned_runs": len(target_dirs),
         "remote_spend": spend,
         "val_budget": val_budget,
+        "cache_pacing": cache_pacing,
         "scanned_at": _iso(),
     }
 

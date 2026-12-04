@@ -22,8 +22,9 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .alerts import load_config, path_is_sealed
 from .integrity import append_integrity_event, read_tamper, sha256_file
 from .version import VERSION
 
@@ -31,6 +32,17 @@ SCHEMA_SCORE = "expctl.score/v1"
 
 SECRET_ENV_RE = re.compile(
     r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|COOKIE|PRIVATE)", re.I,
+)
+
+_MAX_VISUAL_ARTIFACT_BYTES = 25 * 1024 * 1024
+_MAX_SVG_BYTES = 5 * 1024 * 1024
+_SVG_DANGEROUS_RE = re.compile(
+    r"(?:<\s*(?:script|foreignobject|iframe|embed|object|applet|meta|link|base)\b|"
+    r"\bon[a-z]+\s*=|"
+    r"(?:javascript|vbscript|livescript)\s*:|"
+    r"data\s*:\s*text/html|"
+    r"<!ENTITY\b)",
+    re.I,
 )
 
 
@@ -238,6 +250,149 @@ def _prepare_handoff_dir(ckpt: Optional[Path], run_dir: Path) -> Path:
     return hdir
 
 
+def _sniff_visual_mime(path: Path) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """Validate visual artifact magic bytes -> `(mime, kind, error)`."""
+    try:
+        size = path.stat().st_size
+    except OSError as e:
+        return None, None, f"unreadable file: {e}"
+    if size <= 0:
+        return None, None, "empty artifact file"
+    if size > _MAX_VISUAL_ARTIFACT_BYTES:
+        return None, None, f"artifact exceeds {_MAX_VISUAL_ARTIFACT_BYTES} byte cap"
+
+    try:
+        with open(path, "rb") as f:
+            head = f.read(32)
+    except OSError as e:
+        return None, None, f"could not read artifact header: {e}"
+
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png", "png", None
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg", "jpeg", None
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp", "webp", None
+
+    # SVG validation: must be valid UTF-8 XML/SVG containing `<svg` and ZERO script/event-handler XSS
+    head_txt = head.lstrip().lower()
+    if path.suffix.lower() == ".svg" or head_txt.startswith((b"<svg", b"<?xml", b"<!--")):
+        if size > _MAX_SVG_BYTES:
+            return None, None, f"SVG exceeds {_MAX_SVG_BYTES} byte cap"
+        try:
+            raw_bytes = path.read_bytes()
+        except OSError as e:
+            return None, None, f"could not read SVG: {e}"
+        if b"\x00" in raw_bytes:
+            return None, None, "SVG contains null bytes"
+        try:
+            text = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            return None, None, "SVG is not valid UTF-8"
+        if not re.search(r"<\s*svg\b", text, re.I):
+            return None, None, "file does not contain an <svg> element"
+        if _SVG_DANGEROUS_RE.search(text):
+            return None, None, "SVG rejected: contains active script, event handler, or unsafe URI/entity"
+        return "image/svg+xml", "svg", None
+
+    return None, None, "unsupported or unrecognized visual artifact magic bytes"
+
+
+def validate_visual_artifact(
+    run_dir: Path,
+    root: Path,
+    artifact_path: str,
+    *,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[Path], Optional[Dict[str, Any]], Optional[str]]:
+    """Validate one visual artifact strictly inside `run_dir` (no traversal/symlink escape/sealed/XSS)."""
+    run_dir_res = Path(run_dir).resolve()
+    root_res = Path(root).resolve()
+    cfg_eff = cfg if isinstance(cfg, dict) else load_config(root_res)
+
+    if not isinstance(artifact_path, str) or not artifact_path.strip():
+        return None, None, "artifact path must be a non-empty string"
+    raw = artifact_path.strip()
+    if "\x00" in raw:
+        return None, None, "artifact path contains null byte"
+    norm_raw = raw.replace("\\", "/")
+    parts = [p for p in norm_raw.split("/") if p]
+    if ".." in parts:
+        return None, None, f"path traversal rejected: {raw!r}"
+
+    p_raw = Path(raw)
+    cand = p_raw if p_raw.is_absolute() else (run_dir_res / p_raw)
+    try:
+        real = cand.resolve()
+    except OSError as e:
+        return None, None, f"could not resolve path: {e}"
+
+    try:
+        rel_run = real.relative_to(run_dir_res).as_posix()
+    except ValueError:
+        return None, None, f"artifact escapes run_dir (traversal or symlink blocked): {raw!r}"
+    if real == run_dir_res or not real.is_file():
+        return None, None, f"artifact is not an existing regular file inside run_dir: {raw!r}"
+
+    # Check sealed paths against root-relative path, run-relative path, and raw basename
+    check_rels = [rel_run, real.name, norm_raw]
+    try:
+        check_rels.append(real.relative_to(root_res).as_posix())
+    except ValueError:
+        pass
+    if any(path_is_sealed(r, cfg_eff) for r in check_rels):
+        return None, None, f"artifact matches sealed_paths or .env*: {raw!r}"
+
+    mime, kind, merr = _sniff_visual_mime(real)
+    if merr or not mime or not kind:
+        return None, None, merr or "invalid visual artifact"
+
+    rec = {
+        "filename": rel_run,
+        "mime": mime,
+        "kind": kind,
+        "sha256": sha256_file(real),
+        "size_bytes": real.stat().st_size,
+    }
+    return real, rec, None
+
+
+def register_visual_artifacts(
+    run_dir: Path,
+    root: Path,
+    artifact_paths: Sequence[str],
+    *,
+    cfg: Optional[Dict[str, Any]] = None,
+    update_score_json: bool = True,
+    strict: bool = False,
+) -> List[Dict[str, Any]]:
+    """Validate visual artifacts inside `run_dir`, compute SHA-256 + byte size, and record under `score.json`."""
+    run_dir_res = Path(run_dir).resolve()
+    root_res = Path(root).resolve()
+    cfg_eff = cfg if isinstance(cfg, dict) else load_config(root_res)
+
+    registered: List[Dict[str, Any]] = []
+    seen = set()
+    for raw in artifact_paths or ():
+        _real, rec, err = validate_visual_artifact(run_dir_res, root_res, str(raw), cfg=cfg_eff)
+        if err or rec is None:
+            if strict:
+                raise ValueError(err or f"invalid visual artifact: {raw!r}")
+            continue
+        if rec["filename"] not in seen:
+            seen.add(rec["filename"])
+            registered.append(rec)
+
+    if update_score_json:
+        score_path = run_dir_res / "score.json"
+        existing = _read_json(score_path)
+        if isinstance(existing, dict):
+            existing["visual_artifacts"] = registered
+            _write_json_atomic(score_path, existing)
+
+    return registered
+
+
 def score_run(
     root: Path,
     cfg: Dict[str, Any],
@@ -248,6 +403,7 @@ def score_run(
     split: str = "val",
     isolate_handoff: bool = False,
     allow_tampered: bool = False,
+    visual_artifacts: Optional[Sequence[str]] = None,
     lock_fn=None,
 ) -> Dict[str, Any]:
     """Independently score RUN with the frozen evaluator and write `runs/<id>/score.json`."""
@@ -406,6 +562,20 @@ def score_run(
     if score_val is not None and trainer_val is not None:
         discrepancy = round(score_val - trainer_val, 8)
 
+    raw_vis: List[str] = []
+    if visual_artifacts:
+        raw_vis.extend(str(p) for p in visual_artifacts if p)
+    if isinstance(extra_metrics.get("visual_artifacts"), list):
+        for item in extra_metrics["visual_artifacts"]:
+            if isinstance(item, str) and item:
+                raw_vis.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("filename"), str):
+                raw_vis.append(item["filename"])
+    reg_visuals = (
+        register_visual_artifacts(run_dir, root, raw_vis, cfg=cfg, update_score_json=False)
+        if raw_vis else []
+    )
+
     score_rec: Dict[str, Any] = {
         "schema": SCHEMA_SCORE,
         "ok": status == "ok",
@@ -431,6 +601,7 @@ def score_run(
         "elapsed_s": elapsed,
         "constraints_ok": constraints_ok,
         "constraints": constraint_verdicts,
+        "visual_artifacts": reg_visuals,
         "extra": extra_metrics or None,
         "error": err,
         "scored_at": _iso(),

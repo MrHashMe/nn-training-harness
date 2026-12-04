@@ -117,7 +117,9 @@ def test_nnremote_dryrun_and_gemini_port(s: kitlib.Suite) -> None:
                 f"nnremote dry-run lists bundled files cleanly ({do_ok['file_count']} files)", "t5.remote.dryrun_ok")
 
         # Plant synthetic fake AWS key in a tracked source file -> dry-run MUST flag secret warning!
-        (proj / "leaky_cfg.py").write_text('TOKEN = "AKIA1234567890ABCDEF"\n', encoding="utf-8")
+        # Build the synthetic AWS-style key via concatenation so GitHub secret scanning does not false-positive.
+        fake_key = "AKIA" + "1234567890" + "ABCDEF"
+        (proj / "leaky_cfg.py").write_text(f'TOKEN = "{fake_key}"\n', encoding="utf-8")
         dr_bad = kitlib.sh([PY, str(proj / ".claude/skills/nn-training/scripts/nnremote.py"), "dry-run"], cwd=proj)
         do_bad = kitlib.jout(dr_bad)
         s.check(dr_bad.returncode == 1 and not do_bad["ok"] and any("leaky_cfg.py" in f for f in do_bad["secret_warnings"]),

@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import base64
 import concurrent.futures
+import contextlib
 import hashlib
 import json
 import math
@@ -1187,18 +1188,21 @@ class Campaign:
         if abort_event is not None and abort_event.is_set():
             return "cancelled", "sibling seed stopped or failed", None
         acquired_slot = None
-        if gpu_slot is None and self.gpu_pool is not None:
-            acquired_slot = self.gpu_pool.acquire()
+        gpu_pool = getattr(self, "gpu_pool", None)
+        state_lock = getattr(self, "_state_lock", None) or contextlib.nullcontext()
+        if gpu_slot is None and gpu_pool is not None:
+            acquired_slot = gpu_pool.acquire()
             gpu_slot = acquired_slot
         reserved_run = False
         try:
             if abort_event is not None and abort_event.is_set():
                 return "cancelled", "sibling seed stopped or failed", None
-            with self._state_lock:
+            with state_lock:
                 self.check(runs=1)
                 self.verify()
-                self._inflight_runs += 1
-                reserved_run = True
+                if hasattr(self, "_inflight_runs"):
+                    self._inflight_runs += 1
+                    reserved_run = True
             gpus = self.st["conditions"]["gpus"]
             if gpu_names() != gpus and gpu_names() != gpus:  # asked twice: one slow nvidia-smi answer is not a change
                 raise Stop("safeguard: the GPUs that nvidia-smi reports changed since the campaign started")
@@ -1221,7 +1225,7 @@ class Campaign:
             except ValueError:
                 out = last_json(r.stdout) or {}
             rid = out.get("run_id")
-            with self._state_lock:
+            with state_lock:
                 if reserved_run:
                     self._inflight_runs -= 1
                     reserved_run = False
@@ -1262,7 +1266,7 @@ class Campaign:
                             return "crash", failed or "the run did not end", rid
                         if aborted and not (self.stopping() or up):
                             return "cancelled", "stopped because a sibling seed failed or stopped", rid
-                        with self._state_lock:
+                        with state_lock:
                             self.check(hours_up=up)
                     time.sleep(0.25)
             except Stop:
@@ -1271,7 +1275,7 @@ class Campaign:
                 self.expctl("stop", rid, "--kill-after", "20s", "--wait", "30s")
                 raise
             finally:
-                with self._state_lock:
+                with state_lock:
                     c["gpu_s"] += (time.monotonic() - t0) * (1 if gpu_slot is not None else max(1, len(self.gpus)))
                     self.save()
             if abort_event is not None and abort_event.is_set():
@@ -1287,7 +1291,7 @@ class Campaign:
             e = self.evaluate(run_dir)
             if e is None:
                 return "crash", "the evaluator timed out", rid
-            with self._state_lock:
+            with state_lock:
                 self.verify(scored=True)
             res = last_json(e.stdout) or {}
             expctl.write_json_atomic(run_dir / "loop_eval.json", {"command": L["eval_command"], "returncode": e.returncode,
@@ -1301,10 +1305,10 @@ class Campaign:
             return "crash", f"the evaluator failed (exit {e.returncode}): {said[-300:]}{self.ro_hint(said[-2000:])}", rid
         finally:
             if reserved_run:
-                with self._state_lock:
+                with state_lock:
                     self._inflight_runs -= 1
-            if acquired_slot is not None and self.gpu_pool is not None:
-                self.gpu_pool.release(acquired_slot)
+            if acquired_slot is not None and gpu_pool is not None:
+                gpu_pool.release(acquired_slot)
 
     def _train_seeds_parallel(self, seeds, tag, values="", command=None):
         """Train multiple seeds across disjoint GPUs via GpuSlotPool when >=2 GPUs are configured; else sequential."""

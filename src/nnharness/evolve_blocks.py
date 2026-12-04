@@ -34,9 +34,17 @@ def _normalize_newlines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _strip_rel_prefix(path_str: str) -> str:
+    """Normalize slashes and strip repeated leading `./` while preserving leading `/` and dotfile `.`."""
+    s = str(path_str).strip().replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s
+
+
 def _match_glob(rel: str, pattern: str) -> bool:
-    rel_n = rel.replace("\\", "/").lstrip("./")
-    pat_n = pattern.replace("\\", "/").lstrip("./")
+    rel_n = _strip_rel_prefix(rel)
+    pat_n = _strip_rel_prefix(pattern)
     if pat_n.endswith("/**"):
         base = pat_n[:-3].rstrip("/")
         return rel_n == base or rel_n.startswith(base + "/")
@@ -343,7 +351,7 @@ def collect_region_locked_files(root: Path, cfg: Optional[Dict[str, Any]]) -> Li
     found = set()
     # Direct literal pattern paths (including files in normally skipped dirs if explicitly named)
     for pat in patterns:
-        p_norm = str(pat).replace("\\", "/").lstrip("./")
+        p_norm = _strip_rel_prefix(pat)
         if not any(ch in p_norm for ch in "*?["):
             cand = root / p_norm
             if cand.is_file():

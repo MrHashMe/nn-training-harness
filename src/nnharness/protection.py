@@ -290,6 +290,11 @@ def _sb_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
+def _sb_regex_escape(value: str) -> str:
+    """Escape only double quotes for Apple SBPL raw regex literals `#"..."` (preserves `\\.` etc.)."""
+    return value.replace('"', '\\"')
+
+
 def _sb_path_variants(p: Path) -> List[str]:
     """Return normalized absolute POSIX path variants (including macOS `/private` aliases)."""
     out: List[str] = []
@@ -311,6 +316,30 @@ def _sb_path_variants(p: Path) -> List[str]:
     return out
 
 
+def _strip_rel_prefix(path_str: str) -> str:
+    """Normalize slashes and strip repeated leading `./` while preserving leading `/` (absolute paths)
+    and leading `.` on dotfiles/dotdirs (e.g. `.secrets/holdout.csv`)."""
+    s = str(path_str).strip().replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s
+
+
+def _sb_abs_variants(abs_posix: str) -> List[str]:
+    """Return absolute POSIX path variants for a configured absolute pattern (Windows-safe)."""
+    s = abs_posix.rstrip("/") or "/"
+    out: List[str] = [s]
+    if s.startswith("/var/") or s == "/var" or s.startswith("/tmp/") or s == "/tmp":
+        priv = "/private" + s
+        if priv not in out:
+            out.append(priv)
+    if os.name != "nt" or not s.startswith("/"):
+        for v in _sb_path_variants(Path(s)):
+            if v not in out:
+                out.append(v)
+    return out
+
+
 def _ere_escape_literal(text: str) -> str:
     """Escape a literal string for POSIX Extended Regular Expressions (SBPL `regex`)."""
     return re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", text)
@@ -318,7 +347,9 @@ def _ere_escape_literal(text: str) -> str:
 
 def _glob_to_sb_ere(base_posix: str, pattern: str) -> str:
     """Translate a relative glob pattern under `base_posix` to a POSIX ERE string (no PCRE `(?:...)`)."""
-    pat = pattern.replace("\\", "/").lstrip("./")
+    pat = _strip_rel_prefix(pattern)
+    if base_posix == "/" and pat.startswith("/"):
+        pat = pat[1:]
     parts: List[str] = ["^", _ere_escape_literal(base_posix.rstrip("/")), "/"]
     i = 0
     n = len(pat)
@@ -412,8 +443,24 @@ def generate_seatbelt_profile(
                 seen_hw.add(rule)
                 harness_write_denies.append(rule)
     for fpat in list(cfg.get("frozen_paths") or []):
-        fp_norm = str(fpat).strip().replace("\\", "/").lstrip("./")
+        fp_norm = _strip_rel_prefix(fpat)
         if not fp_norm:
+            continue
+        is_abs_f = fp_norm.startswith("/") or bool(re.match(r"^[A-Za-z]:/", fp_norm))
+        if is_abs_f:
+            clean_fp = fp_norm[:-3].rstrip("/") if fp_norm.endswith("/**") else fp_norm.rstrip("/")
+            if not any(ch in clean_fp for ch in "*?["):
+                for v in _sb_abs_variants(clean_fp):
+                    rule = f'    (subpath "{_sb_escape(v)}")'
+                    if rule not in seen_hw:
+                        seen_hw.add(rule)
+                        harness_write_denies.append(rule)
+            else:
+                ere = _glob_to_sb_ere("/", clean_fp[1:] if clean_fp.startswith("/") else clean_fp)
+                rule = f'    (regex #"{_sb_regex_escape(ere)}")'
+                if rule not in seen_hw:
+                    seen_hw.add(rule)
+                    harness_write_denies.append(rule)
             continue
         for rv in root_variants:
             if fp_norm.endswith("/**") and not any(ch in fp_norm[:-3] for ch in "*?["):
@@ -424,7 +471,7 @@ def generate_seatbelt_profile(
                 rule = f'    (subpath "{_sb_escape(target_s)}")'
             else:
                 ere = _glob_to_sb_ere(rv, fp_norm)
-                rule = f'    (regex #"{_sb_escape(ere)}")'
+                rule = f'    (regex #"{_sb_regex_escape(ere)}")'
             if rule not in seen_hw:
                 seen_hw.add(rule)
                 harness_write_denies.append(rule)
@@ -444,21 +491,21 @@ def generate_seatbelt_profile(
 
     sealed_patterns = list(cfg.get("sealed_paths") or [])
     for pat in sealed_patterns:
-        pat_s = str(pat).strip().replace("\\", "/").lstrip("./")
+        pat_s = _strip_rel_prefix(pat)
         if not pat_s:
             continue
         is_abs = pat_s.startswith("/") or bool(re.match(r"^[A-Za-z]:/", pat_s))
         if is_abs:
             clean_p = pat_s[:-3].rstrip("/") if pat_s.endswith("/**") else pat_s.rstrip("/")
             if not any(ch in clean_p for ch in "*?["):
-                for v in _sb_path_variants(Path(clean_p)):
+                for v in _sb_abs_variants(clean_p):
                     rule = f'    (subpath "{_sb_escape(v)}")'
                     if rule not in seen_rd:
                         seen_rd.add(rule)
                         read_denies.append(rule)
             else:
-                ere = _glob_to_sb_ere("/", clean_p.lstrip("/"))
-                rule = f'    (regex #"{_sb_escape(ere)}")'
+                ere = _glob_to_sb_ere("/", clean_p[1:] if clean_p.startswith("/") else clean_p)
+                rule = f'    (regex #"{_sb_regex_escape(ere)}")'
                 if rule not in seen_rd:
                     seen_rd.add(rule)
                     read_denies.append(rule)
@@ -474,7 +521,7 @@ def generate_seatbelt_profile(
                     rule = f'    (subpath "{_sb_escape(target_s)}")'
                 else:
                     ere = _glob_to_sb_ere(bv, pat_s)
-                    rule = f'    (regex #"{_sb_escape(ere)}")'
+                    rule = f'    (regex #"{_sb_regex_escape(ere)}")'
                 if rule not in seen_rd:
                     seen_rd.add(rule)
                     read_denies.append(rule)

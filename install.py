@@ -14,7 +14,7 @@ Options:
                         install recorded or wrote into its guard hook, else python3; python on native Windows).
                         It is run once to check it.
     --statusline        also set the Claude Code status line (training progress under the prompt)
-    --mcp               also add the optional MCP servers of mcp.json (they need network; off by default)
+    --mcp               register the strictly read-only local nn-training stdio MCP server (off by default)
     --runs-dir DIR      run directory to configure on first install (default: runs)
     --worktrees         also register the guard for Claude Code sessions in the repository's other checkouts
                         (the main checkout and the worktrees git has registered), which otherwise run without
@@ -717,17 +717,11 @@ def install(plan: Plan, a, agents, py: str, old: dict):
         have_ext = [k for k in mcp if k in cur.get("mcpServers", {})]
         if a.mcp and name in agents:
             servers = cur.setdefault("mcpServers", {})
-            added_names = []
-            if servers.get(LOCAL_MCP_KEY) != local_mcp:
-                servers[LOCAL_MCP_KEY] = local_mcp
-                added_names.append(f"{LOCAL_MCP_KEY} (strictly read-only local stdio)")
-            for k in mcp:
-                if k not in servers:
-                    servers[k] = mcp[k]
-                    added_names.append(k)
+            changed_local = servers.get(LOCAL_MCP_KEY) != local_mcp
+            servers[LOCAL_MCP_KEY] = local_mcp
             plan.put(mp, dump(cur), kind="merge")
-            if added_names:
-                plan.note("note", mp, "added MCP servers: " + ", ".join(added_names))
+            if changed_local:
+                plan.note("note", mp, f"added MCP server: {LOCAL_MCP_KEY} (strictly read-only local stdio)")
         elif have_ext:
             plan.note("note", mp, "MCP servers " + ", ".join(have_ext) + " are configured and were left as they are; "
                                   "they are optional now (network access): remove them here if you do not use them")

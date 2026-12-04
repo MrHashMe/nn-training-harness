@@ -34,12 +34,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .alerts import (
+    extract_manifest_commit,
     load_config,
     path_is_sealed,
     read_json_safe,
     read_remote_spend,
     safe_git,
     scan_alerts,
+    unescape_git_path,
     verify_chain_readonly,
 )
 from .integrity import read_tamper
@@ -243,6 +245,22 @@ def _redact_tokens(text: str, cfg: Dict[str, Any]) -> str:
     return out
 
 
+def _redact_obj(obj: Any, cfg: Dict[str, Any]) -> Any:
+    """Recursively redact configured `sealed_tokens` from all strings in nested payloads."""
+    tokens = [str(t) for t in (cfg.get("sealed_tokens") or []) if t]
+    if not tokens:
+        return obj
+    if isinstance(obj, str):
+        return _redact_tokens(obj, cfg)
+    if isinstance(obj, list):
+        return [_redact_obj(x, cfg) for x in obj]
+    if isinstance(obj, tuple):
+        return [_redact_obj(x, cfg) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _redact_obj(v, cfg) for k, v in obj.items()}
+    return obj
+
+
 # ------------------------------------------------------------------ Shared Read-Only Data Collectors
 
 def collect_runs(root: Path, cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -317,8 +335,7 @@ def collect_runs(root: Path, cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
             except OSError:
                 created_ts = 0.0
 
-        git_info = man.get("git") if isinstance(man.get("git"), dict) else {}
-        commit = git_info.get("head") or git_info.get("commit") or man.get("commit")
+        commit = extract_manifest_commit(man)
 
         # Extract auxiliary resource metrics (vram_gb, latency_ms) if recorded
         extra = sc.get("extra") if isinstance(sc.get("extra"), dict) else {}
@@ -464,8 +481,7 @@ def _resolve_diff_ref(root: Path, runs_dir: Path, ref: str, cfg: Dict[str, Any])
         rdir = runs_dir / s
         if rdir.is_dir():
             man = read_json_safe(rdir / "manifest.json") or {}
-            git_info = man.get("git") if isinstance(man.get("git"), dict) else {}
-            sha = git_info.get("head") or git_info.get("commit") or man.get("commit")
+            sha = extract_manifest_commit(man)
             if isinstance(sha, str) and _REV_SAFE_RE.match(sha):
                 rc, out, _ = safe_git(root, "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}")
                 if rc == 0 and out.strip():
@@ -481,21 +497,73 @@ def _resolve_diff_ref(root: Path, runs_dir: Path, ref: str, cfg: Dict[str, Any])
     raise _RpcError(ERR_INVALID_PARAMS, f"could not resolve run or commit: {s!r}")
 
 
-def _parse_diff_header_paths(header_line: str) -> Tuple[str, str]:
-    """Extract `(a_path, b_path)` from `diff --git a/... b/...`."""
-    rest = header_line[len("diff --git "):].strip()
-    # Handle quoted paths if any, else split on " b/"
-    if " b/" in rest:
-        left, right = rest.split(" b/", 1)
-        a_p = left[2:] if left.startswith("a/") else left
-        b_p = right
-        return a_p.strip('"'), b_p.strip('"')
-    parts = rest.split()
+def _strip_diff_side_prefix(path: str, expected_side: str) -> str:
+    """Unescape git C-quoted path first, then strip diff `a/`/`b/` (or mnemonic) prefix."""
+    p = unescape_git_path(path.strip())
+    if p == "/dev/null":
+        return ""
+    if len(p) >= 2 and p[1] == "/" and p[0] in (expected_side, "a", "b", "i", "w", "c", "o"):
+        return p[2:]
+    return p
+
+
+def _split_git_diff_tokens(rest: str) -> Tuple[str, str]:
+    """Split `<tok_a> <tok_b>` from `diff --git ...`, handling C-quoted and space-containing paths."""
+    s = rest.strip()
+    if s.startswith('"'):
+        # Scan first C-quoted token respecting backslash escapes
+        i = 1
+        n = len(s)
+        while i < n:
+            if s[i] == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if s[i] == '"':
+                i += 1
+                break
+            i += 1
+        tok_a = s[:i]
+        tok_b = s[i:].strip()
+        return tok_a, tok_b
+    # Unquoted token A, possibly quoted token B (e.g. `a/foo "b/caf\303\251.csv"`)
+    idx_qb = s.find(' "')
+    if idx_qb > 0 and s.endswith('"'):
+        return s[:idx_qb].strip(), s[idx_qb + 1:].strip()
+    # Both unquoted: split on ` b/` (handles spaces inside filenames cleanly)
+    if " b/" in s:
+        left, right = s.split(" b/", 1)
+        return left, "b/" + right
+    parts = s.split()
     if len(parts) >= 2:
-        a_p = parts[0][2:] if parts[0].startswith("a/") else parts[0]
-        b_p = parts[1][2:] if parts[1].startswith("b/") else parts[1]
-        return a_p.strip('"'), b_p.strip('"')
-    return rest, rest
+        return parts[0], parts[1]
+    return s, s
+
+
+def _parse_diff_header_paths(header_line: str) -> Tuple[str, str]:
+    """Extract unescaped `(a_path, b_path)` from `diff --git a/... b/...` (quoted or unquoted)."""
+    rest = header_line[len("diff --git "):].strip()
+    tok_a, tok_b = _split_git_diff_tokens(rest)
+    return _strip_diff_side_prefix(tok_a, "a"), _strip_diff_side_prefix(tok_b, "b")
+
+
+def _extract_minus_plus_path(line: str, expected_side: str) -> str:
+    """Extract unescaped path from `--- ...` or `+++ ...` unified diff header line."""
+    raw = line[4:].strip()
+    if "\t" in raw and not raw.startswith('"'):
+        raw = raw.split("\t", 1)[0].strip()
+    elif raw.startswith('"'):
+        # Trim any trailing timestamp after closing quote
+        i = 1
+        n = len(raw)
+        while i < n:
+            if raw[i] == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if raw[i] == '"':
+                raw = raw[:i + 1]
+                break
+            i += 1
+    return _strip_diff_side_prefix(raw, expected_side)
 
 
 def compute_run_diff(
@@ -517,8 +585,8 @@ def compute_run_diff(
     if not sha_a or not sha_b:
         # Fallback: compare non-sensitive manifest metadata when runs lack git commits
         safe_keys = ("run_id", "name", "seed", "tags", "cmd", "frozen_hash", "source_hash")
-        meta_a = {k: (man_a or {}).get(k) for k in safe_keys}
-        meta_b = {k: (man_b or {}).get(k) for k in safe_keys}
+        meta_a = _redact_obj({k: (man_a or {}).get(k) for k in safe_keys}, cfg)
+        meta_b = _redact_obj({k: (man_b or {}).get(k) for k in safe_keys}, cfg)
         return {
             "ok": True,
             "mode": "metadata_only",
@@ -534,7 +602,7 @@ def compute_run_diff(
             "metadata": {"a": meta_a, "b": meta_b},
         }
 
-    # Fetch numstat for clean per-file stats while filtering sealed paths
+    # Fetch numstat for clean per-file stats while filtering sealed paths (core.quotepath=false in safe_git)
     rc_ns, ns_out, _ = safe_git(root, "diff", "--no-ext-diff", "--numstat", sha_a, sha_b, "--")
     files_info: List[Dict[str, Any]] = []
     redacted_paths = set()
@@ -543,18 +611,23 @@ def compute_run_diff(
             parts = ln.split("\t")
             if len(parts) < 3:
                 continue
-            ins_s, del_s, rel = parts[0], parts[1], parts[2].strip()
+            ins_s, del_s, rel_raw = parts[0], parts[1], parts[2].strip()
+            rel = unescape_git_path(rel_raw)
             # Handle rename format `{old => new}` or `old => new`
             check_paths = [rel]
             if " => " in rel:
                 m_ren = re.sub(r"\{([^}]*?) => ([^}]*?)\}", r"\1", rel)
                 m_ren2 = re.sub(r"\{([^}]*?) => ([^}]*?)\}", r"\2", rel)
-                check_paths = [m_ren, m_ren2]
+                if m_ren == rel and " => " in rel:
+                    left_r, right_r = rel.split(" => ", 1)
+                    check_paths = [unescape_git_path(left_r.strip()), unescape_git_path(right_r.strip())]
+                else:
+                    check_paths = [unescape_git_path(m_ren), unescape_git_path(m_ren2)]
             if any(path_is_sealed(p, cfg) for p in check_paths):
                 redacted_paths.add(rel)
                 continue
             files_info.append({
-                "path": rel,
+                "path": _redact_tokens(rel, cfg),
                 "added": int(ins_s) if ins_s.isdigit() else None,
                 "deleted": int(del_s) if del_s.isdigit() else None,
             })
@@ -585,11 +658,17 @@ def compute_run_diff(
             p1, p2 = _parse_diff_header_paths(ln)
             cur_sealed = path_is_sealed(p1, cfg) or path_is_sealed(p2, cfg)
         else:
-            if ln.startswith("--- a/"):
-                if path_is_sealed(ln[6:].strip().strip('"'), cfg):
+            if ln.startswith("--- "):
+                p_old = _extract_minus_plus_path(ln, "a")
+                if p_old and path_is_sealed(p_old, cfg):
                     cur_sealed = True
-            elif ln.startswith("+++ b/"):
-                if path_is_sealed(ln[6:].strip().strip('"'), cfg):
+            elif ln.startswith("+++ "):
+                p_new = _extract_minus_plus_path(ln, "b")
+                if p_new and path_is_sealed(p_new, cfg):
+                    cur_sealed = True
+            elif ln.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
+                rp = unescape_git_path(ln.split(" ", 2)[2].strip())
+                if rp and path_is_sealed(rp, cfg):
                     cur_sealed = True
             cur_chunk.append(ln)
     _flush()
@@ -976,6 +1055,7 @@ def _read_resource(root: Path, cfg: Dict[str, Any], uri: Any) -> Dict[str, Any]:
             ERR_INVALID_PARAMS,
             f"Unsupported or forbidden resource URI {u!r}; MCP server only serves whitelisted read-only nn:// URIs",
         )
+    data = _redact_obj(data, cfg)
     return {
         "contents": [
             {
@@ -1058,7 +1138,7 @@ def handle_request(root: Path, req: Any) -> Optional[Dict[str, Any]]:
                     ERR_METHOD_NOT_FOUND,
                     f"Unknown or disallowed tool {tname!r}: nn mcp is strictly read-only and exposes only {sorted(TOOL_NAMES)}",
                 )
-            payload = _DISPATCH[tname](root, cfg, targs)
+            payload = _redact_obj(_DISPATCH[tname](root, cfg, targs), cfg)
             result = {
                 "content": [{"type": "text", "text": json.dumps(payload, indent=2, default=str)}],
                 "structuredContent": payload,

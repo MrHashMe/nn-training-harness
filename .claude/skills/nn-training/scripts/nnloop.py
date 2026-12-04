@@ -1040,11 +1040,19 @@ class Campaign:
                         self.root,
                         self.cfg,
                         worktree=self.wt if train else None,
-                        run_dir=expctl.runs_root(self.root, self.cfg),
+                        run_dir=None,
                     )
+                    if train:
+                        prof = self._seatbelt_with_run_dir_param(prof)
                     write_text(sb_path, prof)
-                    probe = seatbelt_command(sb_path, ["/usr/bin/true"])
+                    probe = (
+                        ["sandbox-exec", "-D", f"RUN_DIR={sb_dir}", "-f", str(sb_path), "--", "/usr/bin/true"]
+                        if train
+                        else seatbelt_command(sb_path, ["/usr/bin/true"])
+                    )
                     if subprocess.run(probe, capture_output=True).returncode == 0:
+                        if train:
+                            return ["sandbox-exec", "-D", "RUN_DIR={run_dir}", "-f", str(sb_path), "--"]
                         return seatbelt_command(sb_path, [])
             except Exception:  # noqa: BLE001
                 pass
@@ -1086,19 +1094,25 @@ class Campaign:
             pre += ["--bind", str(self.wt), str(self.wt)]
         return pre
 
+    @staticmethod
+    def _seatbelt_with_run_dir_param(profile: str) -> str:
+        """Scope macOS Seatbelt writes to the single `{run_dir}` passed via `-D RUN_DIR={run_dir}`.
+        Inserted before harness/frozen write denies because SBPL uses last-match-wins precedence."""
+        rule = (
+            ';; Per-run write scope injected by expctl launch via -D RUN_DIR={run_dir}\n'
+            '(allow file-write* (subpath (param "RUN_DIR")))\n\n'
+        )
+        marker = ";; Protect harness state"
+        if marker in profile:
+            return profile.replace(marker, rule + marker, 1)
+        return profile + "\n" + rule
+
     # ---- worktree
     def _setup_worktree_at(self, wt_path: Path, commit: str) -> Path:
         """Create and prepare a detached worktree at `wt_path` (hiding sealed_paths, linking link_paths)."""
+        if not self._drop_worktree_path(wt_path, retries=40, delay=0.25):
+            raise Stop(f"the worktree {wt_path} could not be removed; is a process still running in it?")
         with self._git_lock:
-            for _ in range(40):  # a process that has just ended can hold its folder for a moment (Windows)
-                self._drop_worktree_path(wt_path)
-                if wt_path.exists():
-                    shutil.rmtree(wt_path, onerror=_force_rm)
-                if not wt_path.exists():
-                    break
-                time.sleep(0.25)
-            else:
-                raise Stop(f"the worktree {wt_path} could not be removed; is a process still running in it?")
             git(self.root, "worktree", "prune", check=False)
             git(self.root, "worktree", "add", "--detach", str(wt_path), commit)
         sealed = [f for f in git(wt_path, "ls-files", "-z").split("\0")
@@ -1122,24 +1136,41 @@ class Campaign:
                     os.link(src, dst)
         return wt_path
 
-    def _drop_worktree_path(self, wt_path: Path) -> None:
-        if not wt_path.exists():
-            return
-        for d, dirs, files in os.walk(wt_path):  # take out every link first, so that deleting cannot follow one
-            for x in dirs + files:
-                p = os.path.join(d, x)
-                if linked(p):
-                    try:
-                        os.unlink(p)
-                    except OSError:
-                        os.rmdir(p)  # removes a link or an empty folder, never contents
-                    if x in dirs:
-                        dirs.remove(x)
+    def _drop_worktree_path(self, wt_path: Path, retries: int = 40, delay: float = 0.25) -> bool:
+        """Remove a detached worktree path with retry for transient Windows file-handle locks."""
+        attempts = max(1, int(retries))
+        for attempt in range(attempts):
+            if not wt_path.exists():
+                with self._git_lock:
+                    git(self.root, "worktree", "prune", check=False)
+                return True
+            try:
+                for d, dirs, files in os.walk(wt_path):  # take out every link first, so that deleting cannot follow one
+                    for x in list(dirs) + list(files):
+                        p = os.path.join(d, x)
+                        if linked(p):
+                            try:
+                                os.unlink(p)
+                            except OSError:
+                                os.rmdir(p)  # removes a link or an empty folder, never contents
+                            if x in dirs:
+                                dirs.remove(x)
+                with self._git_lock:
+                    git(self.root, "worktree", "remove", "--force", str(wt_path), check=False)
+                    git(self.root, "worktree", "prune", check=False)
+                if wt_path.exists():
+                    shutil.rmtree(wt_path, onerror=_force_rm)
+            except (PermissionError, OSError):
+                pass
+            if not wt_path.exists():
+                with self._git_lock:
+                    git(self.root, "worktree", "prune", check=False)
+                return True
+            if attempt + 1 < attempts:
+                time.sleep(delay)
         with self._git_lock:
-            git(self.root, "worktree", "remove", "--force", str(wt_path), check=False)
             git(self.root, "worktree", "prune", check=False)
-        if wt_path.exists():
-            shutil.rmtree(wt_path, onerror=_force_rm)
+        return not wt_path.exists()
 
     def _ephemeral_worktree(self, commit: str, suffix: str) -> Path:
         """Create an isolated ephemeral git worktree for a concurrent --gpus worker (eliminates scratch races)."""
@@ -1346,14 +1377,15 @@ class Campaign:
                 box_cmd = [rwt_s if tok == wt_s else tok for tok in box_cmd]
             elif box_cmd and os.path.basename(box_cmd[0]) == "sandbox-exec" and run_wt != self.wt and expctl._HAS_NNHARNESS:
                 try:
-                    from nnharness.protection import generate_seatbelt_profile, seatbelt_command
+                    from nnharness.protection import generate_seatbelt_profile
                     sb_dir = self.dir / ".sandbox"
                     sb_dir.mkdir(parents=True, exist_ok=True)
                     sb_p = sb_dir / f"train-{run_wt.name}.sb"
-                    write_text(sb_p, generate_seatbelt_profile(
-                        self.root, self.cfg, worktree=run_wt, run_dir=expctl.runs_root(self.root, self.cfg)
-                    ))
-                    box_cmd = seatbelt_command(sb_p, [])
+                    prof = self._seatbelt_with_run_dir_param(
+                        generate_seatbelt_profile(self.root, self.cfg, worktree=run_wt, run_dir=None)
+                    )
+                    write_text(sb_p, prof)
+                    box_cmd = ["sandbox-exec", "-D", "RUN_DIR={run_dir}", "-f", str(sb_p), "--"]
                 except Exception:  # noqa: BLE001
                     pass
             r = self.expctl("launch", "--name", f"{self.name}-{tag}-s{seed}", "--snapshot", "none",
@@ -1502,7 +1534,7 @@ class Campaign:
             finally:
                 if worker_wt is not None:
                     try:
-                        self._drop_worktree_path(worker_wt)
+                        self._drop_worktree_path(worker_wt, retries=40, delay=0.25)
                     except Exception:  # noqa: BLE001
                         pass
                 if slot is not None:
@@ -2115,15 +2147,15 @@ class Campaign:
                 block = re.sub(r"[^\x20-\x7e\n]", "?", str(fb.get("prompt_block") or ""))
                 if block and not any(t and t in block for t in self.cfg.get("sealed_tokens") or []):
                     return (
-                        f"Its first training run failed after {d:g} s "
-                        f"(class={fb.get('failure_class')}). Structured artifact feedback:\n{block}\n\n"
+                        f"Its first training run failed after {d:g} s. "
+                        f"(class={fb.get('failure_class')}) Structured artifact feedback:\n{block}\n\n"
                         f"Tail of stdout:\n{tail[-1500:]}"
                     )
             except Exception:  # noqa: BLE001
                 pass
         return f"Its first training run failed after {d:g} s. The end of the run's output:\n{tail}"
 
-    def repair(self, n, entry, idir, fix, failed, base=None):
+    def repair(self, n, entry, idir, fix, failed, base=None, model_override=None):
         """One more session for a change that does not compile or whose first run failed early: it is shown the
         failure and may correct the change, which then meets the keep rule like any other. -> (status, why,
         commit): the status None where the corrected change may be trained, and the failure as it was (`failed`)
@@ -2145,7 +2177,7 @@ class Campaign:
             title=entry.get("title") or "untitled", hypothesis=entry.get("hypothesis") or "not stated",
             files=", ".join(files), train=" ".join(L["train_command"]), failure=fix,
             editable=", ".join(L["editable_paths"]), budget=f"{float(L['run_budget_s']):g}",
-            env=st.get("env_note") or sys.platform), idir / "repair")
+            env=st.get("env_note") or sys.platform), idir / "repair", model_override=model_override)
         entry["repaired"] = False
         for key in ("tokens", "usd"):
             if res[key] is not None:
@@ -2320,7 +2352,9 @@ class Campaign:
                 if last or not fix:
                     break
                 failed, status = why, None  # not decided during the turn: a stop that arrives in it leaves the change open
-                status, why, commit = self.repair(n, entry, idir, fix, failed, base=parent_commit)
+                status, why, commit = self.repair(
+                    n, entry, idir, fix, failed, base=parent_commit, model_override=routed_model
+                )
             if status is None and len(set(scores.values())) == 1 and st["noise"]["ss"] > 0:
                 # such a panel is one run repeated: its mean is as noisy as a single run, and pooled it would shrink
                 # the margin for this change and for every later one
@@ -2390,7 +2424,7 @@ class Campaign:
             entry["map_elites"] = me_res
             self._save_map_elites()
         # Update UCT Tree Search & BanditModelRouter if opt-in v3 search primitives are active
-        if self.uct_tree is not None and tree_ctx is not None:
+        if self.uct_tree is not None and tree_ctx is not None and status not in ("duplicate", "no_change", "invalid", "declined", "agent_error"):
             err_art = ""
             if status == "crash" and runs and expctl._HAS_NNHARNESS:
                 try:
@@ -3155,7 +3189,7 @@ def main(argv=None):
         s.add_argument("--no-scout", action="store_true", help="skip the scouting session")
         s.add_argument("--topology", choices=("linear", "map-elites", "tree"), default=None,
                        help="opt-in search topology: linear (default), map-elites, or tree (UCT Draft->Debug->Improve)")
-        s.add_argument("--debug-budget", type=int, default=None,
+        s.add_argument("--tree-debug-budget", dest="debug_budget", type=int, default=None,
                        help="max debug retries per crashed promising node in --topology tree (default: 2)")
         s.add_argument("--novelty-threshold", type=float, default=None,
                        help="AST/diff Jaccard similarity threshold for NoveltyFilter duplicate rejection (default: 0.88 in tree)")

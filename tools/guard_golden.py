@@ -142,6 +142,31 @@ def build_corpus() -> List[Dict[str, Any]]:
          "input": {"command": "python .claude/skills/nn-training/scripts/expctl.py verify --trajectory"}},
         {"id": "v3_verify_trajectory_ro_ok", "agent": "claude", "ro": True, "tool": "Bash",
          "input": {"command": "python .claude/skills/nn-training/scripts/expctl.py verify --trajectory"}},
+        # v3.0.0 Round-2 closed bypasses (#60): expctl/quoted/python-c finalize PR, region-dir mass-edit, RO finalize/ui
+        {"id": "v3_finalize_expctl_create_pr_ask", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "python .claude/skills/nn-training/scripts/expctl.py finalize --create-pr"}},
+        {"id": "v3_finalize_expctl_short_create_pr_ask", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "expctl finalize --create-pr"}},
+        {"id": "v3_finalize_quoted_create_pr_ask", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": 'nn finalize "--create-pr"'}},
+        {"id": "v3_finalize_quoted_push_ask", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "nn finalize '--push'"}},
+        {"id": "v3_finalize_py_c_create_pr_ask", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "python -c \"from nnharness.finalize import main; main(['--create-pr'])\""}},
+        {"id": "v3_finalize_expctl_dry_run_ok", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "expctl finalize --dry-run"}},
+        {"id": "v3_region_dir_find_sed_ask", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "find pkg -name '*.py' -exec sed -i 's/OUTER/X/' {} +"}},
+        {"id": "v3_region_dir_rm_ask", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "rm -rf pkg"}},
+        {"id": "v3_region_dir_ruff_format_ask", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "ruff format pkg"}},
+        {"id": "v3_ro_expctl_finalize_deny", "agent": "claude", "ro": True, "tool": "Bash",
+         "input": {"command": "expctl finalize --dry-run"}},
+        {"id": "v3_ro_nn_ui_serve_deny", "agent": "claude", "ro": True, "tool": "Bash",
+         "input": {"command": "nn ui --port 8765"}},
+        {"id": "v3_ro_nn_ui_export_deny", "agent": "claude", "ro": True, "tool": "Bash",
+         "input": {"command": "nn ui --export out.html"}},
     ]
 
     # Deterministic generated shell variations (100 cases, fixed seed 20261204)
@@ -185,6 +210,11 @@ def make_fixture_proj(tmp: Path) -> Path:
         "OUTER = 1\n# EVOLVE-BLOCK-START:core\nHIDDEN = 64\n# EVOLVE-BLOCK-END\nFOOT = 2\n",
         encoding="utf-8",
     )
+    (proj / "pkg").mkdir()
+    (proj / "pkg/locked_mod.py").write_text(
+        "OUTER = 1\n# EVOLVE-BLOCK-START:mod\nHIDDEN = 32\n# EVOLVE-BLOCK-END\nFOOT = 2\n",
+        encoding="utf-8",
+    )
     (proj / "data/test").mkdir(parents=True)
     (proj / "data/test/labels.csv").write_text("y\n1\n", encoding="utf-8")
     (proj / "runs/r1").mkdir(parents=True)
@@ -198,7 +228,7 @@ def make_fixture_proj(tmp: Path) -> Path:
     cfg.update({
         "sealed_paths": ["data/test/**"],
         "frozen_paths": ["eval/metrics.py"],
-        "region_locked_paths": ["locked_model.py"],
+        "region_locked_paths": ["locked_model.py", "pkg/locked_mod.py"],
         "metric": {"name": "val/acc", "direction": "maximize", "select": "best"},
     })
     (proj / ".claude/nn-training.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")

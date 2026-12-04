@@ -80,13 +80,84 @@ def _is_non_finite(v: Any) -> bool:
 
 
 def safe_git(cwd: Path, *args: str, timeout: float = 10.0) -> Tuple[int, str, str]:
-    """Run a read-only git command with hooks & fsmonitor disabled."""
-    cmd = ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=" + os.devnull, "-C", str(cwd), *args]
+    """Run a read-only git command with hooks, fsmonitor, quotepath, and custom diff prefixes disabled."""
+    cmd = [
+        "git",
+        "-c", "core.fsmonitor=",
+        "-c", "core.hooksPath=" + os.devnull,
+        "-c", "core.quotepath=false",
+        "-c", "diff.noprefix=false",
+        "-c", "diff.mnemonicPrefix=false",
+        "-C", str(cwd),
+        *args,
+    ]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
         return r.returncode, r.stdout, r.stderr
     except (OSError, subprocess.SubprocessError) as e:
         return 127, "", str(e)
+
+
+_GIT_SIMPLE_ESCAPES = {
+    "a": 0x07,
+    "b": 0x08,
+    "t": 0x09,
+    "n": 0x0A,
+    "v": 0x0B,
+    "f": 0x0C,
+    "r": 0x0D,
+    '"': 0x22,
+    "\\": 0x5C,
+}
+
+
+def unescape_git_path(raw: str) -> str:
+    """Unquote and unescape a git C-quoted path (including octal UTF-8 sequences like `\\303\\251`)."""
+    s = str(raw or "")
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        inner = s[1:-1]
+        buf = bytearray()
+        i = 0
+        n = len(inner)
+        while i < n:
+            ch = inner[i]
+            if ch == "\\" and i + 1 < n:
+                nxt = inner[i + 1]
+                if nxt in "01234567" and i + 3 < n and all(c in "01234567" for c in inner[i + 1:i + 4]):
+                    buf.append(int(inner[i + 1:i + 4], 8) & 0xFF)
+                    i += 4
+                    continue
+                if nxt in _GIT_SIMPLE_ESCAPES:
+                    buf.append(_GIT_SIMPLE_ESCAPES[nxt])
+                    i += 2
+                    continue
+                buf.extend(nxt.encode("utf-8"))
+                i += 2
+                continue
+            buf.extend(ch.encode("utf-8"))
+            i += 1
+        return buf.decode("utf-8", errors="replace")
+    return s
+
+
+def extract_manifest_commit(man: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Extract recorded git commit SHA from a run `manifest.json` (`snapshot.git.commit` preferred)."""
+    if not isinstance(man, dict):
+        return None
+    snap = man.get("snapshot") if isinstance(man.get("snapshot"), dict) else {}
+    snap_git = snap.get("git") if isinstance(snap.get("git"), dict) else {}
+    git_info = man.get("git") if isinstance(man.get("git"), dict) else {}
+    for cand in (
+        snap_git.get("commit"),
+        snap_git.get("head"),
+        git_info.get("head"),
+        git_info.get("commit"),
+        man.get("git_commit"),
+        man.get("commit"),
+    ):
+        if isinstance(cand, str) and cand.strip():
+            return cand.strip()
+    return None
 
 
 def verify_chain_readonly(
@@ -95,6 +166,7 @@ def verify_chain_readonly(
     *,
     campaign_dir: Optional[Path] = None,
     run_id: Optional[str] = None,
+    verify_checkpoints: bool = True,
 ) -> Dict[str, Any]:
     """Verify integrity chain/trajectory strictly read-only.
 
@@ -134,29 +206,27 @@ def verify_chain_readonly(
     tampered_marker = read_tamper(root) is not None
 
     if _intmod is not None and hasattr(_intmod, "verify_trajectory"):
-        try:
-            res = _intmod.verify_trajectory(root, campaign_dir=campaign_dir, run_id=run_id)
-            if isinstance(res, dict):
-                out = dict(res)
-                out.setdefault("chain_tip", chain_tip)
-                out.setdefault("freeze_hash", freeze_hash)
-                out.setdefault("tampered", tampered_marker or not out.get("ok", False))
-                out.setdefault("events", events_count)
-                return out
-        except TypeError:
+        res = None
+        for call_kwargs in (
+            {"campaign_dir": campaign_dir, "run_id": run_id, "verify_checkpoints": verify_checkpoints},
+            {"campaign_dir": campaign_dir, "run_id": run_id},
+            {},
+        ):
             try:
-                res = _intmod.verify_trajectory(root)
-                if isinstance(res, dict):
-                    out = dict(res)
-                    out.setdefault("chain_tip", chain_tip)
-                    out.setdefault("freeze_hash", freeze_hash)
-                    out.setdefault("tampered", tampered_marker or not out.get("ok", False))
-                    out.setdefault("events", events_count)
-                    return out
+                res = _intmod.verify_trajectory(root, **call_kwargs)
+                break
+            except TypeError:
+                continue
             except Exception:  # noqa: BLE001
-                pass
-        except Exception:  # noqa: BLE001
-            pass
+                res = None
+                break
+        if isinstance(res, dict):
+            out = dict(res)
+            out.setdefault("chain_tip", chain_tip)
+            out.setdefault("freeze_hash", freeze_hash)
+            out.setdefault("tampered", tampered_marker or not out.get("ok", False))
+            out.setdefault("events", events_count)
+            return out
 
     if _intmod is not None and hasattr(_intmod, "verify_chain"):
         try:
@@ -200,9 +270,17 @@ def _strip_rel_prefix(path_str: str) -> str:
     return s.lstrip("/")
 
 
-def path_is_sealed(rel_path: str, cfg: Optional[Dict[str, Any]] = None) -> bool:
-    """Return True if `rel_path` matches configured `sealed_paths` or any `.env*` secret file."""
-    norm = _strip_rel_prefix(rel_path)
+def path_is_sealed(
+    rel_path: str,
+    cfg: Optional[Dict[str, Any]] = None,
+    *,
+    case_insensitive: Optional[bool] = None,
+) -> bool:
+    """Return True if `rel_path` matches configured `sealed_paths` or any `.env*` secret file.
+
+    Uses case-insensitive matching on Windows and macOS (case-insensitive filesystems by default).
+    """
+    norm = _strip_rel_prefix(unescape_git_path(rel_path))
     if not norm:
         return False
     parts = [p.lower() for p in norm.split("/") if p]
@@ -210,25 +288,28 @@ def path_is_sealed(rel_path: str, cfg: Optional[Dict[str, Any]] = None) -> bool:
     for part in parts:
         if part == ".env" or part.startswith(".env.") or part.endswith(".env"):
             return True
+    ci = (sys.platform in ("win32", "darwin")) if case_insensitive is None else bool(case_insensitive)
+    norm_cmp = norm.lower() if ci else norm
     patterns = list((cfg or {}).get("sealed_paths") or [])
     for raw_pat in patterns:
         pat = _strip_rel_prefix(raw_pat)
         if not pat:
             continue
-        if pat.endswith("/**"):
-            base = pat[:-3].rstrip("/")
-            if norm == base or norm.startswith(base + "/"):
+        pat_cmp = pat.lower() if ci else pat
+        if pat_cmp.endswith("/**"):
+            base = pat_cmp[:-3].rstrip("/")
+            if norm_cmp == base or norm_cmp.startswith(base + "/"):
                 return True
-        if "**/" in pat:
-            tail = pat.split("**/", 1)[1]
-            if fnmatch.fnmatch(norm, tail) or fnmatch.fnmatch(norm, pat):
+        if "**/" in pat_cmp:
+            tail = pat_cmp.split("**/", 1)[1]
+            if fnmatch.fnmatchcase(norm_cmp, tail) or fnmatch.fnmatchcase(norm_cmp, pat_cmp):
                 return True
-        if fnmatch.fnmatch(norm, pat):
+        if fnmatch.fnmatchcase(norm_cmp, pat_cmp):
             return True
         # Literal directory prefix match (e.g. sealed_paths: ["data/test"])
-        lit = pat.rstrip("/")
+        lit = pat_cmp.rstrip("/")
         if "*" not in lit and "?" not in lit and "[" not in lit:
-            if norm == lit or norm.startswith(lit + "/"):
+            if norm_cmp == lit or norm_cmp.startswith(lit + "/"):
                 return True
     return False
 
@@ -529,6 +610,8 @@ def scan_alerts(
     cfg: Optional[Dict[str, Any]] = None,
     *,
     run_id: Optional[str] = None,
+    verify_checkpoints: bool = True,
+    precomputed_integrity: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Scan a project (or a single run) for health, integrity, throughput, stagnation, and budget alerts."""
     root = Path(root).resolve()
@@ -549,7 +632,11 @@ def scan_alerts(
     has_chain_or_freeze = (root / INTEGRITY_REL).is_file() or (root / FREEZE_REL).is_file()
     chain_issues: List[str] = []
     if has_chain_or_freeze:
-        vinfo = verify_chain_readonly(root, cfg)
+        vinfo = (
+            precomputed_integrity
+            if isinstance(precomputed_integrity, dict)
+            else verify_chain_readonly(root, cfg, verify_checkpoints=verify_checkpoints)
+        )
         if not vinfo.get("ok"):
             chain_issues = list(vinfo.get("issues") or [])
     if tamper_obj is not None or chain_issues:

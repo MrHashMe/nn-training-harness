@@ -15,6 +15,7 @@ Stdlib only (Python 3.8+). Run directly: python tests/test_tier9_v3_scale.py
 from __future__ import annotations
 
 import json
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -224,6 +225,9 @@ def main():
     cfg = json.loads(cfg_p.read_text(encoding="utf-8")) if cfg_p.is_file() else {}
     with open(STATE / "sacct_log.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps({"argv": args}) + "\n")
+    if cfg.get("sacct_missing_127"):
+        sys.stderr.write("sacct: command not found\n")
+        return 127
     if cfg.get("sacct_fail"):
         sys.stderr.write("sacct: error: slurm_persist_conn_open failed\n")
         return 1
@@ -716,6 +720,134 @@ def test_slurm_driver(s: kitlib.Suite) -> None:
             "t9.slurm.ssh_prefix",
         )
 
+        # 1i. Audit regressions (#7): missing sacct (local FileNotFoundError & SSH exit 127) + SSH chained exit suppression
+        _set_mock_cfg(mock, execute_script=False, initial_state=None, sbatch_fail=False, squeue_fail=False,
+                      sacct_fail=False, sacct_missing_127=False, scancel_fail=False)
+        st_nosacct = json.loads(json.dumps(st))
+        st_nosacct["targets"]["no_sacct_local"] = dict(
+            st["targets"]["free_hpc"], sacct_exe="nn_nonexistent_sacct_binary_xyz"
+        )
+        st_nosacct["targets"]["ssh_chain"] = dict(
+            st["targets"]["ssh_hpc"], chain_segments=2, work=str(work_root / "ssh_chain")
+        )
+        d_ns = proj / "runs" / "slurm-nosacct-01"
+        d_ns.mkdir(parents=True)
+        man_ns = {
+            "run_id": "slurm-nosacct-01",
+            "name": "no-sacct",
+            "cmd": [PY, "train_slurm.py", "2"],
+            "remote": {"target": "no_sacct_local", "type": "slurm", "hours": 0.5, "usd_per_hour": 0.0, "reserved_usd": 0.0},
+        }
+        drv_ns = nnremote.Slurm(st_nosacct, d_ns, man_ns)
+        h_ns = drv_ns.start(arc_det, {}, nnremote.run_args(man_ns), env)
+        man_ns["remote"]["handle"] = h_ns
+        jp_ns = mock["state"] / "jobs" / f"{h_ns['job_id']}.json"
+        rec_ns = json.loads(jp_ns.read_text(encoding="utf-8"))
+        rec_ns["state"] = "COMPLETED"
+        jp_ns.write_text(json.dumps(rec_ns), encoding="utf-8")
+        st_ns_done = drv_ns.pull(last=True)
+        drv_ns.teardown(st_ns_done)
+
+        # SSH chained jobs + SSH missing sacct (exit 127)
+        d_sc = proj / "runs" / "slurm-sshchain-01"
+        d_sc.mkdir(parents=True)
+        man_sc = {
+            "run_id": "slurm-sshchain-01",
+            "name": "ssh-chain",
+            "cmd": [PY, "train_slurm.py", "2"],
+            "remote": {"target": "ssh_chain", "type": "slurm", "hours": 2.0, "usd_per_hour": 0.0, "reserved_usd": 0.0},
+        }
+        drv_sc = nnremote.Slurm(st_nosacct, d_sc, man_sc)
+        h_sc = drv_sc.start(arc_det, {}, nnremote.run_args(man_sc), env)
+        man_sc["remote"]["handle"] = h_sc
+        sj1, sj2 = h_sc["job_ids"]
+        # Seg1 hits deadline while Seg2 is still PENDING; remote runs/<id>/exit.json is non-clean
+        sj1_p = mock["state"] / "jobs" / f"{sj1}.json"
+        sj1_rec = json.loads(sj1_p.read_text(encoding="utf-8"))
+        sj1_rec["state"] = "TIMEOUT"
+        sj1_p.write_text(json.dumps(sj1_rec), encoding="utf-8")
+        sc_rdir = Path(drv_sc.work) / "runs" / "slurm-sshchain-01"
+        sc_rdir.mkdir(parents=True, exist_ok=True)
+        (sc_rdir / "exit.json").write_text(json.dumps({"returncode": 1, "stopped_for": "deadline"}), encoding="utf-8")
+        st_sc_mid = drv_sc.pull()
+        ssh_mid_suppressed = not (d_sc / "remote-exit.json").exists()
+        # Now Seg2 completes AND sacct returns exit 127 ("command not found")
+        sj2_p = mock["state"] / "jobs" / f"{sj2}.json"
+        sj2_rec = json.loads(sj2_p.read_text(encoding="utf-8"))
+        sj2_rec["state"] = "COMPLETED"
+        sj2_p.write_text(json.dumps(sj2_rec), encoding="utf-8")
+        (sc_rdir / "exit.json").write_text(json.dumps({"returncode": 0, "stopped_for": None}), encoding="utf-8")
+        _set_mock_cfg(mock, sacct_missing_127=True)
+        st_sc_end = drv_sc.pull(last=True)
+        _set_mock_cfg(mock, sacct_missing_127=False)
+        ssh_end_mirrored = (d_sc / "remote-exit.json").is_file()
+        drv_sc.teardown(st_sc_end)
+        s.check(
+            st_ns_done["alive"] is False and st_ns_done["slurm_elapsed_s"] is None
+            and st_sc_mid["alive"] is True and ssh_mid_suppressed
+            and st_sc_end["alive"] is False and ssh_end_mirrored,
+            "Slurm handles missing sacct (local FileNotFoundError & SSH exit 127) cleanly and suppresses intermediate deadline exit.json in SSH chained mode",
+            "t9.slurm.audit_sacct_ssh_chain",
+        )
+
+        # 1j. Audit regressions (#12): unsure preserved on TimeoutExpired, #SBATCH path quoting with spaces, newline rejection
+        d_to = proj / "runs" / "slurm-timeout-01"
+        d_to.mkdir(parents=True)
+        man_to = {
+            "run_id": "slurm-timeout-01",
+            "name": "timeout-unsure",
+            "created_ts": 1.0,
+            "cmd": [PY, "train_slurm.py", "2"],
+            "remote": {"target": "paid_hpc", "type": "slurm", "hours": 1.0, "usd_per_hour": 4.0, "reserved_usd": 4.0},
+        }
+        drv_to = nnremote.Slurm(st, d_to, man_to)
+
+        def _timeout_submit(_cmd, _env):
+            raise subprocess.TimeoutExpired("sbatch", 180)
+
+        drv_to._submit_one = _timeout_submit
+        timed_out_raised = False
+        try:
+            drv_to.start(arc_det, {}, nnremote.run_args(man_to), env)
+        except subprocess.TimeoutExpired:
+            timed_out_raised = True
+        unsure_kept = drv_to.unsure is True
+        drv_to.teardown({})
+
+        # Path with spaces properly quoted in #SBATCH --output / --error
+        space_work = tmp / "slurm work dir"
+        space_work.mkdir(exist_ok=True)
+        st_sp = json.loads(json.dumps(st))
+        st_sp["targets"]["space_hpc"] = dict(st["targets"]["free_hpc"], work=str(space_work), account="lab 42")
+        drv_sp = nnremote.Slurm(st_sp, d_to, {
+            "run_id": "slurm-space-01", "name": "sp", "cmd": [PY, "train_slurm.py"],
+            "remote": {"target": "space_hpc", "type": "slurm", "hours": 0.5},
+        })
+        sp_script, _ = drv_sp.render_sbatch_script(nnremote.run_args(man_to))
+        quoted_out = '#SBATCH --output="' in sp_script and '/slurm work dir/slurm-space-01/.slurm/slurm-%j.out"' in sp_script
+        quoted_err = '#SBATCH --error="' in sp_script and '/slurm work dir/slurm-space-01/.slurm/slurm-%j.err"' in sp_script
+        quoted_acct = '#SBATCH --account="lab 42"' in sp_script
+
+        # Embedded newlines in Slurm fields refused
+        nl_rejected = []
+        for fld in ("partition", "account", "qos", "gres", "mem", "work", "job_name"):
+            st_nl = json.loads(json.dumps(st))
+            st_nl["targets"]["nl_hpc"] = dict(st["targets"]["free_hpc"], **{fld: "ok\n#SBATCH --nodelist=evil"})
+            try:
+                nnremote.Slurm(st_nl, d_to, {
+                    "run_id": "slurm-nl", "name": "nl", "cmd": [PY, "train_slurm.py"],
+                    "remote": {"target": "nl_hpc", "type": "slurm"},
+                })
+                nl_rejected.append(False)
+            except nnremote.Refuse:
+                nl_rejected.append(True)
+        s.check(
+            timed_out_raised and unsure_kept and quoted_out and quoted_err and quoted_acct
+            and all(nl_rejected) and len(nl_rejected) == 7,
+            "Slurm keeps unsure=True on sbatch TimeoutExpired, quotes #SBATCH output/error/options with spaces, and rejects embedded newlines in all target fields",
+            "t9.slurm.audit_unsure_quoting_newlines",
+        )
+
 
 def test_harbor_pack_and_sandboxes(s: kitlib.Suite) -> None:
     print("== 2. Harbor Interop Pack & Cloud Sandboxes ==")
@@ -936,15 +1068,28 @@ def test_harbor_pack_and_sandboxes(s: kitlib.Suite) -> None:
             cloud_sandboxes.SandboxSpec(backend="modal", image="python:3.11-slim", command=["python3", "train.py"], gpus="T4")
         )
         daytona_bp = cloud_sandboxes.generate_sandbox_blueprint(
-            cloud_sandboxes.SandboxSpec(backend="daytona", image="python:3.11-slim", command=["python3", "train.py"], gpus="1")
+            cloud_sandboxes.SandboxSpec(
+                backend="daytona",
+                image="python:3.11-slim",
+                command=["python3", "-c", "print('hello world')"],
+                gpus="1",
+            )
         )
+        docker_bp = cloud_sandboxes.generate_sandbox_blueprint(spec_docker)
+        daytona_cmd_shell = daytona_bp["config"].get("command_shell", "")
         s.check(
-            "--network=none" in dcmd and "--cpus=2" in dcmd and "--memory=2048m" in dcmd
+            "--network=none" in dcmd and "--cap-drop=ALL" in dcmd and "--security-opt=no-new-privileges" in dcmd
+            and docker_bp["config"].get("cap_drop") == ["ALL"]
+            and docker_bp["config"].get("security_opt") == ["no-new-privileges"]
+            and "--cpus=2" in dcmd and "--memory=2048m" in dcmd
             and "--gpus" in dcmd and "--read-only" in dcmd and "-e" in dcmd and "EXP_SEED=42" in dcmd
             and len(bad_errs) >= 1
             and modal_bp["ok"] is True and modal_bp["config"]["block_network"] is True and "modal.Sandbox.create" in modal_bp["python_script"]
-            and daytona_bp["ok"] is True and daytona_bp["config"]["network_block_all"] is True and "CreateSandboxFromImageParams" in daytona_bp["python_script"],
-            "cloud_sandboxes builds air-gapped Docker command, rejects root mounts, and emits validated Modal/Daytona blueprints without cloud SDKs",
+            and daytona_bp["ok"] is True and daytona_bp["config"]["network_block_all"] is True
+            and "CreateSandboxFromImageParams" in daytona_bp["python_script"]
+            and shlex.split(daytona_cmd_shell) == ["python3", "-c", "print('hello world')"]
+            and repr(daytona_cmd_shell) in daytona_bp["python_script"],
+            "cloud_sandboxes builds hardened air-gapped Docker command (--cap-drop=ALL, no-new-privileges), rejects root mounts, and emits shell-quoted Daytona & Modal blueprints",
             "t9.harbor.sandboxes_blueprints",
         )
 

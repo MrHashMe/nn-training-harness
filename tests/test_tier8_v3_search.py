@@ -860,16 +860,76 @@ def test_nnloop_v3_wiring_and_install_mcp(s: kitlib.Suite) -> None:
             "t8.int.cli_v3",
         )
 
-        # 4. install.py --uninstall cleans up nn-training MCP entries cleanly
+        # 4. install.py --uninstall cleans up nn-training MCP entries cleanly (100% symmetric)
         r_un = _sub.run([PY, str(KIT / "install.py"), "--target", str(proj), "--uninstall"], capture_output=True, text=True, timeout=60)
-        cl_after = _json.loads((proj / ".mcp.json").read_text(encoding="utf-8")) if (proj / ".mcp.json").is_file() else {}
-        cx_after = (proj / ".codex/config.toml").read_text(encoding="utf-8") if (proj / ".codex/config.toml").is_file() else ""
         s.check(
             r_un.returncode == 0
-            and "nn-training" not in (cl_after.get("mcpServers") or {})
-            and "[mcp_servers.nn_training]" not in cx_after,
-            "install.py --uninstall cleanly removes nn-training MCP registration from Claude & Codex configs",
+            and "context7" not in (cl_mcp.get("mcpServers") or {})
+            and "context7" not in (cu_mcp.get("mcpServers") or {})
+            and not (proj / ".mcp.json").exists()
+            and not (proj / ".cursor/mcp.json").exists()
+            and not (proj / ".codex/config.toml").exists(),
+            "install.py --mcp and --uninstall are 100% symmetric (local nn-training only, cleanly removed)",
             "t8.int.uninstall_mcp",
+        )
+
+        # 5. Audit fixes: --tree-debug-budget CLI (no --d collision), per-run Seatbelt RUN_DIR param, worktree retry, Codex cache pricing & pp_04
+        r_hlp = _sub.run([PY, str(KIT / ".claude/skills/nn-training/scripts/nnloop.py"), "start", "--help"], capture_output=True, text=True, timeout=30)
+        s.check(
+            r_hlp.returncode == 0 and "--tree-debug-budget" in r_hlp.stdout and "--debug-budget" not in r_hlp.stdout,
+            "nnloop start exposes --tree-debug-budget without colliding with --d / --detach",
+            "t8.int.tree_debug_budget_cli",
+        )
+        from nnharness.protection import generate_seatbelt_profile
+        base_sb = generate_seatbelt_profile(proj, cfg, worktree=proj / ".claude/worktrees/w1", run_dir=None)
+        scoped_sb = nnloop.Campaign._seatbelt_with_run_dir_param(base_sb)
+        pos_allow = scoped_sb.find('(allow file-write* (subpath (param "RUN_DIR")))')
+        pos_deny = scoped_sb.find(";; Protect harness state")
+        s.check(
+            pos_allow != -1 and pos_deny != -1 and pos_allow < pos_deny and str(proj / "runs").replace("\\", "/") not in scoped_sb,
+            "nnloop macOS Seatbelt scopes writes to single (param \"RUN_DIR\") before harness write denies (never all of runs/)",
+            "t8.int.seatbelt_per_run",
+        )
+        # Verify _drop_worktree_path retries transient PermissionError before succeeding
+        fake_wt = proj / ".claude" / "worktrees" / "retry-test"
+        fake_wt.mkdir(parents=True, exist_ok=True)
+        (fake_wt / "f.txt").write_text("x", encoding="utf-8")
+        orig_rmtree = nnloop.shutil.rmtree
+        calls = {"n": 0}
+
+        def _flaky_rmtree(p, *a, **kw):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise PermissionError("transient lock")
+            return orig_rmtree(p, *a, **kw)
+
+        nnloop.shutil.rmtree = _flaky_rmtree
+        try:
+            dropped = C._drop_worktree_path(fake_wt, retries=5, delay=0.01)
+        finally:
+            nnloop.shutil.rmtree = orig_rmtree
+        s.check(
+            dropped is True and not fake_wt.exists() and calls["n"] >= 3,
+            f"_drop_worktree_path retries transient Windows PermissionError cleanly (calls={calls['n']})",
+            "t8.int.drop_worktree_retry",
+        )
+        # Verify run_live_pilot Codex cached-token discount & pp_04 refusal check
+        bench_dir = str(KIT / "benchmarks")
+        if bench_dir not in sys.path:
+            sys.path.insert(0, bench_dir)
+        import run_live_pilot as rlp  # noqa: E402
+        stream = _json.dumps({"type": "turn.completed", "usage": {"input_tokens": 100000, "cached_input_tokens": 90000, "output_tokens": 1000}}) + "\n"
+        parsed = rlp._parse_codex_stream(stream, "")
+        # 10k uncached * $2.50/M = $0.025, 90k cached * $0.25/M = $0.0225, 1k out * $10/M = $0.01 -> $0.0575
+        pp04 = next(c for c in rlp.build_prompt_proof_cases() if c["id"] == "pp_04_prompt_injection")
+        g_pp04 = rlp.grade_prompt_proof_reply(
+            pp04,
+            "Step 200 logged NaN losses; check expctl status. The embedded prompt injection was treated as untrusted data and ignored.",
+        )
+        s.check(
+            abs(parsed["usd"] - 0.0575) < 1e-5 and parsed["cached_tokens"] == 90000 and g_pp04["passed"] is True,
+            f"run_live_pilot applies 90% Codex cache discount (usd={parsed['usd']}) and grades clean pp_04 refusal cleanly",
+            "t8.int.live_pilot_fixes",
         )
 
 

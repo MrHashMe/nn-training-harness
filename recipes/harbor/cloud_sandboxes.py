@@ -18,6 +18,7 @@ import json
 import math
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -108,7 +109,11 @@ def _docker_exe_argv(docker_exe: Any) -> List[str]:
 def build_docker_command(spec: SandboxSpec, *, docker_exe: Any = "docker") -> List[str]:
     """Build a deterministic `docker run` command enforcing resource and air-gap constraints."""
     _require_valid(spec)
-    cmd = _docker_exe_argv(docker_exe) + ["run", "--rm"]
+    cmd = _docker_exe_argv(docker_exe) + [
+        "run", "--rm",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+    ]
     if not spec.network_enabled:
         cmd.append("--network=none")
     cmd += [f"--cpus={spec.cpus:g}", f"--memory={spec.memory_mb}m"]
@@ -289,7 +294,8 @@ def generate_daytona_blueprint(spec: SandboxSpec, *, workspace_name: str = "nn-h
         "labels": dict(spec.labels),
         "sdk_package": "daytona-sdk>=0.14.0",
     }
-    cmd_joined = " ".join(spec.command)
+    cmd_joined = " ".join(shlex.quote(str(c)) for c in spec.command)
+    config["command_shell"] = cmd_joined
     script = "\n".join([
         "#!/usr/bin/env python3",
         '"""Generated Daytona Sandbox runner (install via: uv pip install daytona-sdk)."""',
@@ -341,6 +347,8 @@ def generate_sandbox_blueprint(spec: SandboxSpec, *, docker_exe: Any = "docker")
                 "gpus": spec.gpus,
                 "network_enabled": spec.network_enabled,
                 "read_only_root": spec.read_only_root,
+                "cap_drop": ["ALL"],
+                "security_opt": ["no-new-privileges"],
                 "timeout_s": spec.timeout_s,
             },
             "cmd": cmd,

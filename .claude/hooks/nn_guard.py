@@ -237,10 +237,20 @@ FREEZE_CTL = re.compile(
 FINALIZE_PR_CTL = re.compile(
     r"(?:"
     + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!finalize\b)[^\s;&|]+)?\s+)*finalize\b"
+    r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\bfinalize\b"
     r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\bfinalize\b"
     r"|\bfinalize\.py\b"
     r"|\bnnharness\.finalize\b"
-    r")[^;&|\n]{0,400}?(?:--create-pr\b|--push\b)")
+    r")[^;&|\n]{0,400}?(?:--create-pr\b|--push\b)"
+    r"|\bnnharness\.finalize\b.{0,400}?(?:--create-pr\b|--push\b|\bcreate_pr\s*=\s*True\b)"
+    r"|\bfinalize_campaign\s*\([^)\n]{0,400}?\bcreate_pr\s*=\s*True\b",
+    re.S)
+UI_CTL = re.compile(
+    r"(?:"
+    + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!ui\b)[^\s;&|]+)?\s+)*ui\b"
+    r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\bui\b"
+    r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\bui\b"
+    r"|\bnnharness\.webui\b|\bwebui\.py\b)")
 PUBLISH = re.compile(
     r"\b(?:hf|huggingface-cli)\s+(?:upload(?:-large-folder)?|repos?\s+create)\b|\bpush_to_hub\s*\(|\btwine\s+upload\b|"
     r"\bgh\s+(?:repo|release|gist)\s+create\b|\bdocker\s+push\b")
@@ -250,11 +260,13 @@ PIPE_TO_SHELL = re.compile(
     r"python3?\s*-?\s*(?=$|[;&|]))|\b(?:ba|z)?sh\s+(?:-c\s+)?[\"']?(?:<\(|\$\()\s*" + _FETCH, re.I)
 # what the read-only subagents may not run (the shell rules above apply to them as well)
 MUTATING = re.compile(
-    r"\bexpctl(?:\.py)?\s+(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report)\b|"
+    r"\bexpctl(?:\.py)?\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui)\b)[^\s;&|]+)?\s+)*(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui)\b|"
     r"\bexpctl(?:\.py)?\b[^;&|\n]{0,300}?\bcompare\b[^;&|\n]{0,300}?--claim\b|"
-    + _NN_CMD + r"\s+(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|"
+    + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|loop|remote)\b)[^\s;&|]+)?\s+)*(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|"
     r"(?:loop|remote)\s+(?!status\b)\w)\b|"
     + _NN_CMD + r"\b[^;&|\n]{0,300}?\bcompare\b[^;&|\n]{0,300}?--claim\b|"
+    r"\bnnharness\.cli\b[^;&|\n]{0,120}?\b(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui)\b|"
+    r"\bnnharness\.(?:finalize|webui)\b|\bfinalize\.py\b|\bwebui\.py\b|"
     r"\bnn(?:loop|remote)(?:\.py)?\s+(?!status\b)\w|"
     r"\bgit\s+(?:commit|push|reset|checkout|switch|merge|rebase|stash|clean|restore|add|rm|mv|tag|branch|am|"
     r"cherry-pick|revert|pull|fetch|apply)\b|"
@@ -3271,7 +3283,8 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
     # picks the files it changes itself: find with -delete, an edit of the files that a search of the line lists
     # (find -exec, | xargs, $(...)), a formatter given a folder
     hpats = harness_patterns(cfg)
-    kept, whole = [*ctx.frozen(), *hpats], []
+    rl_kept = ctx.region_locked()
+    kept, whole = [*ctx.frozen(), *rl_kept, *hpats], []
     went = {d for _, cd, ds in moves if cd for d in ds}  # where a cd goes is no folder that the line changes
     if TREE_VERBS.search(flat):
         # the shell's own eval is no folder of that name
@@ -3297,7 +3310,12 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
                            (whole[n:], "A formatter would rewrite files that this guard keeps", "format")):
         over = next((p for rel, globs, typ in part for p in [below(ctx, rel, kept, globs, typ)] if p), None)
         if over:
-            results.append((ASK, f"{what} (pattern '{over}': frozen evaluation/protocol files or the harness). Name "
+            kind_desc = (
+                "region-locked files outside # EVOLVE-BLOCK"
+                if over in rl_kept and over not in ctx.frozen() and over not in hpats
+                else "frozen evaluation/protocol files or the harness"
+            )
+            results.append((ASK, f"{what} (pattern '{over}': {kind_desc}). Name "
                                  f"the files or folders to {do}, or approve only if these files stay as they are."))
     # An archive is unpacked into a folder, and the names of its files stand in the archive, not on the line. Above,
     # each command of the line gave the folder it unpacks to, seen from the folders it may run in (cd raw && tar -xf
@@ -3435,6 +3453,11 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
         results.append((ASK, "Freezes protocol/kit hashes and clears any tamper lockout (`expctl freeze`). "
                              "Human inspection and explicit approval are required before freezing or re-freezing."))
     if FINALIZE_PR_CTL.search(c_noq):
+        results.append((ASK, "Finalizes campaign by pushing branch or creating a pull request "
+                             "(`nn finalize --create-pr/--push`). Use `nn finalize --dry-run` or "
+                             "`--branch-only` for local preview; pushing or opening a PR requires "
+                             "the user's explicit approval."))
+    elif c != c_noq and (FINALIZE_PR_CTL.search(c) or FINALIZE_PR_CTL.search(re.sub(r"['\"]", "", c))):
         results.append((ASK, "Finalizes campaign by pushing branch or creating a pull request "
                              "(`nn finalize --create-pr/--push`). Use `nn finalize --dry-run` or "
                              "`--branch-only` for local preview; pushing or opening a PR requires "
@@ -3603,8 +3626,10 @@ def check_readonly(tool, ti):
                 or (any(LANG.search(t) for t in texts) and LANG_WRITES.search(c)) \
                 or (any(AWK.search(t) for t in texts) and AWK_WRITES.search(c)):
             why = why or "writes, moves or deletes files"
-        elif ro_pymod == "server":
+        elif ro_pymod == "server" or (UI_CTL.search(c) and not re.search(r"--export\b", c)):
             why = why or "starts a network server"
+        elif UI_CTL.search(c) and re.search(r"--export\b", c):
+            why = why or "writes, moves or deletes files"
         elif any(hits_credential(t, "") for t in lex(c)):
             why = why or "reads credentials or secrets"
         elif KILL.search(c) or PS_KILL.search(c):

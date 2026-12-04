@@ -40,7 +40,7 @@ from .alerts import (
     scan_alerts,
     verify_chain_readonly,
 )
-from .integrity import read_tamper
+from .integrity import FREEZE_REL, INTEGRITY_REL, TAMPER_REL, read_tamper, tripwire_check
 from .mcp_server import (
     _RpcError,
     collect_runs,
@@ -131,14 +131,77 @@ def _compute_pareto_ids(runs: List[Dict[str, Any]], maximize: bool) -> List[Dict
     return frontier
 
 
-def collect_dashboard_state(root: Path) -> Dict[str, Any]:
+_INTEGRITY_CACHE_LOCK = threading.Lock()
+_INTEGRITY_CACHE: Dict[Tuple[str, bool], Tuple[Any, Dict[str, Any]]] = {}
+
+
+def _stat_sig(path: Path) -> Tuple[bool, int, int]:
+    try:
+        st = path.stat()
+        return (True, int(st.st_size), int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))))
+    except OSError:
+        return (False, 0, 0)
+
+
+def _integrity_cache_sig(root: Path, cfg: Dict[str, Any]) -> Any:
+    runs_dir = root / (cfg.get("runs_dir") or "runs")
+    score_sigs: List[Tuple[str, int, int]] = []
+    if runs_dir.is_dir():
+        for sp in sorted(runs_dir.glob("*/score.json")):
+            ex, sz, mt = _stat_sig(sp)
+            if ex:
+                score_sigs.append((sp.parent.name, sz, mt))
+    ledger_sigs: List[Tuple[str, int, int]] = []
+    loop_root = root / "experiments" / "loop"
+    if loop_root.is_dir():
+        for lp in sorted(loop_root.glob("*/ledger.jsonl")):
+            ex, sz, mt = _stat_sig(lp)
+            if ex:
+                ledger_sigs.append((lp.parent.name, sz, mt))
+    # Stat-fast tripwire (<2ms) catches live frozen-file edits without hashing checkpoints
+    tw = tripwire_check(root, cfg, record_tamper=False, full_hash=False)
+    return (
+        _stat_sig(root / INTEGRITY_REL),
+        _stat_sig(root / FREEZE_REL),
+        _stat_sig(root / TAMPER_REL),
+        tuple(score_sigs),
+        tuple(ledger_sigs),
+        bool(tw.get("ok", True)),
+        tuple(tw.get("changed") or ()),
+        tuple(tw.get("missing") or ()),
+        tuple(tw.get("region_changed") or ()),
+    )
+
+
+def _cached_verify_integrity(
+    root: Path,
+    cfg: Dict[str, Any],
+    *,
+    verify_checkpoints: bool = False,
+) -> Dict[str, Any]:
+    """Stat-cached read-only integrity check avoiding GB-checkpoint re-hashing on SSE ticks."""
+    key = (str(root), bool(verify_checkpoints))
+    sig = _integrity_cache_sig(root, cfg)
+    with _INTEGRITY_CACHE_LOCK:
+        hit = _INTEGRITY_CACHE.get(key)
+        if hit is not None and hit[0] == sig:
+            return dict(hit[1])
+    res = verify_chain_readonly(root, cfg, verify_checkpoints=verify_checkpoints)
+    with _INTEGRITY_CACHE_LOCK:
+        if len(_INTEGRITY_CACHE) > 64:
+            _INTEGRITY_CACHE.clear()
+        _INTEGRITY_CACHE[key] = (sig, dict(res))
+    return res
+
+
+def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> Dict[str, Any]:
     """Collect the primary live state snapshot for `GET /api/state` and `GET /api/events`."""
     root = Path(root).resolve()
     cfg = load_config(root)
     pinfo = detect_protection_level(root, cfg)
     tamper = read_tamper(root)
-    integrity = verify_chain_readonly(root, cfg)
-    alerts_res = scan_alerts(root, cfg)
+    integrity = _cached_verify_integrity(root, cfg, verify_checkpoints=verify_checkpoints)
+    alerts_res = scan_alerts(root, cfg, verify_checkpoints=verify_checkpoints, precomputed_integrity=integrity)
     runs = collect_runs(root, cfg)
     spend = read_remote_spend(root, cfg)
 
@@ -382,6 +445,14 @@ def collect_lineage_payload(root: Path) -> Dict[str, Any]:
                 })
                 edges.append({"from": parent_id, "to": nid, "status": status})
 
+            camp_dead_ends = ""
+            de_p = cdir / "DEAD_ENDS.md"
+            if de_p.is_file():
+                try:
+                    camp_dead_ends = de_p.read_text(encoding="utf-8", errors="replace")[:8000]
+                except OSError:
+                    pass
+
             campaigns_out.append({
                 "name": cdir.name,
                 "status": st.get("status") or "unknown",
@@ -395,17 +466,32 @@ def collect_lineage_payload(root: Path) -> Dict[str, Any]:
                 "brancher": brancher_data if isinstance(brancher_data, dict) else None,
                 "map_elites": me_data if isinstance(me_data, dict) else None,
                 "uct_tree": uct_data if isinstance(uct_data, dict) else None,
+                "dead_ends_md": camp_dead_ends,
             })
 
     fm = query_failure_memory_and_lessons(root, query="", limit=50)
-    dead_ends_md = ""
-    for cand in (root / "DEAD_ENDS.md", root / "experiments" / "DEAD_ENDS.md"):
-        if cand.is_file():
-            try:
-                dead_ends_md = cand.read_text(encoding="utf-8", errors="replace")[:12000]
-                break
-            except OSError:
-                pass
+    dead_ends_candidates: List[Path] = [root / "DEAD_ENDS.md", root / "experiments" / "DEAD_ENDS.md"]
+    if loop_root.is_dir():
+        dead_ends_candidates.extend(sorted(loop_root.glob("*/DEAD_ENDS.md")))
+
+    dead_ends_parts: List[str] = []
+    dead_ends_files: List[str] = []
+    for cand in dead_ends_candidates:
+        if not cand.is_file():
+            continue
+        try:
+            txt = cand.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            continue
+        if not txt:
+            continue
+        try:
+            rel = cand.relative_to(root).as_posix()
+        except ValueError:
+            rel = cand.as_posix()
+        dead_ends_files.append(rel)
+        dead_ends_parts.append(txt if len(dead_ends_candidates) == 1 else f"<!-- {rel} -->\n{txt}")
+    dead_ends_md = "\n\n".join(dead_ends_parts)[:12000]
 
     return {
         "ok": True,
@@ -414,6 +500,7 @@ def collect_lineage_payload(root: Path) -> Dict[str, Any]:
         "lessons": fm["lessons"],
         "total_failures": fm["total_failures"],
         "total_lessons": fm["total_lessons"],
+        "dead_ends_files": dead_ends_files,
         "dead_ends_md": dead_ends_md,
     }
 
@@ -1107,12 +1194,45 @@ def export_static_html(root: Path, out_path: Path) -> Dict[str, Any]:
 
 # ------------------------------------------------------------------ Pure-Stdlib ThreadingHTTPServer
 
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _is_allowed_host_header(host_header: Optional[str], bound_host: str = "127.0.0.1") -> bool:
+    """Reject non-loopback HTTP `Host` headers to prevent DNS-rebinding attacks."""
+    if not isinstance(host_header, str):
+        return False
+    raw = host_header.strip()
+    if not raw or any(ch in raw for ch in (" ", "\t", "\r", "\n", "/", "@", "\\")):
+        return False
+    if raw.startswith("["):
+        end = raw.find("]")
+        if end < 0:
+            return False
+        hostname = raw[1:end].lower()
+        rest = raw[end + 1:]
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return False
+    elif ":" in raw:
+        hostname, port = raw.split(":", 1)
+        hostname = hostname.lower()
+        if not port.isdigit():
+            return False
+    else:
+        hostname = raw.lower()
+    allowed = set(_LOOPBACK_HOSTS)
+    bh = str(bound_host or "").strip().lower().strip("[]")
+    if bh and bh not in ("0.0.0.0", "::"):
+        allowed.add(bh)
+    return hostname in allowed
+
+
 class _DashboardServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
     def __init__(self, server_address: Tuple[str, int], handler_cls: Any, root: Path, verbose: bool = False):
         self.project_root = Path(root).resolve()
+        self.bound_host = str(server_address[0])
         self.stop_event = threading.Event()
         self.verbose = verbose
         super().__init__(server_address, handler_cls)
@@ -1151,7 +1271,19 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         data = (json.dumps(obj, indent=2, default=str) + "\n").encode("utf-8")
         self._send_bytes(status, "application/json; charset=utf-8", data)
 
+    def _check_host_header(self) -> bool:
+        bound_host = getattr(self.server, "bound_host", "127.0.0.1")
+        if not _is_allowed_host_header(self.headers.get("Host"), bound_host=bound_host):
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": "Forbidden Host header (loopback access only; DNS rebinding blocked)"},
+            )
+            return False
+        return True
+
     def _method_not_allowed(self) -> None:
+        if not self._check_host_header():
+            return
         self._send_json(
             HTTPStatus.METHOD_NOT_ALLOWED,
             {"ok": False, "error": "nn ui is strictly read-only; only GET requests are permitted"},
@@ -1163,6 +1295,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
     do_PATCH = _method_not_allowed
 
     def do_GET(self) -> None:  # noqa: N802
+        if not self._check_host_header():
+            return
         parsed = urllib.parse.urlsplit(self.path)
         route = parsed.path
         qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)

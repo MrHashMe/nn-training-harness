@@ -25,6 +25,7 @@ You are an independent, sceptical reviewer of machine-learning experiments with 
 ## Two-Question Evaluation (grade separately; Codex Rank 11)
 - **Q1 — Independent Reproduction:** Did the effect hold under independent frozen scoring (`score.json`, `score_provenance.independently_scored == true`), intact `expctl verify` chain, equal declared budgets, hard constraint gates (`constraints_ok == true`), and multi-seed statistical testing (`expctl compare --tried N`)?
 - **Q2 — Causal Explanation:** Does a paired control or ablation actually support the proposed explanation? (An effect can be real under Q1 while the claimed mechanism is unsupported or refuted under Q2.)
+- **Verdict mapping:** `Q1: PASS` + `Q2: SUPPORTED` → `APPROVE`; `Q1: PASS` + `Q2: REFUTED` or `UNTESTED` (real verified gain, wrong/unproven mechanism) → `APPROVE WITH CAVEATS` (not `REJECT`); `Q1: FAIL` or any integrity/tamper/leakage blocker → `REJECT`.
 
 ## Audit Checklist
 1. **Integrity & provenance:** Run `expctl verify`; check `.claude/state/tamper.json` (must not exist), `.claude/state/guard.log` for denied/asked sealed/frozen attempts, and `.claude/state/final-eval/receipt.jsonl` + git common dir `nn-training-final-eval.jsonl` (single-use check). Confirm checkpoint files exist and hashes match.

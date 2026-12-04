@@ -32,7 +32,16 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .alerts import _iso, load_config, path_is_sealed, read_json_safe, safe_git, verify_chain_readonly
+from .alerts import (
+    _iso,
+    extract_manifest_commit,
+    load_config,
+    path_is_sealed,
+    read_json_safe,
+    safe_git,
+    unescape_git_path,
+    verify_chain_readonly,
+)
 from .decide import decide_comparison
 from .integrity import read_tamper
 from .protection import detect_protection_level, protection_banner
@@ -66,13 +75,16 @@ def _git_ident(cwd: Path, *args: str, timeout: float = 30.0) -> Tuple[int, str, 
         "git",
         "-c", "core.fsmonitor=",
         "-c", "core.hooksPath=" + os.devnull,
+        "-c", "core.quotepath=false",
+        "-c", "diff.noprefix=false",
+        "-c", "diff.mnemonicPrefix=false",
         "-c", "user.name=nnharness",
         "-c", "user.email=nnharness@localhost",
         "-C", str(cwd),
         *args,
     ]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
         return r.returncode, r.stdout, r.stderr
     except (OSError, subprocess.SubprocessError) as e:
         return 127, "", str(e)
@@ -131,11 +143,7 @@ def _extract_run_metric(rdir: Path, metric_name: Optional[str]) -> Dict[str, Any
         value = trainer_val
         source = "trainer"
 
-    commit = (
-        ((man.get("git") or {}).get("head") if isinstance(man.get("git"), dict) else None)
-        or ((man.get("git") or {}).get("commit") if isinstance(man.get("git"), dict) else None)
-        or man.get("commit")
-    )
+    commit = extract_manifest_commit(man)
     return {
         "run_id": man.get("run_id") or rdir.name,
         "name": man.get("name"),
@@ -404,10 +412,14 @@ def _create_clean_branch(
                 raise RuntimeError(f"cherry-pick failed on commit {sha[:12]}: {err_cp.strip()}")
             applied += 1
 
-        # Verify no sealed path leaked into the branch diff
-        rc_fn, fn_out, _ = safe_git(wt_dir, "diff", "--name-only", f"{base_commit}..HEAD")
+        # Verify no sealed path leaked into the branch diff (handles non-ASCII / quoted git paths)
+        rc_fn, fn_out, _ = safe_git(wt_dir, "diff", "--no-ext-diff", "--name-only", f"{base_commit}..HEAD", "--")
         if rc_fn == 0:
-            leaked = [p.strip() for p in fn_out.splitlines() if p.strip() and path_is_sealed(p.strip(), cfg)]
+            leaked = []
+            for raw_p in fn_out.splitlines():
+                p = unescape_git_path(raw_p.strip())
+                if p and path_is_sealed(p, cfg):
+                    leaked.append(p)
             if leaked:
                 raise RuntimeError(f"refusing finalized branch: sealed path(s) modified ({', '.join(leaked[:5])})")
 
@@ -777,11 +789,13 @@ def finalize_campaign(
     branch_created = False
     branch_head: Optional[str] = None
     commits_applied = 0
+    pushed = False
     pr_created = False
     pr_url: Optional[str] = None
     pr_error: Optional[str] = None
 
     pr_title = f"nn: verified {label_slug} ({metric_name}: {attestation['metrics']['candidate_mean']})"
+    planned_push_cmd = ["git", "push", "-u", "origin", target_branch]
     planned_pr_cmd = [
         "gh", "pr", "create", "--draft",
         "--base", resolved_base_branch,
@@ -821,9 +835,62 @@ def finalize_campaign(
         commits_applied = int(bres.get("commits_applied", 0))
 
         if create_pr:
+            # Verify `origin` remote exists and push target_branch BEFORE invoking `gh pr create --draft`
+            rc_rem, rem_url, _ = safe_git(root, "remote", "get-url", "origin")
+            if rc_rem != 0 or not rem_url.strip():
+                manual_cmd = f"git remote add origin <url> && git push -u origin {target_branch}"
+                pr_error = (
+                    f"No 'origin' git remote configured; clean branch '{target_branch}' created locally "
+                    f"but cannot push or open draft PR. Run manually: {manual_cmd}"
+                )
+                return {
+                    "ok": False,
+                    "status": "pr_push_failed",
+                    "error": pr_error,
+                    "branch": target_branch,
+                    "branch_created": True,
+                    "branch_head": branch_head,
+                    "commits_applied": commits_applied,
+                    "pushed": False,
+                    "pr_created": False,
+                    "pr_error": pr_error,
+                    "planned_push_cmd": planned_push_cmd,
+                    "planned_pr_cmd": planned_pr_cmd,
+                    "pr_summary_path": str(pr_summary_path),
+                    "attestation_path": str(attestation_path),
+                    "pr_summary_md": pr_summary_md,
+                    "attestation": attestation,
+                }
+
+            rc_push, _, err_push = safe_git(root, "push", "-u", "origin", target_branch, timeout=60.0)
+            if rc_push != 0:
+                pr_error = (
+                    f"git push -u origin {target_branch} failed ({err_push.strip()[:250]}); "
+                    f"branch created locally. Push manually with: git push -u origin {target_branch}"
+                )
+                return {
+                    "ok": False,
+                    "status": "pr_push_failed",
+                    "error": pr_error,
+                    "branch": target_branch,
+                    "branch_created": True,
+                    "branch_head": branch_head,
+                    "commits_applied": commits_applied,
+                    "pushed": False,
+                    "pr_created": False,
+                    "pr_error": pr_error,
+                    "planned_push_cmd": planned_push_cmd,
+                    "planned_pr_cmd": planned_pr_cmd,
+                    "pr_summary_path": str(pr_summary_path),
+                    "attestation_path": str(attestation_path),
+                    "pr_summary_md": pr_summary_md,
+                    "attestation": attestation,
+                }
+            pushed = True
+
             gh_exe = shutil.which("gh")
             if not gh_exe:
-                pr_error = "gh CLI not found in PATH; branch created locally but draft PR was not opened"
+                pr_error = "gh CLI not found in PATH; branch pushed to origin but draft PR was not opened"
                 return {
                     "ok": False,
                     "status": "pr_create_failed",
@@ -832,8 +899,10 @@ def finalize_campaign(
                     "branch_created": True,
                     "branch_head": branch_head,
                     "commits_applied": commits_applied,
+                    "pushed": True,
                     "pr_created": False,
                     "pr_error": pr_error,
+                    "planned_push_cmd": planned_push_cmd,
                     "planned_pr_cmd": planned_pr_cmd,
                     "pr_summary_path": str(pr_summary_path),
                     "attestation_path": str(attestation_path),
@@ -846,6 +915,8 @@ def finalize_campaign(
                     cwd=str(root),
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=60,
                 )
                 if proc.returncode == 0:
@@ -861,8 +932,11 @@ def finalize_campaign(
                         "branch_created": True,
                         "branch_head": branch_head,
                         "commits_applied": commits_applied,
+                        "pushed": True,
                         "pr_created": False,
                         "pr_error": pr_error,
+                        "planned_push_cmd": planned_push_cmd,
+                        "planned_pr_cmd": planned_pr_cmd,
                         "pr_summary_path": str(pr_summary_path),
                         "attestation_path": str(attestation_path),
                         "pr_summary_md": pr_summary_md,
@@ -878,8 +952,11 @@ def finalize_campaign(
                     "branch_created": True,
                     "branch_head": branch_head,
                     "commits_applied": commits_applied,
+                    "pushed": True,
                     "pr_created": False,
                     "pr_error": pr_error,
+                    "planned_push_cmd": planned_push_cmd,
+                    "planned_pr_cmd": planned_pr_cmd,
                     "pr_summary_path": str(pr_summary_path),
                     "attestation_path": str(attestation_path),
                     "pr_summary_md": pr_summary_md,
@@ -896,9 +973,11 @@ def finalize_campaign(
         "branch_head": branch_head,
         "commits_applied": commits_applied,
         "commits": verified_commits,
+        "pushed": pushed,
         "pr_created": pr_created,
         "pr_url": pr_url,
         "pr_error": pr_error,
+        "planned_push_cmd": planned_push_cmd if create_pr else None,
         "planned_pr_cmd": planned_pr_cmd if create_pr else None,
         "pr_summary_path": str(pr_summary_path),
         "attestation_path": str(attestation_path),

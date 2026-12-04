@@ -412,24 +412,36 @@ def test_guard_rules_and_hooks(s: kitlib.Suite) -> None:
             "t6.guard.region_outside_block",
         )
 
-        # G-FINALIZE-PR: allow dry-run / branch-only, block --create-pr / --push
+        # G-FINALIZE-PR: allow dry-run / branch-only, block --create-pr / --push (incl. expctl, quoted flags, python -c)
         allow_cmds = [
             "nn finalize --dry-run",
             "nn finalize --branch-only",
             "nn finalize --campaign demo --dry-run --json",
+            "expctl finalize --dry-run",
+            "expctl finalize --branch-only",
+            "python .claude/skills/nn-training/scripts/expctl.py finalize --dry-run",
             "python src/nnharness/finalize.py --dry-run",
+            "nn finalize --dry-run && git status",
         ]
         block_cmds = [
             "nn finalize --create-pr",
             "nn finalize --campaign demo --push",
             "nn --root /tmp/p finalize --create-pr",
+            "nn finalize \"--create-pr\"",
+            "nn finalize '--push'",
+            "nn finalize --cre\"\"ate-pr",
+            "expctl finalize --create-pr",
+            "expctl finalize --push",
+            "python .claude/skills/nn-training/scripts/expctl.py finalize --create-pr",
             "python src/nnharness/finalize.py --create-pr",
             "python -m nnharness.finalize --push",
             "python -m nnharness.cli finalize --create-pr",
+            "python -c \"from nnharness.finalize import main; main(['--create-pr'])\"",
+            "python -c \"from nnharness.finalize import finalize_campaign; finalize_campaign('.', create_pr=True)\"",
         ]
         allows_ok = all(_run_guard(proj, "Bash", {"command": c}, beacon_path=beacon)[0] == "allow" for c in allow_cmds)
-        block_results = [_run_guard(proj, "Bash", {"command": c}, beacon_path=beacon) for c in block_cmds]
-        blocks_ok = all(dec == "ask" and "G-FINALIZE-PR" in rids for dec, _, _, rids in block_results)
+        block_results = [(c, _run_guard(proj, "Bash", {"command": c}, beacon_path=beacon)) for c in block_cmds]
+        blocks_ok = all(dec == "ask" and "G-FINALIZE-PR" in rids for _, (dec, _, _, rids) in block_results)
         dec_fp_unatt, _, _, rids_fp_unatt = _run_guard(
             proj, "Bash", {"command": "nn finalize --create-pr"}, unattended=True, beacon_path=beacon,
         )
@@ -438,8 +450,64 @@ def test_guard_rules_and_hooks(s: kitlib.Suite) -> None:
         )
         s.check(
             allows_ok and blocks_ok and dec_fp_unatt == "deny" and "G-FINALIZE-PR" in rids_fp_unatt and dec_fp_ro == "deny",
-            "G-FINALIZE-PR allows --dry-run/--branch-only and blocks --create-pr/--push (ask interactive, deny unattended/RO)",
+            "G-FINALIZE-PR allows --dry-run/--branch-only and blocks expctl/nn/quoted/python-c --create-pr/--push",
             "t6.guard.finalize_pr",
+        )
+
+        # CRITICAL #2 regression: directory / mass-edit / formatter / archive commands on dirs with region_locked_paths
+        (proj / "other_dir").mkdir(exist_ok=True)
+        (proj / "other_dir/notes.py").write_text("x = 1\n", encoding="utf-8")
+        dir_mass_cmds = [
+            "find src -name '*.py' -exec sed -i 's/1/9/' {} +",
+            "mv src src_old",
+            "rm -rf src",
+            "git checkout HEAD src",
+        ]
+        dir_mass_res = [(c, _run_guard(proj, "Bash", {"command": c}, beacon_path=beacon)) for c in dir_mass_cmds]
+        dir_mass_unatt = [_run_guard(proj, "Bash", {"command": c}, unattended=True, beacon_path=beacon)[0] for c in dir_mass_cmds]
+        fmt_arch_cmds = ["ruff format src", "black src", "tar -xf payload.tar -C src"]
+        fmt_arch_res = [_run_guard(proj, "Bash", {"command": c}, beacon_path=beacon)[0] for c in fmt_arch_cmds]
+        fmt_arch_unatt = [_run_guard(proj, "Bash", {"command": c}, unattended=True, beacon_path=beacon)[0] for c in fmt_arch_cmds]
+        benign_dir_res = [
+            _run_guard(proj, "Bash", {"command": "rm -rf other_dir"}, beacon_path=beacon)[0],
+            _run_guard(proj, "Bash", {"command": "find other_dir -name '*.py' -exec sed -i 's/1/2/' {} +"}, beacon_path=beacon)[0],
+            _run_guard(proj, "Bash", {"command": "find src -name '*.py' -exec cat {} +"}, beacon_path=beacon)[0],
+        ]
+        s.check(
+            all(dec == "ask" and "G-REGION-EDIT" in rids for _, (dec, _, _, rids) in dir_mass_res)
+            and all(d == "deny" for d in dir_mass_unatt)
+            and all(d == "ask" for d in fmt_arch_res)
+            and all(d == "deny" for d in fmt_arch_unatt)
+            and all(d == "allow" for d in benign_dir_res),
+            "G-REGION-EDIT blocks directory/mass-edit/formatter/archive commands over region-locked dirs while allowing unrelated dirs/globs",
+            "t6.guard.region_dir_mass_ops",
+        )
+
+        # HIGH #5 regression: read-only subagent denied on finalize and ui (both server and --export), allowed on verify/alerts
+        ro_deny_cmds = [
+            "python .claude/skills/nn-training/scripts/expctl.py finalize --create-pr",
+            "expctl finalize --dry-run",
+            "nn finalize --allow-unconfirmed",
+            "nn ui --port 8765",
+            "python .claude/skills/nn-training/scripts/expctl.py ui --port 8765",
+            "nn ui --export out.html",
+            "python -m nnharness.webui --port 8765",
+        ]
+        ro_allow_cmds = [
+            "python .claude/skills/nn-training/scripts/expctl.py verify --trajectory",
+            "nn alerts --json",
+        ]
+        ro_denies = [(c, _run_guard(proj, "Bash", {"command": c}, readonly=True, beacon_path=beacon)) for c in ro_deny_cmds]
+        ro_allows = [_run_guard(proj, "Bash", {"command": c}, readonly=True, beacon_path=beacon)[0] for c in ro_allow_cmds]
+        ro_ui_srv_rids = _run_guard(proj, "Bash", {"command": "nn ui --port 8765"}, readonly=True, beacon_path=beacon)[3]
+        ro_ui_exp_rids = _run_guard(proj, "Bash", {"command": "nn ui --export out.html"}, readonly=True, beacon_path=beacon)[3]
+        s.check(
+            all(dec == "deny" for _, (dec, _, _, _) in ro_denies)
+            and "G-RO-SERVER" in ro_ui_srv_rids
+            and "G-RO-WRITE" in ro_ui_exp_rids
+            and all(d == "allow" for d in ro_allows),
+            "Read-only subagent denies expctl/nn finalize and ui (G-RO-SERVER / G-RO-WRITE) while allowing verify --trajectory and alerts",
+            "t6.guard.ro_finalize_ui",
         )
 
 
@@ -628,14 +696,18 @@ def test_verify_trajectory(s: kitlib.Suite) -> None:
         )
         ledger_p.write_bytes(orig_ledger)
 
-        # Tamper B: modify checkpoint file after independent scoring
+        # Tamper B: modify checkpoint file after independent scoring (caught when verify_checkpoints=True, skipped when False)
         ckpt_p = rd / "model.json"
         orig_ckpt = ckpt_p.read_bytes()
         ckpt_p.write_text(json.dumps({"acc": 0.999}), encoding="utf-8")
-        vt_ckpt = verify_trajectory(proj, run_id=rd.name)
+        vt_ckpt = verify_trajectory(proj, run_id=rd.name, verify_checkpoints=True)
+        vt_no_ckpt = verify_trajectory(proj, run_id=rd.name, verify_checkpoints=False)
         s.check(
-            not vt_ckpt["ok"] and any("checkpoint file modified" in i for i in vt_ckpt["issues"]),
-            f"verify_trajectory catches checkpoint altered after scoring ({vt_ckpt['issues']})",
+            not vt_ckpt["ok"] and any("checkpoint file modified" in i for i in vt_ckpt["issues"])
+            and vt_ckpt["details"].get("verify_checkpoints") is True
+            and vt_no_ckpt["ok"] is True
+            and vt_no_ckpt["details"].get("verify_checkpoints") is False,
+            f"verify_trajectory catches checkpoint tamper with verify_checkpoints=True and skips re-hashing when False ({vt_ckpt['issues']})",
             "t6.traj.tamper_ckpt",
         )
         ckpt_p.write_bytes(orig_ckpt)
@@ -745,6 +817,44 @@ def test_macos_seatbelt(s: kitlib.Suite) -> None:
             and ".env" in profile[idx_deny_r:],
             "Seatbelt .sb uses strict POSIX ERE (no PCRE extensions) and enforces last-match deny on sealed_paths + .env*",
             "t6.sb.policy_order",
+        )
+
+        # HIGH #6 regression: absolute & dotfile sealed_paths / frozen_paths / region_locked_paths preserve leading `/` and `.`
+        abs_dot_cfg = {
+            "sealed_paths": ["/mnt/private/test/**", ".secrets/holdout.csv", "./.hidden/*.csv"],
+            "frozen_paths": [".eval/metrics.py", "/opt/frozen/eval/**"],
+        }
+        abs_dot_prof = generate_seatbelt_profile(root, abs_dot_cfg, worktree=wt, run_dir=rdir)
+        idx_dr = abs_dot_prof.find("(deny file-read*")
+        idx_dw_h = abs_dot_prof.find(";; Protect harness state")
+        root_posix = root.resolve().as_posix()
+        s.check(
+            _sb_parens_balanced(abs_dot_prof)
+            and '(subpath "/mnt/private/test")' in abs_dot_prof[idx_dr:]
+            and f"{root_posix}/mnt/private/test" not in abs_dot_prof
+            and f'(subpath "{root_posix}/.secrets/holdout.csv")' in abs_dot_prof[idx_dr:]
+            and f"{root_posix}/secrets/holdout.csv" not in abs_dot_prof
+            and r"\.hidden/[^/]*\.csv" in abs_dot_prof[idx_dr:]
+            and f'(subpath "{root_posix}/.eval/metrics.py")' in abs_dot_prof[idx_dw_h:idx_dr]
+            and '(subpath "/opt/frozen/eval")' in abs_dot_prof[idx_dw_h:idx_dr],
+            "Seatbelt profile preserves leading `/` on absolute paths and leading `.` on dotfiles/dotdirs",
+            "t6.sb.abs_and_dotfiles",
+        )
+        # Dotfile/dotdir glob matching in evolve_blocks & integrity
+        dot_proj = Path(td) / "dot_proj"
+        (dot_proj / ".custom").mkdir(parents=True)
+        (dot_proj / ".custom/model.py").write_text(SAMPLE_PY, encoding="utf-8")
+        (dot_proj / ".frozen").mkdir(parents=True)
+        (dot_proj / ".frozen/eval.py").write_text("print(1)\n", encoding="utf-8")
+        dot_eb = list_evolve_blocks(dot_proj, {"region_locked_paths": [".custom/model.py"]})
+        dot_eb_glob = list_evolve_blocks(dot_proj, {"region_locked_paths": ["./.custom/**"]})
+        dot_tracked = collect_tracked_files(dot_proj, {"frozen_paths": [".frozen/**"]})
+        s.check(
+            [x["path"] for x in dot_eb] == [".custom/model.py"]
+            and [x["path"] for x in dot_eb_glob] == [".custom/model.py"]
+            and ".frozen/eval.py" in dot_tracked,
+            "evolve_blocks and integrity preserve leading `.` when matching dotdir region_locked_paths and frozen_paths",
+            "t6.dotfiles.glob_match",
         )
 
         # Verify seatbelt_command format

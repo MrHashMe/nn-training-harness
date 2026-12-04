@@ -551,9 +551,12 @@ def install_tests(tmp: Path):
         import tomllib
         d = tomllib.loads((a / ".codex/agents/run-analyst.toml").read_text(encoding="utf-8"))
         check(d["name"] == "run-analyst" and "diagnosis" in d["developer_instructions"], "the Codex agent file is valid TOML")
-    check("context7" in json.loads((a / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
-          and "context7" in json.loads((a / ".cursor/mcp.json").read_text(encoding="utf-8"))["mcpServers"],
-          "--mcp adds the optional MCP servers for Claude Code and Cursor")
+    cl_mcp = json.loads((a / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+    cu_mcp = json.loads((a / ".cursor/mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+    cx_toml = (a / ".codex/config.toml").read_text(encoding="utf-8")
+    check("nn-training" in cl_mcp and "nn-training" in cu_mcp and "[mcp_servers.nn_training]" in cx_toml
+          and "context7" not in cl_mcp and "context7" not in cu_mcp,
+          "--mcp registers only the strictly read-only local nn-training stdio MCP server for Claude Code, Cursor, and Codex")
     st_r = tk.sh([PY, str(a / ".claude/skills/nn-training/scripts/expctl.py"), "selftest"], cwd=a)
     names = [c["check"] for c in tk.jout(st_r)["checks"] if c["ok"]]
     check(st_r.returncode == 0 and any("Codex" in n for n in names) and any("Cursor" in n for n in names)
@@ -795,6 +798,8 @@ def install_tests(tmp: Path):
           "removal takes the kit's hook entries out and leaves the user's, an event in a form of their own included")
     check((a / "CLAUDE.md").read_text(encoding="utf-8").strip() == "# My project\n\nMy own rules." and "AGENTS.md" not in left,
           "removal strips the kit's block and leaves the user's instructions")
+    check(".mcp.json" not in left and ".cursor/mcp.json" not in left and ".codex/config.toml" not in left,
+          "removal cleanly removes everything --mcp added across Claude Code, Cursor, and Codex")
     # compiled files are the interpreter's own doing, whatever script it runs: the Python that comes with macOS keeps
     # them below ~/Library/Caches
     wrote = [f for f in listing(home) if not f.endswith(".pyc")]

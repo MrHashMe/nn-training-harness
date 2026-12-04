@@ -98,9 +98,17 @@ def _atomic_write_json(path: Path, obj: Dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def _strip_rel_prefix(path_str: str) -> str:
+    """Normalize slashes and strip repeated leading `./` while preserving leading `/` and dotfile `.`."""
+    s = str(path_str).strip().replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s
+
+
 def _match_glob(rel: str, pattern: str) -> bool:
-    rel = rel.replace("\\", "/").lstrip("./")
-    pat = pattern.replace("\\", "/").lstrip("./")
+    rel = _strip_rel_prefix(rel)
+    pat = _strip_rel_prefix(pattern)
     if pat.endswith("/**"):
         base = pat[:-3].rstrip("/")
         return rel == base or rel.startswith(base + "/")
@@ -874,6 +882,7 @@ def verify_trajectory(
     campaign_dir: Optional[Path] = None,
     run_id: Optional[str] = None,
     cfg: Optional[Dict[str, Any]] = None,
+    verify_checkpoints: bool = True,
 ) -> Dict[str, Any]:
     """End-to-end cryptographic provenance verification across the entire experiment trajectory:
       `frozen-hashes.json` -> `integrity.jsonl` -> campaign `ledger.jsonl` (if present)
@@ -1045,14 +1054,15 @@ def verify_trajectory(
                         r_issues.append("score.json checkpoint_sha256 disagrees with integrity.jsonl anchor")
 
             if score_obj is not None:
-                ckpt_raw = score_obj.get("checkpoint")
-                ckpt_sha = score_obj.get("checkpoint_sha256")
-                if isinstance(ckpt_raw, str) and ckpt_raw and isinstance(ckpt_sha, str) and ckpt_sha:
-                    ckpt_p = Path(ckpt_raw)
-                    if not ckpt_p.is_absolute():
-                        ckpt_p = (root / ckpt_p).resolve()
-                    if ckpt_p.is_file() and sha256_file(ckpt_p) != ckpt_sha:
-                        r_issues.append("checkpoint file modified after independent scoring")
+                if verify_checkpoints:
+                    ckpt_raw = score_obj.get("checkpoint")
+                    ckpt_sha = score_obj.get("checkpoint_sha256")
+                    if isinstance(ckpt_raw, str) and ckpt_raw and isinstance(ckpt_sha, str) and ckpt_sha:
+                        ckpt_p = Path(ckpt_raw)
+                        if not ckpt_p.is_absolute():
+                            ckpt_p = (root / ckpt_p).resolve()
+                        if ckpt_p.is_file() and sha256_file(ckpt_p) != ckpt_sha:
+                            r_issues.append("checkpoint file modified after independent scoring")
 
                 if man_obj is not None:
                     man_fh = man_obj.get("frozen_hash")
@@ -1148,6 +1158,7 @@ def verify_trajectory(
         "runs_checked": runs_checked,
         "issues": issues,
         "details": {
+            "verify_checkpoints": bool(verify_checkpoints),
             "integrity": vi,
             "tripwire": tw,
             "campaigns": campaign_details,

@@ -656,6 +656,43 @@ def _norm_slurm_state(raw):
     return tok[0].rstrip("+") if tok else "UNKNOWN"
 
 
+def _check_slurm_field(field_name, value):
+    if value is None:
+        return None
+    s = str(value)
+    if "\n" in s or "\r" in s or "\x00" in s:
+        raise Refuse(f'Slurm field "{field_name}" must not contain newlines or NUL bytes')
+    return s
+
+
+def _validate_slurm_target(target, tgt):
+    for key in ("partition", "work", "gres", "account", "qos", "mem", "time", "python", "job_name"):
+        if tgt.get(key) is not None:
+            _check_slurm_field(key, tgt.get(key))
+    chain = tgt.get("chain_segments")
+    if chain is not None and (not expctl.is_num(chain) or int(chain) < 1):
+        raise Refuse(f'target "{target}" has invalid chain_segments ({chain!r})')
+
+
+def _sbatch_dq(val):
+    s = str(val).replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+    return f'"{s}"'
+
+
+def _sbatch_quote_opt(opt):
+    """Safely quote an `#SBATCH --key=val` value if it contains whitespace or shell metacharacters."""
+    if "=" in opt:
+        k, v = opt.split("=", 1)
+        if any(c in v for c in (" ", "\t", '"', "'", "\\", "$", "`")):
+            return f"{k}={_sbatch_dq(v)}"
+    return opt
+
+
+def _is_clean_chain_exit(rex):
+    return (isinstance(rex, dict) and rex.get("returncode") == 0
+            and rex.get("stopped_for") not in ("deadline", "timeout"))
+
+
 class Slurm:
     """No-daemon Slurm HPC driver (`sbatch`, `squeue`, `scancel`, `sacct`).
 
@@ -667,10 +704,12 @@ class Slurm:
     """
 
     def __init__(self, st, d, man):
-        self.tgt = st["targets"][man["remote"]["target"]]
+        target_name = man["remote"]["target"]
+        self.tgt = st["targets"][target_name]
+        _validate_slurm_target(target_name, self.tgt)
         self.d, self.man, self.id = d, man, man["run_id"]
-        self.partition = str(self.tgt["partition"])
-        self.py = str(self.tgt.get("python") or "python3")
+        self.partition = _check_slurm_field("partition", self.tgt["partition"])
+        self.py = _check_slurm_field("python", self.tgt.get("python") or "python3")
         ssh_raw = self.tgt.get("ssh")
         if isinstance(ssh_raw, str) and ssh_raw.strip():
             self.ssh = shlex.split(ssh_raw)
@@ -678,7 +717,7 @@ class Slurm:
             self.ssh = [str(x) for x in ssh_raw]
         else:
             self.ssh = None
-        work_root = str(self.tgt["work"]).rstrip("/\\")
+        work_root = _check_slurm_field("work", self.tgt["work"]).rstrip("/\\")
         if self.ssh:
             self.work = f"{work_root}/{self.id}"
         else:
@@ -689,11 +728,10 @@ class Slurm:
         self.scancel_cmd = _slurm_exe(self.tgt.get("scancel_exe"), "scancel", bool(self.ssh))
         self.sacct_cmd = _slurm_exe(self.tgt.get("sacct_exe"), "sacct", bool(self.ssh))
         chain = self.tgt.get("chain_segments")
-        if chain is not None and (not expctl.is_num(chain) or int(chain) < 1):
-            raise Refuse(f'target "{man["remote"]["target"]}" has invalid chain_segments ({chain!r})')
         self.chain_segments = int(chain) if chain is not None else 1
-        self.where = f"slurm:{self.partition} {self.work} (target {man['remote']['target']})"
+        self.where = f"slurm:{self.partition} {self.work} (target {target_name})"
         self._seen = {}
+        self._suppressed_exit = False
         self.newer = 0.0
         self.unsure = False
 
@@ -770,18 +808,20 @@ class Slurm:
                              else _format_slurm_time(seg_hours))
         sig_s = min(60, max(5, int((seg_hours or 1.0) * 3600.0 * 0.1)))
         slug = expctl.slug(self.man.get("name") or "run")[:24]
-        job_name = f"nn-{slug}-{self.id[-4:]}" + (f"-s{segment}" if total_segments > 1 else "")
-        work_p = self._work_posix()
+        base_jname = _check_slurm_field("job_name", self.tgt.get("job_name")) or f"nn-{slug}-{self.id[-4:]}"
+        job_name = base_jname + (f"-s{segment}" if total_segments > 1 else "")
+        _check_slurm_field("job_name", job_name)
+        work_p = _check_slurm_field("work", self._work_posix())
         seg_args = self._segment_args(args, segment, total_segments)
         lines = [
             "#!/usr/bin/env bash",
-            f"#SBATCH --job-name={job_name}",
+            f"#SBATCH {_sbatch_quote_opt(f'--job-name={job_name}')}",
         ]
         for opt in self._sbatch_options(t_str, dependency=dependency):
-            lines.append(f"#SBATCH {opt}")
+            lines.append(f"#SBATCH {_sbatch_quote_opt(opt)}")
         lines += [
-            f"#SBATCH --output={work_p}/.slurm/slurm-%j.out",
-            f"#SBATCH --error={work_p}/.slurm/slurm-%j.err",
+            f"#SBATCH --output={_sbatch_dq(f'{work_p}/.slurm/slurm-%j.out')}",
+            f"#SBATCH --error={_sbatch_dq(f'{work_p}/.slurm/slurm-%j.err')}",
             f"#SBATCH --signal=B:TERM@{sig_s}",
             "#SBATCH --export=ALL",
             "",
@@ -897,6 +937,11 @@ class Slurm:
             self.unsure = True
             try:
                 out = self._submit_one(cmd, env)
+            except subprocess.TimeoutExpired:
+                # Keep self.unsure = True: sbatch may have queued the job before timing out,
+                # so the spending-cap reservation must stay booked until the user verifies.
+                self._cancel_quiet(job_ids)
+                raise
             except PULL_ERRORS:
                 self._cancel_quiet(job_ids)
                 self.unsure = False
@@ -904,8 +949,8 @@ class Slurm:
             lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
             raw_id = lines[-1].split(";")[0].strip() if lines else ""
             if not raw_id or not re.fullmatch(r"[A-Za-z0-9_.-]+", raw_id):
+                # Exit code 0 with unparseable output: keep self.unsure = True in case a job started.
                 self._cancel_quiet(job_ids)
-                self.unsure = False
                 raise Transport(f"sbatch --parsable returned no valid job id ({out.strip()[:120]!r})")
             job_ids.append(raw_id)
             scripts.append(script_path)
@@ -938,33 +983,47 @@ class Slurm:
         total_elapsed, saw_elapsed = 0.0, False
         missing = [j for j in job_ids if j not in squeue_states]
         if missing:
-            r_sa = self._run_cmd(
-                self.sacct_cmd + ["-n", "-P", "-X", "-j", id_csv, "--format=JobID,State,ExitCode,ElapsedRaw"],
-                timeout=60, check=False)
-            sa_out = (r_sa.stdout or b"").decode("utf-8", "replace")
-            sa_err = (r_sa.stderr or b"").decode("utf-8", "replace")
-            if r_sa.returncode != 0 and "accounting storage is disabled" not in sa_err.lower():
-                raise Transport(f"sacct failed (exit {r_sa.returncode}): {(sa_err or sa_out).strip()[-300:]}")
-            for line in sa_out.splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                cols = line.split("|")
-                jid = cols[0].strip()
-                if "." in jid or jid not in job_ids:
-                    continue
-                if len(cols) >= 2:
-                    sacct_states[jid] = _norm_slurm_state(cols[1])
-                if len(cols) >= 3 and cols[2].strip():
-                    exit_codes[jid] = cols[2].strip()
-                if len(cols) >= 4 and cols[3].strip():
-                    try:
-                        ev = float(cols[3].strip())
-                        if math.isfinite(ev) and ev >= 0:
-                            total_elapsed += ev
-                            saw_elapsed = True
-                    except ValueError:
-                        pass
+            r_sa = None
+            try:
+                r_sa = self._run_cmd(
+                    self.sacct_cmd + ["-n", "-P", "-X", "-j", id_csv, "--format=JobID,State,ExitCode,ElapsedRaw"],
+                    timeout=60, check=False)
+            except FileNotFoundError:
+                r_sa = None
+            if r_sa is not None:
+                sa_out = (r_sa.stdout or b"").decode("utf-8", "replace")
+                sa_err = (r_sa.stderr or b"").decode("utf-8", "replace")
+                sa_err_lo = sa_err.lower()
+                sa_unavailable = (
+                    r_sa.returncode == 127
+                    or "command not found" in sa_err_lo
+                    or "no such file or directory" in sa_err_lo
+                    or "is not recognized" in sa_err_lo
+                    or "accounting storage is disabled" in sa_err_lo
+                )
+                if r_sa.returncode != 0 and not sa_unavailable:
+                    raise Transport(f"sacct failed (exit {r_sa.returncode}): {(sa_err or sa_out).strip()[-300:]}")
+                if r_sa.returncode == 0:
+                    for line in sa_out.splitlines():
+                        line = line.strip()
+                        if not line:
+                            continue
+                        cols = line.split("|")
+                        jid = cols[0].strip()
+                        if "." in jid or jid not in job_ids:
+                            continue
+                        if len(cols) >= 2:
+                            sacct_states[jid] = _norm_slurm_state(cols[1])
+                        if len(cols) >= 3 and cols[2].strip():
+                            exit_codes[jid] = cols[2].strip()
+                        if len(cols) >= 4 and cols[3].strip():
+                            try:
+                                ev = float(cols[3].strip())
+                                if math.isfinite(ev) and ev >= 0:
+                                    total_elapsed += ev
+                                    saw_elapsed = True
+                            except ValueError:
+                                pass
 
         merged = {j: squeue_states.get(j) or sacct_states.get(j) or "UNKNOWN" for j in job_ids}
         alive = any(s in SLURM_ACTIVE for s in merged.values())
@@ -1000,9 +1059,7 @@ class Slurm:
             if name is None or not safe(name) or not p.is_file():
                 continue
             if rel == "exit.json" and self.chain_segments > 1 and alive:
-                rex = expctl.read_json(p)
-                if not (isinstance(rex, dict) and rex.get("returncode") == 0
-                        and rex.get("stopped_for") not in ("deadline", "timeout")):
+                if not _is_clean_chain_exit(expctl.read_json(p)):
                     continue
             try:
                 s = p.stat()
@@ -1023,15 +1080,60 @@ class Slurm:
                 pass
         return files, sums
 
+    def _extract_ssh(self, fileobj, *, alive=False):
+        """Extract tar stream from `_pack`, suppressing non-clean mid-chain `remote-exit.json` while alive."""
+        state = {}
+        suppressed = False
+        with tarfile.open(fileobj=fileobj, mode="r|*") as tar:
+            for m in tar:
+                if not m.isfile() or not safe(m.name):
+                    continue
+                f = tar.extractfile(m)
+                if f is None:
+                    continue
+                if m.name == STATE:
+                    state = json.load(f)
+                    continue
+                if m.name == "remote-exit.json" and self.chain_segments > 1 and alive:
+                    raw = f.read()
+                    try:
+                        rex = json.loads(raw.decode("utf-8", "replace"))
+                    except ValueError:
+                        rex = None
+                    if not _is_clean_chain_exit(rex):
+                        suppressed = True
+                        self._suppressed_exit = True
+                        continue
+                    f = io.BytesIO(raw)
+                target = self.d.joinpath(*m.name.split("/"))
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    part = target.with_name(target.name + ".part")
+                    with open(part, "wb") as o:
+                        shutil.copyfileobj(f, o)
+                    os.replace(part, target)
+                except OSError:
+                    pass
+        if not isinstance(state, dict):
+            state = {}
+        if suppressed:
+            for key in ("files", "sums"):
+                if isinstance(state.get(key), dict):
+                    state[key].pop("remote-exit.json", None)
+        return state
+
     def pull(self, last=False):
         job_ids = self._job_ids()
         q = self._query_jobs(job_ids)
         if self.ssh:
+            newer = 0.0 if (last or (not q["alive"] and self._suppressed_exit)) else self.newer
             with tempfile.TemporaryFile() as f:
                 self._run_cmd([self.py, self.tool + "nnremote.py", "_pack", "--work", self.work, "--id", self.id,
-                               "--newer", f"{self.newer:.3f}"] + (["--sums"] if last else []), out=f, timeout=3600)
+                               "--newer", f"{newer:.3f}"] + (["--sums"] if last else []), out=f, timeout=3600)
                 f.seek(0)
-                state = extract(f, self.d)
+                state = self._extract_ssh(f, alive=q["alive"])
+            if not q["alive"]:
+                self._suppressed_exit = False
             if expctl.is_num(state.get("now")):
                 self.newer = state["now"] - 5
             state.update(q)
@@ -1106,6 +1208,8 @@ def start_run(root, cfg, st, *, name, target, cmd, hours, retries, seed=None, no
     lack = [k for k in NEEDS[tgt["type"]] if not tgt.get(k)]
     if lack:
         raise Refuse(f'target "{target}" lacks {", ".join(lack)}')
+    if tgt["type"] == "slurm":
+        _validate_slurm_target(target, tgt)
     hook = tgt.get("on_finish")
     if hook is not None and not (isinstance(hook, list) and hook and all(isinstance(c, str) for c in hook)):
         raise Refuse(f'target "{target}": on_finish must be an argument list, such as '

@@ -74,7 +74,7 @@ _CLASSIFIERS: Tuple[Tuple[str, re.Pattern], ...] = (
     ("G-GIT-DESTRUCTIVE", re.compile(r"^Destructive git operation", re.I)),
     ("G-GIT-CLEAN-IGNORED", re.compile(r"^A forced git clean with -x or -X|deletes what git ignores", re.I)),
     ("G-GIT-PUSH", re.compile(r"^git push publishes", re.I)),
-    ("G-FINALIZE-PR", re.compile(r"^Finalizes campaign|\bnn\s+finalize\b.*(?:--create-pr|--push)|\bfinalize(?:\.py)?\b.*(?:--create-pr|--push)", re.I)),
+    ("G-FINALIZE-PR", re.compile(r"^Finalizes campaign|\b(?:nn|expctl(?:\.py)?)\s+finalize\b.*(?:--create-pr|--push)|\bfinalize(?:\.py)?\b.*(?:--create-pr|--push)", re.I)),
     ("G-PUBLISH", re.compile(r"^Publishes or uploads outside", re.I)),
     ("G-GIT-OPAQUE", re.compile(r"^Applies an opaque git tree change|git (?:stash pop|stash apply|merge|cherry-pick|rebase|pull|revert)", re.I)),
     ("G-FREEZE", re.compile(r"^Freezes protocol/kit hashes", re.I)),

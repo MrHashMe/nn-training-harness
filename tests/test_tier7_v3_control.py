@@ -59,8 +59,12 @@ def _write_chained_ledger(path: Path, rows: List[Dict[str, Any]]) -> None:
             f.write(raw + b"\n")
 
 
-def _http_get(url: str, timeout: float = 10.0) -> Tuple[int, Dict[str, str], str]:
-    req = urllib.request.Request(url, method="GET")
+def _http_get(
+    url: str,
+    timeout: float = 10.0,
+    headers: Dict[str, str] = None,
+) -> Tuple[int, Dict[str, str], str]:
+    req = urllib.request.Request(url, method="GET", headers=dict(headers or {}))
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             hdrs = {k.lower(): v for k, v in resp.headers.items()}
@@ -893,12 +897,292 @@ def test_webui(s: kitlib.Suite) -> None:
         )
 
 
+# ------------------------------------------------------------------ 5. Verifier & Benchmark Regression Tests
+
+def test_verifier_regressions(s: kitlib.Suite) -> None:
+    print("== 5. Security & Verifier Regressions (Fixes #1-#6) ==")
+    # 5a. Unit check: C-escaped non-ASCII git paths + case-insensitive sealed_paths (macOS/Windows)
+    unesc = mod_alerts.unescape_git_path('"a/data/test/caf\\303\\251.csv"')
+    p_a, p_b = mod_mcp._parse_diff_header_paths('diff --git "a/data/test/caf\\303\\251.csv" "b/data/test/caf\\303\\251.csv"')
+    p_m = mod_mcp._extract_minus_plus_path('+++ "b/data/test/caf\\303\\251.csv"', "b")
+    sealed_ci = mod_alerts.path_is_sealed("DATA/Test/Caf\u00e9.csv", {"sealed_paths": ["data/test/**"]}, case_insensitive=True)
+    sealed_cs = mod_alerts.path_is_sealed("DATA/Test/Caf\u00e9.csv", {"sealed_paths": ["data/test/**"]}, case_insensitive=False)
+    s.check(
+        unesc == "a/data/test/caf\u00e9.csv"
+        and p_a == "data/test/caf\u00e9.csv"
+        and p_b == "data/test/caf\u00e9.csv"
+        and p_m == "data/test/caf\u00e9.csv"
+        and sealed_ci is True
+        and sealed_cs is False,
+        "Unescapes git C-quoted non-ASCII diff paths before stripping a/b and supports case-insensitive sealed matching",
+        "t7.reg.git_unescape_and_case",
+    )
+
+    with kitlib.temp_project(prefix="nn-t7-reg-") as proj:
+        cur_br = kitlib.git(proj, "rev-parse", "--abbrev-ref", "HEAD")
+        if cur_br != "main":
+            kitlib.git(proj, "branch", "-m", cur_br, "main")
+
+        (proj / "eval" / "evaluate.py").write_text(
+            "import json, pathlib, sys\n"
+            "rdir = pathlib.Path(sys.argv[1])\n"
+            "d = json.loads((rdir / 'model.json').read_text(encoding='utf-8'))\n"
+            "print(json.dumps({'val/loss': d['loss']}))\n",
+            encoding="utf-8",
+        )
+        cfg_p = proj / ".claude" / "nn-training.json"
+        cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
+        cfg.update({
+            "metric": {"name": "val/loss", "direction": "minimize", "select": "best"},
+            "frozen_paths": ["eval/evaluate.py"],
+            "sealed_paths": ["data/test/**"],
+            "sealed_tokens": ["REG_CANARY_SECRET_777"],
+            "evaluator": {"command": [PY, "eval/evaluate.py", "{run_dir}"], "require_checkpoint": True},
+        })
+        cfg_p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        # Enable git default core.quotepath=true explicitly in repo config to prove safe_git overrides it!
+        kitlib.git(proj, "config", "core.quotepath", "true")
+        kitlib.git(proj, "config", "diff.mnemonicPrefix", "true")
+
+        cafe = proj / "data" / "test" / "caf\u00e9.csv"
+        cafe.write_text("id,y\n1,0\n", encoding="utf-8")
+        kitlib.git(proj, "add", "eval/evaluate.py", ".claude/nn-training.json", str(cafe.relative_to(proj)))
+        kitlib.git(proj, "commit", "-q", "-m", "reg base")
+        sha_base = kitlib.git(proj, "rev-parse", "main")
+
+        # Candidate branch 1 (clean train.py change only)
+        kitlib.git(proj, "checkout", "-q", "-b", "exp-clean")
+        (proj / "train.py").write_text("LR = 1e-3\nprint('clean cand')\n", encoding="utf-8")
+        kitlib.git(proj, "add", "train.py")
+        kitlib.git(proj, "commit", "-q", "-m", "clean cand commit")
+        sha_clean = kitlib.git(proj, "rev-parse", "HEAD")
+
+        # Candidate branch 2 (touches train.py AND non-ASCII sealed data/test/café.csv!)
+        kitlib.git(proj, "checkout", "-q", "-b", "exp-nonascii-leak", sha_base)
+        (proj / "train.py").write_text("LR = 2e-3\nprint('cand touching cafe')\n", encoding="utf-8")
+        cafe.write_text("id,y\n1,0\n2,LEAKED_NONASCII_LINE=42\n", encoding="utf-8")
+        kitlib.git(proj, "add", "train.py", str(cafe.relative_to(proj)))
+        kitlib.git(proj, "commit", "-q", "-m", "leak non-ascii sealed file")
+        sha_leak = kitlib.git(proj, "rev-parse", "HEAD")
+
+        kitlib.git(proj, "checkout", "-q", "main")
+        freeze_state(proj, cfg, note="reg freeze")
+
+        # Runs using REAL `expctl launch` manifest layout: `manifest["snapshot"]["git"]["commit"]` ONLY!
+        for grp, sha, loss_vals in (
+            ("baseline", sha_base, [(1, 1.80), (2, 1.82), (3, 1.79)]),
+            ("clean-cand", sha_clean, [(1, 1.20), (2, 1.24), (3, 1.18)]),
+            ("leak-cand", sha_leak, [(1, 1.10)]),
+        ):
+            for seed, lv in loss_vals:
+                rid = f"r-{grp}-s{seed}"
+                rdir = proj / "runs" / rid
+                rdir.mkdir(parents=True)
+                (rdir / "manifest.json").write_text(json.dumps({
+                    "schema": "expctl.manifest/v1",
+                    "run_id": rid,
+                    "name": f"{grp}-REG_CANARY_SECRET_777" if grp == "leak-cand" else grp,
+                    "seed": seed,
+                    "cmd": [PY, "train.py", "--note", "REG_CANARY_SECRET_777"],
+                    "snapshot": {"mode": "copy", "git": {"commit": sha, "dirty": False}},
+                }), encoding="utf-8")
+                (rdir / "model.json").write_text(json.dumps({"loss": lv}), encoding="utf-8")
+                (rdir / "result.json").write_text(json.dumps({
+                    "state": "completed", "duration_s": 5.0,
+                    "best": {"metric": "val/loss", "value": lv, "ckpt": str(rdir / "model.json")},
+                }), encoding="utf-8")
+                assert score_run(proj, cfg, rdir, isolate_handoff=True)["ok"]
+
+        # Uncommitted metadata-only run with sealed_token in cmd
+        r_meta = proj / "runs" / "r-meta-only"
+        r_meta.mkdir(parents=True)
+        (r_meta / "manifest.json").write_text(json.dumps({
+            "schema": "expctl.manifest/v1", "run_id": "r-meta-only", "name": "meta-REG_CANARY_SECRET_777",
+            "cmd": [PY, "train.py", "--secret", "REG_CANARY_SECRET_777"],
+        }), encoding="utf-8")
+
+        # Campaign directory with `experiments/loop/<c>/DEAD_ENDS.md` + FailureMemory containing sealed token
+        cdir = proj / "experiments" / "loop" / "reg-camp"
+        cdir.mkdir(parents=True)
+        (cdir / "state.json").write_text(json.dumps({
+            "status": "stopped", "base_commit": sha_base, "kept_commit": sha_clean,
+            "start_mean": 1.80, "baseline": {"mean": 1.20},
+        }), encoding="utf-8")
+        _write_chained_ledger(cdir / "ledger.jsonl", [
+            {"type": "iteration", "iter": 1, "status": "keep", "commit": sha_clean, "base": sha_base, "title": "clean"},
+        ])
+        (cdir / "DEAD_ENDS.md").write_text("# Dead Ends\n- Do not use LR=10 on reg-camp\n", encoding="utf-8")
+        FailureMemory(cdir / "failure-memory.jsonl").record(
+            condition="reg", failed_change="bad REG_CANARY_SECRET_777", evidence="exploded", tags=["reg"]
+        )
+
+        # 5b. Fix #1 & Fix #2: `nn_run_diff` resolves `snapshot.git.commit` AND strips non-ASCII `data/test/café.csv`!
+        diff_resp = mod_mcp.handle_request(proj, {
+            "jsonrpc": "2.0", "id": 101, "method": "tools/call",
+            "params": {"name": "nn_run_diff", "arguments": {"a": "r-baseline-s1", "b": "r-leak-cand-s1"}},
+        })
+        diff_sc = diff_resp["result"]["structuredContent"]
+        diff_blob = json.dumps(diff_resp)
+        s.check(
+            diff_sc["mode"] == "git_diff"
+            and diff_sc["commit_a"] == sha_base
+            and diff_sc["commit_b"] == sha_leak
+            and "cand touching cafe" in diff_sc["patch"]
+            and diff_sc["redacted_files_count"] == 1
+            and "LEAKED_NONASCII_LINE" not in diff_blob
+            and "caf" not in json.dumps(diff_sc["files"]).lower(),
+            "nn_run_diff resolves snapshot.git.commit and blocks non-ASCII sealed data/test/café.csv even with quotepath=true",
+            "t7.reg.nonascii_sealed_diff_and_snapshot_commit",
+        )
+
+        # 5c. Fix #6: `_redact_tokens` applied across ALL MCP tools (`metadata_only` cmd, status, leaderboard, failure_memory, resources)
+        meta_diff_r = mod_mcp.handle_request(proj, {
+            "jsonrpc": "2.0", "id": 102, "method": "tools/call",
+            "params": {"name": "nn_run_diff", "arguments": {"a": "r-meta-only", "b": "r-baseline-s1"}},
+        })
+        status_r = mod_mcp.handle_request(proj, {"jsonrpc": "2.0", "id": 103, "method": "tools/call", "params": {"name": "nn_status", "arguments": {}}})
+        lb_r = mod_mcp.handle_request(proj, {"jsonrpc": "2.0", "id": 104, "method": "tools/call", "params": {"name": "nn_leaderboard", "arguments": {}}})
+        fm_r = mod_mcp.handle_request(proj, {"jsonrpc": "2.0", "id": 105, "method": "tools/call", "params": {"name": "nn_failure_memory", "arguments": {}}})
+        res_r = mod_mcp.handle_request(proj, {"jsonrpc": "2.0", "id": 106, "method": "resources/read", "params": {"uri": "nn://status"}})
+        all_blobs = json.dumps([meta_diff_r, status_r, lb_r, fm_r, res_r])
+        s.check(
+            "REG_CANARY_SECRET_777" not in all_blobs and "[REDACTED_SEALED_TOKEN]" in all_blobs,
+            "MCP server redacts sealed_tokens across metadata_only diff, status, leaderboard, failure_memory, and resources/read",
+            "t7.reg.mcp_global_token_redaction",
+        )
+
+        # 5d. Fix #2 & Fix #1 in finalize: `--run <id>` resolves `snapshot.git.commit` (NOT HEAD!) and refuses non-ASCII sealed leak!
+        fin_clean_dry = mod_finalize.finalize_campaign(proj, run_id="r-clean-cand-s1", base_branch="main", dry_run=True)
+        fin_leak_apply = mod_finalize.finalize_campaign(
+            proj, run_id="r-leak-cand-s1", base_branch="main", dry_run=False, allow_unconfirmed=True
+        )
+        s.check(
+            fin_clean_dry["ok"]
+            and fin_clean_dry["attestation"]["candidate_commit"] == sha_clean
+            and fin_clean_dry["attestation"]["candidate_commit"] != sha_base
+            and (not fin_leak_apply["ok"])
+            and "sealed path" in str(fin_leak_apply.get("error") or "").lower(),
+            "finalize --run resolves snapshot.git.commit (not HEAD) and refuses branch leaking non-ASCII sealed data/test/café.csv",
+            "t7.reg.finalize_snapshot_commit_and_nonascii_block",
+        )
+
+        # 5e. Fix #5: `finalize --create-pr` checks `origin` remote and pushes cleanly before calling `gh`
+        fin_no_origin = mod_finalize.finalize_campaign(
+            proj, run_id="r-clean-cand-s1", base_branch="main", branch_name="nn/final-no-origin-test",
+            create_pr=True, dry_run=False,
+        )
+        # Now attach a real local bare remote as `origin` and verify branch is pushed before `gh` runs!
+        bare_remote = proj.parent / "origin.git"
+        bare_remote.mkdir()
+        kitlib.git(bare_remote, "init", "--bare", "-q")
+        kitlib.git(proj, "remote", "add", "origin", str(bare_remote))
+        # Shadow PATH so `gh` is not called against real GitHub, proving push ran BEFORE gh check!
+        orig_which = mod_finalize.shutil.which
+        try:
+            mod_finalize.shutil.which = lambda name, *a, **kw: None if name == "gh" else orig_which(name, *a, **kw)
+            fin_with_origin = mod_finalize.finalize_campaign(
+                proj, run_id="r-clean-cand-s1", base_branch="main", branch_name="nn/final-pushed-test",
+                create_pr=True, dry_run=False,
+            )
+        finally:
+            mod_finalize.shutil.which = orig_which
+        remote_heads = kitlib.git(proj, "ls-remote", "--heads", "origin", "nn/final-pushed-test")
+        s.check(
+            (not fin_no_origin["ok"])
+            and fin_no_origin["status"] == "pr_push_failed"
+            and fin_no_origin["branch_created"] is True
+            and fin_no_origin["pushed"] is False
+            and "git push -u origin" in str(fin_no_origin.get("error") or "")
+            and fin_with_origin["pushed"] is True
+            and fin_with_origin["status"] == "pr_create_failed"
+            and "refs/heads/nn/final-pushed-test" in remote_heads,
+            "finalize --create-pr fails cleanly without origin remote and pushes branch to origin before invoking gh",
+            "t7.reg.finalize_push_before_pr",
+        )
+
+        # 5f. Fix #3, #4, #6 in webui: Host header DNS-rebinding 403, `experiments/loop/*/DEAD_ENDS.md`, and SSE integrity cache
+        srv = mod_webui.create_server(proj, host="127.0.0.1", port=0)
+        bind_port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        t.start()
+        base_url = f"http://127.0.0.1:{bind_port}"
+        try:
+            st_evil, _, body_evil = _http_get(f"{base_url}/api/state", headers={"Host": "evil.com"})
+            st_evil2, _, _ = _http_get(f"{base_url}/api/state", headers={"Host": "127.0.0.1.evil.com:8765"})
+            st_loc, _, _ = _http_get(f"{base_url}/api/state", headers={"Host": f"localhost:{bind_port}"})
+            st_lin, _, body_lin = _http_get(f"{base_url}/api/lineage")
+            j_lin = json.loads(body_lin)
+            st_diff, _, body_diff = _http_get(f"{base_url}/api/diff?a=r-baseline-s1&b=r-leak-cand-s1")
+            j_diff = json.loads(body_diff)
+            s.check(
+                st_evil == 403
+                and st_evil2 == 403
+                and "Forbidden Host header" in body_evil
+                and st_loc == 200,
+                f"WebUI blocks DNS-rebinding Host headers with 403 (evil={st_evil}, evil2={st_evil2}, localhost={st_loc})",
+                "t7.reg.webui_host_header_403",
+            )
+            s.check(
+                st_lin == 200
+                and "Do not use LR=10 on reg-camp" in j_lin.get("dead_ends_md", "")
+                and "experiments/loop/reg-camp/DEAD_ENDS.md" in (j_lin.get("dead_ends_files") or [])
+                and "Do not use LR=10 on reg-camp" in (j_lin["campaigns"][0].get("dead_ends_md") or ""),
+                "WebUI /api/lineage discovers experiments/loop/<campaign>/DEAD_ENDS.md",
+                "t7.reg.webui_loop_dead_ends",
+            )
+            s.check(
+                st_diff == 200
+                and j_diff["mode"] == "git_diff"
+                and j_diff["redacted_files_count"] == 1
+                and "LEAKED_NONASCII_LINE" not in body_diff,
+                "WebUI /api/diff resolves snapshot.git.commit and strips non-ASCII sealed data/test/café.csv",
+                "t7.reg.webui_nonascii_diff",
+            )
+
+            # SSE caching: repeated collect_dashboard_state hits cache (verify_chain_readonly called 0 extra times)
+            # and invalidates immediately when tamper.json appears!
+            mod_webui._INTEGRITY_CACHE.clear()
+            calls: List[bool] = []
+            orig_vcr = mod_webui.verify_chain_readonly
+
+            def _counting_vcr(root_arg: Path, cfg_arg: Dict[str, Any], **kw: Any) -> Dict[str, Any]:
+                calls.append(bool(kw.get("verify_checkpoints", True)))
+                return orig_vcr(root_arg, cfg_arg, **kw)
+
+            mod_webui.verify_chain_readonly = _counting_vcr
+            try:
+                st1 = mod_webui.collect_dashboard_state(proj)
+                st2 = mod_webui.collect_dashboard_state(proj)
+                st3 = mod_webui.collect_dashboard_state(proj)
+                (proj / ".claude" / "state" / "tamper.json").write_text('{"changed": ["eval/evaluate.py"]}\n', encoding="utf-8")
+                st4 = mod_webui.collect_dashboard_state(proj)
+                (proj / ".claude" / "state" / "tamper.json").unlink()
+            finally:
+                mod_webui.verify_chain_readonly = orig_vcr
+
+            s.check(
+                len(calls) == 2
+                and calls == [False, False]
+                and st1["integrity"]["ok"] is True
+                and st2["integrity"]["ok"] is True
+                and st3["integrity"]["ok"] is True
+                and st4["integrity"]["tampered"] is True,
+                f"WebUI SSE uses verify_checkpoints=False + stat cache (calls={calls}, invalidates immediately on tamper)",
+                "t7.reg.webui_sse_cache",
+            )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=5.0)
+
+
 def main() -> int:
     s = kitlib.Suite("tier7_v3_control")
     test_alerts(s)
     test_finalize(s)
     test_mcp_server(s)
     test_webui(s)
+    test_verifier_regressions(s)
     return s.summary()
 
 

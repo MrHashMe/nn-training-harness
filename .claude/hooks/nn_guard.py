@@ -170,6 +170,10 @@ GIT_DESTRUCTIVE = re.compile(
 # (measured on 29 November 2026; "in no shell", this said until then): readings() gives the text without them
 GIT_CLEAN_IGNORED = re.compile(_GIT_CLEAN + r"(?=(?:[^;&|\n]|(?<=[`^])\r?\n)*?(?<=\s)-[a-zA-Z]*[xX])")
 GIT_PUSH = re.compile(r"\bgit\s+push\b")
+GIT_OPAQUE_MUTATE = re.compile(
+    r"\bgit\s+(?:(?:merge|rebase|pull|revert|cherry-pick)\b"
+    r"(?![^;&|\n]*?\s(?:--(?:help(?:-all)?|abort|quit)(?![\w-])|-h(?=[\s;&|)]|$)))|"
+    r"stash\s+(?:pop|apply)\b(?![^;&|\n]*?\s(?:--help(?:-all)?(?![\w-])|-h(?=[\s;&|)]|$))))")
 GIT_TREE_CHANGE = re.compile(
     r"\bgit\s+(?:checkout|switch|pull|merge|rebase|am|cherry-pick|revert|stash(?!\s+(?:list|show)\b))\b")
 # git takes the files that it ignores as well: a forced add (in a group of letters too) and a stash of everything.
@@ -245,7 +249,8 @@ PY_WRITES = re.compile(  # open() counts with a complete write mode ('w', "ab", 
     # since 19 November 2026: a file opened below the built-in open(), a mode that the text gives by a name
     # (open(f, m)), fileinput's edit in place, and an archive that the standard library unpacks
     r"os\.open\(|\bFileIO\(|open\([^(),]*,\s*(?:mode\s*=\s*)?(?!['\"\d])[A-Za-z_][\w.]*\s*[,)]|"
-    r"\bfileinput\b[^;\n]*?\binplace\b|(?<!\.str)\.extractall\(|unpack_archive")
+    r"\bfileinput\b[^;\n]*?\binplace\b|(?<!\.str)\.extractall\(|unpack_archive|"
+    r"\bgetattr\s*\([^()\n]*builtins")
 # the call with which program text unpacks an archive, and its arguments where they hold no call of their own
 # (pandas has a .str.extractall of its own)
 PY_UNPACK = re.compile(r"((?<!\.str)\.extractall|unpack_archive)(?:\(([^()]*)\))?")
@@ -300,6 +305,7 @@ PS_WRITE = re.compile(
     # .NET's streams, as a type is written ([IO.StreamWriter], [FileStream], New-Object IO.FileStream), not as a
     # file's name (src/io/filestream.py); ::OpenRead( and ::OpenText( read
     r"::Open(?:Write)?\(|(?:\bIO\.|\[|\bNew-Object\s+)(?:(?:Stream|Binary)Writer|FileStream)\b|"
+    r"\b(?:iwr|irm|Invoke-(?:WebRequest|RestMethod))\b[^;&|\n]*?\s-(?:outf\w*|o)(?:=|:|\s)|"
     r"\.(?:Delete|MoveTo|CopyTo)\(|"  # a file object's own calls: (Get-Item f).Delete()
     + _AT + r"(?:sc|ac|clc|ri|del|erase|rd|copy|move|ren|rename|cpi|mi|ni|rni)\b", re.I | re.M)
 PS_DELETE = re.compile(r"\b(?:Remove-Item|Clear-Content)\b|::Delete\(|" + _AT + r"(?:ri|del|erase|rd|rmdir|clc)\b",
@@ -546,6 +552,101 @@ WORD_ANY = re.compile(_WORD_GO % _lead(_WRAPS, ";&|{`"), re.M)
 # .exe too, in any case, as a shell on Windows may name it (was until 20 November 2026: touch.exe, install.exe and
 # black.exe on a kept file passed unasked, and a read-only agent was let run them and patch.exe)
 WRITE_CMDS = re.compile(_GO + r"(?i:(?:touch|patch|install)(?:\.exe)?)" + _WEND, re.M)
+SQLITE_CLI = re.compile(_GO + r"(?i:sqlite3(?:\.exe)?)" + _WEND + r"(?![^;&|\n]*?\s-readonly\b)", re.M)
+ALWAYS_HARNESS = (
+    ".claude/state/guard.log",
+    ".claude/state/split-audits.jsonl",
+    ".claude/nn-training.manifest.json",
+    ".claude/state/remote-ledger.jsonl",
+    ".claude/state/final-eval/**",
+    ".claude/state/frozen-hashes.json",
+)
+CREDENTIAL_PATH = re.compile(
+    r"(?:^|/)(?:\.env(?:\.(?!example$|sample$|template$|dist$)[\w.-]+)?$|"
+    r"\.(?:ssh|aws)(?:/|$)|\.netrc$|\.cache/huggingface/token$)", re.I)
+RUN_MARKERS = ("manifest.json", "result.json", "exit.json", "metrics.jsonl", "pid.json")
+
+
+def harness_patterns(cfg):
+    return list(dict.fromkeys(list(cfg.get("harness_paths") or []) + list(ALWAYS_HARNESS)))
+
+
+def ended_run_name(ctx, rel):
+    """Run ID if `rel` lies inside an existing run directory under ctx.runs_dir, else None."""
+    rdir = (ctx.runs_dir or "").strip("/")
+    if not (rdir and rel and rel.startswith(rdir + "/")):
+        return None
+    sub = rel[len(rdir) + 1:].split("/", 1)[0]
+    if not sub or sub.startswith("."):
+        return None
+    d = ctx.root / rdir / sub
+    if not d.is_dir():
+        return None
+    return sub if any((d / m).is_file() for m in RUN_MARKERS) else None
+
+
+def py_mod_kind(text):
+    """Classify mutating/server `python -m <module>` invocations using token splitting -> 'extract'|'write'|'server'|None."""
+    if "-m" not in text:
+        return None
+    lx = lex(text)
+    seps = {";", "&&", "||", "|", "&", ")", "("}
+    found = None
+    i = 0
+    while i < len(lx):
+        tok = lx[i].strip("\"'")
+        if re.fullmatch(r"(?:.*[/\\])?python[0-9.]*(?:\.exe)?", tok, re.I):
+            j = i + 1
+            while j < len(lx) and lx[j] not in seps and lx[j] != "-m":
+                if lx[j] in ("-c", "-W", "-X"):
+                    j += 2
+                elif lx[j].startswith("-"):
+                    j += 1
+                else:
+                    break
+            if j + 1 < len(lx) and lx[j] == "-m":
+                mod = lx[j + 1].strip("\"'").lower()
+                args = []
+                k = j + 2
+                while k < len(lx) and lx[k] not in seps and not re.match(r"^\d*[<>]", lx[k]):
+                    args.append(lx[k].strip("\"'"))
+                    k += 1
+                if not any(a in ("-h", "--help") for a in args):
+                    if mod in ("zipfile", "tarfile"):
+                        if any(a in ("-e", "--extract", "-c", "--create")
+                               or (a.startswith("-") and not a.startswith("--") and any(ch in a[1:] for ch in "ec"))
+                               for a in args):
+                            return "extract"
+                    elif mod == "http.server":
+                        found = found or "server"
+                    elif mod in ("venv", "compileall"):
+                        found = found or "write"
+                    elif mod == "pydoc" and any(a == "-w" or a.startswith("-w") for a in args):
+                        found = found or "write"
+                    elif mod == "json.tool":
+                        pos, skip = [], False
+                        for a in args:
+                            if skip:
+                                skip = False
+                            elif a in ("--indent", "--encoding"):
+                                skip = True
+                            elif a.startswith("-"):
+                                continue
+                            else:
+                                pos.append(a)
+                        if len(pos) >= 2:
+                            found = found or "write"
+                i = k
+                continue
+        i += 1
+    return found
+
+
+def hits_credential(tok, rel):
+    for s in (winpath(tok or "").strip("\"'"), winpath(rel or "")):
+        if s and CREDENTIAL_PATH.search(s):
+            return s
+    return None
 # A patch changes the files that it names, and the line shows none of them: git apply unless it only checks or
 # describes the patch (--apply behind such an option applies it after all, and git takes --ap for it, so any
 # option that starts with --a counts as that one), git am unless it shows the patch it stopped at, and patch unless
@@ -2577,19 +2678,27 @@ def check_path_tool(ctx: Ctx, tool, ti):
                                   f"selection procedure is frozen, and ask the user first."))
             continue
         if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+            active_hit = False
             for r in ctx.active():
                 rd = (r.get("dir") or "").rstrip("/")
                 if rd and (raw == rd or raw.startswith(rd + "/")):
                     results.append((DENY, f"'{raw}' belongs to active run {r['run_id']}; its files and code snapshot "
                                           f"are immutable while it runs. Change code for the NEXT run in the working "
                                           f"tree (or a git worktree) instead."))
+                    active_hit = True
                     break
+            if not active_hit:
+                er = ended_run_name(ctx, raw) or ended_run_name(ctx, rel)
+                if er:
+                    results.append((ASK, f"'{raw}' belongs to ended run {er}; completed run records, checkpoints, "
+                                         f"and snapshots are experiment evidence and must not be edited by hand."))
             hit = matches(rel, ctx.frozen())
             if hit:
                 results.append((ASK, f"'{raw}' is a frozen evaluation/protocol file (pattern '{hit}'). Changing it "
                                      f"creates a new protocol version: results before and after are not comparable "
                                      f"and the baseline must be re-established. Approve only if this is intended."))
-            hit = matches(rel, cfg.get("harness_paths")) or matches(raw, cfg.get("harness_paths"))
+            hpats = harness_patterns(cfg)
+            hit = matches(rel, hpats) or matches(raw, hpats)
             if hit:
                 results.append((ASK, f"'{raw}' is part of the training harness guardrails (pattern '{hit}'). "
                                      f"Approve only if you intend to change the harness configuration."))
@@ -2961,7 +3070,9 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
     flat = c_noq + "".join(" ; " + QUOTED.sub(" '' ", plain(s)) for s in inner)
     # an output option whose word is a variable or a command's output (sort -o "$f", curl -o `echo f`) may write any
     # path that the line names, as a verb does
+    pymod = py_mod_kind(c) or (py_mod_kind(cmd) if cmd != c else None)
     verb = bool(VERBS.search(flat) or PS_WRITE.search(flat) or WRITE_CMDS.search(flat)
+                or SQLITE_CLI.search(flat) or pymod in ("write", "extract")
                 or FORMATS.search(flat) or EXTRACT.search(flat) or PATCHES.search(flat)
                 or (code and (PY_WRITES.search(c) or PY_WRITES.search(cmd) or PY_OPENS.search(c)))
                 or (lang and LANG_WRITES.search(c))
@@ -2975,7 +3086,8 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
     # A command that changes a folder as a whole (mv eval old, rm -r .claude, git checkout HEAD eval), and one that
     # picks the files it changes itself: find with -delete, an edit of the files that a search of the line lists
     # (find -exec, | xargs, $(...)), a formatter given a folder
-    kept, whole = [*ctx.frozen(), *(cfg.get("harness_paths") or [])], []
+    hpats = harness_patterns(cfg)
+    kept, whole = [*ctx.frozen(), *hpats], []
     went = {d for _, cd, ds in moves if cd for d in ds}  # where a cd goes is no folder that the line changes
     if TREE_VERBS.search(flat):
         # the shell's own eval is no folder of that name
@@ -3010,7 +3122,8 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
     # git's own files that the write rules below keep. A folder above the project counts as the project: an archive
     # unpacked there may hold a path that leads into it. cmd: a quoted word behind a bracket lost its quotes above,
     # and extractall('raw') would name a variable, which may be any folder
-    late = (py_unpacks(cmd.replace("\\", "/")) if code else []) + ["."] * bool(EXTRACT.search(c_noq) and not unpacked)
+    late = (py_unpacks(cmd.replace("\\", "/")) if code else []) + ["."] * bool(
+        (EXTRACT.search(c_noq) or pymod == "extract") and not unpacked)
     unpacked += ["."] * (None in late)  # a folder that the text does not let this read: counts as the project
     for d in dirs if late else []:
         ctx.cwd = d
@@ -3037,26 +3150,40 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
         # the search by name reads the whole line, or the written words that are not placed inside the project: in
         # another spelling (Git Bash's /c/Users/..., a mounted drive) such a path may still be a kept file
         fuzzy = c if verb else " ".join(t for t, rel in outs if not rel or rel[:1] == "/" or ":" in rel)
-        if any(matches(rel, cfg.get("harness_paths")) for _, rel in named) or \
-                any(rx.search(fuzzy) for _, rx in fragments(cfg.get("harness_paths"))):
+        if any(matches(rel, hpats) for _, rel in named) or \
+                any(rx.search(fuzzy) for _, rx in fragments(hpats)):
             results.append((ASK, "Command may modify harness guardrail files (hooks, settings, guard config, skill, "
                                  "agents, CLAUDE.md, .mcp.json). Approve only if intended."))
         if any(matches(rel, ctx.frozen()) for _, rel in named) or \
                 any(rx.search(fuzzy) for _, rx in fragments(ctx.frozen())):
             results.append((ASK, "Command may modify frozen evaluation/protocol files: that creates a new protocol "
                                  "version and requires re-baselining."))
-        if any(rel and re.search(r"(?:^|/)\.git/(?:worktrees/|hooks/|config$|nn-training-final-eval\.jsonl$)", rel, _CASE)
+        if any(rel and re.search(r"(?:^|/)\.git/(?:worktrees/|hooks/|config$|nn-training-(?:final-eval|remote-ledger)\.jsonl$)", rel, _CASE)
                for _, rel in named):
             results.append((ASK, "Command may modify files in git's own folder: its list of worktrees, from which this "
                                  "guard reads the repository's other checkouts, its hooks or its configuration, which "
-                                 "make git run programs that this guard does not see, or the record of the final "
-                                 "evaluation's uses that every checkout shares. Approve only if intended."))
+                                 "make git run programs that this guard does not see, or the shared final-eval / "
+                                 "remote spending ledgers. Approve only if intended."))
+        active_hit = False
         for r in ctx.active():
             rd = (r.get("dir") or "").rstrip("/")
             if rd and any(rel == rd or rel.startswith(rd + "/") for _, rel in named):
                 results.append((ASK, f"Command may write into active run {r['run_id']}; its files and snapshot are "
                                      f"evidence and must not change while it runs."))
+                active_hit = True
                 break
+        if not active_hit:
+            er = next((ended_run_name(ctx, rel) for _, rel in named if ended_run_name(ctx, rel)), None)
+            if er:
+                results.append((ASK, f"Command may modify files inside ended run {er}; completed run records and "
+                                     f"checkpoints are experiment evidence and must stay immutable."))
+    if pymod == "server":
+        results.append((ASK, "Starts a local HTTP server (`python -m http.server`) that can serve project or sealed "
+                             "files over the network. Approve only if intended."))
+    cred = next((hits_credential(t, rel) for t, rel in resolved if hits_credential(t, rel)), None)
+    if cred:
+        results.append((ASK, f"Accesses a credential or secret file ('{cred}'). Reading secrets via Bash needs "
+                             f"explicit approval (matching the Read deny rules)."))
     if KILL.search(c) or PS_KILL.search(c):
         results.append((ASK, f"Stop/kill command. Live work: {ctx.live_desc()}. Never stop a job without the user's "
                              f"explicit OK in chat; for harness runs prefer `expctl stop <run>` (graceful, checkpoints)."))
@@ -3072,6 +3199,10 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
         results.append((ASK, "Applies a patch: it changes the files that the patch names, and this guard reads the "
                              "command, not the patch (`git apply --stat <patch>` lists them). Approve only if no "
                              "frozen file and no harness file is among them, or make the change with the edit tools."))
+    if GIT_OPAQUE_MUTATE.search(c_noq):
+        results.append((ASK, "Applies an opaque git tree change (`git merge/rebase/pull/revert/cherry-pick/stash "
+                             "pop|apply`): modifies tracked files not named on the command line, which may include "
+                             "frozen or harness files. Approve only if intended."))
     if GIT_CLEAN_IGNORED.search(c):  # a reason of its own: with it the refusal is not marked routine
         results.append((ASK, "A forced git clean with -x or -X also deletes what git ignores, and data, run folders "
                              "and checkpoints are usually among that."))
@@ -3267,11 +3398,17 @@ def check_readonly(tool, ti):
             if t not in seen:
                 seen.add(t)
                 lines.append((t, level + 1))
+        ro_pymod = py_mod_kind(c) or (py_mod_kind(cmd) if cmd != c else None)
         if any(WRITE_VERBS.search(t) or PS_WRITE.search(t) or WRITE_CMDS.search(t) or FORMATS.search(t)
-               or EXTRACT.search(t) for t in texts) or PY_WRITES.search(c) \
+               or EXTRACT.search(t) or SQLITE_CLI.search(t) for t in texts) or PY_WRITES.search(c) \
+                or ro_pymod in ("write", "extract") \
                 or (any(LANG.search(t) for t in texts) and LANG_WRITES.search(c)) \
                 or (any(AWK.search(t) for t in texts) and AWK_WRITES.search(c)):
             why = why or "writes, moves or deletes files"
+        elif ro_pymod == "server":
+            why = why or "starts a network server"
+        elif any(hits_credential(t, "") for t in lex(c)):
+            why = why or "reads credentials or secrets"
         elif KILL.search(c) or PS_KILL.search(c):
             why = why or "signals processes"
         elif MUTATING.search(c) or LOOP_CTL.search(c) or FINAL_CTL.search(c):

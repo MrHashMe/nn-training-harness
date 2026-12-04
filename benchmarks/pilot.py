@@ -18,6 +18,7 @@ It starts real agent sessions (they draw on your subscription or API account) an
 the other. With two runs per arm it is a pilot: it can show a large difference, not a small one.
 """
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -171,8 +172,71 @@ def score(train_py, a, work, name):
             scores.append(got["score"])
         else:
             errors.append(f"seed {s}: training exit {code}; evaluator: {(got.get('error') or r.stderr or r.stdout)[-300:]}")
-    return {"test_scores": scores, "errors": errors, "test_mean": statistics.mean(scores) if scores else None,
+    expected = len(SCORE_SEEDS)
+    complete = len(scores) == expected and not errors
+    return {"test_scores": scores, "errors": errors, "scored_seeds": len(scores), "expected_seeds": expected,
+            "complete": complete, "test_mean": statistics.mean(scores) if complete else None,
+            "partial_mean": statistics.mean(scores) if scores and not complete else None,
             "test_sd": statistics.stdev(scores) if len(scores) > 1 else None}
+
+
+def task_digest(task_dir: Path) -> str:
+    """Deterministic SHA-256 over the task's pinned evaluator, trainer, config and data files."""
+    h = hashlib.sha256()
+    for p in sorted(task_dir.rglob("*")):
+        if not p.is_file() or "__pycache__" in p.parts or p.parts[-2:-1] == ("out",):
+            continue
+        rel = p.relative_to(task_dir).as_posix()
+        h.update(rel.encode("utf-8") + b"\0" + hashlib.sha256(p.read_bytes()).digest() + b"\0")
+    return h.hexdigest()
+
+
+def git_rev(repo: Path) -> str:
+    r = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else "unknown"
+
+
+def pilot_identity(a) -> dict:
+    """Benchmark identity bound to cached pilot.json so changed budgets, tasks, models, or revisions cannot reuse
+    stale arm-runs silently."""
+    old_id = None
+    if a.old_kit:
+        p = Path(a.old_kit)
+        old_id = git_rev(p.resolve()) if p.is_dir() else str(a.old_kit)
+    return {
+        "task": a.task,
+        "task_sha": task_digest(HERE / a.task),
+        "runs": a.runs,
+        "model": a.model,
+        "session_minutes": a.session_minutes,
+        "score_seeds": list(SCORE_SEEDS),
+        "kit_head": git_rev(KIT),
+        "old_kit": old_id,
+        "platform": sys.platform,
+    }
+
+
+def summarize_arms(res, arms):
+    """Return per-arm summary separating complete campaigns (all scoring seeds passed) from incomplete ones."""
+    rows = []
+    for arm in arms:
+        entries = [(n, r) for n, r in sorted((res.get("arm_runs") or {}).items()) if n.rsplit("-", 1)[0] == arm]
+        complete_means, incomplete = [], []
+        for n, r in entries:
+            is_comp = r.get("complete")
+            if is_comp is None:  # legacy pilot.json record without explicit `complete` field
+                exp_n = len(res.get("score_seeds") or SCORE_SEEDS)
+                is_comp = len(r.get("test_scores") or []) == exp_n and not r.get("errors")
+            if is_comp and r.get("test_mean") is not None:
+                complete_means.append(r["test_mean"])
+            else:
+                incomplete.append((n, r.get("scored_seeds", len(r.get("test_scores") or [])),
+                                   r.get("expected_seeds", len(res.get("score_seeds") or SCORE_SEEDS))))
+        rows.append({"arm": arm, "total": len(entries), "complete": len(complete_means),
+                     "incomplete": incomplete, "means": complete_means,
+                     "mean": statistics.mean(complete_means) if complete_means else None,
+                     "range": (max(complete_means) - min(complete_means)) if complete_means else None})
+    return rows
 
 
 def old_kit(a, work):
@@ -205,8 +269,24 @@ def main():
         sys.exit("pilot: --arms takes new, old and none, and the old arm needs --old-kit")
     work.mkdir(parents=True, exist_ok=True)
     out = work / "pilot.json"
-    res = nnloop.expctl.read_json(out) or {"task": a.task, "runs": a.runs, "model": a.model, "score_seeds": SCORE_SEEDS,
-                                           "platform": sys.platform, "arm_runs": {}}
+    ident = pilot_identity(a)
+    existing = nnloop.expctl.read_json(out)
+    if existing:
+        old_ident = existing.get("identity") or {
+            "task": existing.get("task"), "runs": existing.get("runs"), "model": existing.get("model"),
+            "score_seeds": existing.get("score_seeds"), "platform": existing.get("platform"),
+        }
+        mismatches = [k for k in ("task", "task_sha", "runs", "model", "session_minutes", "score_seeds", "kit_head",
+                                  "old_kit", "platform")
+                      if k in old_ident and old_ident.get(k) != ident.get(k)]
+        if mismatches or "identity" not in existing:
+            sys.exit(f"pilot: existing {out} does not match the current benchmark identity "
+                     f"({', '.join(mismatches) or 'missing identity fingerprint'}): start in a fresh WORKDIR so "
+                     f"changed tasks, budgets, or kit revisions cannot silently reuse stale results.")
+        res = existing
+    else:
+        res = {"identity": ident, "task": a.task, "runs": a.runs, "model": a.model, "score_seeds": list(SCORE_SEEDS),
+               "platform": sys.platform, "arm_runs": {}}
     if "reference" not in res:
         res["reference"] = score(nnloop.read_text(HERE / a.task / "train.py"), a, work, "reference")
         nnloop.expctl.write_json_atomic(out, res)
@@ -232,16 +312,26 @@ def main():
                 sys.exit(f"pilot: stopped in {name}: the agent's plan usage is used up or running out, and further "
                          "sessions would be billed per use. Start the pilot again when the limit has reset.")
             info.update(score(final, a, work, name) if final else {"test_scores": [], "errors": ["no final train.py"],
-                                                                   "test_mean": None, "test_sd": None})
+                                                                   "scored_seeds": 0, "expected_seeds": len(SCORE_SEEDS),
+                                                                   "complete": False, "test_mean": None,
+                                                                   "partial_mean": None, "test_sd": None})
             res["arm_runs"][name] = info
             nnloop.expctl.write_json_atomic(out, res)
-            print(f"pilot: {name} test score {info['test_mean']} (sd over seeds {info['test_sd']})", flush=True)
-    print(f"\nreference (train.py as shipped): {res['reference']['test_mean']:.4f}")
-    for arm in arms:
-        means = [r["test_mean"] for n, r in sorted(res["arm_runs"].items()) if n.rsplit("-", 1)[0] == arm and r["test_mean"] is not None]
-        if means:
-            print(f"{arm:5} runs: {', '.join(f'{m:.4f}' for m in means)}   mean {statistics.mean(means):.4f}"
-                  f"   range {max(means) - min(means):.4f}")
+            status = (f"{info['test_mean']:.4f}" if info.get("complete")
+                      else f"INCOMPLETE ({info['scored_seeds']}/{info['expected_seeds']} seeds)")
+            print(f"pilot: {name} test score {status} (sd over seeds {info['test_sd']})", flush=True)
+    ref_m = res["reference"].get("test_mean")
+    print(f"\nreference (train.py as shipped): {f'{ref_m:.4f}' if ref_m is not None else 'INCOMPLETE'}")
+    for row in summarize_arms(res, arms):
+        if row["total"]:
+            inc = (f"   INCOMPLETE: {', '.join(f'{n}({s}/{e})' for n, s, e in row['incomplete'])}"
+                   if row["incomplete"] else "")
+            if row["means"]:
+                print(f"{row['arm']:5} ({row['complete']}/{row['total']} complete): "
+                      f"{', '.join(f'{m:.4f}' for m in row['means'])}   mean {row['mean']:.4f}   "
+                      f"range {row['range']:.4f}{inc}")
+            else:
+                print(f"{row['arm']:5} (0/{row['total']} complete): no complete runs{inc}")
     return 0
 
 

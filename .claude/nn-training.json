@@ -35,7 +35,10 @@
     ".agents/skills/nn-training/**",
     ".claude/state/remote-ledger.jsonl",
     ".claude/state/final-eval/**",
-    ".claude/state/frozen-hashes.json"
+    ".claude/state/frozen-hashes.json",
+    ".claude/state/guard.log",
+    ".claude/state/split-audits.jsonl",
+    ".claude/nn-training.manifest.json"
   ],
   "optuna": {
     "storage": null,

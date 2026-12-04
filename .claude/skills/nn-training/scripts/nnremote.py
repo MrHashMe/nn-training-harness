@@ -110,8 +110,21 @@ def settings(cfg):
 
 # ---------------------------------------------------------------- money: the cap and the ledger
 
+REMOTE_SHARED = "nn-training-remote-ledger.jsonl"  # in git's common folder so linked worktrees share one cap
+
+
+def legacy_ledger_path(root):
+    return Path(root) / ".claude" / "state" / "remote-ledger.jsonl"
+
+
 def ledger_path(root):
-    return root / ".claude" / "state" / "remote-ledger.jsonl"
+    """Shared spending ledger: lives in git's common dir when inside a git repo so linked worktrees enforce one cap
+    (matching final-eval receipts), else in .claude/state/remote-ledger.jsonl."""
+    r = Path(root)
+    common = (expctl.run_git(r, "rev-parse", "--git-common-dir", text=True) or "").strip() if r.is_dir() else ""
+    if common:
+        return (r / common / REMOTE_SHARED).resolve()
+    return legacy_ledger_path(r)
 
 
 def ledger(root):
@@ -143,49 +156,76 @@ def ledger(root):
 
 
 def committed(rows):
-    """Dollars committed against the cap: what ended runs were charged, and the whole reservation of every run
-    that has not been settled yet."""
-    per = {}
+    """Dollars committed against the cap: what ended runs were charged (first settle row wins so settlement replay
+    is idempotent), and the whole reservation of every run that has not been settled yet."""
+    per, settled = {}, set()
     for r in rows:
+        run_id = r["run"]
         if r.get("event") == "settle":
-            per[r["run"]] = r["usd"]
-        else:
-            per.setdefault(r["run"], r["usd"])
+            if run_id not in settled:
+                per[run_id] = r["usd"]
+                settled.add(run_id)
+        elif run_id not in settled:
+            per.setdefault(run_id, r["usd"])
     return sum(per.values())
 
 
 @contextlib.contextmanager
 def booking(root):
-    """The ledger under its lock (expctl.locked); gives a function that appends a row. Launches and controllers
-    book at the same moment. On Windows two appends can land on one offset, where one line destroys the other: a
-    lost reservation would leave the cap under-counted. And two launches that both read the ledger before either
-    wrote would each see room that only one of them has, so a launch holds the lock from its read to its write."""
-    p = ledger_path(root)
+    """The ledger under its fail-closed lock (expctl.locked); gives a function that appends a row. Launches and
+    controllers book at the same moment across worktrees. Fails closed on lock timeout so a spending cap cannot be
+    bypassed by contention."""
+    p, legacy = ledger_path(root), legacy_ledger_path(root)
     p.parent.mkdir(parents=True, exist_ok=True)
-    with expctl.locked(p) as f:
-        def put(**row):
-            # A last line without its line end gets it first, so the new row stands on a line of its own (since
-            # 3 December 2026). Until then it stood on that line. A whole row that only lacked its end, which ledger()
-            # takes, became a line of two rows, which is no row: from then on nothing paid started. And a row that
-            # settles a run, written behind a line that was cut off, was lost in that line
-            end, gap = f.seek(0, 2), b""
-            if end:
-                f.seek(end - 1)
-                gap = b"" if f.read(1) == b"\n" else b"\n"
-            f.seek(0, 2)
-            f.write(gap + (json.dumps({"ts": round(time.time(), 1), **row}) + "\n").encode("utf-8"))
-            f.flush()
-            try:  # on the disk before the paid start that the row reserves for (since 3 December 2026)
-                os.fsync(f.fileno())
-            except OSError:  # a file system without it
-                pass
-        yield put
+    try:
+        lock_cm = expctl.locked(p, wait=15.0, fail_closed=True)
+        with lock_cm as f:
+            if p != legacy and legacy.is_file() and f.seek(0, 2) == 0:
+                old = legacy.read_bytes()
+                if old:
+                    f.write(old if old.endswith(b"\n") else old + b"\n")
+                    f.flush()
+                    try:
+                        os.fsync(f.fileno())
+                    except OSError:
+                        pass
+
+            def put(**row):
+                # A last line without its line end gets it first, so the new row stands on a line of its own (since
+                # 3 December 2026). Until then it stood on that line. A whole row that only lacked its end, which ledger()
+                # takes, became a line of two rows, which is no row: from then on nothing paid started. And a row that
+                # settles a run, written behind a line that was cut off, was lost in that line
+                end, gap = f.seek(0, 2), b""
+                if end:
+                    f.seek(end - 1)
+                    gap = b"" if f.read(1) == b"\n" else b"\n"
+                f.seek(0, 2)
+                f.write(gap + (json.dumps({"ts": round(time.time(), 1), **row}) + "\n").encode("utf-8"))
+                f.flush()
+                try:  # on the disk before the paid start that the row reserves for (since 3 December 2026)
+                    os.fsync(f.fileno())
+                except OSError:  # a file system without it
+                    pass
+            yield put
+    except (TimeoutError, OSError) as e:
+        raise Refuse(f"could not lock spending ledger {expctl.rel_to(root, p)} ({type(e).__name__}: {e}); "
+                     f"nothing paid starts without exclusive lock")
 
 
 def book(root, **row):
     """Append a row to the ledger."""
     with booking(root) as put:
         put(**row)
+
+
+def settle_run(root, run_id, usd, **extra):
+    """Idempotent settlement: charges `run_id` once even if settlement is replayed after a retry or reconnect."""
+    with booking(root) as put:
+        rows = ledger(root)
+        if any(r.get("event") == "settle" and r.get("run") == run_id for r in rows):
+            return False
+        put(event="settle", run=run_id, usd=usd, **extra)
+        return True
 
 
 def hourly_rate(target, tgt, st):
@@ -232,9 +272,10 @@ def reserve(root, st, run_id, target, rate, hours):
                          f"${before:.4g} already committed, cap ${cap:.4g}")
 
     room()  # first without the lock, which creates the file: a refusal here leaves no ledger behind
+    res_id = secrets.token_hex(8)
     with booking(root) as put:  # launches at the same moment take turns from this read to the write
         room()
-        put(event="reserve", run=run_id, target=target, usd=usd, hours=hours, rate=rate)
+        put(event="reserve", reservation_id=res_id, run=run_id, target=target, usd=usd, hours=hours, rate=rate)
     # Where no lock was to be had (expctl.locked) another launch may still have reserved at the same moment. Then
     # the ledger's order decides: the launch whose row came first keeps its reservation, the later one gives way.
     # (Until 14 November 2026 both gave way. Until 15 November nothing was held from the read to the write: of
@@ -244,8 +285,8 @@ def reserve(root, st, run_id, target, rate, hours):
     mine = max((i for i, r in enumerate(rows) if r.get("event") == "reserve" and r.get("run") == run_id), default=None)
     if mine is None or committed(rows[:mine + 1]) > cap + 1e-9:
         raced = mine is not None
-        book(root, event="settle", run=run_id, usd=0.0,
-             why="lost the race for the rest of the cap" if raced else "the reservation did not reach the ledger")
+        settle_run(root, run_id, 0.0,
+                   why="lost the race for the rest of the cap" if raced else "the reservation did not reach the ledger")
         raise Refuse("another launch reserved the rest of the cap at the same moment" if raced else
                      f"this launch's reservation did not reach {expctl.rel_to(root, ledger_path(root))}; nothing "
                      f"paid starts without it")
@@ -658,7 +699,7 @@ def start_run(root, cfg, st, *, name, target, cmd, hours, retries, seed=None, no
         spawn_controller(root, d)
     except BaseException:  # whatever kept the controller from starting (until 15 November 2026: an OSError only)
         if usd:  # nothing was started: give the reservation back
-            book(root, event="settle", run=run_id, usd=0.0, why="the run could not be created")
+            settle_run(root, run_id, 0.0, why="the run could not be created")
         raise
     return {"run_id": run_id, "dir": d, "usd": usd, "rate": rate, "note": price_note, "target": target,
             "type": tgt["type"], "hours": hours, "held": sent["not_sent"]}
@@ -825,7 +866,7 @@ def finish(root, cfg, st, drv, d, man, why, state, flag):
     if not ended:  # its end is not confirmed: the whole reservation stays booked (the provider's time limit bounds it)
         usd = rem.get("reserved_usd") or 0.0
     if rem.get("reserved_usd"):
-        book(root, event="settle", run=man["run_id"], usd=usd, hours=round(used, 4), confirmed_end=ended)
+        settle_run(root, man["run_id"], usd, hours=round(used, 4), confirmed_end=ended)
     ex = {"ended_ts": t1, "ended_at": expctl.iso(t1), "duration_s": round(t1 - man["created_ts"], 1),
           "stopped_for": why or (rex or {}).get("stopped_for"), "remote": {"teardown": note, "usd": usd}}
     if not rem.get("handle"):
@@ -1140,7 +1181,7 @@ def cmd_attach(a):
     began = bool(rem.get("starting_ts"))
     usd = (rem.get("reserved_usd") or 0.0) if began else 0.0
     if rem.get("reserved_usd"):
-        book(root, event="settle", run=d.name, usd=usd, confirmed_end=not began)
+        settle_run(root, d.name, usd, confirmed_end=not began)
     t = time.time()
     why = "the controller died before the remote run was recorded" + (
         f"; check the target for leftovers of {d.name}" if began else "; nothing was started")

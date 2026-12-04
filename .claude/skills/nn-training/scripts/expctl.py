@@ -2128,7 +2128,10 @@ def launch_run(args):
     if free_gb is not None and free_gb < float(cfg.get("min_free_disk_gb") or 0) and not args.force:
         return fail(3, f"only {free_gb} GB free on the runs filesystem (< min_free_disk_gb); free space or pass --force")
     gpus = [g.strip() for g in args.gpus.split(",")] if args.gpus else None
-    files, is_git, prov = provenance(root, cfg)
+    src_root = Path(args.source_dir).resolve() if getattr(args, "source_dir", None) else root
+    files, is_git, prov = provenance(src_root, cfg)
+    if src_root != root:
+        prov["source_root"] = str(src_root)
     resume_of = getattr(args, "resume_of", None)  # set by `expctl resume`: the run directory this run continues
     was_hash = ((read_json(resume_of / "manifest.json") or {}).get("snapshot") or {}).get("source_hash") if resume_of else None
     if was_hash and was_hash != prov["source_hash"] and not getattr(args, "allow_code_change", False):
@@ -2150,7 +2153,7 @@ def launch_run(args):
     run_dir = rdir / run_id
     run_dir.mkdir(parents=False, exist_ok=False)
     if is_git:
-        patch = run_git(root, "diff", "HEAD", "--binary")
+        patch = run_git(src_root, "diff", "HEAD", "--binary")
         if patch:
             if len(patch) <= 5_000_000:
                 (run_dir / "src.patch").write_bytes(patch)
@@ -2160,18 +2163,46 @@ def launch_run(args):
     mode = args.snapshot or (cfg.get("snapshot") or {}).get("mode", "copy")
     here = Path.cwd().resolve()
     try:
-        rel_here = here.relative_to(root)
+        rel_here = here.relative_to(src_root)
     except ValueError:
         rel_here = None
     snap = None
     if mode == "copy":
-        snap = make_snapshot(root, run_dir, files, is_git, cfg)
+        snap = make_snapshot(src_root, run_dir, files, is_git, cfg)
         if snap["failure_count"]:
             shutil.rmtree(run_dir, ignore_errors=True)
             return fail(6, "snapshot failed: a link could not be created (on native Windows without the symlink "
                            "privilege the fallback is a junction or a hard link, which need a local NTFS volume and, "
                            "for files, the volume of the runs directory); retry with --snapshot none",
                         details=snap["failures"])
+        # Re-hash the executed snapshot copy so source_hash matches the bytes that actually run (fixes D11 TOCTOU).
+        max_bytes = float(cfg["snapshot"].get("max_file_mb", 50)) * 1e6
+        kept_out = set(snap.get("sealed_excluded") or [])
+        snap_files = [rel for rel in files if rel not in kept_out]
+        h_snap = hashlib.sha256()
+        s_hashed, s_size_only = 0, []
+        snap_dir = run_dir / "src"
+        for rel in snap_files:
+            orig_p, p = src_root / rel, snap_dir / rel
+            try:
+                if orig_p.is_symlink():
+                    h_snap.update(b"L\0" + rel.encode("utf-8", "surrogateescape") + b"\0"
+                                  + os.readlink(p).encode() + b"\0")
+                    continue
+                size = p.stat().st_size
+                if size > max_bytes:
+                    s_size_only.append(rel)
+                    h_snap.update(b"S\0" + rel.encode("utf-8", "surrogateescape") + b"\0"
+                                  + str(size).encode() + b"\0")
+                    continue
+                digest = file_digest(p)
+                h_snap.update(b"F\0" + rel.encode("utf-8", "surrogateescape") + b"\0"
+                              + digest.encode() + b"\0")
+                s_hashed += 1
+            except OSError:
+                s_size_only.append(rel)
+        prov.update(source_hash=h_snap.hexdigest(), files_hashed=s_hashed,
+                    files_size_only=len(s_size_only), size_only_examples=s_size_only[:10])
         cwd = run_dir / "src" / (rel_here if rel_here is not None else Path("."))
     else:
         cwd = here
@@ -3383,8 +3414,16 @@ def cmd_compare(args):
         Counted, not taken as 2 in all of them: differences of 0 and equal scores make more arrangements lie that far."""
         return [sum(t >= lim * (1 - 1e-9) for t in tot) / len(tot) for lim in (seen, max(tot))]
 
+    sources = sorted({str((r.get("metric") or {}).get("source") or "unknown") for r in a + b})
     out = {"ok": True, "metric": name, "direction": direction, "a": side(a, xa), "b": side(b, xb), "test": None,
-           "better": None}
+           "better": None,
+           "score_provenance": {"sources": sources, "independently_scored": sources == ["evaluator"]}}
+    missing_ckpts = [r["run_id"] for r in a + b
+                     if (r.get("metric") or {}).get("ckpt") and (r.get("metric") or {}).get("ckpt_exists") is False]
+    if missing_ckpts:
+        warn.append(f"recorded checkpoint is missing on disk for {len(missing_ckpts)} run(s) "
+                    f"({', '.join(missing_ckpts[:5])}): the claimed score cannot be independently verified from "
+                    f"that artifact")
     hashes = sorted({str(r.get("frozen_hash")) for r in a + b})
     for key, lim in (("duration_s", 1.25), ("step", 1.1)):  # an unequal budget is the commonest unfair comparison
         ma, mb = ([statistics.median(x)] if x else [] for x in ([r[key] for r in g if finite(r.get(key)) and r[key] > 0]
@@ -3515,52 +3554,72 @@ FINAL_SHARED = "nn-training-final-eval.jsonl"  # in git's common folder, which o
 
 
 @contextlib.contextmanager
-def locked(path: Path, wait=None):
+def locked(path: Path, wait=None, fail_closed=False):
     """The file, open to read and to append bytes, under a lock that other writers of it wait for: on Windows one
-    byte far beyond the end of the file, where no reader meets it, elsewhere flock. Where no lock is to be had
-    (after about 3 s on Windows, or on a file system without one) the caller goes on without it rather than lose
-    its row. Not to be taken a second time inside: flock would wait for itself.
+    byte far beyond the end of the file, where no reader meets it, elsewhere flock. When fail_closed=True (used for
+    financial caps and hash-chained receipts), failing to acquire the lock raises TimeoutError/OSError instead of
+    proceeding unlocked. Not to be taken a second time inside: flock would wait for itself.
     wait: the seconds to wait for the lock at most, on every system, for a holder that takes longer than a writer
     of one row (a launch). Without it flock waits until the lock is free."""
     end = None if wait is None else time.monotonic() + wait
     with open(path, "ab+") as f:
+        acquired = False
         if os.name == "nt":
             import msvcrt
             for _ in range(300 if end is None else 1 << 40):  # about 3 s
                 try:
                     os.lseek(f.fileno(), 1 << 40, 0)
                     msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    acquired = True
                     break
                 except OSError as e:
                     # 13 (EACCES): another writer holds the lock; anything else: no locking here
-                    if e.errno != 13 or (end is not None and time.monotonic() > end):
+                    if e.errno != 13:
+                        if fail_closed:
+                            raise
+                        break
+                    if end is not None and time.monotonic() > end:
                         break
                     time.sleep(0.01)
+            if fail_closed and not acquired:
+                raise TimeoutError(f"timed out acquiring exclusive lock on {path}")
         else:
             try:
                 import fcntl
                 while True:
                     try:
                         fcntl.flock(f.fileno(), fcntl.LOCK_EX if end is None else fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        acquired = True
                         break
                     except BlockingIOError:  # another holder, and this caller waits for a time only
                         if time.monotonic() > end:
                             break
                         time.sleep(0.05)
+                if fail_closed and not acquired:
+                    raise TimeoutError(f"timed out acquiring exclusive lock on {path}")
             except (ImportError, OSError):
-                pass
+                if fail_closed:
+                    raise
         yield f
 
 
 def chained(path: Path, row):
     """Append a row to a record of the kind ledger_rows() reads. Two writers at the same moment would both read
-    the same last line and the chain would break, so the writer holds the file's lock from its read to its write."""
-    with locked(path) as f:
+    the same last line and the chain would break, so the writer holds the file's lock from its read to its write,
+    mends any torn trailing line without a newline, and fsyncs to disk."""
+    with locked(path, wait=15.0, fail_closed=True) as f:
         f.seek(0)
-        lines = f.read().splitlines()
+        data = f.read()
+        lines = data.splitlines()
         prev = hashlib.sha256(lines[-1]).hexdigest() if lines else ""
+        gap = b"\n" if data and not data.endswith(b"\n") else b""
         f.seek(0, 2)
-        f.write(json.dumps(clean(dict(row, prev=prev)), sort_keys=True).encode("utf-8") + b"\n")
+        f.write(gap + json.dumps(clean(dict(row, prev=prev)), sort_keys=True).encode("utf-8") + b"\n")
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass
 
 
 def use_key(r):  # the nonce: two rows of the same second are two rows
@@ -4199,6 +4258,7 @@ def main(argv=None):
     s.add_argument("--name", required=True)
     s.add_argument("--note", help="one-line hypothesis / purpose (recorded in manifest)")
     s.add_argument("--snapshot", choices=("copy", "none"), help="copy: run from an immutable source copy (default from config)")
+    s.add_argument("--source-dir", help="directory to hash for git/source provenance when running from a linked worktree")
     s.add_argument("--deadline", help="soft deadline exposed to the run as EXP_DEADLINE (90m, 6h, 2d or local YYYY-MM-DDTHH:MM)")
     s.add_argument("--grace", help="after deadline+grace the supervisor sends SIGTERM (default 10m). A deadline given as a "
                                 "duration counts from the run's start, by the system's clock or by the one that "

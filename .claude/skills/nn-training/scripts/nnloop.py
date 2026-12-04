@@ -629,6 +629,9 @@ class Campaign:
             self.run_env.setdefault("NUMBA_CACHE_DIR", "/tmp/nn-cache/numba")
             self.run_env.setdefault("MPLCONFIGDIR", "/tmp/nn-cache/matplotlib")
             self.run_env.setdefault("TRITON_HOME", "/tmp/nn-cache")
+            self.run_env.setdefault("CUDA_CACHE_PATH", "/tmp/nn-cache/nv")
+            self.run_env.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/nn-cache/inductor")
+            self.run_env.setdefault("XDG_CACHE_HOME", "/tmp/nn-cache/xdg")
         self.gpus = gpu_names()
         self.restricted = False  # set by preflight: whether this Claude Code has --restricted
         self.confirming = False  # True while the confirmation runs use what was held back for them
@@ -1066,7 +1069,8 @@ class Campaign:
         L, c = self.L, self.st["counters"]
         budget = float(L["run_budget_s"])
         grace = max(5.0, 0.2 * budget)
-        r = self.expctl("launch", "--name", f"{self.name}-{tag}-s{seed}", "--snapshot", "none", "--seed", str(seed),
+        r = self.expctl("launch", "--name", f"{self.name}-{tag}-s{seed}", "--snapshot", "none",
+                        "--source-dir", str(self.wt), "--seed", str(seed),
                         "--deadline", f"{budget:g}s", "--grace", f"{grace:g}s", "--allow-duplicate", "--tag",
                         f"loop={self.name}", "--tag", f"step={tag}", "--tag",
                         f"commit={git(self.wt, 'rev-parse', '--short=12', 'HEAD').strip()}",
@@ -2008,7 +2012,9 @@ class Campaign:
 
     def run(self):
         st = self.st
-        st.update(status="running", stop_reason=None, pid=os.getpid())
+        pid = os.getpid()
+        st.update(schema=1, status="running", stop_reason=None, pid=pid,
+                  pid_start=expctl.proc_start_time(pid), pid_key=expctl.proc_key(pid))
         if st.get("baseline") and "noise" not in st:  # a campaign begun when the baseline runs alone gave the noise
             n = len(st["baseline"]["scores"])
             st["noise"] = {"ss": st["baseline"]["sd"] ** 2 * (n - 1), "df": n - 1}
@@ -2052,7 +2058,7 @@ class Campaign:
         # it only pauses (a stop request, an interruption, a usage cap), the line is put by and the resume takes it up
         if "best" in st:
             st["aside"] = {k: st[k] for k in ("kept_commit", "baseline", "line", "stall")}
-        st.update(st.pop("best", {}), status="stopped", pid=None)
+        st.update(st.pop("best", {}), status="stopped", pid=None, pid_start=None, pid_key=None)
         try:
             self.drop_worktree()
         except Stop:
@@ -2310,6 +2316,17 @@ def preflight(C: Campaign, agent, limits, args):
         fail(f"expctl selftest fails, so the guard may not work; run it and fix what it reports:\n{r.stdout[-1500:]}")
 
 
+def campaign_alive(st):
+    """True only when the campaign state's PID still refers to the same campaign process (prevents PID reuse)."""
+    if st.get("status") != "running" or not st.get("pid"):
+        return False
+    if not expctl.pid_alive(st["pid"]):
+        return False
+    if st.get("pid_start") is not None or st.get("pid_key") is not None:
+        return expctl.same_process(st["pid"], st.get("pid_start"), st.get("pid_key"))
+    return True
+
+
 def cmd_run(args, resume):
     root = expctl.find_root(args.root)
     cfg = expctl.load_config(root)
@@ -2319,7 +2336,7 @@ def cmd_run(args, resume):
         fail(f"campaign '{name}' cannot be resumed: experiments/loop/{name}/state.json is missing or unreadable")
     if not resume and C.st:
         fail(f"campaign '{name}' exists; continue it with `resume` or choose another name")
-    if C.st.get("status") == "running" and C.st.get("pid") and expctl.pid_alive(C.st["pid"]):
+    if campaign_alive(C.st):
         fail(f"campaign '{name}' is running (pid {C.st['pid']})")
     if resume:
         C.mend()  # here and not before: a loop of the campaign that runs may be writing the ledger's last line
@@ -2401,7 +2418,7 @@ def cmd_status(args):
         rows, ok = ledger_rows(led)
         _, cut, whole = ledger_cut(led)
         its = [e for e in rows if e.get("type") == "iteration"]
-        alive = st.get("status") == "running" and bool(st.get("pid")) and expctl.pid_alive(st["pid"])
+        alive = campaign_alive(st)
         z = st.get("noise") or {}
         out.append({"campaign": name, "agent": st.get("agent"), "branch": st.get("branch"),
                     "status": "running" if alive else ("stopped" if st.get("status") != "running" else "dead (no process; resume it)"),

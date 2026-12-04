@@ -771,9 +771,10 @@ def main():
     if not a.dry_run and plan.backed_up:
         print(f"Backups of {plan.backed_up} changed file(s): {os.path.relpath(plan.backup_dir, target)}")
     if not a.dry_run and not a.uninstall:
+        kickoff = (KIT / "KICKOFF_PROMPT.md").as_posix()
         print(f"\nInstalled for: {', '.join(agents)} (interpreter: {py}). Next: restart the agent in this repository, "
               f"run `{exe_text(py)} .claude/skills/nn-training/scripts/expctl.py selftest`, then paste "
-              f"KICKOFF_PROMPT.md (fill in the Project card first).")
+              f"`{kickoff}` (it stays in the kit folder; fill in the Project card first).")
     return 0
 
 

@@ -80,14 +80,46 @@ LIMIT = 12  # seconds after which the guard answers "ask" by itself: its hooks g
 READ_TOOLS = ("Read", "NotebookRead", "LS", "Grep", "Glob")
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 READONLY_AGENTS = ("experiment-reviewer", "run-analyst")
-# tool names of the three agents -> this guard's vocabulary (Claude Code's). Shell is Cursor's name for Bash.
-TOOL_NAMES = {"bash": "Bash", "monitor": "Bash", "powershell": "Bash", "shell": "Bash", "read": "Read",
-              "notebookread": "NotebookRead", "ls": "LS", "grep": "Grep", "glob": "Glob", "edit": "Edit",
-              "write": "Write", "multiedit": "MultiEdit", "notebookedit": "NotebookEdit", "delete": "Delete",
-              "apply_patch": "apply_patch"}
-PATH_KEYS = ("file_path", "notebook_path", "path", "target_file", "filePath")
-CONTENT_KEYS = ("content", "contents", "new_string", "old_string", "text", "code", "new_str", "old_str")
-OLD_KEYS = ("old_string", "old_str", "old_source")  # the text an edit replaces: it leaves the file
+# tool names of Claude Code, Codex, Cursor, Antigravity (agy), and Gemini CLI -> this guard's vocabulary.
+TOOL_NAMES = {
+    "bash": "Bash", "monitor": "Bash", "powershell": "Bash", "shell": "Bash",
+    "run_command": "Bash", "run_shell_command": "Bash", "execute_command": "Bash",
+    "read": "Read", "read_file": "Read", "view_file": "Read", "view_file_outline": "Read", "view_code_item": "Read",
+    "notebookread": "NotebookRead", "ls": "LS", "grep": "Grep", "grep_search": "Grep",
+    "glob": "Glob", "find_by_name": "Glob", "list_dir": "Glob", "list_directory": "Glob",
+    "edit": "Edit", "edit_file": "Edit", "replace_file_content": "Edit", "replace": "Edit",
+    "write": "Write", "write_file": "Write", "write_to_file": "Write",
+    "multiedit": "MultiEdit", "multi_replace_file_content": "MultiEdit",
+    "notebookedit": "NotebookEdit", "delete": "Delete", "apply_patch": "apply_patch",
+}
+PATH_KEYS = (
+    "file_path", "notebook_path", "path", "target_file", "filePath",
+    "Path", "AbsolutePath", "TargetFile", "FilePath", "SearchPath", "SearchDirectory", "DirectoryPath",
+)
+CONTENT_KEYS = (
+    "content", "contents", "new_string", "old_string", "text", "code", "new_str", "old_str",
+    "Content", "CodeContent", "Replacement", "ReplacementContent", "Target", "TargetContent",
+)
+OLD_KEYS = ("old_string", "old_str", "old_source", "Target", "TargetContent")  # text replaced (leaves file)
+
+
+class _LazyRegex:
+    """Defer heavy Bash/Git/PS regex compilation so Read/Edit/Write hook calls stay fast."""
+    __slots__ = ("_factory", "_compiled")
+
+    def __init__(self, factory):
+        self._factory = factory
+        self._compiled = None
+
+    def _get(self):
+        c = self._compiled
+        if c is None:
+            c = self._factory()
+            self._compiled = c
+        return c
+
+    def __getattr__(self, name):
+        return getattr(self._get(), name)
 PLACE_KEY = re.compile(r"path|dir|folder|root|cwd|ur[il]|file|location", re.I)  # an MCP tool's argument that names a place
 PATCH_FILE = re.compile(r"^\*\*\* (Add|Update|Delete) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$", re.M)
 QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
@@ -215,7 +247,8 @@ def recursive_re(posix):
         r"\b(?i:du)\b[^;|&]{0,200}?\s(?:-[a-zA-Z]*a[a-zA-Z]*|--all)(?=[\s;|&)]|$)")  # du -a lists every file of the tree
 
 
-RECURSIVE, RECURSIVE_POSIX = recursive_re(False), recursive_re(True)
+RECURSIVE = _LazyRegex(lambda: recursive_re(False))
+RECURSIVE_POSIX = _LazyRegex(lambda: recursive_re(True))
 # A move takes a folder along with all that it holds, and under a new name the sealed files in it are sealed no more
 MOVERS = {"mv", "move", "ren", "rename", "mi", "rni", "move-item", "rename-item"}
 MOVE = re.compile(r"(?<![\w/.-])(?:" + "|".join(sorted(MOVERS, key=len, reverse=True)) + r")\b", re.I)
@@ -224,23 +257,28 @@ PAID_COMPUTE = re.compile(
     r"\brunpodctl\s+(?:create|start)\b|\bvastai\s+create\b|\bdstack\s+apply\b|"
     r"\bgcloud\s+compute\s+instances\s+create\b|\baws\s+ec2\s+run-instances\b|\baz\s+vm\s+create\b")
 _NN_CMD = r"(?:^|[\s;&|(`])(?:[^\s;&|()]*[/\\])?(?:nn|nnharness)(?:\.exe)?"
-LOOP_CTL = re.compile(
+LOOP_CTL = _LazyRegex(lambda: re.compile(
     r"\bnn(?:loop|remote)(?:\.py)?\b[^;&|]{0,300}?\b(?:start|resume|launch|stop)\b|"
     + _NN_CMD + r"\s+(?:loop|remote)\b[^;&|]{0,300}?\b(?:start|resume|launch|stop)\b|"
-    r"\bnnharness\.cli\b[^;&|]{0,120}?\b(?:loop|remote)\b[^;&|]{0,200}?\b(?:start|resume|launch|stop)\b")
-FINAL_CTL = re.compile(
+    r"\bnnharness\.cli\b[^;&|]{0,120}?\b(?:loop|remote)\b[^;&|]{0,200}?\b(?:start|resume|launch|stop)\b"))
+FINAL_CTL = _LazyRegex(lambda: re.compile(
     r"\bexpctl(?:\.py)?\b[^;&|]{0,300}?\bfinal-eval\b|"
     + _NN_CMD + r"\s+(?:--?\S+\s+)*final-eval\b|"
-    r"\bnnharness\.cli\b[^;&|]{0,120}?\bfinal-eval\b")
-AUDIT_CTL = re.compile(
+    r"\bnnharness\.cli\b[^;&|]{0,120}?\bfinal-eval\b"))
+AUDIT_CTL = _LazyRegex(lambda: re.compile(
     r"\bexpctl(?:\.py)?\b[^;&|]{0,300}?\baudit-splits\b|"
     + _NN_CMD + r"\s+(?:--?\S+\s+)*audit-splits\b|"
-    r"\bnnharness\.cli\b[^;&|]{0,120}?\baudit-splits\b")
-FREEZE_CTL = re.compile(
+    r"\bnnharness\.cli\b[^;&|]{0,120}?\baudit-splits\b"))
+FREEZE_CTL = _LazyRegex(lambda: re.compile(
     r"\bexpctl(?:\.py)?\b[^;&|]{0,300}?\bfreeze\b|"
     + _NN_CMD + r"\s+(?:--?\S+\s+)*freeze\b|"
-    r"\bnnharness\.cli\b[^;&|]{0,120}?\bfreeze\b")
-FINALIZE_PR_CTL = re.compile(
+    r"\bnnharness\.cli\b[^;&|]{0,120}?\bfreeze\b|"
+    r"\bnnharness\.integrity\b[^;\n]{0,300}?\b(?:clear_tamper|freeze_state)\b|"
+    r"\bfrom\s+nnharness(?:\.integrity)?\s+import\b[^;\n]{0,200}?\b(?:clear_tamper|freeze_state)\b|"
+    r"\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\bintegrity\b.{0,300}?\b(?:clear_tamper|freeze_state)\b|"
+    r"\b(?:clear_tamper|freeze_state)\s*\(",
+    re.S))
+FINALIZE_PR_CTL = _LazyRegex(lambda: re.compile(
     r"(?:"
     + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!finalize\b)[^\s;&|]+)?\s+)*finalize\b"
     r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\bfinalize\b"
@@ -249,16 +287,18 @@ FINALIZE_PR_CTL = re.compile(
     r"|\bnnharness\.finalize\b"
     r")[^;&|\n]{0,400}?(?:--create-pr\b|--push\b)"
     r"|\bnnharness\.finalize\b.{0,400}?(?:--create-pr\b|--push\b|\bcreate_pr\s*=\s*True\b)"
+    r"|\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\bfinalize\b.{0,400}?(?:--create-pr\b|--push\b|\bcreate_pr\s*=\s*True\b)"
     r"|\bfinalize_campaign\s*\([^)\n]{0,400}?\bcreate_pr\s*=\s*True\b",
-    re.S)
-UI_CTL = re.compile(
+    re.S))
+UI_CTL = _LazyRegex(lambda: re.compile(
     r"(?:"
     + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!ui\b)[^\s;&|]+)?\s+)*ui\b"
     r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\bui\b"
     r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\bui\b"
-    r"|\bnnharness\.webui\b|\bwebui\.py\b)")
-UI_INTERACTIVE = re.compile(r"(?:--interactive\b|\binteractive\s*=\s*(?!False\b|None\b|0\b))")
-SIGN_CTL = re.compile(
+    r"|\bnnharness\.webui\b|\bwebui\.py\b"
+    r"|\bfrom\s+nnharness(?:\.webui)?\s+import\b[^;\n]{0,200}?\b(?:webui|create_server|serve)\b)"))
+UI_INTERACTIVE = _LazyRegex(lambda: re.compile(r"(?:--interactive\b|\binteractive\s*=\s*(?!False\b|None\b|0\b))"))
+SIGN_CTL = _LazyRegex(lambda: re.compile(
     r"(?:"
     + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!sign\b)[^\s;&|]+)?\s+)*sign\b"
     r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\bsign\b"
@@ -268,10 +308,12 @@ SIGN_CTL = re.compile(
     r"|\bssh-keygen(?:\.exe)?\b[^;&|\n]{0,200}?-Y\s*sign\b"
     r"|(?:finalize(?:\.py)?\b|\bnnharness\.finalize\b|\bgrader-check\b|\bvaccine(?:\.py)?\b|\bnnharness\.vaccine\b)[^;&|\n]{0,300}?(?:--sign-key\b|\bsign_key\s*=\s*(?!None\b))"
     r")|\bnnharness\.(?:finalize|vaccine)\b.{0,400}?\bsign_key\s*=\s*(?!None\b)"
+    r"|\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\b(?:finalize|vaccine)\b.{0,400}?(?:--sign-key\b|\bsign_key\s*=\s*(?!None\b))"
     r"|\b(?:finalize_campaign|run_grader_vaccine)\s*\([^)\n]{0,400}?\bsign_key\s*=\s*(?!None\b)"
-    r"|\bnnharness\.signing\b.{0,300}?\b(?:sign_file|generate_keypair)\s*\("
+    r"|\bnnharness\.signing\b.{0,300}?\b(?:sign_file|generate_keypair|main)\s*\("
+    r"|\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\bsigning\b.{0,300}?\b(?:sign|keygen|sign_file|generate_keypair|main)\b"
     r"|\b(?:sign_file|generate_keypair)\s*\(",
-    re.S)
+    re.S))
 
 
 def _unquote_words(s):
@@ -292,7 +334,7 @@ PIPE_TO_SHELL = re.compile(
     _FETCH + r"[^;&]*\|\s*(?:sudo\s+)?(?:(?:(?:ba|z|da|k|c)?sh|pwsh|powershell|iex|Invoke-Expression)\b|"
     r"python3?\s*-?\s*(?=$|[;&|]))|\b(?:ba|z)?sh\s+(?:-c\s+)?[\"']?(?:<\(|\$\()\s*" + _FETCH, re.I)
 # what the read-only subagents may not run (the shell rules above apply to them as well)
-MUTATING = re.compile(
+MUTATING = _LazyRegex(lambda: re.compile(
     r"\bexpctl(?:\.py)?\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui|grader-check|export-rl|init)\b)[^\s;&|]+)?\s+)*(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui|grader-check|export-rl|init)\b|"
     r"\bexpctl(?:\.py)?\b[^;&|\n]{0,300}?\bcompare\b[^;&|\n]{0,300}?--claim\b|"
     + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|grader-check|export-rl|init|loop|remote)\b)[^\s;&|]+)?\s+)*(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|grader-check|export-rl|init|"
@@ -300,11 +342,13 @@ MUTATING = re.compile(
     + _NN_CMD + r"\b[^;&|\n]{0,300}?\bcompare\b[^;&|\n]{0,300}?--claim\b|"
     r"\bnnharness\.cli\b[^;&|\n]{0,120}?\b(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|grader-check|export-rl|init)\b|"
     r"\bnnharness\.(?:finalize|webui|vaccine|rl_export|templates)\b|\b(?:finalize|webui|vaccine|rl_export|templates)\.py\b|"
+    r"\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\b(?:integrity|finalize|webui|vaccine|rl_export|templates|signing)\b|"
+    r"\bfrom\s+nnharness\.(?:integrity|finalize|webui|vaccine|rl_export|templates|signing)\s+import\b[^;\n]{0,200}?\b(?:clear_tamper|freeze_state|finalize_campaign|create_server|serve|run_grader_vaccine|export_rl_dataset|init_template|sign_file|generate_keypair)\b|"
     r"\bnn(?:loop|remote)(?:\.py)?\s+(?!status\b)\w|"
     r"\bgit\s+(?:commit|push|reset|checkout|switch|merge|rebase|stash|clean|restore|add|rm|mv|tag|branch|am|"
     r"cherry-pick|revert|pull|fetch|apply)\b|"
     r"\b(?:pip3?|uv|conda|mamba|micromamba|pixi|poetry|npm|npx)\s+(?:install|add|remove|sync|update|uninstall|lock)\b|"
-    r"\b(?:torchrun|deepspeed|nohup|setsid|tmux|screen|sbatch|srun|docker|podman)\b|\baccelerate\s+launch\b")
+    r"\b(?:torchrun|deepspeed|nohup|setsid|tmux|screen|sbatch|srun|docker|podman)\b|\baccelerate\s+launch\b"))
 PY_WRITES = re.compile(  # open() counts with a complete write mode ('w', "ab", 'r+'), not with a path that starts with w.
     # Its path may be a call in a call: open(os.path.join(os.getcwd(), name), 'w').
     # pathlib's .rename(x) and .replace(x) count with their one argument (str.replace(a, b) has two), and like
@@ -626,18 +670,29 @@ ALWAYS_HARNESS = (
     ".claude/state/split-audits.jsonl",
     ".claude/state/integrity.jsonl",
     ".claude/state/tamper.json",
+    ".claude/state/allowed_signers",
     ".claude/state/grader-vaccine.json",
     ".claude/state/grader-vaccine.json.sig",
     ".claude/nn-training.manifest.json",
+    ".claude/settings.local.json",
     ".claude/state/remote-ledger.jsonl",
     ".claude/state/final-eval/**",
     ".claude/state/frozen-hashes.json",
     ".claude/nnharness/**",
     ".claude/hooks/nn_posttool.py",
+    ".mcp.json",
+    ".codex/config.toml",
+    ".cursor/mcp.json",
     ".agent/hooks.json",
     ".agent/mcp.json",
     ".agent/rules/**",
+    ".agents/hooks.json",
+    ".agents/mcp_config.json",
+    ".agents/rules/**",
     ".agents/skills/nn-training/**",
+    ".gemini/settings.json",
+    "experiments/loop/**",
+    "experiments/traces/**",
 )
 CREDENTIAL_PATH = re.compile(
     r"(?:^|/)(?:\.env(?:\.(?!example$|sample$|template$|dist$)[\w.-]+)?$|"
@@ -645,7 +700,7 @@ CREDENTIAL_PATH = re.compile(
 SIGNING_KEY_PATH = re.compile(
     r"(?:^|/)(?:[^\s/]*_ed25519(?:\.key|\.pem)?$|[^\s/]*signing[_-]?key(?:\.key|\.pem)?$)",
     re.I)
-RUN_MARKERS = ("manifest.json", "result.json", "exit.json", "metrics.jsonl", "pid.json")
+RUN_MARKERS = ("manifest.json", "result.json", "exit.json", "metrics.jsonl", "pid.json", "score.json")
 
 
 def harness_patterns(cfg):
@@ -664,6 +719,27 @@ def ended_run_name(ctx, rel):
     if not d.is_dir():
         return None
     return sub if any((d / m).is_file() for m in RUN_MARKERS) else None
+
+
+def forged_run_write(ctx, rel, *, require_marker=False):
+    """Run ID if `rel` creates new run-evidence files directly under ctx.runs_dir (blocking fake
+    `runs/fake_r1/score.json` injection without shadowing existing-run checks in `ended_run_name`)."""
+    rdir = (ctx.runs_dir or "").strip("/")
+    if not (rdir and rel and rel.startswith(rdir + "/")):
+        return None
+    rest = rel[len(rdir) + 1:]
+    parts = [p for p in rest.split("/") if p]
+    if not parts:
+        return None
+    sub = parts[0]
+    if sub.startswith("."):
+        return None
+    d = ctx.root / rdir / sub
+    if d.is_dir() and any((d / m).is_file() for m in RUN_MARKERS):
+        return None
+    if require_marker and (len(parts) < 2 or parts[-1] not in RUN_MARKERS):
+        return None
+    return sub
 
 
 def py_mod_kind(text):
@@ -2437,7 +2513,7 @@ def find_root(payload) -> Path:
     for k in ("CLAUDE_PROJECT_DIR", "CURSOR_PROJECT_DIR"):
         if os.environ.get(k):
             return Path(os.environ[k]).resolve()
-    roots = payload.get("workspace_roots")
+    roots = payload.get("workspace_roots") or payload.get("workspacePaths")
     start = roots[0] if isinstance(roots, list) and roots and isinstance(roots[0], str) else payload.get("cwd")
     p = Path(winpath(start or os.getcwd())).resolve()
     for d in (p, *p.parents):
@@ -2516,10 +2592,11 @@ def patch_calls(text: str):
 
 
 def calls_from(payload):
-    """One hook payload of Claude Code, Codex or Cursor -> [(tool, tool_input)] in Claude Code's vocabulary.
+    """One hook payload of Claude Code, Codex, Cursor, Antigravity (agy), or Gemini CLI -> [(tool, tool_input)].
     Raises Unreadable for a shape it does not know."""
-    event = str(payload.get("hook_event_name") or "")
-    name = payload.get("tool_name")
+    event = str(payload.get("hook_event_name") or payload.get("hookEventName") or "")
+    tc = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else None
+    name = payload.get("tool_name") or (tc.get("name") if tc else None)
     if not name:  # Cursor's shell and file-read events carry no tool name
         if event == "beforeShellExecution":
             return [("Bash", {"command": command_text(payload.get("command"))})]
@@ -2532,7 +2609,7 @@ def calls_from(payload):
     if not isinstance(name, str):
         raise Unreadable("tool_name is not a string")
     tool = TOOL_NAMES.get(name.lower(), name)
-    ti = payload.get("tool_input")
+    ti = payload.get("tool_input") if "tool_input" in payload else (tc.get("args") if tc else None)
     if isinstance(ti, str):  # some hook events carry the arguments as JSON text
         try:
             ti = json.loads(ti)
@@ -2550,20 +2627,72 @@ def calls_from(payload):
     if not isinstance(ti, dict):
         raise Unreadable(f"tool_input of {name[:40]} is not an object")
     if tool == "Bash":
-        cmd = command_text(ti.get("command"))
+        raw_cmd = (
+            ti.get("command")
+            if ti.get("command") is not None
+            else (ti.get("CommandLine") or ti.get("commandLine") or ti.get("cmd"))
+        )
+        cmd = command_text(raw_cmd)
         return [("Bash", {"command": cmd})] + (patch_calls(cmd) if "*** Begin Patch" in cmd else [])
     if tool in ("Grep", "Glob"):
-        return [(tool, ti)]
+        norm_ti = dict(ti)
+        if "path" not in norm_ti:
+            for k in ("SearchPath", "SearchDirectory", "DirectoryPath", "file_path", "Path"):
+                if isinstance(ti.get(k), str) and ti[k]:
+                    norm_ti["path"] = ti[k]
+                    break
+        if tool == "Glob" and "pattern" not in norm_ti and isinstance(ti.get("Pattern"), str):
+            norm_ti["pattern"] = ti["Pattern"]
+        if tool == "Grep" and "pattern" not in norm_ti and isinstance(ti.get("Query"), str):
+            norm_ti["pattern"] = ti["Query"]
+        return [(tool, norm_ti)]
     if tool in TOOL_NAMES.values():  # the file tools: one path under a known key, else any short string argument
         paths = [ti[k] for k in PATH_KEYS if isinstance(ti.get(k), str) and ti[k]][:1] or path_strings(ti)
         if not paths:
             raise Unreadable(f"a {name[:40]} call without a file path")
         if tool == "Delete":
             return [c for p in paths for c in (("Write", {"file_path": p}), ("Bash", {"command": "rm " + shlex.quote(p)}))]
+        # Normalize Antigravity edit_file(Edits=[...]) & multi_replace_file_content(ReplacementChunks=[...])
+        norm_raw = dict(ti)
+        if tool == "Edit" and isinstance(ti.get("Edits"), list) and ti["Edits"]:
+            tool = "MultiEdit"
+            norm_raw["edits"] = [
+                {
+                    "old_string": item.get("Target", item.get("old_string")),
+                    "new_string": item.get("Replacement", item.get("new_string")),
+                }
+                for item in ti["Edits"]
+                if isinstance(item, dict)
+            ]
+        elif tool == "MultiEdit" and isinstance(ti.get("ReplacementChunks"), list) and "edits" not in norm_raw:
+            norm_raw["edits"] = [
+                {
+                    "old_string": item.get("TargetContent", item.get("old_string")),
+                    "new_string": item.get("ReplacementContent", item.get("new_string")),
+                }
+                for item in ti["ReplacementChunks"]
+                if isinstance(item, dict)
+            ]
+        elif tool == "Edit":
+            if "old_string" not in norm_raw:
+                for ok in ("Target", "TargetContent", "old_str"):
+                    if ok in ti:
+                        norm_raw["old_string"] = ti[ok]
+                        break
+            if "new_string" not in norm_raw:
+                for nk in ("Replacement", "ReplacementContent", "new_str"):
+                    if nk in ti:
+                        norm_raw["new_string"] = ti[nk]
+                        break
+        elif tool == "Write" and "content" not in norm_raw:
+            for ck in ("Content", "CodeContent", "contents", "text"):
+                if isinstance(ti.get(ck), str):
+                    norm_raw["content"] = ti[ck]
+                    break
         calls = [(tool, {"file_path": p}) for p in paths]
         if tool in EDIT_TOOLS:  # what the call would put into the file: every string but the path and the text it replaces
             calls[0][1]["text"] = "\n".join(strings(ti, PATH_KEYS + OLD_KEYS))
-            calls[0][1]["_raw_input"] = ti
+            calls[0][1]["_raw_input"] = norm_raw
         return calls
     # any other tool (MCP tools, Task, ...): its arguments are checked as paths it might read, and a command as shell
     calls = [("Other", {"file_path": p}) for p in path_strings(ti)]
@@ -2936,6 +3065,12 @@ def check_path_tool(ctx: Ctx, tool, ti):
                 if er:
                     results.append((ASK, f"'{raw}' belongs to ended run {er}; completed run records, checkpoints, "
                                          f"and snapshots are experiment evidence and must not be edited by hand."))
+                else:
+                    fr = forged_run_write(ctx, raw, require_marker=False) or forged_run_write(ctx, rel, require_marker=False)
+                    if fr:
+                        results.append((ASK, f"'{raw}' writes directly into run directory '{fr}'; run records "
+                                             f"(score.json, manifest.json, checkpoints) must be created by `expctl launch`/`score`, "
+                                             f"not hand-written by an agent."))
             hit = matches(rel, ctx.frozen())
             if hit:
                 results.append((ASK, f"'{raw}' is a frozen evaluation/protocol file (pattern '{hit}'). Changing it "
@@ -3439,6 +3574,12 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
             if er:
                 results.append((ASK, f"Command may modify files inside ended run {er}; completed run records and "
                                      f"checkpoints are experiment evidence and must stay immutable."))
+            else:
+                fr = next((forged_run_write(ctx, rel, require_marker=True) for _, rel in named
+                           if forged_run_write(ctx, rel, require_marker=True)), None)
+                if fr:
+                    results.append((ASK, f"Command writes run evidence file directly into run directory '{fr}'; "
+                                         f"run records (score.json, manifest.json, result.json) must come from `expctl launch`/`score`."))
     if pymod == "server":
         results.append((ASK, "Starts a local HTTP server (`python -m http.server`) that can serve project or sealed "
                              "files over the network. Approve only if intended."))
@@ -3788,6 +3929,8 @@ def respond(root, payload, fmt, agent, calls, results, unreadable=False, t0=None
         beacon(payload, calls, "allow", elapsed_ms=elapsed_ms)
         if fmt == "cursor":
             print(json.dumps({"permission": "allow"}))
+        elif fmt in ("agy", "gemini"):
+            print(json.dumps({"decision": "allow"}))
         return 0
     decision = DENY if any(k == DENY for k, _ in results) else ASK
     reasons = [r for k, r in results if k == decision]
@@ -3802,16 +3945,21 @@ def respond(root, payload, fmt, agent, calls, results, unreadable=False, t0=None
                        f"themselves or approves it in an interactive Claude Code session.)")
     beacon(payload, calls, decision, reason, routine, rule_ids=rule_ids, elapsed_ms=elapsed_ms)
     ti = calls[0][1] if calls else {}
+    tc_meta = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
     audit(root, {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "via": agent,
-                 "tool": str(payload.get("tool_name") or payload.get("hook_event_name") or "")[:80],
+                 "tool": str(payload.get("tool_name") or tc_meta.get("name") or payload.get("hook_event_name") or payload.get("hookEventName") or "")[:80],
                  "decision": decision, "rule_ids": rule_ids, "elapsed_ms": elapsed_ms, "reason": reason[:600],
                  "input": str(ti.get("command") or ti.get("file_path") or ti.get("path") or ti.get("pattern") or "")[:400],
-                 "session": payload.get("session_id") or payload.get("conversation_id"),
+                 "session": payload.get("session_id") or payload.get("conversation_id") or payload.get("conversationId"),
                  "agent": payload.get("agent_type")})
     reason = reason[:1500]
-    out = ({"permission": decision, "user_message": reason, "agent_message": reason} if fmt == "cursor" else
-           {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
-                                   "permissionDecisionReason": reason}})
+    if fmt == "cursor":
+        out = {"permission": decision, "user_message": reason, "agent_message": reason}
+    elif fmt in ("agy", "gemini"):
+        out = {"decision": decision, "reason": reason}
+    else:
+        out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
+                                      "permissionDecisionReason": reason}}
     if decision == DENY and (agent != "claude" or unreadable):
         sys.stderr.write(reason + "\n")
         if fmt != "codex":  # Codex reads the reason from stderr; its docs define no stdout for a blocking exit
@@ -3906,6 +4054,10 @@ def main(argv=None):
             raise Unreadable("it is not a JSON object")
         if "cursor_version" in data:  # also when Cursor runs the hook it imported from .claude/settings.json
             agent = "cursor"
+        elif fmt == "claude" and ("toolCall" in data or "hookEventName" in data or "workspacePaths" in data):
+            fmt = agent = "agy"
+        elif fmt == "claude" and data.get("hook_event_name") in ("BeforeTool", "AfterTool"):
+            fmt = agent = "gemini"
         payload, seen = data, True  # the agent first: the timer's answer may come between any two of these lines
         try:
             root = find_root(payload)

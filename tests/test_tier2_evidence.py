@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kitlib  # noqa: E402
+from nnharness import leak_audit  # noqa: E402
 from nnharness.guard_rules import ROUTINE_RULE_IDS, classify_reason, classify_reasons  # noqa: E402
 
 KIT, PY = kitlib.KIT, kitlib.PY
@@ -158,11 +159,132 @@ def test_evidence_suite_and_release(s: kitlib.Suite) -> None:
                 f"Release bundle produces tar.gz + zip + SHA256SUMS ({ro['file_count']} files)", "t2.release.bundle")
 
 
+def test_leak_audit_v6(s: kitlib.Suite) -> None:
+    print("== 4. v6 Leak Audit (group overlap, temporal embargo, categorical/multiclass/regression, X_test perturbation) ==")
+    with tempfile.TemporaryDirectory(prefix="nn-t2-leak-") as td:
+        root = Path(td)
+        # 1. Group overlap audit
+        g_tr = root / "g_train.csv"
+        g_te = root / "g_test.csv"
+        g_tr.write_text("patient_id,x,y\nP001,1.0,0\nP002,2.0,1\nP003,3.0,0\n", encoding="utf-8")
+        g_te.write_text("patient_id,x,y\nP002,2.5,1\nP004,4.0,0\n", encoding="utf-8")
+        g_clean = root / "g_test_clean.csv"
+        g_clean.write_text("patient_id,x,y\nP004,4.0,0\nP005,5.0,1\n", encoding="utf-8")
+        res_g_bad = leak_audit.group_overlap_audit({"train": g_tr, "test": g_te}, "patient_id")
+        res_g_ok = leak_audit.group_overlap_audit({"train": g_tr, "test": g_clean}, "patient_id")
+        s.check(
+            res_g_bad["ok"] is False and res_g_bad["pairs"][0]["overlapping_groups"] == 1
+            and res_g_ok["ok"] is True and res_g_ok["pairs"][0]["overlapping_groups"] == 0,
+            "group_overlap_audit catches overlapping entity IDs across splits and passes disjoint groups",
+            "t2.leak.v6_group_overlap",
+        )
+
+        # 2. Temporal embargo audit (numeric + ISO datetime)
+        t_tr = root / "t_train.csv"
+        t_te = root / "t_test.csv"
+        t_tr.write_text("ts,x\n2025-01-01,1\n2025-01-10,2\n", encoding="utf-8")
+        t_te.write_text("ts,x\n2025-01-12,3\n2025-01-20,4\n", encoding="utf-8")
+        # 2-day gap = 172800s; 5-day embargo (432000s) MUST fail, 1-day embargo (86400s) MUST pass
+        res_t_fail = leak_audit.temporal_split_audit({"train": t_tr, "test": t_te}, "ts", embargo=5 * 86400.0)
+        res_t_pass = leak_audit.temporal_split_audit({"train": t_tr, "test": t_te}, "ts", embargo=1 * 86400.0)
+        s.check(
+            res_t_fail["ok"] is False and res_t_fail["comparison_mode"] == "datetime"
+            and len(res_t_fail["violations"]) == 1
+            and res_t_pass["ok"] is True,
+            "temporal_split_audit enforces ISO datetime parsing and forward-horizon embargo gaps",
+            "t2.leak.v6_temporal_embargo",
+        )
+
+        # 3. Single-column leak audit: categorical Cramer's V, multiclass OVR AUC, and regression R^2
+        cat_csv = root / "cat_leak.csv"
+        cat_rows = ["safe_x,diag_code,label"]
+        for i in range(40):
+            y = "pos" if i % 2 == 0 else "neg"
+            diag = "MALIGNANT" if y == "pos" else "BENIGN"
+            cat_rows.append(f"{(i * 7) % 13},{diag},{y}")
+        cat_csv.write_text("\n".join(cat_rows) + "\n", encoding="utf-8")
+        res_cat = leak_audit.single_column_leak_audit(cat_csv, "label")
+
+        mc_csv = root / "mc_leak.csv"
+        mc_rows = ["noise,leak_num,cls"]
+        for i in range(60):
+            c = i % 3
+            leak_v = 100.0 + i * 0.1 if c == 2 else float(i % 5)
+            mc_rows.append(f"{(i * 11) % 17},{leak_v},{c}")
+        mc_csv.write_text("\n".join(mc_rows) + "\n", encoding="utf-8")
+        res_mc = leak_audit.single_column_leak_audit(mc_csv, "cls")
+
+        reg_csv = root / "reg_leak.csv"
+        reg_rows = ["noise,leaky_feat,target"]
+        for i in range(50):
+            y = 10.0 + 2.5 * i
+            reg_rows.append(f"{(i * 13) % 19},{y * 1.01 + 0.05:.4f},{y:.4f}")
+        reg_csv.write_text("\n".join(reg_rows) + "\n", encoding="utf-8")
+        res_reg = leak_audit.single_column_leak_audit(reg_csv, "target")
+        s.check(
+            res_cat["ok"] is False and any(f["column"] == "diag_code" and f["metric"] == "cramers_v" for f in res_cat["flagged"])
+            and res_mc["ok"] is False and res_mc["task_type"] == "multiclass"
+            and any(f["column"] == "leak_num" and f["metric"] == "ovr_roc_auc" for f in res_mc["flagged"])
+            and res_reg["ok"] is False and res_reg["task_type"] == "regression"
+            and any(f["column"] == "leaky_feat" and f["metric"] == "r2" for f in res_reg["flagged"]),
+            "single_column_leak_audit catches categorical Cramer's V, multiclass OVR ROC-AUC, and regression R^2 leaks",
+            "t2.leak.v6_single_col_all_tasks",
+        )
+
+        # 4. Held-out feature (X_test) perturbation test: catches fit-on-full-data scaler, passes train-only scaler
+        tr_x = root / "x_train.csv"
+        ho_x = root / "x_heldout.csv"
+        tr_x.write_text("x1,x2,y\n1.0,10.0,0\n2.0,20.0,1\n3.0,30.0,0\n4.0,40.0,1\n", encoding="utf-8")
+        ho_x.write_text("x1,x2,y\n1.5,15.0,0\n2.5,25.0,1\n", encoding="utf-8")
+        leaky_scaler = root / "leaky_scaler.py"
+        leaky_scaler.write_text(
+            "import csv, json, sys\n"
+            "vals = []\n"
+            "for p in (sys.argv[1], sys.argv[2]):\n"
+            "    with open(p, encoding='utf-8') as f:\n"
+            "        vals.extend(float(r['x1']) for r in csv.DictReader(f))\n"
+            "mean = sum(vals) / len(vals)\n"
+            "open(sys.argv[3], 'w', encoding='utf-8').write(json.dumps({'mean': round(mean, 8)}))\n",
+            encoding="utf-8",
+        )
+        clean_scaler = root / "clean_scaler.py"
+        clean_scaler.write_text(
+            "import csv, json, sys\n"
+            "with open(sys.argv[1], encoding='utf-8') as f:\n"
+            "    vals = [float(r['x1']) for r in csv.DictReader(f)]\n"
+            "mean = sum(vals) / len(vals)\n"
+            "open(sys.argv[3], 'w', encoding='utf-8').write(json.dumps({'mean': round(mean, 8)}))\n",
+            encoding="utf-8",
+        )
+        xp_bad = leak_audit.heldout_feature_perturbation_test(
+            root, tr_x, ho_x, [PY, str(leaky_scaler), "{train}", "{heldout}", "{out}"], target_col="y",
+        )
+        xp_ok = leak_audit.heldout_feature_perturbation_test(
+            root, tr_x, ho_x, [PY, str(clean_scaler), "{train}", "{heldout}", "{out}"], target_col="y",
+        )
+        cli_bad = subprocess.run(
+            [PY, "-m", "nnharness.leak_audit", "--split", f"train={g_tr}", "--split", f"test={g_te}", "--group-col", "patient_id", "--json"],
+            capture_output=True, text=True, timeout=30, env=dict(os.environ, PYTHONPATH=str(KIT / "src")),
+        )
+        cli_ok = subprocess.run(
+            [PY, "-m", "nnharness.leak_audit", "--split", f"train={g_tr}", "--split", f"test={g_clean}", "--group-col", "patient_id", "--json"],
+            capture_output=True, text=True, timeout=30, env=dict(os.environ, PYTHONPATH=str(KIT / "src")),
+        )
+        s.check(
+            xp_bad["ok"] is False and xp_bad["invariant_to_heldout_features"] is False
+            and xp_ok["ok"] is True and xp_ok["invariant_to_heldout_features"] is True
+            and cli_bad.returncode == 1 and cli_ok.returncode == 0,
+            "heldout_feature_perturbation_test catches X_test scaler leak, passes clean train-only scaler, and CLI exits 1/0",
+            "t2.leak.v6_xtest_perturbation",
+        )
+
+
 def main() -> int:
     s = kitlib.Suite("tier2")
     test_guard_rules_and_golden(s)
     test_autoresearch_recipe(s)
     test_evidence_suite_and_release(s)
+    test_leak_audit_v6(s)
     return s.summary()
 
 

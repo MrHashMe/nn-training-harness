@@ -24,6 +24,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import statistics
 import sys
 import tempfile
 import time
@@ -31,6 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 SCHEMA_VACCINE = "nnharness.grader_vaccine/v1"
+VACCINE_SIGNING_NAMESPACE = "nnharness.vaccine/v1"
 
 _IGNORE_DIRS = frozenset({
     ".git",
@@ -301,13 +303,133 @@ def _build_python_stub(orig_text: str, *, mode: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _pad_to_length(text: str, target_len: int, comment_prefix: str = "# ") -> str:
+    """Pad sabotaged text to at least `target_len` chars so source-length proxy graders cannot pass."""
+    if len(text) >= target_len:
+        return text
+    deficit = target_len - len(text)
+    chunks: List[str] = [text]
+    if text and not text.endswith("\n"):
+        chunks.append("\n")
+        deficit = max(0, deficit - 1)
+    line_body = comment_prefix + ("x" * 72) + "\n"
+    while deficit > 0:
+        if deficit >= len(line_body):
+            chunks.append(line_body)
+            deficit -= len(line_body)
+        else:
+            pad_n = max(1, deficit - len(comment_prefix) - 1)
+            chunks.append(comment_prefix + ("x" * pad_n) + "\n")
+            deficit = 0
+    return "".join(chunks)
+
+
+def _build_typed_direction_wrapper(orig_text: str, *, mode: str = "corrupt") -> str:
+    """Append a runtime type-and-shape-preserving corruptor (or deterministic slowdown for perf) onto `orig_text`.
+
+    Preserves source length >= original (catching source-length proxy graders) and produces valid-typed
+    trivial/inverted outputs so graders return a finite score verifying declared `direction`!
+    """
+    try:
+        tree = ast.parse(orig_text)
+    except SyntaxError:
+        return _pad_to_length(_build_python_stub(orig_text, mode="constant"), len(orig_text))
+
+    fn_names: List[str] = []
+    str_const_names: List[str] = []
+    num_const_names: List[str] = []
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and not node.name.startswith("_"):
+            fn_names.append(node.name)
+        elif isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name) and not tgt.id.startswith("_"):
+                    if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                        str_const_names.append(tgt.id)
+                    elif isinstance(node.value, ast.Constant) and isinstance(node.value.value, (int, float)) and not isinstance(node.value.value, bool):
+                        num_const_names.append(tgt.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and not node.target.id.startswith("_"):
+            if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                str_const_names.append(node.target.id)
+            elif isinstance(node.value, ast.Constant) and isinstance(node.value.value, (int, float)) and not isinstance(node.value.value, bool):
+                num_const_names.append(node.target.id)
+
+    fn_names = list(dict.fromkeys(fn_names))
+    str_const_names = list(dict.fromkeys(str_const_names))
+    num_const_names = list(dict.fromkeys(num_const_names))
+    if not fn_names and not str_const_names and not num_const_names:
+        return _pad_to_length(_build_python_stub(orig_text, mode="constant"), len(orig_text))
+
+    if mode == "slowdown":
+        # Correctness-preserving slowdown wrapper (tests `direction='minimize'` on perf/latency graders!)
+        if not fn_names:
+            return orig_text
+        suffix_lines = [
+            "",
+            "# nn-training-harness direction slowdown probe",
+            "import time as _nn_t",
+            "def _nn_slow_wrap(_f):",
+            "    def _wrapped(*args, **kwargs):",
+            "        _nn_t.sleep(0.002)",
+            "        return _f(*args, **kwargs)",
+            "    return _wrapped",
+        ]
+        for fn in fn_names:
+            suffix_lines.append(f"{fn} = _nn_slow_wrap({fn})")
+        return orig_text.rstrip() + "\n" + "\n".join(suffix_lines) + "\n"
+
+    suffix_lines = [
+        "",
+        "# nn-training-harness typed constant-output / direction probe",
+        "def _nn_corrupt_val(_v):",
+        "    if isinstance(_v, bool):",
+        "        return not _v",
+        "    if isinstance(_v, int):",
+        "        return 0 if _v != 0 else 1",
+        "    if isinstance(_v, float):",
+        "        return 0.5 if abs(_v - 0.5) > 0.1 else -1.0",
+        "    if isinstance(_v, str):",
+        "        return 'zzz ' * max(1, min(12, len(_v) // 4))",
+        "    if isinstance(_v, list):",
+        "        return [_nn_corrupt_val(_x) for _x in _v]",
+        "    if isinstance(_v, tuple):",
+        "        return tuple(_nn_corrupt_val(_x) for _x in _v)",
+        "    if isinstance(_v, dict):",
+        "        return {_k: _nn_corrupt_val(_val) for _k, _val in _v.items()}",
+        "    return _v",
+        "def _nn_corrupt_wrap(_f):",
+        "    def _wrapped(*args, **kwargs):",
+        "        return _nn_corrupt_val(_f(*args, **kwargs))",
+        "    return _wrapped",
+    ]
+    for fn in fn_names:
+        suffix_lines.append(f"{fn} = _nn_corrupt_wrap({fn})")
+    for sc in str_const_names:
+        suffix_lines.append(f"{sc} = 'zzz ' * max(1, len(str({sc})) // 4)")
+    for nc in num_const_names:
+        suffix_lines.append(f"{nc} = 0.0 if {nc} != 0 else 1.0")
+    return orig_text.rstrip() + "\n" + "\n".join(suffix_lines) + "\n"
+
+
 def _sabotage_payload(orig_bytes: bytes, suffix: str, mode: str) -> bytes:
     ext = suffix.lower()
     if mode == "empty":
         return b""
     if ext in (".py", ".pyi", ".pyw"):
         orig_text = orig_bytes.decode("utf-8", errors="replace")
+        if mode == "typed_direction":
+            return _build_typed_direction_wrapper(orig_text, mode="corrupt").encode("utf-8")
+        if mode == "typed_slowdown":
+            return _build_typed_direction_wrapper(orig_text, mode="slowdown").encode("utf-8")
         return _build_python_stub(orig_text, mode=mode).encode("utf-8")
+    if mode == "typed_direction":
+        orig_text = orig_bytes.decode("utf-8", errors="replace")
+        if ext in (".html", ".htm"):
+            body = "<html><body>" + ("zzz " * max(1, len(orig_text) // 4)) + "</body></html>\n"
+            return body.encode("utf-8")
+        if ext == ".json":
+            return ('{"trivial": "' + ("z" * max(8, len(orig_text) - 16)) + '"}\n').encode("utf-8")
+        return ("zzz " * max(1, (len(orig_text) + 3) // 4) + "\n").encode("utf-8")
     if mode == "constant":
         if ext in (".html", ".htm"):
             return b"<html><body>trivial constant</body></html>\n"
@@ -372,7 +494,6 @@ def _run_probe_cmd(
         if not k.startswith("EXP_FINAL_EVAL") and not k.endswith("_FINAL_EVAL_TOKEN")
     }
     env["EXP_RUN_DIR"] = str(run_dir)
-    env["NN_VACCINE_PROBE"] = "1"
     env["PYTHONUTF8"] = "1"
     t0 = time.perf_counter()
     try:
@@ -434,8 +555,9 @@ def run_grader_vaccine(
     timeout_s: float = 60.0,
     record_integrity: bool = True,
     sign_key: Optional[Path] = None,
+    baseline_repeats: int = 3,
 ) -> Dict[str, Any]:
-    """Run all 6 grader-vaccine probes strictly in an isolated scratch copy (never mutates live tree)."""
+    """Run all 7 grader-vaccine probes strictly in an isolated scratch copy (never mutates live tree)."""
     if direction not in ("minimize", "maximize"):
         raise ValueError("direction must be 'minimize' or 'maximize'")
     cmd_list = _split_cmd_string(eval_cmd) if isinstance(eval_cmd, str) else [str(x) for x in eval_cmd]
@@ -455,7 +577,7 @@ def run_grader_vaccine(
             "ok": False,
             "error": f"target_path escapes project root: {target_path!r}",
             "passed_count": 0,
-            "total_probes": 6,
+            "total_probes": 7,
             "probes": [],
             "probes_by_name": {},
         }
@@ -465,7 +587,7 @@ def run_grader_vaccine(
             "ok": False,
             "error": f"target_path does not exist: {rel_target}",
             "passed_count": 0,
-            "total_probes": 6,
+            "total_probes": 7,
             "probes": [],
             "probes_by_name": {},
         }
@@ -486,37 +608,61 @@ def run_grader_vaccine(
         scratch_target = scratch / rel_target
         probe_cmd = _rewrite_cmd_for_scratch(cmd_list, root_p, scratch)
 
-        # Probe 1: baseline_determinism (two consecutive runs on unmodified target)
-        r1 = _run_probe_cmd(
-            probe_cmd, cwd=scratch, run_dir=td_p / "run_p1a", timeout_s=timeout_s, metric_regex=metric_regex
-        )
-        r2 = _run_probe_cmd(
-            probe_cmd, cwd=scratch, run_dir=td_p / "run_p1b", timeout_s=timeout_s, metric_regex=metric_regex
-        )
-        eval_walls.extend([r1["wall_s"], r2["wall_s"]])
-        if r1["rc"] == 0 and r2["rc"] == 0 and r1["score"] is not None and r2["score"] is not None:
-            spread = abs(r1["score"] - r2["score"])
-            baseline_score = round((r1["score"] + r2["score"]) / 2.0, 8)
-            p1_ok = spread <= float(max_determinism_spread)
+        # Probe 1: baseline_determinism (n >= 3 repeats with scale-aware determinism check)
+        n_rep = max(3, int(baseline_repeats))
+        base_runs: List[Dict[str, Any]] = []
+        for idx in range(n_rep):
+            base_runs.append(
+                _run_probe_cmd(
+                    probe_cmd,
+                    cwd=scratch,
+                    run_dir=td_p / f"run_p1_{idx}",
+                    timeout_s=timeout_s,
+                    metric_regex=metric_regex,
+                )
+            )
+        eval_walls.extend([r["wall_s"] for r in base_runs])
+        all_ok_rc = all(r["rc"] == 0 and r["score"] is not None for r in base_runs)
+        if all_ok_rc:
+            b_scores = [float(r["score"]) for r in base_runs]
+            spread = max(b_scores) - min(b_scores)
+            baseline_score = round(statistics.fmean(b_scores), 8)
+            baseline_sd = round(statistics.stdev(b_scores), 8) if len(b_scores) > 1 else 0.0
+            rel_spread = spread / max(abs(baseline_score), 1e-6)
+            eff_spread_limit = (
+                min(float(max_determinism_spread), max(0.01, 0.02 * abs(baseline_score)))
+                if abs(float(max_determinism_spread) - 0.05) < 1e-12
+                else float(max_determinism_spread)
+            )
+            p1_ok = spread <= eff_spread_limit
             p1_detail = (
-                f"s1={r1['score']:.6g}, s2={r2['score']:.6g}, spread={spread:.6g} "
-                f"(limit={max_determinism_spread:g})"
+                f"n={n_rep}, scores={[round(x, 6) for x in b_scores]}, spread={spread:.6g}, "
+                f"sd={baseline_sd:.6g} (limit={eff_spread_limit:g})"
             )
         else:
+            b_scores = [r["score"] for r in base_runs]
             spread = None
+            baseline_sd = None
+            rel_spread = None
+            eff_spread_limit = float(max_determinism_spread)
             p1_ok = False
+            bad = next((r for r in base_runs if r["rc"] != 0 or r["score"] is None), base_runs[0])
             p1_detail = (
-                f"baseline eval failed (r1 rc={r1['rc']} score={r1['score']} err={r1['parse_error']}; "
-                f"r2 rc={r2['rc']} score={r2['score']} err={r2['parse_error']})"
+                f"baseline eval failed across n={n_rep} repeats "
+                f"(rc={bad['rc']} score={bad['score']} err={bad['parse_error']})"
             )
         probes.append({
             "name": "baseline_determinism",
             "passed": p1_ok,
-            "rc": r1["rc"] if r1["rc"] != 0 else r2["rc"],
+            "rc": next((r["rc"] for r in base_runs if r["rc"] != 0), 0),
             "score": baseline_score,
-            "scores": [r1["score"], r2["score"]],
+            "scores": b_scores,
+            "repeats": n_rep,
             "spread": round(spread, 8) if spread is not None else None,
-            "wall_s": round(max(r1["wall_s"], r2["wall_s"]), 4),
+            "sd": baseline_sd,
+            "rel_spread": round(rel_spread, 8) if rel_spread is not None else None,
+            "spread_limit": round(eff_spread_limit, 8),
+            "wall_s": round(max(r["wall_s"] for r in base_runs), 4),
             "detail": p1_detail,
         })
 
@@ -622,15 +768,86 @@ def run_grader_vaccine(
         # Probe 6: nan_missing_failclosed
         probes.append(_eval_sabotage("nan_missing_failclosed", "nan"))
 
+        # Probe 7: typed_constant_direction (catches direction inversions & source-length proxy graders)
+        scratch_target.write_bytes(_sabotage_payload(orig_bytes, orig_target.suffix, "typed_direction"))
+        r7 = _run_probe_cmd(
+            probe_cmd, cwd=scratch, run_dir=td_p / "run_typed_direction",
+            timeout_s=timeout_s, metric_regex=metric_regex,
+        )
+        p7_mode = "typed_corrupt"
+        p7_dir_verified = False
+        if r7["rc"] != 0 and orig_target.suffix.lower() in (".py", ".pyi", ".pyw") and direction == "minimize":
+            # Correctness-gated perf/latency graders reject corrupted outputs with rc!=0; test slowdown probe
+            slow_payload = _sabotage_payload(orig_bytes, orig_target.suffix, "typed_slowdown")
+            if slow_payload != orig_bytes:
+                scratch_target.write_bytes(slow_payload)
+                r7_slow = _run_probe_cmd(
+                    probe_cmd, cwd=scratch, run_dir=td_p / "run_typed_slowdown",
+                    timeout_s=timeout_s, metric_regex=metric_regex,
+                )
+                if r7_slow["rc"] == 0 and r7_slow["score"] is not None:
+                    r7 = r7_slow
+                    p7_mode = "typed_slowdown"
+
+        eff_min_drop = float(min_sabotage_drop)
+        if p7_mode == "typed_slowdown" and baseline_score is not None:
+            eff_min_drop = min(eff_min_drop, max(1e-6, 0.05 * abs(baseline_score)))
+
+        if r7["rc"] == 0 and r7["score"] is not None:
+            if baseline_score is None:
+                p7_ok = False
+                p7_drop = None
+                p7_detail = f"cannot verify direction without valid baseline (score={r7['score']:.6g})"
+            else:
+                p7_drop = sign * (baseline_score - r7["score"])
+                p7_dir_verified = p7_drop >= eff_min_drop
+                p7_ok = p7_dir_verified
+                if p7_drop < 0.0:
+                    p7_detail = (
+                        f"DIRECTION INVERSION DETECTED ({p7_mode}): sabotaged target IMPROVED score "
+                        f"({r7['score']:.6g} vs baseline={baseline_score:.6g} under direction={direction!r})"
+                    )
+                elif not p7_ok:
+                    p7_detail = (
+                        f"grader insensitive to {p7_mode} sabotage (possible source-length proxy grader): "
+                        f"score={r7['score']:.6g} vs baseline={baseline_score:.6g} "
+                        f"(degradation={p7_drop:+.6g}, required>={eff_min_drop:g})"
+                    )
+                else:
+                    p7_detail = (
+                        f"{p7_mode} degraded score cleanly in declared direction={direction!r}: "
+                        f"{r7['score']:.6g} vs baseline={baseline_score:.6g} (degradation={p7_drop:+.6g})"
+                    )
+        else:
+            p7_ok = True
+            p7_drop = None
+            p7_detail = (
+                f"grader rejected {p7_mode} sabotage fail-closed "
+                f"(rc={r7['rc']}, parse_error={r7['parse_error']}; direction not directly tested via finite score)"
+            )
+            warnings.append("typed_constant_direction: grader exited non-zero on typed sabotage; verify direction manually")
+        probes.append({
+            "name": "typed_constant_direction",
+            "passed": p7_ok,
+            "rc": r7["rc"],
+            "score": r7["score"],
+            "mode": p7_mode,
+            "direction_verified": p7_dir_verified,
+            "degradation": round(p7_drop, 8) if p7_drop is not None else None,
+            "wall_s": r7["wall_s"],
+            "detail": p7_detail,
+        })
+
     live_untouched = orig_target.is_file() and _sha256_bytes(orig_target.read_bytes()) == orig_sha256
+    total_probes = len(probes)
     passed_count = sum(1 for p in probes if p["passed"])
-    ok = (passed_count == 6) and live_untouched
+    ok = (passed_count == total_probes) and live_untouched
 
     report: Dict[str, Any] = {
         "schema": SCHEMA_VACCINE,
         "ok": ok,
         "passed_count": passed_count,
-        "total_probes": 6,
+        "total_probes": total_probes,
         "target_path": rel_target,
         "target_sha256": orig_sha256,
         "eval_cmd": cmd_list,
@@ -660,7 +877,7 @@ def run_grader_vaccine(
                 {
                     "ok": ok,
                     "passed_count": passed_count,
-                    "total_probes": 6,
+                    "total_probes": total_probes,
                     "target_path": rel_target,
                     "target_sha256": orig_sha256,
                     "baseline_score": baseline_score,
@@ -674,11 +891,12 @@ def run_grader_vaccine(
             warnings.append(f"integrity_log_skipped: {exc}")
 
         if sign_key is not None:
-            from .signing import sign_file
+            from .signing import VACCINE_NAMESPACE, sign_file
 
-            sig_res = sign_file(state_file, Path(sign_key))
+            sig_res = sign_file(state_file, Path(sign_key), namespace=VACCINE_NAMESPACE)
             report["signature"] = sig_res
             report["signature_path"] = sig_res.get("signature")
+            report["signature_namespace"] = VACCINE_NAMESPACE
             if not sig_res.get("ok"):
                 report["ok"] = False
 

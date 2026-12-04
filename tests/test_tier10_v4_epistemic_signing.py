@@ -102,13 +102,20 @@ def test_openssh_ed25519_signing(s: kitlib.Suite) -> None:
             "t10.sign.keygen",
         )
 
-        # Refuse accidental overwrite & bad identity / key_name
+        # Refuse accidental overwrite, bad identity / key_name, and OpenSSH wildcard/glob principals
         kp_dup = signing.generate_keypair(keys_dir, identity="verifier@nnharness")
         kp_bad_id = signing.generate_keypair(root / "bad1", identity="bad user")
         kp_bad_name = signing.generate_keypair(root / "bad2", key_name="../escape")
+        kp_wildcards = [
+            signing.generate_keypair(root / f"bad_wc_{i}", identity=bad_id)
+            for i, bad_id in enumerate(("*", "verifier*", "a,b", "a?b", "[a]", "!root", "-leading"))
+        ]
         s.check(
-            not kp_dup["ok"] and not kp_bad_id["ok"] and not kp_bad_name["ok"],
-            "generate_keypair fails closed on existing key overwrite, whitespace identity, and path traversal key_name",
+            not kp_dup["ok"] and not kp_bad_id["ok"] and not kp_bad_name["ok"]
+            and all(not k["ok"] for k in kp_wildcards)
+            and signing.VACCINE_NAMESPACE == "nnharness.vaccine/v1"
+            and signing.VACCINE_NAMESPACE != signing.DEFAULT_NAMESPACE,
+            "generate_keypair fails closed on overwrite, whitespace, traversal, and OpenSSH wildcards (*,?,[],!,comma,-); distinct VACCINE_NAMESPACE",
             "t10.sign.keygen_guards",
         )
 
@@ -282,7 +289,35 @@ def test_e_value_and_adjusted_margin(s: kitlib.Suite) -> None:
         "t10.margin.monotonic",
     )
 
-    # decide_comparison integration with queries & use_evalue + CLI
+    # v6: Exact sequential t-LR optional-stopping calibration (n=2..12), discrete-metric variance floor, & single multiplicity
+    rng_seq = random.Random(20261205)
+    seq_rejects = 0
+    seq_trials = 250
+    for _ in range(seq_trials):
+        b_stream: List[float] = []
+        c_stream: List[float] = []
+        rejected = False
+        for step in range(12):
+            b_stream.append(rng_seq.gauss(2.0, 0.05))
+            c_stream.append(rng_seq.gauss(2.0, 0.05))
+            if step >= 1:
+                ev_step = e_value_test(b_stream, c_stream, direction="minimize", alpha=0.05)
+                if ev_step["reject_null"]:
+                    rejected = True
+                    break
+        if rejected:
+            seq_rejects += 1
+    seq_fpr = seq_rejects / float(seq_trials)
+    ev_discrete = e_value_test([0.01, 0.01, 0.0101], [0.01, 0.01, 0.01], direction="minimize", alpha=0.05)
+    s.check(
+        ev_min.get("method") == "sequential_t_lr_gauss_legendre"
+        and seq_fpr <= 0.05
+        and ev_discrete["ok"] and not ev_discrete["reject_null"] and ev_discrete["e_value"] < 20.0,
+        f"v6 sequential t-LR optional-stopping n=2..12 stays anytime-valid (FPR={seq_fpr:.4f} <= 0.05) and discrete floor prevents blowup (E={ev_discrete['e_value']:.3f})",
+        "t10.eval.v6_sequential_and_floor",
+    )
+
+    # decide_comparison integration with queries & use_evalue + CLI (no double multiplicity penalty!)
     dc = decide_comparison(
         [2.00, 2.02, 1.98, 2.01, 1.99],
         [1.80, 1.82, 1.79, 1.81, 1.78],
@@ -302,8 +337,10 @@ def test_e_value_and_adjusted_margin(s: kitlib.Suite) -> None:
         dc["ok"] and dc["decision"] == "keep"
         and "multiplicity_adjustment" in dc and "e_value" in dc
         and dc["e_value"]["reject_null"] is True
+        and dc["e_value"].get("multiplicity_applied_once") is True
+        and abs(dc["e_value"]["alpha"] - 0.05) < 1e-9
         and r_cli.returncode == 0 and dc_cli["decision"] == "keep" and "e_value" in dc_cli,
-        "decide_comparison & CLI --queries --evalue integrate cleanly",
+        "decide_comparison & CLI --queries --evalue apply multiplicity once without double-penalizing e-value alpha",
         "t10.decide.cli_evalue",
     )
 
@@ -351,6 +388,23 @@ def test_val_budget_report(s: kitlib.Suite) -> None:
             r_dedup["queries"] == 91 and r_dedup["run_queries"] == 90 and r_dedup["ledger_only_queries"] == 1,
             f"val_budget_report deduplicates runs vs ledger rows accurately (queries={r_dedup['queries']})",
             "t10.vb.dedup",
+        )
+
+        # v6: n_val-aware adaptive limit scaling (sqrt(n_val) soft limit, 0.3*n_val hard limit)
+        r_nval = val_budget_report(proj, n_val=100)
+        r_nval_cli = kitlib.sh(
+            [PY, "-m", "nnharness.decide", "--val-budget", "--root", str(proj), "--n-val", "100", "--json"],
+            cwd=KIT, env={"PYTHONPATH": str(KIT / "src")},
+        )
+        nval_cli_obj = json.loads(r_nval_cli.stdout) if r_nval_cli.returncode == 0 else {}
+        s.check(
+            r_nval["n_val"] == 100
+            and r_nval["soft_limit"] == 10
+            and r_nval["hard_limit"] == 30
+            and abs(r_nval["sqrt_n_val_ratio"] - 9.1) < 1e-6
+            and r_nval_cli.returncode == 0 and nval_cli_obj.get("soft_limit") == 10,
+            f"val_budget_report scales soft/hard limits with n_val=100 (soft={r_nval['soft_limit']}, hard={r_nval['hard_limit']}, ratio={r_nval['sqrt_n_val_ratio']})",
+            "t10.vb.v6_n_val_scaling",
         )
 
         # Holdout refresh event in integrity.jsonl resets query count

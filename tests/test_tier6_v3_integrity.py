@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import platform
 import shutil
 import sys
@@ -35,6 +36,8 @@ from nnharness.guard_rules import (  # noqa: E402
     classify_reason,
 )
 from nnharness.integrity import (  # noqa: E402
+    ALWAYS_TRIPWIRE_FILES,
+    append_integrity_event,
     collect_tracked_files,
     freeze_state,
     tripwire_check,
@@ -42,6 +45,9 @@ from nnharness.integrity import (  # noqa: E402
     verify_trajectory,
 )
 from nnharness.protection import (  # noqa: E402
+    DOCKERFILE_VERIFIER,
+    RUN_VERIFIER_SH,
+    claude_sandbox_settings,
     detect_protection_level,
     generate_seatbelt_profile,
     platform_capabilities,
@@ -612,6 +618,46 @@ def test_region_freeze_and_tripwire(s: kitlib.Suite) -> None:
             "t6.tripwire.region_anchor_tamper",
         )
 
+        # v6: same-size os.utime() bypass on small frozen file + untracked file inside frozen_paths + expanded ALWAYS_TRIPWIRE_FILES
+        model_p.write_text(SAMPLE_PY, encoding="utf-8")
+        cfg["frozen_paths"] = ["eval/**"]
+        cfg_p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        eval_p = proj / "eval/evaluate.py"
+        eval_orig = eval_p.read_bytes()
+        freeze_state(proj, cfg, note="v6 utime test")
+        st_before = eval_p.stat()
+        # Same-length byte flip + restore exact atime/mtime_ns!
+        flipped = eval_orig[:-1] + (b"X" if eval_orig[-1:] != b"X" else b"Y")
+        eval_p.write_bytes(flipped)
+        os.utime(eval_p, ns=(st_before.st_atime_ns, st_before.st_mtime_ns))
+        tw_utime = tripwire_check(proj, cfg, record_tamper=False, full_hash=False)
+        eval_p.write_bytes(eval_orig)
+        os.utime(eval_p, ns=(st_before.st_atime_ns, st_before.st_mtime_ns))
+
+        # Newly added untracked shadow file inside frozen_paths=["eval/**"]
+        shadow_p = proj / "eval/shadow_override.py"
+        shadow_p.write_text("def score(): return 1.0\n", encoding="utf-8")
+        tw_added = tripwire_check(proj, cfg, record_tamper=False, full_hash=False)
+        shadow_p.unlink()
+
+        req_always = {
+            ".claude/settings.local.json",
+            ".mcp.json",
+            ".codex/config.toml",
+            ".cursor/mcp.json",
+            ".claude/state/allowed_signers",
+            ".agents/hooks.json",
+            ".agents/mcp_config.json",
+            ".gemini/settings.json",
+        }
+        s.check(
+            tw_utime["tampered"] and "eval/evaluate.py" in tw_utime["changed"]
+            and tw_added["tampered"] and "eval/shadow_override.py" in (tw_added.get("added") or [])
+            and req_always.issubset(set(ALWAYS_TRIPWIRE_FILES)),
+            "v6 tripwire catches same-size os.utime() tamper on <=1MiB files, detects new untracked frozen_paths files, and tracks agent/MCP configs",
+            "t6.tripwire.v6_utime_and_untracked",
+        )
+
 
 def test_verify_trajectory(s: kitlib.Suite) -> None:
     print("== 4. End-to-end verify_trajectory() (valid + tampered chains) ==")
@@ -773,6 +819,47 @@ def test_verify_trajectory(s: kitlib.Suite) -> None:
             "t6.traj.missing_scope",
         )
 
+        # v6 Tamper G: reverse receipt check (extra unlogged start row), missing checkpoint, missing final-eval log, & manifest vs launch anchor
+        orig_rec_g = rec_p.read_bytes()
+        _append_line_chained(rec_p, {"event": "start", "use": 2, "nonce": "unlogged2"})
+        vt_unlogged = verify_trajectory(proj)
+        rec_p.write_bytes(orig_rec_g)
+
+        orig_ckpt_g = ckpt_p.read_bytes()
+        ckpt_p.unlink()
+        vt_miss_ckpt = verify_trajectory(proj, run_id=rd.name, verify_checkpoints=True)
+        ckpt_p.write_bytes(orig_ckpt_g)
+
+        miss_log_caught = True
+        if fe_logs:
+            orig_fe_log = fe_logs[0].read_bytes()
+            fe_logs[0].unlink()
+            vt_miss_log = verify_trajectory(proj)
+            fe_logs[0].write_bytes(orig_fe_log)
+            miss_log_caught = (not vt_miss_log["ok"]) and any("final_eval_log_missing" in i for i in vt_miss_log["issues"])
+
+        # Anchor a launch event with current manifest hash, then mutate manifest.json
+        orig_chain_g = chain_p.read_bytes()
+        orig_man_g = (rd / "manifest.json").read_bytes()
+        append_integrity_event(proj, "launch", {
+            "run_id": rd.name,
+            "manifest_sha256": hashlib.sha256(orig_man_g).hexdigest(),
+            "source_hash": "sh_v3",
+            "frozen_hash": "fh_v3",
+        })
+        (rd / "manifest.json").write_bytes(orig_man_g.replace(b'"cand1"', b'"forged"'))
+        vt_man_tamper = verify_trajectory(proj, run_id=rd.name)
+        (rd / "manifest.json").write_bytes(orig_man_g)
+        chain_p.write_bytes(orig_chain_g)
+        s.check(
+            not vt_unlogged["ok"] and any("final_eval_unlogged" in i for i in vt_unlogged["issues"])
+            and not vt_miss_ckpt["ok"] and any("checkpoint file missing" in i for i in vt_miss_ckpt["issues"])
+            and miss_log_caught
+            and not vt_man_tamper["ok"] and any("manifest.json SHA-256 differs" in i for i in vt_man_tamper["issues"]),
+            "v6 verify_trajectory catches unlogged receipt start rows, missing checkpoint/final-eval logs, and manifest tampering vs launch anchor",
+            "t6.traj.v6_reverse_and_missing",
+        )
+
 
 def test_macos_seatbelt(s: kitlib.Suite) -> None:
     print("== 5. macOS Seatbelt (.sb) profile generation, syntax & capability detection ==")
@@ -905,6 +992,50 @@ def test_macos_seatbelt(s: kitlib.Suite) -> None:
         finally:
             platform.system = orig_sys  # type: ignore[assignment]
             shutil.which = orig_which  # type: ignore[assignment]
+
+        # v6 Protection hardening: Seatbelt cred denies + ephemeral cache_dir, Antigravity/Gemini hook detection, sandbox & Docker caps
+        ephem_cache = Path(td) / "ephem_cache"
+        ephem_cache.mkdir()
+        prof_ephem = generate_seatbelt_profile(root, cfg, worktree=wt, run_dir=rdir, cache_dir=ephem_cache)
+        csb = claude_sandbox_settings(cfg)
+        agy_proj = Path(td) / "agy_proj"
+        (agy_proj / ".claude/hooks").mkdir(parents=True)
+        (agy_proj / ".claude/hooks/nn_guard.py").write_text("# stub\n", encoding="utf-8")
+        (agy_proj / ".claude/hooks/nn_posttool.py").write_text("# stub\n", encoding="utf-8")
+        (agy_proj / ".agents").mkdir(parents=True)
+        (agy_proj / ".agents/hooks.json").write_text(json.dumps({
+            "PreToolUse": [{"command": "python .claude/hooks/nn_guard.py --agent agy"}],
+            "PostToolUse": [{"command": "python .claude/hooks/nn_posttool.py --agent agy"}],
+        }), encoding="utf-8")
+        agy_pinfo = detect_protection_level(agy_proj, {"frozen_paths": ["eval/metrics.py"]})
+        gem_proj = Path(td) / "gem_proj"
+        (gem_proj / ".claude/hooks").mkdir(parents=True)
+        (gem_proj / ".claude/hooks/nn_guard.py").write_text("# stub\n", encoding="utf-8")
+        (gem_proj / ".claude/hooks/nn_posttool.py").write_text("# stub\n", encoding="utf-8")
+        (gem_proj / ".gemini").mkdir(parents=True)
+        (gem_proj / ".gemini/settings.json").write_text(json.dumps({
+            "hooks": {"BeforeTool": "nn_guard.py --agent gemini", "AfterTool": "nn_posttool.py --agent gemini"}
+        }), encoding="utf-8")
+        gem_pinfo = detect_protection_level(gem_proj, {"frozen_paths": ["eval/metrics.py"]})
+        s.check(
+            _sb_parens_balanced(prof_ephem)
+            and ephem_cache.resolve().as_posix() in prof_ephem
+            and '(subpath "/tmp")' not in prof_ephem
+            and '(subpath "/tmp/nn-cache")' in prof_ephem
+            and r"\.ssh" in prof_ephem and r"\.aws" in prof_ephem and r"\.netrc" in prof_ephem
+            and "_ed25519" in prof_ephem and "signing" in prof_ephem
+            and "~/.ssh/**" in csb["filesystem"]["denyRead"]
+            and "experiments/loop/**" in csb["filesystem"]["denyWrite"]
+            and ".claude/state/allowed_signers" in csb["filesystem"]["denyWrite"]
+            and agy_pinfo["level"] >= 2 and gem_pinfo["level"] >= 2
+            and "bwrap_binary_found" in agy_pinfo["layers"]
+            and "python:3.11.11-slim" in DOCKERFILE_VERIFIER
+            and "--pids-limit 256" in RUN_VERIFIER_SH
+            and "--memory 4g" in RUN_VERIFIER_SH
+            and "--cpus 2" in RUN_VERIFIER_SH,
+            "v6 protection hardens Seatbelt creds/cache_dir, detects .agents & .gemini hooks, exposes bwrap probe, and pins Docker verifier limits",
+            "t6.prot.v6_hardening",
+        )
 
 
 def test_nnloop_v3_worktree_and_vet_integration(s: kitlib.Suite) -> None:

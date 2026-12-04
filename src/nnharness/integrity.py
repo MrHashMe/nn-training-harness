@@ -37,6 +37,7 @@ CLAIMS_DIR_REL = "_claims"
 ALWAYS_TRIPWIRE_FILES = (
     ".claude/nn-training.json",
     ".claude/settings.json",
+    ".claude/settings.local.json",
     ".claude/hooks/nn_guard.py",
     ".claude/hooks/nn_readonly.py",
     ".claude/hooks/nn_posttool.py",
@@ -48,12 +49,23 @@ ALWAYS_TRIPWIRE_FILES = (
     ".claude/skills/nn-training/scripts/runlog.py",
     ".claude/sandbox/Dockerfile.verifier",
     ".claude/sandbox/run_verifier.sh",
+    ".claude/state/allowed_signers",
+    ".mcp.json",
     ".codex/hooks.json",
+    ".codex/config.toml",
     ".cursor/hooks.json",
+    ".cursor/mcp.json",
     ".agent/hooks.json",
     ".agent/mcp.json",
     ".agent/rules/nn-training.md",
+    ".agents/hooks.json",
+    ".agents/mcp_config.json",
+    ".gemini/settings.json",
 )
+
+# Small frozen/kit files (<= 1 MiB) are ALWAYS SHA-256 hashed even on PostToolUse fast checks
+# (<2 ms total), eliminating same-size os.utime() mtime-spoofing bypasses.
+SMALL_FILE_HASH_LIMIT = 1024 * 1024
 
 
 def _iso(ts: Optional[float] = None) -> str:
@@ -122,6 +134,61 @@ def _match_glob(rel: str, pattern: str) -> bool:
     return fnmatch.fnmatch(rel, pat)
 
 
+def _collect_frozen_matches(root: Path, patterns: List[str], cfg: Dict[str, Any]) -> set:
+    """Fast matcher for `frozen_paths` patterns: avoids full repo `os.walk(root)` when patterns have fixed prefixes."""
+    found = set()
+    if not patterns:
+        return found
+    skip = {".git", "__pycache__", ".venv", "venv", "node_modules", ".claude"}
+    runs_dir = str(cfg.get("runs_dir") or "runs").strip("/").split("/")[0]
+    if runs_dir:
+        skip.add(runs_dir)
+
+    wildcard_chars = ("*", "?", "[")
+    walk_roots: Dict[Path, List[str]] = {}
+    root_wild_pats: List[str] = []
+
+    for raw_pat in patterns:
+        pat = _strip_rel_prefix(raw_pat)
+        if not pat:
+            continue
+        if not any(ch in pat for ch in wildcard_chars):
+            p = root / pat
+            if p.is_file():
+                found.add(pat)
+            elif p.is_dir():
+                walk_roots.setdefault(p, []).append(pat.rstrip("/") + "/**")
+            continue
+        parts = pat.split("/")
+        prefix_parts: List[str] = []
+        for seg in parts:
+            if any(ch in seg for ch in wildcard_chars):
+                break
+            prefix_parts.append(seg)
+        if prefix_parts:
+            sub = root.joinpath(*prefix_parts)
+            if sub.is_dir():
+                walk_roots.setdefault(sub, []).append(pat)
+        else:
+            root_wild_pats.append(pat)
+
+    if root_wild_pats:
+        walk_roots = {root: list(patterns)}
+
+    for base, pats in walk_roots.items():
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d not in skip]
+            for fn in filenames:
+                p = Path(dirpath) / fn
+                try:
+                    rel = p.relative_to(root).as_posix()
+                except ValueError:
+                    continue
+                if any(_match_glob(rel, pat) for pat in pats):
+                    found.add(rel)
+    return found
+
+
 def collect_tracked_files(root: Path, cfg: Dict[str, Any]) -> List[str]:
     """Return sorted relative POSIX paths of all frozen files + kit/hook/nnharness files present on disk."""
     root = Path(root).resolve()
@@ -138,20 +205,7 @@ def collect_tracked_files(root: Path, cfg: Dict[str, Any]) -> List[str]:
             if "__pycache__" not in pyf.parts and pyf.is_file():
                 found.add(pyf.relative_to(root).as_posix())
     if patterns:
-        skip = {".git", "__pycache__", ".venv", "venv", "node_modules", ".claude"}
-        runs_dir = str(cfg.get("runs_dir") or "runs").strip("/").split("/")[0]
-        if runs_dir:
-            skip.add(runs_dir)
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [d for d in dirnames if d not in skip]
-            for fn in filenames:
-                p = Path(dirpath) / fn
-                try:
-                    rel = p.relative_to(root).as_posix()
-                except ValueError:
-                    continue
-                if any(_match_glob(rel, pat) for pat in patterns):
-                    found.add(rel)
+        found.update(_collect_frozen_matches(root, patterns, cfg))
     return sorted(found)
 
 
@@ -472,6 +526,7 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
             missing.append(rel)
             continue
         if (not full_hash
+                and st.st_size > SMALL_FILE_HASH_LIMIT
                 and meta.get("size") is not None
                 and meta.get("mtime_ns") is not None
                 and st.st_size == meta["size"]
@@ -484,6 +539,27 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
             continue
         if dig != meta["sha256"]:
             changed.append(rel)
+
+    # Detect newly added untracked files inside configured frozen_paths directories
+    added: List[str] = []
+    cfg_eff = cfg
+    if cfg_eff is None:
+        cfg_p = root / ".claude" / "nn-training.json"
+        if cfg_p.is_file():
+            try:
+                loaded_cfg = json.loads(cfg_p.read_text(encoding="utf-8") or "{}")
+                if isinstance(loaded_cfg, dict):
+                    cfg_eff = loaded_cfg
+            except (OSError, ValueError):
+                cfg_eff = None
+    frozen_pats = list((cfg_eff or {}).get("frozen_paths") or [])
+    if frozen_pats:
+        known_files = set(files_map.keys())
+        for rel in sorted(_collect_frozen_matches(root, frozen_pats, cfg_eff or {})):
+            if rel not in known_files:
+                added.append(rel)
+                if rel not in changed:
+                    changed.append(rel)
 
     for rel, meta in region_map.items():
         if not isinstance(meta, dict) or not meta.get("outer_sha256"):
@@ -500,6 +576,7 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
                 missing.append(rel)
             continue
         if (not full_hash
+                and st.st_size > SMALL_FILE_HASH_LIMIT
                 and meta.get("size") is not None
                 and meta.get("mtime_ns") is not None
                 and st.st_size == meta["size"]
@@ -519,6 +596,7 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
         "tampered": tampered,
         "changed": changed,
         "missing": missing,
+        "added": added,
         "region_changed": region_changed,
         "checked": len(files_map),
         "region_checked": len(region_map),
@@ -982,15 +1060,21 @@ def verify_trajectory(
     # 3. Runs verification: runs/*/manifest.json & runs/*/score.json cross-checked with integrity.jsonl
     anchored_scores_by_path: Dict[Path, Dict[str, Any]] = {}
     anchored_scores_by_run: Dict[str, Dict[str, Any]] = {}
+    anchored_launches_by_run: Dict[str, Dict[str, Any]] = {}
     for ev in events:
-        if ev.get("event") == "score":
-            d = ev.get("data") or {}
+        ev_type = ev.get("event")
+        d = ev.get("data") or {}
+        if ev_type == "score":
             rel_sf = d.get("score_file")
             if rel_sf:
                 anchored_scores_by_path[_resolve_recorded_path(rel_sf, root)] = d
             rid_ev = d.get("run_id")
             if isinstance(rid_ev, str) and rid_ev:
                 anchored_scores_by_run[rid_ev] = d
+        elif ev_type == "launch":
+            rid_ev = d.get("run_id")
+            if isinstance(rid_ev, str) and rid_ev:
+                anchored_launches_by_run[rid_ev] = d
 
     run_dirs: List[Path] = []
     if run_id is not None:
@@ -1056,7 +1140,25 @@ def verify_trajectory(
                     if anchored.get("checkpoint_sha256") != score_obj.get("checkpoint_sha256"):
                         r_issues.append("score.json checkpoint_sha256 disagrees with integrity.jsonl anchor")
 
+            if man_obj is not None:
+                launch_ev = anchored_launches_by_run.get(rid)
+                if launch_ev is not None:
+                    l_man_sha = launch_ev.get("manifest_sha256")
+                    if isinstance(l_man_sha, str) and l_man_sha and sha256_file(man_p) != l_man_sha:
+                        r_issues.append("manifest.json SHA-256 differs from anchored launch event")
+                    l_sh = launch_ev.get("source_hash")
+                    man_sh_chk = (man_obj.get("snapshot") or {}).get("source_hash") or man_obj.get("source_hash")
+                    if isinstance(l_sh, str) and l_sh and man_sh_chk and man_sh_chk != l_sh:
+                        r_issues.append("manifest.json source_hash disagrees with anchored launch event")
+                    l_fh = launch_ev.get("frozen_hash")
+                    if isinstance(l_fh, str) and l_fh and man_obj.get("frozen_hash") and man_obj.get("frozen_hash") != l_fh:
+                        r_issues.append("manifest.json frozen_hash disagrees with anchored launch event")
+
             if score_obj is not None:
+                if man_obj is not None:
+                    sc_man_sha = score_obj.get("manifest_sha256")
+                    if isinstance(sc_man_sha, str) and sc_man_sha and sha256_file(man_p) != sc_man_sha:
+                        r_issues.append("manifest.json SHA-256 differs from score.json anchor")
                 if verify_checkpoints:
                     ckpt_raw = score_obj.get("checkpoint")
                     ckpt_sha = score_obj.get("checkpoint_sha256")
@@ -1064,7 +1166,9 @@ def verify_trajectory(
                         ckpt_p = Path(ckpt_raw)
                         if not ckpt_p.is_absolute():
                             ckpt_p = (root / ckpt_p).resolve()
-                        if ckpt_p.is_file() and sha256_file(ckpt_p) != ckpt_sha:
+                        if not ckpt_p.is_file():
+                            r_issues.append("checkpoint file missing after independent scoring")
+                        elif sha256_file(ckpt_p) != ckpt_sha:
                             r_issues.append("checkpoint file modified after independent scoring")
 
                 if man_obj is not None:
@@ -1124,8 +1228,28 @@ def verify_trajectory(
             out_sha = er.get("output_sha256")
             if isinstance(log_rel, str) and log_rel and isinstance(out_sha, str) and out_sha:
                 log_p = _resolve_recorded_path(log_rel, root)
-                if log_p.is_file() and sha256_file(log_p) != out_sha:
+                if not log_p.is_file():
+                    msg = f"final_eval_log_missing: {log_rel} referenced by receipt is missing"
+                    fe_details["issues"].append(msg)
+                    add_issue(msg)
+                elif sha256_file(log_p) != out_sha:
                     msg = f"final_eval_log_modified: {log_rel} SHA-256 differs from receipt"
+                    fe_details["issues"].append(msg)
+                    add_issue(msg)
+        # Reverse check: receipt.jsonl start rows MUST NOT exceed integrity.jsonl final_eval events
+        fe_uses = {fev.get("use") for fev in fe_events if fev.get("use") is not None}
+        if len(start_rows) > len(fe_events):
+            msg = (
+                f"final_eval_unlogged: receipt.jsonl records {len(start_rows)} start row(s) "
+                f"but integrity.jsonl only has {len(fe_events)} final_eval event(s)"
+            )
+            fe_details["issues"].append(msg)
+            add_issue(msg)
+        for sr in start_rows:
+            use_n = sr.get("use")
+            if use_n is not None and use_n not in fe_uses:
+                msg = f"final_eval_unlogged: receipt.jsonl start use={use_n} has no matching integrity.jsonl final_eval event"
+                if msg not in fe_details["issues"]:
                     fe_details["issues"].append(msg)
                     add_issue(msg)
         # Cross-check integrity.jsonl final_eval events against receipt end rows

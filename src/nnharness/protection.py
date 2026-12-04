@@ -9,11 +9,13 @@ Levels (aligned with NEXT.md 3.5 / ROADMAP.md 6.2):
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import platform
 import re
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -56,6 +58,32 @@ def platform_label() -> str:
 def has_seatbelt() -> bool:
     """Return True when running on macOS with `sandbox-exec` (Seatbelt) available in PATH."""
     return platform.system().lower() == "darwin" and bool(shutil.which("sandbox-exec"))
+
+
+@functools.lru_cache(maxsize=1)
+def probe_bwrap() -> bool:
+    """Probe whether `bwrap` can actually create a sandbox on this kernel (catches Ubuntu 24.04 AppArmor userns denial)."""
+    if os.name == "nt":
+        return False
+    exe = shutil.which("bwrap")
+    if not exe:
+        return False
+    for argv in (
+        [exe, "--ro-bind", "/", "/", "--unshare-user", "--", "/bin/true"],
+        [exe, "--ro-bind", "/", "/", "--", "/bin/true"],
+    ):
+        try:
+            r = subprocess.run(
+                argv,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=3,
+            )
+            if r.returncode == 0:
+                return True
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return False
 
 
 def platform_capabilities() -> Dict[str, Dict[str, str]]:
@@ -108,12 +136,23 @@ def detect_protection_level(root: Path, cfg: Optional[Dict[str, Any]] = None) ->
 
     hook_blobs: List[str] = []
     settings_claude: Dict[str, Any] = {}
-    for rel in (".claude/settings.json", ".claude/settings.local.json", ".codex/hooks.json", ".cursor/hooks.json"):
+    for rel in (
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+        ".codex/hooks.json",
+        ".cursor/hooks.json",
+        ".agents/hooks.json",
+        ".agent/hooks.json",
+        ".gemini/settings.json",
+    ):
         d = _read_json(root / rel)
         if rel == ".claude/settings.json":
             settings_claude = d
         if d:
-            hook_blobs.append(json.dumps(d.get("hooks") or {}))
+            if rel in (".agents/hooks.json", ".agent/hooks.json"):
+                hook_blobs.append(json.dumps(d))
+            else:
+                hook_blobs.append(json.dumps(d.get("hooks") or {}))
     hooks_txt = "\n".join(hook_blobs)
 
     has_guard = "nn_guard.py" in hooks_txt and (root / ".claude" / "hooks" / "nn_guard.py").is_file()
@@ -127,7 +166,8 @@ def detect_protection_level(root: Path, cfg: Optional[Dict[str, Any]] = None) ->
     sb = settings_claude.get("sandbox") if isinstance(settings_claude.get("sandbox"), dict) else {}
     sb_enabled = bool(sb.get("enabled"))
     has_airgap_profile = (root / ".claude" / "sandbox" / "Dockerfile.verifier").is_file()
-    has_bwrap = bool(shutil.which("bwrap")) if os.name != "nt" else False
+    has_bwrap_bin = bool(shutil.which("bwrap")) if os.name != "nt" else False
+    has_bwrap = probe_bwrap() if has_bwrap_bin else False
     has_sb_exec = has_seatbelt()
     has_docker = bool(shutil.which("docker") or shutil.which("podman"))
 
@@ -164,6 +204,8 @@ def detect_protection_level(root: Path, cfg: Optional[Dict[str, Any]] = None) ->
         caveats.append("frozen baseline not recorded yet (run `expctl freeze`)")
     if tampered:
         caveats.append("TAMPERED: a frozen/kit file changed outside approval (re-run `expctl freeze` after review)")
+    if has_bwrap_bin and not has_bwrap:
+        caveats.append("bwrap binary is installed but failed live sandbox probe (e.g. AppArmor userns restriction)")
     if os.name == "nt" and not container_mode:
         caveats.append("native Windows: no OS sandbox for Claude Bash; sealed-file reads by permitted Python need WSL2/container")
     elif os.name != "nt" and not sb_enabled and not container_mode:
@@ -181,6 +223,7 @@ def detect_protection_level(root: Path, cfg: Optional[Dict[str, Any]] = None) ->
             "freeze_recorded": has_freeze_record,
             "sandbox_native_configured": sb_enabled,
             "sandbox_native_effective": native_sandbox_effective,
+            "bwrap_binary_found": has_bwrap_bin,
             "bwrap_available": has_bwrap,
             "seatbelt_available": has_sb_exec,
             "container_runtime_available": has_docker,
@@ -211,18 +254,40 @@ def claude_sandbox_settings(cfg: Dict[str, Any]) -> Dict[str, Any]:
     harness = [
         ".claude/hooks/**",
         ".claude/settings.json",
+        ".claude/settings.local.json",
         ".claude/nn-training.json",
         ".claude/nnharness/**",
         ".claude/state/integrity.jsonl",
         ".claude/state/frozen-hashes.json",
+        ".claude/state/tamper.json",
+        ".claude/state/allowed_signers",
+        ".claude/state/grader-vaccine.json",
         ".claude/state/final-eval/**",
+        ".mcp.json",
+        ".agents/**",
+        ".agent/**",
+        ".gemini/settings.json",
+        "experiments/loop/**",
+        "experiments/traces/**",
+    ]
+    deny_read_extra = [
+        ".env",
+        ".env.*",
+        "~/.ssh/**",
+        "~/.aws/**",
+        "~/.netrc",
+        "~/.cache/huggingface/token",
+        "**/*_ed25519",
+        "**/*_ed25519.key",
+        "**/*_ed25519.pem",
+        "**/*signing_key*",
     ]
     deny_write = list(dict.fromkeys(frozen + harness))
     return {
         "enabled": True,
         "autoAllowBashIfSandboxed": False,
         "filesystem": {
-            "denyRead": list(dict.fromkeys(sealed + [".env", ".env.*"])),
+            "denyRead": list(dict.fromkeys(sealed + deny_read_extra)),
             "denyWrite": deny_write,
         },
     }
@@ -230,7 +295,9 @@ def claude_sandbox_settings(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
 DOCKERFILE_VERIFIER = """# Opt-in air-gapped verifier container for nn-training-harness (Protection Level 3/4)
 # Mount the candidate artifact directory read-only at /artifact and private labels read-only at /sealed.
-FROM python:3.11-slim
+# Pin to an exact @sha256:<digest> from your trusted registry in production air-gapped CI:
+# e.g., FROM python:3.11.11-slim@sha256:<verified-digest>
+FROM python:3.11.11-slim
 
 WORKDIR /verifier
 ENV PYTHONDONTWRITEBYTECODE=1 \\
@@ -268,6 +335,9 @@ exec "$RUNTIME" run --rm \\
   --read-only \\
   --cap-drop=ALL \\
   --security-opt=no-new-privileges \\
+  --pids-limit 256 \\
+  --memory 4g \\
+  --cpus 2 \\
   --tmpfs /tmp:rw,noexec,nosuid,size=512m \\
   -v "$(cd "$ARTIFACT_DIR" && pwd)":/artifact:ro \\
   -v "$(cd "$SEALED_DIR" && pwd)":/sealed:ro \\
@@ -379,6 +449,8 @@ def generate_seatbelt_profile(
     cfg: Dict[str, Any],
     worktree: Optional[Path] = None,
     run_dir: Optional[Path] = None,
+    *,
+    cache_dir: Optional[Path] = None,
 ) -> str:
     """Generate a macOS `sandbox-exec` (Seatbelt `(version 1)`) `.sb` confinement profile.
 
@@ -386,9 +458,10 @@ def generate_seatbelt_profile(
       1. `(allow default)` for normal process startup and read-only system libs.
       2. `(deny network*)` for air-gapped training/evaluation.
       3. `(deny file-write*)` globally, then allow writes ONLY under `worktree`, `run_dir`,
-         `/tmp`, `/private/tmp`, and `/dev/null`.
-      4. Re-deny writes to harness guardrails/state and `frozen_paths` under `root`.
-      5. `(deny file-read*)` on all `sealed_paths` (under `root` and `worktree`) plus `.env*` files.
+         per-run ephemeral `cache_dir` (or `/tmp` minus `/tmp/nn-cache` if `cache_dir` omitted), and `/dev/null`.
+      4. Re-deny writes to harness guardrails/state, shared `/tmp/nn-cache`, and `frozen_paths` under `root`.
+      5. `(deny file-read*)` on all `sealed_paths` (under `root` and `worktree`), `.env*`,
+         `~/.ssh`, `~/.aws`, `~/.netrc`, `~/.cache/huggingface/token`, and signing private keys.
     """
     root_p = Path(root)
     cfg = cfg if isinstance(cfg, dict) else {}
@@ -406,13 +479,15 @@ def generate_seatbelt_profile(
         "(deny file-write*)",
     ]
 
-    write_rules: List[str] = [
-        '    (subpath "/tmp")',
-        '    (subpath "/private/tmp")',
-        '    (literal "/dev/null")',
-    ]
+    write_rules: List[str] = ['    (literal "/dev/null")']
+    if cache_dir is None:
+        write_rules = [
+            '    (subpath "/tmp")',
+            '    (subpath "/private/tmp")',
+            '    (literal "/dev/null")',
+        ]
     seen_write = set(write_rules)
-    for target in (worktree, run_dir):
+    for target in (worktree, run_dir, cache_dir):
         if target is None:
             continue
         for v in _sb_path_variants(Path(target)):
@@ -425,12 +500,29 @@ def generate_seatbelt_profile(
     lines.append(")")
     lines.append("")
 
-    # Protect harness state/guardrails & frozen files even when worktree overlaps root
-    harness_write_denies: List[str] = []
-    seen_hw = set()
+    # Protect harness state/guardrails, shared /tmp/nn-cache, & frozen files even when worktree overlaps root
+    harness_write_denies: List[str] = [
+        '    (subpath "/tmp/nn-cache")',
+        '    (subpath "/private/tmp/nn-cache")',
+    ]
+    seen_hw = set(harness_write_denies)
     root_variants = _sb_path_variants(root_p)
-    protected_dirs = (".claude/hooks", ".claude/state", ".claude/nnharness")
-    protected_files = (".claude/nn-training.json", ".claude/settings.json")
+    protected_dirs = (
+        ".claude/hooks",
+        ".claude/state",
+        ".claude/nnharness",
+        ".agents",
+        ".agent",
+        "experiments/loop",
+        "experiments/traces",
+    )
+    protected_files = (
+        ".claude/nn-training.json",
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+        ".mcp.json",
+        ".gemini/settings.json",
+    )
     for rv in root_variants:
         for rel_d in protected_dirs:
             rule = f'    (subpath "{_sb_escape(rv.rstrip("/") + "/" + rel_d)}")'
@@ -564,19 +656,34 @@ def generate_seatbelt_profile(
                                 ere = _glob_to_sb_ere(v, tail_rel)
                                 _add_read_deny(f'    (regex #"{_sb_regex_escape(ere)}")')
 
-    # Always deny reading .env and .env.* secret files
+    # Always deny reading .env*, user credentials (~/.ssh, ~/.aws, ~/.netrc, HF token), and signing private keys
     for base in bases:
         for bv in _sb_path_variants(base):
             lit = f'    (literal "{_sb_escape(bv.rstrip("/") + "/.env")}")'
-            if lit not in seen_rd:
-                seen_rd.add(lit)
-                read_denies.append(lit)
-    env_glob_rule = r'    (regex #".*/\.env(\.[^/]+)?$")'
-    if env_glob_rule not in seen_rd:
-        seen_rd.add(env_glob_rule)
-        read_denies.append(env_glob_rule)
+            _add_read_deny(lit)
+    home_dir = os.path.expanduser("~").replace("\\", "/").rstrip("/")
+    if home_dir and home_dir != "~":
+        for cred_rel, is_dir in (
+            (".ssh", True),
+            (".aws", True),
+            (".netrc", False),
+            (".cache/huggingface/token", False),
+        ):
+            for hv in _sb_abs_variants(f"{home_dir}/{cred_rel}"):
+                kind = "subpath" if is_dir else "literal"
+                _add_read_deny(f'    ({kind} "{_sb_escape(hv)}")')
+    for cred_regex in (
+        r'    (regex #".*/\.env(\.[^/]+)?$")',
+        r'    (regex #".*/\.ssh(/.*)?$")',
+        r'    (regex #".*/\.aws(/.*)?$")',
+        r'    (regex #".*/\.netrc$")',
+        r'    (regex #".*/\.cache/huggingface/token$")',
+        r'    (regex #".*/[^/]*_ed25519(\.key|\.pem)?$")',
+        r'    (regex #".*/[^/]*signing[_-]?key(\.key|\.pem)?$")',
+    ):
+        _add_read_deny(cred_regex)
 
-    lines.append(";; Deny reading sealed test splits and .env* credentials")
+    lines.append(";; Deny reading sealed test splits, credentials, and signing private keys")
     lines.append("(deny file-read*")
     lines.extend(read_denies)
     lines.append(")")

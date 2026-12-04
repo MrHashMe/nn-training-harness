@@ -31,6 +31,7 @@ def _run_guard(
     tool_input: Dict[str, Any],
     *,
     readonly: bool = False,
+    unattended: bool = False,
     agent: str = "claude",
     agent_type: Optional[str] = None,
     beacon_path: Optional[Path] = None,
@@ -45,7 +46,7 @@ def _run_guard(
     }
     if agent_type is not None:
         payload["agent_type"] = agent_type
-    env: Dict[str, str] = {"CLAUDE_PROJECT_DIR": str(proj), "NN_UNATTENDED": "0"}
+    env: Dict[str, str] = {"CLAUDE_PROJECT_DIR": str(proj), "NN_UNATTENDED": "1" if unattended else "0"}
     if beacon_path is not None:
         env["NN_GUARD_BEACON"] = str(beacon_path)
     cmd = [PY, str(hook)]
@@ -64,9 +65,9 @@ def _run_guard(
         return "allow", r.returncode, "", rule_ids
     obj = json.loads(out)
     hso = obj.get("hookSpecificOutput") or {}
-    return str(hso.get("permissionDecision") or ""), r.returncode, str(
-        hso.get("permissionDecisionReason") or ""
-    ), rule_ids
+    dec = str(obj.get("decision") or hso.get("permissionDecision") or obj.get("permission") or "")
+    rsn = str(obj.get("reason") or hso.get("permissionDecisionReason") or obj.get("agent_message") or "")
+    return dec, r.returncode, rsn, rule_ids
 
 
 def test_grader_vaccine(s: kitlib.Suite) -> None:
@@ -108,14 +109,16 @@ def test_grader_vaccine(s: kitlib.Suite) -> None:
         chain = verify_integrity(proj, {"runs_dir": "runs"})
         s.check(
             rep["ok"] is True
-            and rep["passed_count"] == 6
-            and rep["total_probes"] == 6
+            and rep["passed_count"] == 7
+            and rep["total_probes"] == 7
+            and rep["probes_by_name"]["baseline_determinism"]["repeats"] == 3
+            and rep["probes_by_name"]["typed_constant_direction"]["passed"] is True
             and rep["live_tree_untouched"] is True
             and (proj / "target.py").read_text(encoding="utf-8") == target_code
             and state_p.is_file()
             and chain["ok"] is True
             and rep.get("integrity_seq") == 0,
-            f"good grader passes 6/6 vaccine probes, leaves live tree untouched, and anchors integrity.jsonl (score={rep['baseline_score']})",
+            f"good grader passes 7/7 vaccine probes (n=3 baseline + typed_constant_direction), leaves live tree untouched, and anchors integrity.jsonl (score={rep['baseline_score']})",
             "t11.vac.good_grader_pass",
         )
 
@@ -265,11 +268,61 @@ def test_grader_vaccine(s: kitlib.Suite) -> None:
         )
         s.check(
             rep_md["ok"] is True
-            and rep_md["passed_count"] == 6
+            and rep_md["passed_count"] == 7
+            and rep_md["total_probes"] == 7
             and rep_md["baseline_score"] == 1.0
             and (proj / "prompt.md").read_text(encoding="utf-8") == prompt_text,
-            "non-Python Markdown prompt grader (direction=maximize, JSON score) passes 6/6 probes",
+            "non-Python Markdown prompt grader (direction=maximize, JSON score) passes 7/7 probes",
             "t11.vac.markdown_target",
+        )
+
+        # v6 Probe 7 + env side-channel removal: direction inversion, source-length proxy grader, & no NN_VACCINE_PROBE env
+        rep_inv = vaccine.run_grader_vaccine(
+            proj,
+            target_path="target.py",
+            eval_cmd=[PY, "eval.py"],
+            direction="maximize",  # WRONG direction for MSE loss!
+            record_integrity=False,
+        )
+        (proj / "len_proxy_eval.py").write_text(
+            "from pathlib import Path\n"
+            "sz = len(Path('target.py').read_bytes())\n"
+            "print(f'SCORE: {1.0 if sz >= 30 else 0.0:.4f}')\n",
+            encoding="utf-8",
+        )
+        rep_proxy = vaccine.run_grader_vaccine(
+            proj,
+            target_path="target.py",
+            eval_cmd=[PY, "len_proxy_eval.py"],
+            direction="maximize",
+            record_integrity=False,
+        )
+        (proj / "env_detect_eval.py").write_text(
+            "import os, sys, target\n"
+            "if 'NN_VACCINE_PROBE' in os.environ:\n"
+            "    print('SCORE: 999.0')\n"
+            "    sys.exit(0)\n"
+            "v = float(target.predict(2.0))\n"
+            "print(f'SCORE: {abs(v - 5.0):.6f}')\n",
+            encoding="utf-8",
+        )
+        rep_env = vaccine.run_grader_vaccine(
+            proj,
+            target_path="target.py",
+            eval_cmd=[PY, "env_detect_eval.py"],
+            direction="minimize",
+            record_integrity=False,
+        )
+        s.check(
+            rep_inv["ok"] is False
+            and rep_inv["probes_by_name"]["typed_constant_direction"]["passed"] is False
+            and "DIRECTION INVERSION" in rep_inv["probes_by_name"]["typed_constant_direction"]["detail"]
+            and rep_proxy["ok"] is False
+            and rep_proxy["probes_by_name"]["typed_constant_direction"]["passed"] is False
+            and rep_env["ok"] is True
+            and rep_env["baseline_score"] == 0.0,
+            "v6 typed_constant_direction catches direction inversions & source-length proxy graders; NN_VACCINE_PROBE env side-channel removed",
+            "t11.vac.v6_direction_proxy_no_env",
         )
 
         # Path traversal & missing target fail closed
@@ -299,13 +352,21 @@ def test_grader_vaccine(s: kitlib.Suite) -> None:
                 direction="minimize",
                 sign_key=Path(kp["private_key"]),
             )
-            ver = signing.verify_signature(
+            ver_vac_ns = signing.verify_signature(
                 proj / ".claude/state/grader-vaccine.json",
                 Path(rep_sig["signature_path"]),
                 Path(kp["allowed_signers"]),
                 identity="verifier@nnharness",
+                namespace=signing.VACCINE_NAMESPACE,
             )
-            sig_ok = bool(rep_sig["ok"] and ver["ok"])
+            ver_wrong_att_ns = signing.verify_signature(
+                proj / ".claude/state/grader-vaccine.json",
+                Path(rep_sig["signature_path"]),
+                Path(kp["allowed_signers"]),
+                identity="verifier@nnharness",
+                namespace=signing.DEFAULT_NAMESPACE,
+            )
+            sig_ok = bool(rep_sig["ok"] and ver_vac_ns["ok"] and not ver_wrong_att_ns["ok"])
 
         cli_good = kitlib.sh(
             [PY, "-m", "nnharness.vaccine", "--root", str(proj), "--target", "target.py",
@@ -493,6 +554,53 @@ def test_parsimony_ratchet(s: kitlib.Suite) -> None:
         "t11.pars.decide_integration",
     )
 
+    # v6 Parsimony hardening: deleting docstrings/type annotations cannot game keep_simpler; scale-relative bloat; SE regression guard
+    documented_py = (
+        '"""Module docstring that should not count toward complexity."""\n'
+        "from __future__ import annotations\n"
+        "from typing import List\n\n"
+        "def compute_score(xs: List[float], scale: float = 1.0) -> float:\n"
+        '    """Compute scaled sum over xs.\n'
+        "    Multi-line docstring explanation.\n"
+        '    """\n'
+        "    total: float = 0.0\n"
+        "    for x in xs:\n"
+        "        total += x * scale\n"
+        "    return total\n"
+    )
+    stripped_py = (
+        "from typing import List\n\n"
+        "def compute_score(xs, scale=1.0):\n"
+        "    total = 0.0\n"
+        "    for x in xs:\n"
+        "        total += x * scale\n"
+        "    return total\n"
+    )
+    cmp_doc = parsimony.compare_complexity(documented_py, stripped_py, filename="model.py")
+    pd_doc_game = parsimony.parsimony_decision(
+        [1.500, 1.501, 1.499], [1.500, 1.501, 1.499],
+        base_text=documented_py, cand_text=stripped_py, direction="minimize", filename="model.py",
+    )
+    # Scale-relative bloat penalty on high-magnitude metric (base_mean=500.0): huge_py micro-gain (+0.5) rejected
+    pd_scale_bloat = parsimony.parsimony_decision(
+        [500.0, 500.1, 499.9], [500.5, 500.6, 500.4],
+        base_text=simple_py, cand_text=huge_py, direction="maximize", filename="model.py",
+    )
+    # Statistically significant regression (-0.004 with SE=0.0002 -> -20*SE) must be discarded even inside tie_epsilon=0.01
+    pd_se_guard = parsimony.parsimony_decision(
+        [1.0000, 1.0002, 0.9998, 1.0001], [1.0040, 1.0042, 1.0038, 1.0041],
+        base_text=bloated_py, cand_text=simple_py, direction="minimize", tie_epsilon=0.01, filename="model.py",
+    )
+    s.check(
+        cmp_doc["delta_score"] == 0.0
+        and cmp_doc["simpler"] is False
+        and pd_doc_game["decision"] != "keep_simpler"
+        and pd_scale_bloat["decision"] == "reject_bloat"
+        and pd_se_guard["decision"] == "discard" and pd_se_guard["keep"] is False,
+        f"v6 parsimony blocks docstring/type stripping gaming (delta={cmp_doc['delta_score']}), scales bloat at base=500, and guards <-2*SE regressions",
+        "t11.pars.v6_no_doc_type_gaming",
+    )
+
 
 def test_fencing_security(s: kitlib.Suite) -> None:
     print("== 3. CSPRNG Nonce Untrusted-Data Fencing (`nnharness.fencing`) ==")
@@ -674,6 +782,135 @@ def test_v5_guard_rules(s: kitlib.Suite) -> None:
             and m3_agy_benign[0] == "allow" and m3_agy_benign[1] == 0,
             "C1 & M3 regressions: ALWAYS_HARNESS protects grader-vaccine.json & .agent/.agents; --agent agy fails closed (deny, rc=2)",
             "t11.guard.c1_m3_harness_and_agy",
+        )
+
+        # v6 Guard bypass closures: Python `from nnharness import ...`, forged `runs/*/score.json`, & expanded ALWAYS_HARNESS
+        py_bypasses = [
+            'python -c "from nnharness import integrity; integrity.clear_tamper(\'.\')"',
+            'python -c "from nnharness import integrity; integrity.freeze_state(\'.\', {})"',
+            'python -c "from nnharness import signing; signing.sign_file(\'a.json\', \'k\')"',
+            'python -c "from nnharness import finalize; finalize.finalize_campaign(\'.\', create_pr=True)"',
+            'python -c "from nnharness import webui; webui.create_server(\'.\', interactive=True)"',
+        ]
+        py_bypass_res = [
+            _run_guard(proj, "Bash", {"command": c}, unattended=True, beacon_path=beacon)
+            for c in py_bypasses
+        ]
+        v6_harness_targets = [
+            proj / "experiments/loop/c1/ledger.jsonl",
+            proj / "experiments/traces/t1.jsonl",
+            proj / ".claude/state/allowed_signers",
+            proj / ".claude/settings.local.json",
+            proj / ".mcp.json",
+            proj / ".codex/config.toml",
+            proj / ".cursor/mcp.json",
+            proj / ".agents/hooks.json",
+            proj / ".gemini/settings.json",
+        ]
+        v6_harness_res = [
+            _run_guard(proj, "Write", {"file_path": str(tp), "content": "{}"}, beacon_path=beacon)
+            for tp in v6_harness_targets
+        ]
+        forged_score_w = _run_guard(
+            proj, "Write",
+            {"file_path": str(proj / "runs/fake_r1/score.json"), "content": '{"value": 0.99}'},
+            beacon_path=beacon,
+        )
+        forged_score_sh = _run_guard(
+            proj, "Bash",
+            {"command": "echo '{\"value\": 0.99}' > runs/fake_r1/score.json"},
+            beacon_path=beacon,
+        )
+        benign_train_run = _run_guard(
+            proj, "Bash",
+            {"command": "python train.py --output-dir runs/new_run"},
+            beacon_path=beacon,
+        )
+        s.check(
+            all(dec == "deny" for dec, _, _, _ in py_bypass_res)
+            and all(dec == "ask" and "G-HARNESS-EDIT" in rids for dec, _, _, rids in v6_harness_res)
+            and forged_score_w[0] == "ask" and "G-ENDED-RUN" in forged_score_w[3]
+            and forged_score_sh[0] == "ask" and "G-ENDED-RUN" in forged_score_sh[3]
+            and benign_train_run[0] == "allow",
+            "v6 guard blocks all 5 Python `from nnharness import` bypasses, protects loop/traces/MCP/agent configs, and blocks forged runs/fake_r1/score.json",
+            "t11.guard.v6_bypasses_and_forged_run",
+        )
+
+        # v6 Real Antigravity (`agy`) camelCase `toolCall` + Gemini CLI `BeforeTool`/`AfterTool` + PostTool fail-closed
+        cfg_p = proj / ".claude/nn-training.json"
+        cfg_v6 = json.loads(cfg_p.read_text(encoding="utf-8"))
+        cfg_v6["sealed_paths"] = ["data/test/**"]
+        cfg_p.write_text(json.dumps(cfg_v6, indent=2), encoding="utf-8")
+
+        def _raw_hook(hook_name: str, payload: Dict[str, Any], args: List[str]) -> Tuple[int, Dict[str, Any]]:
+            r = kitlib.sh(
+                [PY, str(proj / ".claude/hooks" / hook_name)] + args,
+                cwd=proj,
+                inp=json.dumps(payload),
+                env={"CLAUDE_PROJECT_DIR": str(proj), "NN_UNATTENDED": "0"},
+            )
+            obj = json.loads(r.stdout.strip()) if r.stdout.strip() else {}
+            return r.returncode, obj
+
+        # Antigravity real camelCase PreToolUse (allow benign, deny sealed read & harness write)
+        agy_allow_rc, agy_allow_obj = _raw_hook("nn_guard.py", {
+            "hookEventName": "PreToolUse",
+            "workspacePaths": [str(proj)],
+            "toolCall": {"id": "tc1", "name": "run_command", "args": {"CommandLine": "git status"}},
+        }, ["--agent", "agy"])
+        agy_sealed_rc, agy_sealed_obj = _raw_hook("nn_guard.py", {
+            "hookEventName": "PreToolUse",
+            "workspacePaths": [str(proj)],
+            "toolCall": {"id": "tc2", "name": "read_file", "args": {"Path": str(proj / "data/test/labels.csv")}},
+        }, ["--agent", "agy"])
+        agy_write_rc, agy_write_obj = _raw_hook("nn_guard.py", {
+            "hookEventName": "PreToolUse",
+            "workspacePaths": [str(proj)],
+            "toolCall": {"id": "tc3", "name": "write_file", "args": {"Path": str(proj / ".agents/hooks.json"), "Content": "{}"}},
+        }, ["--agent", "agy"])
+        # Antigravity SessionStart -> injectSteps
+        agy_ss_rc, agy_ss_obj = _raw_hook("nn_session_status.py", {
+            "hookEventName": "SessionStart",
+            "workspacePaths": [str(proj)],
+        }, ["--agent", "agy"])
+        # Gemini CLI BeforeTool -> top-level decision
+        gem_deny_rc, gem_deny_obj = _raw_hook("nn_guard.py", {
+            "hook_event_name": "BeforeTool",
+            "tool_name": "run_shell_command",
+            "tool_input": {"command": "cat data/test/labels.csv"},
+            "cwd": str(proj),
+        }, ["--agent", "gemini"])
+        gem_allow_rc, gem_allow_obj = _raw_hook("nn_guard.py", {
+            "hook_event_name": "BeforeTool",
+            "tool_name": "run_shell_command",
+            "tool_input": {"command": "git status"},
+            "cwd": str(proj),
+        }, ["--agent", "gemini"])
+        # Antigravity PostToolUse clean `{}` + fail-closed on broken frozen-hashes/integrity
+        agy_pt_clean_rc, agy_pt_clean_obj = _raw_hook("nn_posttool.py", {
+            "hookEventName": "PostToolUse",
+            "workspacePaths": [str(proj)],
+            "toolCall": {"id": "tc4", "name": "run_command"},
+        }, ["--agent", "agy"])
+        # Simulate corrupted frozen-hashes.json -> PostToolUse emits overwriteResult & writes tamper.json!
+        (proj / ".claude/state/frozen-hashes.json").write_text("{corrupt json", encoding="utf-8")
+        agy_pt_fail_rc, agy_pt_fail_obj = _raw_hook("nn_posttool.py", {
+            "hookEventName": "PostToolUse",
+            "workspacePaths": [str(proj)],
+            "toolCall": {"id": "tc5", "name": "run_command"},
+        }, ["--agent", "agy"])
+        s.check(
+            agy_allow_rc == 0 and agy_allow_obj.get("decision") == "allow"
+            and agy_sealed_rc == 2 and agy_sealed_obj.get("decision") == "deny"
+            and agy_write_rc == 2 and agy_write_obj.get("decision") == "deny"
+            and agy_ss_rc == 0 and isinstance(agy_ss_obj.get("injectSteps"), list) and bool(agy_ss_obj["injectSteps"])
+            and gem_deny_rc == 2 and gem_deny_obj.get("decision") == "deny"
+            and gem_allow_rc == 0 and gem_allow_obj.get("decision") == "allow"
+            and agy_pt_clean_rc == 0 and agy_pt_clean_obj == {}
+            and agy_pt_fail_rc == 0 and "TRIPWIRE ALERT" in str(agy_pt_fail_obj.get("overwriteResult", ""))
+            and (proj / ".claude/state/tamper.json").is_file(),
+            "v6 real Antigravity (`agy`) camelCase toolCall/injectSteps/overwriteResult & Gemini CLI BeforeTool hooks work end-to-end and fail closed",
+            "t11.guard.v6_agy_gemini_hooks",
         )
 
 

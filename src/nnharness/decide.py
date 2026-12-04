@@ -530,7 +530,10 @@ def decide_comparison(
     if adj_info is not None:
         out["multiplicity_adjustment"] = adj_info
     if use_evalue:
-        ev = e_value_test(xa, xb, direction=direction, alpha=eff_alpha, prior_sigma=prior_sigma)
+        # Avoid double multiplicity penalty: `compare_stats` + `adjusted_keep_margin` already
+        # adjusted for `queries`; the sequential t-LR e-value is anytime-valid at nominal `alpha`.
+        ev = e_value_test(xa, xb, direction=direction, alpha=alpha, prior_sigma=prior_sigma)
+        ev["multiplicity_applied_once"] = True
         out["e_value"] = ev
         if out["decision"] == "keep" and not ev["reject_null"]:
             out["decision"] = "inconclusive"
@@ -580,6 +583,59 @@ def loop_keep_decision(
     }
 
 
+# 16-node Gauss-Legendre positive half-abscissas and weights on [-1, 1] (32-point symmetric rule, exact to deg 63)
+_GL32_POS_NODES = (
+    0.048307665687738316, 0.14447196158279649, 0.23928736225213707, 0.33186860228212765,
+    0.42135127613063535, 0.50689990893222939, 0.58771575724076233, 0.66304426693021520,
+    0.73218211874028968, 0.79448379596794241, 0.84936761373256997, 0.89632115576605212,
+    0.93490607593773969, 0.96476225558750643, 0.98561151154526834, 0.99726386184948156,
+)
+_GL32_POS_WEIGHTS = (
+    0.096540088514727801, 0.095638720079274859, 0.093844399080804565, 0.091173878695763885,
+    0.087652093004403811, 0.083311924226946755, 0.078193895787070306, 0.072345794108848506,
+    0.065822222776361847, 0.058684093478535547, 0.050998059262376176, 0.042835898022226681,
+    0.034273862913021433, 0.025392065309262059, 0.016274394730905671, 0.0070186100094700966,
+)
+_GL32_PAIRS = tuple(
+    [(-x, w) for x, w in zip(reversed(_GL32_POS_NODES), reversed(_GL32_POS_WEIGHTS))]
+    + [(x, w) for x, w in zip(_GL32_POS_NODES, _GL32_POS_WEIGHTS)]
+)
+
+
+def _log_norm_cdf(x: float) -> float:
+    """Numerically stable log(Phi(x)) across all finite x (avoids underflow for x << 0)."""
+    if x >= -6.0:
+        return math.log(max(0.5 * math.erfc(-x / math.sqrt(2.0)), 1e-300))
+    ax = -x
+    inv2 = 1.0 / (ax * ax)
+    # Asymptotic Mill's ratio: Phi(-ax) ~ phi(ax) / ax * (1 - 1/ax^2 + 3/ax^4 - 15/ax^6)
+    series = max(1e-12, 1.0 - inv2 + 3.0 * inv2 * inv2 - 15.0 * inv2 * inv2 * inv2)
+    return -0.5 * ax * ax - 0.5 * math.log(2.0 * math.pi) - math.log(ax) + math.log(series)
+
+
+def _log_chi_expected_phi(c: float, df_chi: float) -> float:
+    """Compute log(E_{S ~ chi_{df_chi}}[Phi(c * S)]) via 32-point Gauss-Legendre quadrature in log space."""
+    m = max(1.0, float(df_chi))
+    log_norm = ((m / 2.0) - 1.0) * math.log(2.0) + math.lgamma(m / 2.0)
+    mode = math.sqrt(max(0.0, m - 1.0))
+    # chi_m concentrates tightly within +/- 10 around sqrt(m - 1) (SD <= 0.71 for all m >= 2)
+    lo = max(0.0, mode - 10.0)
+    hi = mode + 12.0
+    half_span = 0.5 * (hi - lo)
+    mid = 0.5 * (hi + lo)
+    log_terms: List[float] = []
+    for node, weight in _GL32_PAIRS:
+        s = mid + half_span * node
+        if s <= 0.0:
+            continue
+        log_f = (m - 1.0) * math.log(s) - 0.5 * s * s - log_norm
+        log_terms.append(math.log(weight * half_span) + log_f + _log_norm_cdf(c * s))
+    if not log_terms:
+        return math.log(0.5)
+    m_max = max(log_terms)
+    return m_max + math.log(sum(math.exp(lt - m_max) for lt in log_terms))
+
+
 def e_value_test(
     base_vals: Sequence[float],
     cand_vals: Sequence[float],
@@ -588,12 +644,15 @@ def e_value_test(
     alpha: float = 0.05,
     prior_sigma: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Always-valid one-sided normal-mixture e-value test (`H0: mu <= 0` vs `H1: mu > 0`).
+    """Scale-invariant sequential one-sided t-likelihood-ratio e-value test (`H0: mu <= 0` vs `H1: mu > 0`).
 
-    Uses exact Student-t -> Normal probability integral transform under H0 for scale invariance
-    when variance is estimated from finite seed panels, combined with a half-normal mixture prior
-    `mu ~ N_+(0, tau^2)`. Satisfies `E_H0[e_value] == 1` exactly for every sample size `n >= 2`
-    and unknown `sigma > 0`, giving anytime-valid Type-I error control `P_H0(e_value >= 1/alpha) <= alpha`.
+    Implements the exact right-Haar maximal-invariant t-test likelihood ratio (Perez-Ortiz et al.,
+    Annals of Statistics 2024) mixed over a one-sided half-normal standardized effect prior
+    `delta = mu / sigma ~ N_+(0, tau_0^2)` via 32-point Gauss-Legendre quadrature:
+      `E_n = 2 / (sqrt(1 + w^2) * (1 - gamma^2 r^2)^((df+1)/2)) * E_{S ~ chi_{df+1}}[Phi(c * S)]`
+    where `r = t / sqrt(t^2 + df)`, `w^2 = n_eff * tau_0^2`, `gamma^2 = w^2 / (1 + w^2)`.
+    Satisfies exact supermartingale property `E_H0[E_tau] <= 1` for every stopping time `tau`
+    and unknown `sigma > 0`, with a `1e-9` discrete-metric variance floor against quantization artifacts.
     """
     if direction not in ("maximize", "minimize"):
         raise ValueError("direction must be 'maximize' or 'minimize'")
@@ -616,6 +675,7 @@ def e_value_test(
             "alpha": float(alpha),
             "reject_null": False,
             "anytime_valid": True,
+            "method": "sequential_t_lr_gauss_legendre",
             "direction": direction,
             "n_base": na,
             "n_cand": nb,
@@ -628,6 +688,7 @@ def e_value_test(
     sign = 1.0 if direction == "maximize" else -1.0
     scale_mag = max(max(abs(x) for x in xa + xb), 1e-12)
     paired = (na == nb and na >= 2)
+    var_floor = 1e-9  # guards against discrete/quantized metric zero-variance blowup
     se = 0.0
     df = 0
     sigma_hat = 0.0
@@ -638,15 +699,15 @@ def e_value_test(
         n_eff = float(na)
         sd_d = statistics.stdev(diffs)
         if sd_d > 1e-12 * scale_mag:
-            se = sd_d / math.sqrt(n_eff)
-            sigma_hat = sd_d
+            se = math.sqrt((sd_d * sd_d) / n_eff + var_floor)
+            sigma_hat = se * math.sqrt(n_eff)
             df = na - 1
         else:
             va = statistics.variance(xa)
             vb = statistics.variance(xb)
-            se_u = math.sqrt(va / na + vb / nb)
-            if se_u > 1e-12 * scale_mag:
-                se = se_u
+            se_u_sq = va / na + vb / nb
+            if se_u_sq > (1e-12 * scale_mag) ** 2:
+                se = math.sqrt(se_u_sq + var_floor)
                 sigma_hat = se * math.sqrt(n_eff)
                 df = na + nb - 2
     else:
@@ -664,25 +725,42 @@ def e_value_test(
                     max(1, int((wa + wb) ** 2 / (wa ** 2 / (na - 1) + wb ** 2 / (nb - 1)) + 1e-9))
                     if (wa + wb) > 0 else (na + nb - 2)
                 )
-            se_u = math.sqrt(va / na + vb / nb)
-            if se_u > 1e-12 * scale_mag:
-                se = se_u
+            se_u_sq = va / na + vb / nb
+            if se_u_sq > (1e-12 * scale_mag) ** 2:
+                se = math.sqrt(se_u_sq + var_floor)
                 sigma_hat = se * math.sqrt(n_eff)
 
-    nd = statistics.NormalDist()
-    tau: Optional[float] = None
+    tau_used: Optional[float] = None
     if sigma_hat > 0.0 and df >= 1:
         t_stat = mean_gain / se
-        p_tail = max(t_tail(abs(t_stat), df), 1e-15)
-        z = nd.inv_cdf(1.0 - p_tail) if t_stat >= 0.0 else -nd.inv_cdf(1.0 - p_tail)
-        tau = float(prior_sigma) if prior_sigma is not None else sigma_hat
-        rho = (tau / sigma_hat) ** 2
-        v = max(1e-9, n_eff * rho)
+        r = t_stat / math.sqrt(t_stat * t_stat + float(df))
+        # Scale-invariant default prior delta ~ N_+(0, 1); if prior_sigma supplied, standardize safely
+        if prior_sigma is not None:
+            tau_0 = max(0.05, min(20.0, float(prior_sigma) / sigma_hat))
+            tau_used = float(prior_sigma)
+        else:
+            tau_0 = 1.0
+            tau_used = sigma_hat
+        w2 = max(1e-9, n_eff * tau_0 * tau_0)
+        gamma2 = w2 / (1.0 + w2)
+        gamma = math.sqrt(gamma2)
+        one_minus = max(1e-300, 1.0 - gamma2 * r * r)
+        c_val = (gamma * r) / math.sqrt(one_minus)
+        log_e = (
+            math.log(2.0)
+            - 0.5 * math.log(1.0 + w2)
+            - 0.5 * (float(df) + 1.0) * math.log(one_minus)
+            + _log_chi_expected_phi(c_val, float(df) + 1.0)
+        )
     elif prior_sigma is not None:
-        tau = float(prior_sigma)
-        se = tau / math.sqrt(n_eff)
+        # Exact known-variance one-sided normal-mixture e-value when sample variance is identically zero
+        tau_used = float(prior_sigma)
+        se = math.sqrt((tau_used * tau_used) / n_eff + var_floor)
         z = mean_gain / se
         v = max(1e-9, n_eff)
+        k = v / (1.0 + v)
+        u = math.sqrt(k) * z
+        log_e = 0.5 * math.log(1.0 - k) + 0.5 * u * u + math.log(2.0) + _log_norm_cdf(u)
     else:
         return {
             "ok": True,
@@ -692,6 +770,7 @@ def e_value_test(
             "alpha": float(alpha),
             "reject_null": False,
             "anytime_valid": True,
+            "method": "sequential_t_lr_gauss_legendre",
             "direction": direction,
             "n_base": na,
             "n_cand": nb,
@@ -699,19 +778,6 @@ def e_value_test(
             "se": 0.0,
             "prior_sigma": None,
         }
-
-    k = v / (1.0 + v)
-    u = math.sqrt(k) * z
-    if u >= 0.0:
-        log_e = 0.5 * math.log(1.0 - k) + 0.5 * u * u + math.log(max(2.0 * nd.cdf(u), 1e-300))
-    else:
-        ax = -u
-        if ax <= 20.0:
-            mill_term = math.erfc(ax / math.sqrt(2.0)) * math.exp(0.5 * ax * ax)
-        else:
-            inv2 = 1.0 / (ax * ax)
-            mill_term = math.sqrt(2.0 / math.pi) / ax * (1.0 - inv2 + 3.0 * inv2 * inv2)
-        log_e = 0.5 * math.log(1.0 - k) + math.log(max(mill_term, 1e-300))
 
     log_e_clamped = min(log_e, 700.0)
     e_val = math.exp(log_e_clamped)
@@ -723,12 +789,13 @@ def e_value_test(
         "alpha": float(alpha),
         "reject_null": bool(e_val >= threshold),
         "anytime_valid": True,
+        "method": "sequential_t_lr_gauss_legendre",
         "direction": direction,
         "n_base": na,
         "n_cand": nb,
         "signed_gain": round(mean_gain, 8),
         "se": round(se, 8),
-        "prior_sigma": round(tau, 8) if tau is not None else None,
+        "prior_sigma": round(tau_used, 8) if tau_used is not None else None,
     }
 
 
@@ -789,7 +856,12 @@ def _parse_ts(val: Any) -> Optional[float]:
     return None
 
 
-def val_budget_report(root: Path, cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def val_budget_report(
+    root: Path,
+    cfg: Optional[Dict[str, Any]] = None,
+    *,
+    n_val: Optional[int] = None,
+) -> Dict[str, Any]:
     """Scan completed/scored runs & campaign ledgers to quantify cumulative adaptive validation queries."""
     root_p = Path(root).resolve()
     if cfg is None:
@@ -803,8 +875,19 @@ def val_budget_report(root: Path, cfg: Optional[Dict[str, Any]] = None) -> Dict[
         else:
             cfg = {}
     vb_cfg = cfg.get("val_budget") if isinstance(cfg.get("val_budget"), dict) else {}
+    eff_n_val = n_val if n_val is not None else vb_cfg.get("n_val")
+    if eff_n_val is not None:
+        eff_n_val = max(1, int(eff_n_val))
+    has_explicit_soft = "soft_limit" in vb_cfg
+    has_explicit_hard = "hard_limit" in vb_cfg
     soft_limit = max(1, int(vb_cfg.get("soft_limit", 30)))
     hard_limit = max(soft_limit + 1, int(vb_cfg.get("hard_limit", 80)))
+    if eff_n_val is not None:
+        # Adaptive-query scaling (Dwork et al. / reusable-holdout worst-case sqrt(n_val) threshold)
+        if not has_explicit_soft:
+            soft_limit = max(5, min(soft_limit, int(round(math.sqrt(float(eff_n_val))))))
+        if not has_explicit_hard:
+            hard_limit = max(soft_limit + 5, min(hard_limit, int(round(0.30 * float(eff_n_val)))))
     alpha = float(vb_cfg.get("alpha", 0.05))
     method = str(vb_cfg.get("method", "holm"))
     refresh_ts = _parse_ts(vb_cfg.get("reset_ts"))
@@ -933,7 +1016,7 @@ def val_budget_report(root: Path, cfg: Optional[Dict[str, Any]] = None) -> Dict[
         rec = f"Validation query budget is healthy ({queries}/{soft_limit} soft limit)."
 
     adj = adjusted_keep_margin(1.0, max(1, queries), alpha=alpha, method=method)
-    return {
+    out_vb: Dict[str, Any] = {
         "ok": True,
         "queries": queries,
         "run_queries": len(seen_run_ids),
@@ -946,6 +1029,10 @@ def val_budget_report(root: Path, cfg: Optional[Dict[str, Any]] = None) -> Dict[
         "method": method,
         "recommendation": rec,
     }
+    if eff_n_val is not None:
+        out_vb["n_val"] = eff_n_val
+        out_vb["sqrt_n_val_ratio"] = round(float(queries) / math.sqrt(float(eff_n_val)), 4)
+    return out_vb
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -970,12 +1057,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--tie-epsilon", type=float, default=0.005, help="Tie tolerance for Occam keep_simpler.")
     ap.add_argument("--bloat-penalty", type=float, default=0.002, help="Extra margin required per +100 complexity score.")
     ap.add_argument("--val-budget", action="store_true", help="Report cumulative validation-query budget for --root.")
+    ap.add_argument("--n-val", type=int, default=None, help="Validation set sample size n_val for adaptive budget scaling.")
     ap.add_argument("--root", default=".", help="Project root for --val-budget.")
     ap.add_argument("--json", action="store_true", dest="as_json")
     args = ap.parse_args(argv)
 
     if args.val_budget:
-        res = val_budget_report(Path(args.root))
+        res = val_budget_report(Path(args.root), n_val=args.n_val)
     else:
         if not args.a or not args.b:
             ap.error("Provide --a and --b values, or pass --val-budget.")

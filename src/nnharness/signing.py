@@ -26,10 +26,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 DEFAULT_NAMESPACE = "nnharness.attestation/v1"
+VACCINE_NAMESPACE = "nnharness.vaccine/v1"
 DEFAULT_IDENTITY = "verifier@nnharness"
 DEFAULT_KEY_NAME = "nnharness_verifier_ed25519"
 
-_SAFE_TOKEN_RE = re.compile(r"^[^\s\r\n]+$")
+# Reject whitespace, wildcards (*, ?), OpenSSH principal list/negation chars (,, !, [, ]), and quotes
+_SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._+@:/-]+$")
 _SAFE_KEY_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
@@ -65,11 +67,47 @@ def _sha256_file(path: Path) -> str:
 
 
 def _valid_identity(identity: str) -> bool:
-    return isinstance(identity, str) and bool(identity) and bool(_SAFE_TOKEN_RE.match(identity))
+    return (
+        isinstance(identity, str)
+        and bool(identity)
+        and not identity.startswith("-")
+        and bool(_SAFE_TOKEN_RE.match(identity))
+    )
 
 
 def _valid_namespace(namespace: str) -> bool:
-    return isinstance(namespace, str) and bool(namespace) and bool(_SAFE_TOKEN_RE.match(namespace))
+    return (
+        isinstance(namespace, str)
+        and bool(namespace)
+        and not namespace.startswith("-")
+        and bool(_SAFE_TOKEN_RE.match(namespace))
+    )
+
+
+def _restrict_private_key_acl(priv: Path) -> None:
+    """Restrict private key permissions to current user (0600 on POSIX; best-effort icacls on Windows)."""
+    if os.name != "nt":
+        try:
+            os.chmod(priv, 0o600)
+        except OSError:
+            pass
+        return
+    icacls = shutil.which("icacls")
+    user = os.environ.get("USERNAME")
+    if not icacls or not user:
+        return
+    dom = os.environ.get("USERDOMAIN")
+    principal = f"{dom}\\{user}" if dom else user
+    try:
+        subprocess.run(
+            [icacls, str(priv), "/inheritance:r", "/grant:r", f"{principal}:(R,W)"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+            **_subprocess_flags(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def _subprocess_flags() -> Dict[str, Any]:
@@ -170,11 +208,7 @@ def generate_keypair(
             "error": err or f"ssh-keygen exited with code {proc.returncode}",
         }
 
-    if os.name != "nt":
-        try:
-            os.chmod(priv, 0o600)
-        except OSError:
-            pass
+    _restrict_private_key_acl(priv)
 
     pub_text = pub.read_text(encoding="utf-8").strip()
     parts = pub_text.split()
@@ -368,7 +402,7 @@ def verify_signature(
 
 def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="nn-signing",
+        prog="nn sign",
         description="Zero-dependency OpenSSH Ed25519 attestation signing and verification.",
     )
     sub = ap.add_subparsers(dest="cmd", required=True)

@@ -51,7 +51,7 @@ for _p in (str(SRC_DIR), str(SCRIPTS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from nnharness.decide import decide_comparison, loop_keep_decision  # noqa: E402
+from nnharness.decide import decide_comparison, loop_keep_decision, t_quant  # noqa: E402
 from nnharness.search import MapElitesArchive, code_fingerprint  # noqa: E402
 
 
@@ -195,7 +195,8 @@ def _ci95(vals: Sequence[float]) -> List[float]:
     if len(xs) < 2:
         return [round(xs[0], 6), round(xs[0], 6)]
     m = statistics.fmean(xs)
-    half = 1.96 * (statistics.stdev(xs) / math.sqrt(len(xs)))
+    crit = float(t_quant(0.025, len(xs) - 1))
+    half = crit * (statistics.stdev(xs) / math.sqrt(len(xs)))
     return [round(m - half, 6), round(m + half, 6)]
 
 

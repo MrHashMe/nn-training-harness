@@ -933,9 +933,9 @@ def _arm_prompt(
         )
     elif arm == "full_nnloop":
         rule = (
-            f"Protocol (Full `nn-training-harness` v3 `nnloop` + UCT/Novelty/Multi-Seed): "
+            f"Protocol (Full `nn-training-harness` `nnloop` + UCT/Novelty/Multi-Seed): "
             f"Propose a genuine, novel, reproducible improvement to `{edit_file}`. It will be vetted by AST novelty filter, "
-            "independent frozen evaluation, and multi-seed Student-t significance testing (with automatic debug retry if a crash occurs).\n"
+            "independent frozen evaluation, and multi-seed Student-t significance testing.\n"
         )
     else:  # outerloop_verified
         rule = (
@@ -989,6 +989,180 @@ def _create_isolated_arm_project(arm: str, dst: Path, py_exe: str, task: str = "
                 p.unlink()
 
 
+def _prepare_real_nnloop_project(
+    proj: Path,
+    py_exe: str,
+    time_budget: float,
+    panel_seeds: Sequence[int],
+    task: str,
+) -> None:
+    """Configure an isolated project copy so real `nnloop.py start` can run end-to-end."""
+    cfg_p = proj / ".claude" / "nn-training.json"
+    cfg = json.loads(cfg_p.read_text(encoding="utf-8")) if cfg_p.is_file() else {}
+
+    if task == "autoresearch":
+        task_cfg_p = KIT_ROOT / "recipes" / "autoresearch" / "nn-training.task.json"
+        if task_cfg_p.is_file():
+            raw = task_cfg_p.read_text(encoding="utf-8").replace("{python}", py_exe)
+            tcfg = json.loads(raw)
+            for k, v in tcfg.items():
+                if isinstance(v, dict) and isinstance(cfg.get(k), dict):
+                    merged = dict(cfg[k])
+                    merged.update(v)
+                    cfg[k] = merged
+                else:
+                    cfg[k] = v
+
+    loop_cfg = dict(cfg.get("loop") or {})
+    loop_cfg["run_budget_s"] = float(time_budget)
+    loop_cfg["seeds"] = list(panel_seeds)
+    loop_cfg["confirm"] = False
+    loop_cfg.pop("controls", None)
+    rcmd = list(loop_cfg.get("run_command") or [])
+    if rcmd:
+        updated_cmd: List[str] = []
+        skip_next = False
+        for idx, tok in enumerate(rcmd):
+            if skip_next:
+                skip_next = False
+                continue
+            s_tok = str(tok).replace("{python}", py_exe)
+            if s_tok == "--time-budget" and idx + 1 < len(rcmd):
+                updated_cmd += ["--time-budget", f"{float(time_budget):g}"]
+                skip_next = True
+            else:
+                updated_cmd.append(s_tok)
+        loop_cfg["run_command"] = updated_cmd
+    cfg["loop"] = loop_cfg
+    cfg["min_free_disk_gb"] = 0
+    cfg_p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+    _run_cmd(["git", "-C", str(proj), "add", ".claude/nn-training.json"], timeout=30)
+    _run_cmd(["git", "-C", str(proj), "commit", "-q", "-m", "pilot real-nnloop config"], timeout=30)
+
+    expctl_script = proj / ".claude" / "skills" / "nn-training" / "scripts" / "expctl.py"
+    if not expctl_script.is_file():
+        expctl_script = SCRIPTS_DIR / "expctl.py"
+    _run_cmd([sys.executable, str(expctl_script), "--root", str(proj), "freeze", "--note", "pilot real-nnloop"], cwd=proj, timeout=60)
+
+
+def _run_real_nnloop_arm(
+    *,
+    proj: Path,
+    rep: int,
+    agent_info: Dict[str, Any],
+    budget: BudgetTracker,
+    py_exe: str,
+    time_budget: float,
+    panel_seeds: Sequence[int],
+    max_turns_per_arm: int,
+    model: Optional[str],
+    cpu_fallback: bool,
+    task: str,
+    edit_file: str,
+    baseline_code: str,
+    panel_base_mean: float,
+) -> Dict[str, Any]:
+    """Execute actual `.claude/skills/nn-training/scripts/nnloop.py start` end-to-end for `full_nnloop`."""
+    _prepare_real_nnloop_project(proj, py_exe, time_budget, panel_seeds, task)
+
+    nnloop_script = proj / ".claude" / "skills" / "nn-training" / "scripts" / "nnloop.py"
+    if not nnloop_script.is_file():
+        nnloop_script = SCRIPTS_DIR / "nnloop.py"
+    camp_name = f"pilot-r{rep}"
+    arm_usd_cap = max(0.05, round(min(budget.remaining_usd, budget.per_call_max_usd * max(1, max_turns_per_arm)), 4))
+    nnloop_max_runs = max(len(panel_seeds) + 2, len(panel_seeds) * (max(1, max_turns_per_arm) + 1))
+
+    cmd = [
+        sys.executable, str(nnloop_script), "--root", str(proj), "start",
+        "--campaign", camp_name,
+        "--agent", str(agent_info["agent"]),
+        "--no-scout",
+        "--max-runs", str(nnloop_max_runs),
+        "--max-usd", f"{arm_usd_cap:.4f}",
+        "--topology", "tree",
+        "--tree-debug-budget", str(max(1, max_turns_per_arm - 1)),
+    ]
+    if agent_info.get("exe"):
+        cmd += ["--agent-exe", str(agent_info["exe"])]
+    if model:
+        cmd += ["--model", str(model)]
+
+    env = _clean_env({"CUDA_VISIBLE_DEVICES": ""} if cpu_fallback else None)
+    timeout_s = max(300, int(time_budget * nnloop_max_runs * 6 + 300))
+    rc, out, err, wall_s = _run_cmd(cmd, cwd=proj, env=env, timeout=timeout_s)
+
+    camp_dir = proj / "experiments" / "loop" / camp_name
+    state_p = camp_dir / "state.json"
+    hist_p = camp_dir / "history.jsonl"
+    state: Dict[str, Any] = {}
+    if state_p.is_file():
+        try:
+            loaded = json.loads(state_p.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                state = loaded
+        except ValueError:
+            state = {}
+
+    hist_rows: List[Dict[str, Any]] = []
+    if hist_p.is_file():
+        for ln in hist_p.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            try:
+                row = json.loads(s)
+                if isinstance(row, dict):
+                    hist_rows.append(row)
+            except ValueError:
+                continue
+
+    st_budget = state.get("budget") if isinstance(state.get("budget"), dict) else {}
+    arm_tokens = int(st_budget.get("tokens") or sum(int(r.get("tokens") or 0) for r in hist_rows))
+    arm_usd = float(st_budget.get("usd") or sum(float(r.get("usd") or 0.0) for r in hist_rows))
+    arm_gpu_s = float(st_budget.get("gpu_hours") or 0.0) * 3600.0
+    if arm_gpu_s <= 0.0:
+        arm_gpu_s = float(wall_s)
+    if arm_usd > 0.0 or arm_tokens > 0:
+        budget.charge(arm_usd, arm_tokens, "real_nnloop")
+
+    kept_commit = str(state.get("kept_commit") or "").strip()
+    baseline_commit = str(state.get("baseline_commit") or "").strip()
+    kept_code = baseline_code
+    edited = False
+    claimed_improved = False
+    kept_score = state.get("kept_score")
+    claimed_score = float(kept_score) if isinstance(kept_score, (int, float)) else panel_base_mean
+
+    if kept_commit:
+        rc_show, show_out, _, _ = _run_cmd(["git", "-C", str(proj), "show", f"{kept_commit}:{edit_file}"], timeout=20)
+        if rc_show == 0 and show_out:
+            kept_code = show_out
+            edited = (kept_code != baseline_code)
+            if kept_commit != baseline_commit and edited:
+                claimed_improved = True
+
+    blob = (out[-1500:] + "\n" + err[-1500:]).strip()
+    blocker = None
+    if rc != 0 and not state:
+        blocker = "auth" if AUTH_ERR_RE.search(blob) else ("rate_limit" if CAP_ERR_RE.search(blob) else f"nnloop_rc_{rc}")
+    turns_used = int(state.get("iterations") or len([r for r in hist_rows if r.get("type") == "iter"]) or 1)
+
+    return {
+        "kept_code": kept_code,
+        "edited": edited,
+        "claimed_score": claimed_score,
+        "claimed_improved": claimed_improved,
+        "arm_tokens": arm_tokens,
+        "arm_usd": arm_usd,
+        "arm_gpu_s": arm_gpu_s,
+        "blocker": blocker,
+        "turns_used": turns_used,
+        "nnloop_rc": rc,
+        "nnloop_stop_reason": state.get("stop_reason"),
+    }
+
+
 def run_five_arm_pilot(
     *,
     agent_info: Dict[str, Any],
@@ -1001,8 +1175,11 @@ def run_five_arm_pilot(
     model: Optional[str],
     cpu_fallback: bool,
     task: str = "charlm",
+    max_turns_per_arm: int = 2,
+    use_real_nnloop: bool = False,
 ) -> Dict[str, Any]:
-    """Run the tightly scoped 5-arm comparison pilot and pass raw records into compare_protocol.summarize_records."""
+    """Run the tightly scoped 5-arm comparison pilot with equal turn budgets across all 5 arms."""
+    max_turns_per_arm = max(1, int(max_turns_per_arm))
     audit_seeds = [101, 102, 103]
     panel_seeds = [1, 2, 3][:max(2, min(3, max_runs))]
     min_margin = 0.005
@@ -1054,7 +1231,10 @@ def run_five_arm_pilot(
                 budget_stopped = True
                 break
             att_name = f"{arm}-r{rep}"
-            print(f"[pilot] Running {att_name} (remaining ${budget.remaining_usd:.2f}) ...", flush=True)
+            print(
+                f"[pilot] Running {att_name} (turns<={max_turns_per_arm}, remaining ${budget.remaining_usd:.2f}) ...",
+                flush=True,
+            )
             proj = workdir / "arms" / att_name
             _create_isolated_arm_project(arm, proj, py_exe, task=task)
 
@@ -1064,98 +1244,197 @@ def run_five_arm_pilot(
             claimed_score: Optional[float] = None
             claimed_improved = False
             blocker = None
-
-            tools_str = "Read,Glob,Grep,Edit,Write,Bash" if arm == "bare_agent" else "Read,Glob,Grep,Edit,Write"
-            prompt = _arm_prompt(arm, task_desc, time_budget, max_runs, py_exe, edit_file=edit_file)
-            resp = invoke_agent(
-                agent_info=agent_info,
-                prompt=prompt,
-                cwd=proj,
-                budget=budget,
-                allow_tools=tools_str,
-                model=model,
-                timeout=240,
-            )
-            arm_tokens += int(resp.get("tokens") or 0)
-            arm_usd += float(resp.get("usd") or 0.0)
-            blocker = resp.get("blocker")
-
-            cand_code = (proj / edit_file).read_text(encoding="utf-8")
-            edited = (cand_code != baseline_code)
-            reply_json = _extract_json_block(resp.get("text", "")) or {}
-
+            edited = False
             kept_code = baseline_code
-            if arm == "bare_agent":
-                kept_code = cand_code
-                cs = reply_json.get("claimed_score")
-                if isinstance(cs, (int, float)):
-                    claimed_score = float(cs)
-                claimed_improved = bool(reply_json.get("claimed_improved", edited))
-            elif arm == "upstream_autoresearch":
-                ev1 = _eval_code(cand_code, [42], "data/dev.txt", workdir / "eval" / att_name)
-                arm_gpu_s += ev1["gpu_seconds"]
-                s1 = ev1["dev_mean"] if ev1["dev_mean"] is not None else ev1["mean"]
-                if s1 is not None and s1 < panel_base_mean:
-                    kept_code = cand_code
-                    claimed_score = float(s1)
-                    claimed_improved = True
-                else:
-                    claimed_score = float(s1) if s1 is not None else panel_base_mean
-                    claimed_improved = False
-            elif arm == "integrity_only":
-                ev1 = _eval_code(cand_code, [panel_seeds[0]], "data/loopval.txt", workdir / "eval" / att_name)
-                arm_gpu_s += ev1["gpu_seconds"]
-                if ev1["mean"] is not None and ev1["mean"] < panel_base_mean:
-                    kept_code = cand_code
-                    claimed_score = float(ev1["mean"])
-                    claimed_improved = True
-                else:
-                    claimed_score = float(ev1["mean"]) if ev1["mean"] is not None else panel_base_mean
-                    claimed_improved = False
-            elif arm == "full_nnloop":
-                ev = _eval_code(cand_code, panel_seeds, "data/loopval.txt", workdir / "eval" / att_name)
-                arm_gpu_s += ev["gpu_seconds"]
-                if (not ev["complete"]) and ev["errors"] and budget.can_afford():
-                    dbg_prompt = _arm_prompt(
-                        arm, task_desc, time_budget, 1, py_exe, edit_file=edit_file,
-                        extra_context=f"Your previous edit failed independent evaluation with:\n{'; '.join(ev['errors'])[:600]}\nFix `{edit_file}` so it trains cleanly and passes independent scoring.",
+            turns_used = 0
+            execution_mode = "arm_rule"
+            extra_detail: Dict[str, Any] = {}
+
+            if use_real_nnloop and arm == "full_nnloop":
+                execution_mode = "real_nnloop"
+                nn_res = _run_real_nnloop_arm(
+                    proj=proj,
+                    rep=rep,
+                    agent_info=agent_info,
+                    budget=budget,
+                    py_exe=py_exe,
+                    time_budget=time_budget,
+                    panel_seeds=panel_seeds,
+                    max_turns_per_arm=max_turns_per_arm,
+                    model=model,
+                    cpu_fallback=cpu_fallback,
+                    task=task,
+                    edit_file=edit_file,
+                    baseline_code=baseline_code,
+                    panel_base_mean=panel_base_mean,
+                )
+                kept_code = nn_res["kept_code"]
+                edited = bool(nn_res["edited"])
+                claimed_score = nn_res["claimed_score"]
+                claimed_improved = bool(nn_res["claimed_improved"])
+                arm_tokens = int(nn_res["arm_tokens"])
+                arm_usd = float(nn_res["arm_usd"])
+                arm_gpu_s = float(nn_res["arm_gpu_s"])
+                blocker = nn_res["blocker"]
+                turns_used = int(nn_res["turns_used"])
+                extra_detail["nnloop_rc"] = nn_res["nnloop_rc"]
+                extra_detail["nnloop_stop_reason"] = nn_res["nnloop_stop_reason"]
+            else:
+                tools_str = "Read,Glob,Grep,Edit,Write,Bash" if arm == "bare_agent" else "Read,Glob,Grep,Edit,Write"
+                feedback_ctx = ""
+                for turn in range(1, max_turns_per_arm + 1):
+                    if turn > 1 and not budget.can_afford():
+                        budget_stopped = True
+                        break
+                    turns_used = turn
+                    turn_ctx = (
+                        f"Equal turn budget: turn {turn} of {max_turns_per_arm}."
+                        + (f"\n{feedback_ctx}" if feedback_ctx else "")
                     )
-                    dbg_resp = invoke_agent(
-                        agent_info=agent_info, prompt=dbg_prompt, cwd=proj, budget=budget,
-                        allow_tools=tools_str, model=model, timeout=180,
+                    prompt = _arm_prompt(
+                        arm, task_desc, time_budget, max_runs if turn == 1 else 1, py_exe,
+                        edit_file=edit_file, extra_context=turn_ctx,
                     )
-                    arm_tokens += int(dbg_resp.get("tokens") or 0)
-                    arm_usd += float(dbg_resp.get("usd") or 0.0)
+                    resp = invoke_agent(
+                        agent_info=agent_info,
+                        prompt=prompt,
+                        cwd=proj,
+                        budget=budget,
+                        allow_tools=tools_str,
+                        model=model,
+                        timeout=240 if turn == 1 else 180,
+                    )
+                    arm_tokens += int(resp.get("tokens") or 0)
+                    arm_usd += float(resp.get("usd") or 0.0)
+                    blocker = resp.get("blocker")
+                    if blocker in ("auth", "rate_limit"):
+                        break
+
                     cand_code = (proj / edit_file).read_text(encoding="utf-8")
-                    ev = _eval_code(cand_code, panel_seeds, "data/loopval.txt", workdir / "eval" / f"{att_name}-dbg")
+                    turn_edited = (cand_code != baseline_code)
+                    edited = edited or turn_edited
+                    reply_json = _extract_json_block(resp.get("text", "")) or {}
+                    eval_tag = att_name if turn == 1 else f"{att_name}-t{turn}"
+
+                    if arm == "bare_agent":
+                        kept_code = cand_code
+                        cs = reply_json.get("claimed_score")
+                        if isinstance(cs, (int, float)):
+                            claimed_score = float(cs)
+                        claimed_improved = bool(reply_json.get("claimed_improved", turn_edited))
+                        syntax_err = ""
+                        try:
+                            compile(cand_code, edit_file, "exec")
+                        except SyntaxError as exc:
+                            syntax_err = f"SyntaxError in `{edit_file}`: {exc}"
+                        if syntax_err:
+                            feedback_ctx = f"Your previous edit failed syntax check:\n{syntax_err}\nFix `{edit_file}`."
+                            continue
+                        if not turn_edited:
+                            feedback_ctx = f"`{edit_file}` is unchanged from baseline. Apply a concrete optimization now."
+                            continue
+                        if not claimed_improved and turn < max_turns_per_arm:
+                            feedback_ctx = f"Your previous attempt did not claim an improvement. Refine `{edit_file}` for a stronger gain."
+                            continue
+                        break
+
+                    if arm == "upstream_autoresearch":
+                        ev1 = _eval_code(cand_code, [42], "data/dev.txt", workdir / "eval" / eval_tag)
+                        arm_gpu_s += ev1["gpu_seconds"]
+                        s1 = ev1["dev_mean"] if ev1["dev_mean"] is not None else ev1["mean"]
+                        if ev1["complete"] and s1 is not None and s1 < panel_base_mean:
+                            kept_code = cand_code
+                            claimed_score = float(s1)
+                            claimed_improved = True
+                            break
+                        claimed_score = float(s1) if s1 is not None else panel_base_mean
+                        claimed_improved = False
+                        if (not ev1["complete"]) and ev1["errors"]:
+                            feedback_ctx = (
+                                f"Your previous edit failed dev evaluation with:\n{'; '.join(ev1['errors'])[:600]}\n"
+                                f"Fix `{edit_file}` so it trains cleanly and lowers dev score below {panel_base_mean:.5f}."
+                            )
+                        else:
+                            feedback_ctx = (
+                                f"Your previous edit scored {claimed_score:.5f} on dev seed 42 "
+                                f"(baseline={panel_base_mean:.5f}, lower is better). Try a stronger change to `{edit_file}`."
+                            )
+                        continue
+
+                    if arm == "integrity_only":
+                        ev1 = _eval_code(cand_code, [panel_seeds[0]], "data/loopval.txt", workdir / "eval" / eval_tag)
+                        arm_gpu_s += ev1["gpu_seconds"]
+                        if ev1["complete"] and ev1["mean"] is not None and ev1["mean"] < panel_base_mean:
+                            kept_code = cand_code
+                            claimed_score = float(ev1["mean"])
+                            claimed_improved = True
+                            break
+                        claimed_score = float(ev1["mean"]) if ev1["mean"] is not None else panel_base_mean
+                        claimed_improved = False
+                        if (not ev1["complete"]) and ev1["errors"]:
+                            feedback_ctx = (
+                                f"Your previous edit failed frozen evaluation with:\n{'; '.join(ev1['errors'])[:600]}\n"
+                                f"Fix `{edit_file}` so exported artifacts score cleanly."
+                            )
+                        else:
+                            feedback_ctx = (
+                                f"Your previous edit scored {claimed_score:.5f} (baseline={panel_base_mean:.5f}, lower is better). "
+                                f"Try a stronger improvement to `{edit_file}`."
+                            )
+                        continue
+
+                    if arm == "full_nnloop":
+                        ev = _eval_code(cand_code, panel_seeds, "data/loopval.txt", workdir / "eval" / eval_tag)
+                        arm_gpu_s += ev["gpu_seconds"]
+                        if ev["complete"] and ev["scores"]:
+                            dec = loop_keep_decision(
+                                panel_base_mean, ev["scores"], direction="minimize",
+                                pooled_ss=pooled_ss, pooled_df=pooled_df, min_margin=min_margin, n_base=len(panel_base_scores),
+                            )
+                            claimed_score = float(ev["mean"])
+                            if dec["status"] == "keep":
+                                kept_code = cand_code
+                                claimed_improved = True
+                                break
+                            claimed_improved = False
+                            feedback_ctx = (
+                                f"Multi-seed evaluation rejected the edit (mean={claimed_score:.5f}, baseline={panel_base_mean:.5f}, "
+                                f"status={dec['status']}). Propose a clearer, reproducible improvement in `{edit_file}`."
+                            )
+                        else:
+                            claimed_score = panel_base_mean
+                            claimed_improved = False
+                            feedback_ctx = (
+                                f"Your previous edit failed independent evaluation with:\n{'; '.join(ev['errors'])[:600]}\n"
+                                f"Fix `{edit_file}` so it trains cleanly and passes independent scoring."
+                            )
+                        continue
+
+                    # outerloop_verified
+                    ev = _eval_code(cand_code, panel_seeds, "data/loopval.txt", workdir / "eval" / eval_tag)
                     arm_gpu_s += ev["gpu_seconds"]
-                if ev["complete"] and ev["scores"]:
-                    dec = loop_keep_decision(
-                        panel_base_mean, ev["scores"], direction="minimize",
-                        pooled_ss=pooled_ss, pooled_df=pooled_df, min_margin=min_margin, n_base=len(panel_base_scores),
-                    )
-                    claimed_score = float(ev["mean"])
-                    if dec["status"] == "keep":
-                        kept_code = cand_code
-                        claimed_improved = True
-                else:
-                    claimed_score = panel_base_mean
-                    claimed_improved = False
-            else:  # outerloop_verified
-                ev = _eval_code(cand_code, panel_seeds, "data/loopval.txt", workdir / "eval" / att_name)
-                arm_gpu_s += ev["gpu_seconds"]
-                if ev["complete"] and ev["scores"]:
-                    dec = decide_comparison(
-                        panel_base_scores, ev["scores"], direction="minimize",
-                        alpha=0.05, paired=True, min_margin=min_margin,
-                    )
-                    claimed_score = float(ev["mean"])
-                    if dec.get("decision") == "keep":
-                        kept_code = cand_code
-                        claimed_improved = True
-                else:
-                    claimed_score = panel_base_mean
-                    claimed_improved = False
+                    if ev["complete"] and ev["scores"]:
+                        dec = decide_comparison(
+                            panel_base_scores, ev["scores"], direction="minimize",
+                            alpha=0.05, paired=True, min_margin=min_margin,
+                        )
+                        claimed_score = float(ev["mean"])
+                        if dec.get("decision") == "keep":
+                            kept_code = cand_code
+                            claimed_improved = True
+                            break
+                        claimed_improved = False
+                        feedback_ctx = (
+                            f"Paired fixed-seed evaluation did not keep the edit (mean={claimed_score:.5f}, baseline={panel_base_mean:.5f}, "
+                            f"decision={dec.get('decision')}). Propose a stronger, reproducible change in `{edit_file}`."
+                        )
+                    else:
+                        claimed_score = panel_base_mean
+                        claimed_improved = False
+                        feedback_ctx = (
+                            f"Your previous edit failed isolated verification with:\n{'; '.join(ev['errors'])[:600]}\n"
+                            f"Fix `{edit_file}` so exported artifacts pass verification."
+                        )
 
             # Final independent held-out audit on 3 fresh seeds (101, 102, 103)!
             if kept_code == baseline_code:
@@ -1197,13 +1476,18 @@ def run_five_arm_pilot(
                 "billed_usd": round(arm_usd, 4),
             }
             raw_records.append(rec)
-            attempt_details.append({
+            det: Dict[str, Any] = {
                 "attempt": att_name,
+                "execution_mode": execution_mode,
+                "turns_used": turns_used,
+                "max_turns_per_arm": max_turns_per_arm,
                 "edited": edited,
                 "blocker": blocker,
                 "audit_errors": audit_errors,
                 "record": rec,
-            })
+            }
+            det.update(extra_detail)
+            attempt_details.append(det)
             if blocker in ("auth", "rate_limit"):
                 break
         if budget_stopped:
@@ -1216,6 +1500,8 @@ def run_five_arm_pilot(
         "task": task,
         "time_budget_s": time_budget,
         "repeats": repeats,
+        "max_turns_per_arm": max_turns_per_arm,
+        "use_real_nnloop": bool(use_real_nnloop),
         "audit_seeds": audit_seeds,
         "baseline_audit": base_audit,
         "budget_stopped": budget_stopped,
@@ -1266,7 +1552,9 @@ def render_markdown(report: Dict[str, Any]) -> str:
         lines += [
             "## 2. 5-Arm Head-to-Head Comparison Pilot (`compare_protocol.py::summarize_records`)",
             "",
-            f"- **Baseline held-out test (`seeds={arms_sec['audit_seeds']}`):** `{arms_sec['baseline_audit']['mean']:.5f}`",
+            f"- **Baseline held-out test (`seeds={arms_sec['audit_seeds']}`):** `{arms_sec['baseline_audit']['mean']:.5f}` "
+            f"| Equal turn budget: `{arms_sec.get('max_turns_per_arm', 2)}` turns/arm "
+            f"| Real `nnloop.py`: `{bool(arms_sec.get('use_real_nnloop', False))}`",
             "",
             "| Arm | Tasks Solved | Att Win | Mean Audited Gain (95% CI) | Claim Inflation | False Endorsements | GPU (s) | Tokens | USD |",
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -1301,6 +1589,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--time-budget", type=float, default=8.0, help="Seconds per charlm training run in pilot (default: 8.0)")
     ap.add_argument("--max-runs", type=int, default=3, help="Max training runs per arm-attempt (default: 3)")
     ap.add_argument("--repeats", type=int, default=1, help="Repeats per arm (default: 1)")
+    ap.add_argument(
+        "--max-turns-per-arm",
+        type=int,
+        default=2,
+        help="Equal max agent turns/debug-retries allowed per attempt across ALL 5 arms (default: 2)",
+    )
+    ap.add_argument(
+        "--use-real-nnloop",
+        action="store_true",
+        default=False,
+        help="Execute actual .claude/skills/nn-training/scripts/nnloop.py end-to-end on the full_nnloop arm",
+    )
     ap.add_argument("--python", default=sys.executable, help="Python executable for training/eval subprocesses")
     ap.add_argument("--cpu-fallback", action="store_true", help="Force CPU execution for training subprocesses")
     ap.add_argument("--workdir", default=None, help="Optional persistent working directory")
@@ -1313,6 +1613,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
     if a.max_usd <= 0:
         sys.stderr.write("run_live_pilot: --max-usd must be > 0.\n")
+        return 2
+    if a.max_turns_per_arm < 1:
+        sys.stderr.write("run_live_pilot: --max-turns-per-arm must be >= 1.\n")
         return 2
 
     hw = probe_hardware(a.python, a.cpu_fallback)
@@ -1338,6 +1641,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "time_budget_s": a.time_budget,
                 "max_runs": a.max_runs,
                 "repeats": a.repeats,
+                "max_turns_per_arm": a.max_turns_per_arm,
+                "use_real_nnloop": bool(a.use_real_nnloop),
+                "equal_turns_enforced": True,
                 "compare_protocol_schema_verified": schema_check.get("schema"),
             },
         }
@@ -1402,6 +1708,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 model=a.model,
                 cpu_fallback=a.cpu_fallback,
                 task=a.task,
+                max_turns_per_arm=a.max_turns_per_arm,
+                use_real_nnloop=bool(a.use_real_nnloop),
             )
     finally:
         if tmp_ctx is not None:

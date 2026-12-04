@@ -1,4 +1,4 @@
-# Recipes & Zero-Edit Integration Guide (`nn-training-harness` v4.0.0)
+# Recipes & Zero-Edit Integration Guide (`nn-training-harness` v6.0.0)
 
 Start in 60 seconds without modifying your training code, or adopt one of the 8 isolated opt-in `uv` SOTA ML & interop recipe packs (keeping the harness core 100% Python 3.8+ standard library with zero dependencies).
 
@@ -71,18 +71,22 @@ Then run `nn freeze` and `nn score <run> --isolate`.
 
 ## 4. Eight Opt-In Isolated `uv` SOTA & Interop Recipe Packs (`recipes/`)
 
-Each pack carries its own isolated `pyproject.toml`, `nn-training.task.json`, runnable starter/check script, and `README.md`—core harness installs pull **zero** third-party packages.
+Each pack carries its own isolated `pyproject.toml`, `nn-training.task.json`, runnable script(s), and `README.md`—core harness installs pull **zero** third-party packages. To set accurate expectations, every pack is explicitly classified by what is actually shipped in this repository:
 
-| Pack | Path | 2026 SOTA Stack & Governance |
-|---|---|---|
-| **1. Pretraining** | `recipes/pretrain/` | TorchTitan v0.4 / Modded-NanoGPT · NorMuon + Polar Express + CWD + WSD · MXFP8 / 4-pillar NVFP4 · `preflight_check` |
-| **2. RLVR & Post-Training** | `recipes/rlvr/` | Unsloth / TRL v1.0 / veRL · Dr.GRPO, DAPO, CISPO, GSPO, OPSD · Merge-Aware BF16 LoRA · TITO & Trackio MCP |
-| **3. FLoRa Floodgates** | `recipes/flora-floodgates/` | FLoRa (`arXiv:2611.33896`) Looped Multi-Token Predictor · 4-Stage Plan→Train→Eval→Export + lossless parity gate |
-| **4. Autoresearch Compat** | `recipes/autoresearch/` | Pinned `karpathy/autoresearch` (`228791fb`) · seed propagation, dual clocks, trusted factory + logit `val_bpb` verifier |
-| **5. Tabular & Time-Series** | `recipes/tabular-ts/` | AutoGluon v1.6 `extreme` / Chronos-2 / GBDT Triad / AIDE ML · GroupKFold `<0.90` AUC & label-perturbation leak audit · TabPFN-3.5 NC-weight license guard |
-| **6. GEPA Prompt Compiler** | `recipes/gepa/` | DSPy v3.5.0 GEPA Pareto reflective evolution + RLM + pure-stdlib `export_traces.py` stratified trace exporter + `prompt-proof` optimizer handoff |
-| **7. AutoKernel & MAP-Elites** | `recipes/autokernel/` | RightNow AutoKernel / Triton v3.9 / TileLang v0.1.15 / OpenEvolve v0.4.1 / ShinkaEvolve multi-island MAP-Elites + 5-stage correctness bench |
-| **8. Harbor & Cloud Sandboxes** | `recipes/harbor/` | Bidirectional Harbor / Terminal-Bench (`task.toml` / `task.yaml`) ↔ `nn-training.task.json` converter + air-gapped Docker runner & Modal/Daytona blueprints |
+- **Live CUDA Smoke Trainers** (`autoresearch`, `pretrain`, `flora-floodgates`): Ship runnable PyTorch CUDA/CPU smoke training scripts on compact synthetic corpora paired with independent frozen verifiers (`independent_eval.py`, `check_preflight.py`, `flora_export_verify.py`). They verify end-to-end harness mechanics on real PyTorch runs; they are **not** full-scale distributed trainers.
+- **Interop & Trace Tooling** (`harbor`, `gepa`): Ship complete pure-stdlib interop and trace-export utilities (`harbor_adapter.py`, `cloud_sandboxes.py`, `export_traces.py`, `gepa_handoff.py`). Note that `gepa_handoff.py` is a metric-contract validator—no `dspy.GEPA` optimization driver is bundled.
+- **Lightweight Verifier Checkers / Guard Stubs** (`autokernel`, `rlvr`, `tabular-ts`): Ship pure-stdlib verification/guard scripts (`bench_5stage.py`, `check_tito_parity.py`, `license_guard.py`) and harness task configs only—**zero** bundled Triton/CUDA/GRPO/GBDT training scripts. Plug your own training code into these guards.
+
+| Pack | Path | Tier / Maturity | What Actually Ships Here (vs. External Stack) |
+|---|---|---|---|
+| **1. Pretraining** | `recipes/pretrain/` | **Live CUDA Smoke Trainer** | `smoke_pretrain.py` + `check_preflight.py` (real PyTorch CUDA/CPU smoke trainer & Stage-2 preflight validator; blueprint config for TorchTitan / NorMuon / WSD stacks) |
+| **2. FLoRa Floodgates** | `recipes/flora-floodgates/` | **Live CUDA Smoke Trainer** | `smoke_flora.py` + `flora_export_verify.py` (real PyTorch CUDA/CPU looped multi-token smoke trainer + lossless parity verifier) |
+| **3. Autoresearch Compat** | `recipes/autoresearch/` | **Live CUDA Smoke Trainer** | `adapter_train.py` + `model_factory.py` + `independent_eval.py` (real PyTorch CUDA/CPU BigramLM trainer + trusted-factory logit `val_bpb` verifier) |
+| **4. Harbor & Cloud Sandboxes** | `recipes/harbor/` | **Interop & Trace Tooling** | `harbor_adapter.py` + `cloud_sandboxes.py` (full stdlib bidirectional Harbor / Terminal-Bench converter, air-gapped Docker runner & Modal/Daytona specs) |
+| **5. GEPA Prompt Compiler** | `recipes/gepa/` | **Interop & Trace Tooling** | `export_traces.py` (full stdlib stratified trace exporter) + `gepa_handoff.py` (reflective metric contract validator; bring your own `dspy.GEPA` optimizer) |
+| **6. AutoKernel & MAP-Elites** | `recipes/autokernel/` | **Lightweight Verifier Checker / Guard Stub** | `bench_5stage.py` (pure-stdlib 5-stage correctness/latency checker stub + MAP-Elites task config; zero bundled Triton/CUDA/TileLang training code) |
+| **7. RLVR & Post-Training** | `recipes/rlvr/` | **Lightweight Verifier Checker / Guard Stub** | `check_tito_parity.py` (pure-stdlib TITO ID/logprob parity, BF16 LoRA merge & MAD confidence checker; zero bundled Unsloth/TRL/veRL training code) |
+| **8. Tabular & Time-Series** | `recipes/tabular-ts/` | **Lightweight Verifier Checker / Guard Stub** | `license_guard.py` (pure-stdlib TabPFN non-commercial checkpoint guard + `nn audit-splits` task config; zero bundled AutoGluon/Chronos-2/GBDT training code) |
 
 ## 5. Local SQLite / Trackio Mirror & Sub-File `# EVOLVE-BLOCK`
 

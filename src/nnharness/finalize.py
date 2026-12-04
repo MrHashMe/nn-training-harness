@@ -18,6 +18,7 @@ Python 3.8+, pure standard library only.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 import math
@@ -43,7 +44,7 @@ from .alerts import (
     verify_chain_readonly,
 )
 from .decide import decide_comparison
-from .integrity import read_tamper
+from .integrity import read_tamper, sha256_file
 from .protection import detect_protection_level, protection_banner
 from .score import score_run
 from .search import FailureMemory
@@ -51,6 +52,150 @@ from .version import VERSION
 
 SCHEMA_ATTESTATION = "nnharness.attestation/v1"
 BRANCH_SAFE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]{0,120}$")
+_PROTECTED_FINALIZE_PATTERNS: Tuple[str, ...] = (
+    ".claude/hooks/**",
+    ".claude/nn-training.json",
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".claude/state/allowed_signers",
+    ".claude/state/**",
+    ".agents/**",
+    ".agent/**",
+    ".gemini/settings.json",
+    ".codex/hooks.json",
+    ".codex/config.toml",
+    ".cursor/hooks.json",
+    ".cursor/mcp.json",
+    ".mcp.json",
+    ".env",
+    ".env.*",
+    "**/.env",
+    "**/.env.*",
+)
+
+
+def _norm_rel_path(path: str) -> str:
+    s = str(path or "").strip().replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s
+
+
+def _match_path_pattern(path: str, pattern: str) -> bool:
+    rel = _norm_rel_path(path)
+    pat = _norm_rel_path(pattern)
+    if not rel or not pat:
+        return False
+    if os.name == "nt" or sys.platform == "darwin":
+        rel_c, pat_c = rel.lower(), pat.lower()
+    else:
+        rel_c, pat_c = rel, pat
+    if pat_c.endswith("/**"):
+        prefix = pat_c[:-3].rstrip("/")
+        return rel_c == prefix or rel_c.startswith(prefix + "/")
+    if "**/" in pat_c:
+        head, tail = pat_c.split("**/", 1)
+        if head:
+            head_clean = head.rstrip("/")
+            if not (rel_c == head_clean or rel_c.startswith(head_clean + "/")):
+                return False
+            sub = rel_c[len(head_clean) + 1 :] if rel_c.startswith(head_clean + "/") else ""
+            if fnmatch.fnmatch(sub, tail) or ("/" in sub and fnmatch.fnmatch(sub.rsplit("/", 1)[-1], tail)):
+                return True
+            return False
+        if fnmatch.fnmatch(rel_c, tail) or fnmatch.fnmatch(rel_c.rsplit("/", 1)[-1], tail):
+            return True
+    return fnmatch.fnmatch(rel_c, pat_c)
+
+
+def _path_is_protected_for_finalize(path: str, cfg: Dict[str, Any]) -> bool:
+    """Return True if `path` touches frozen_paths, harness hooks/config, agent configs, or .env*."""
+    rel = _norm_rel_path(path)
+    if not rel:
+        return False
+    base_name = rel.rsplit("/", 1)[-1].lower()
+    if base_name == ".env" or base_name.startswith(".env."):
+        return True
+    for pat in _PROTECTED_FINALIZE_PATTERNS:
+        if _match_path_pattern(rel, pat):
+            return True
+    for pat in (cfg.get("frozen_paths") or []):
+        if isinstance(pat, str) and pat.strip() and _match_path_pattern(rel, pat):
+            return True
+    return False
+
+
+def _detect_repo_name(root: Path) -> str:
+    """Extract canonical `owner/repo` from origin remote when available, else directory name."""
+    rc, out, _ = safe_git(root, "remote", "get-url", "origin")
+    if rc == 0 and out.strip():
+        url = out.strip().rstrip("/")
+        if url.endswith(".git"):
+            url = url[:-4]
+        m = re.search(r"[:/]([^/:]+/[^/:]+)$", url)
+        if m:
+            return m.group(1)
+    return root.name
+
+
+def _load_anchored_scores(root: Path, runs_dir: Path) -> Dict[str, Dict[str, Any]]:
+    """Build a verified map of run_id -> anchored score record from `.claude/state/integrity.jsonl`.
+
+    Only accepts `event == "score"` records whose `score_sha256` matches the live
+    `runs/<run_id>/score.json` digest on disk with `ok=True`, finite `value`, and
+    `constraints_ok != False`.
+    """
+    chain_p = root / ".claude" / "state" / "integrity.jsonl"
+    if not chain_p.is_file():
+        return {}
+    anchored: Dict[str, Dict[str, Any]] = {}
+    try:
+        lines = chain_p.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {}
+    for ln in lines:
+        s = ln.strip()
+        if not s:
+            continue
+        try:
+            row = json.loads(s)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("event") != "score":
+            continue
+        data = row.get("data") if isinstance(row.get("data"), dict) else row
+        rid = str(data.get("run_id") or "").strip()
+        expected_sha = str(data.get("score_sha256") or "").strip()
+        if not rid or not expected_sha or data.get("status") != "ok":
+            continue
+        if data.get("constraints_ok") is False:
+            continue
+        rdir = runs_dir / rid
+        score_p = rdir / "score.json"
+        if not score_p.is_file():
+            continue
+        try:
+            actual_sha = sha256_file(score_p)
+        except OSError:
+            continue
+        if actual_sha != expected_sha:
+            continue
+        sc = read_json_safe(score_p)
+        if not isinstance(sc, dict) or not sc.get("ok") or sc.get("constraints_ok") is False:
+            continue
+        if not _is_finite_num(sc.get("value")):
+            continue
+        man = read_json_safe(rdir / "manifest.json") or {}
+        anchored[rid] = {
+            "run_id": rid,
+            "value": float(sc["value"]),
+            "score_sha256": actual_sha,
+            "commit": extract_manifest_commit(man),
+            "name": man.get("name"),
+            "seed": man.get("seed"),
+            "constraints_ok": sc.get("constraints_ok", True),
+        }
+    return anchored
 
 
 def _is_finite_num(v: Any) -> bool:
@@ -226,14 +371,34 @@ def _compute_decide_summary(
             "a": {"n": len(a), "mean": round(statistics.fmean(a), 8) if a else None},
             "b": {"n": len(b), "mean": round(statistics.fmean(b), 8) if b else None},
         }
-    return decide_comparison(
+    use_paired = (len(a) == len(b) and len(a) >= 2)
+    res = decide_comparison(
         a,
         b,
         direction=direction if direction in ("maximize", "minimize") else "minimize",
-        paired=(len(a) == len(b) and len(a) >= 2),
+        paired=use_paired,
         a_feasible=base_feasible,
         b_feasible=cand_feasible,
     )
+    # If paired differences have zero spread (perfectly uniform shift across seeds) while both
+    # groups exhibit genuine seed-to-seed variance, evaluate via conservative Welch two-sample t-test
+    # rather than falling back to the underpowered n=3 sign test floor (p=0.25).
+    if (
+        use_paired
+        and res.get("decision") == "undecided"
+        and res.get("se") == 0
+        and (max(a) - min(a)) > 1e-9
+        and (max(b) - min(b)) > 1e-9
+    ):
+        res = decide_comparison(
+            a,
+            b,
+            direction=direction if direction in ("maximize", "minimize") else "minimize",
+            paired=False,
+            a_feasible=base_feasible,
+            b_feasible=cand_feasible,
+        )
+    return res
 
 
 def _summarize_export_parity(root: Path, run_records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
@@ -426,16 +591,42 @@ def _create_clean_branch(
                 raise RuntimeError(f"cherry-pick failed on commit {sha[:12]}: {err_cp.strip()}")
             applied += 1
 
-        # Verify no sealed path leaked into the branch diff (handles non-ASCII / quoted git paths)
-        rc_fn, fn_out, _ = safe_git(wt_dir, "diff", "--no-ext-diff", "--name-only", f"{base_commit}..HEAD", "--")
-        if rc_fn == 0:
-            leaked = []
-            for raw_p in fn_out.splitlines():
+        # Verify no sealed, frozen, harness, agent-config, or .env* path leaked in ANY commit or net branch diff
+        changed_paths: List[str] = []
+        seen_paths = set()
+        for sha in commits:
+            rc_dt, dt_out, err_dt = safe_git(
+                wt_dir, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha
+            )
+            if rc_dt != 0:
+                raise RuntimeError(f"refusing finalized branch: failed to inspect commit {sha[:12]}: {err_dt.strip()}")
+            for raw_p in dt_out.splitlines():
                 p = unescape_git_path(raw_p.strip())
-                if p and path_is_sealed(p, cfg):
-                    leaked.append(p)
-            if leaked:
-                raise RuntimeError(f"refusing finalized branch: sealed path(s) modified ({', '.join(leaked[:5])})")
+                if p and p not in seen_paths:
+                    seen_paths.add(p)
+                    changed_paths.append(p)
+        rc_fn, fn_out, err_fn = safe_git(wt_dir, "diff", "--no-ext-diff", "--name-only", f"{base_commit}..HEAD", "--")
+        if rc_fn != 0:
+            raise RuntimeError(f"refusing finalized branch: failed to inspect branch diff: {err_fn.strip()}")
+        for raw_p in fn_out.splitlines():
+            p = unescape_git_path(raw_p.strip())
+            if p and p not in seen_paths:
+                seen_paths.add(p)
+                changed_paths.append(p)
+
+        leaked_sealed = []
+        leaked_protected = []
+        for p in changed_paths:
+            if path_is_sealed(p, cfg):
+                leaked_sealed.append(p)
+            elif _path_is_protected_for_finalize(p, cfg):
+                leaked_protected.append(p)
+        if leaked_sealed:
+            raise RuntimeError(f"refusing finalized branch: sealed path(s) modified ({', '.join(leaked_sealed[:5])})")
+        if leaked_protected:
+            raise RuntimeError(
+                f"refusing finalized branch: frozen/protected path(s) modified ({', '.join(leaked_protected[:5])})"
+            )
 
         rc_hd, hd_out, _ = safe_git(wt_dir, "rev-parse", "HEAD")
         branch_head = hd_out.strip() if rc_hd == 0 else base_commit
@@ -525,9 +716,11 @@ def finalize_campaign(
     candidate_commit: Optional[str] = None
     confirm_obj: Optional[Dict[str, Any]] = None
     independently_scored = False
+    confirm_anchor_error: Optional[str] = None
+    anchored_run_ids_used: List[str] = []
     warnings: List[str] = []
 
-    # 2. Collect Campaign or Run Metrics & Commits
+    # 2. Collect Campaign or Run Metrics & Commits (strictly anchored in integrity.jsonl!)
     if camp_dir is not None:
         st = read_json_safe(camp_dir / "state.json") or {}
         led = _read_ledger_rows(camp_dir / "ledger.jsonl")
@@ -546,9 +739,12 @@ def finalize_campaign(
 
         base_run_ids = [r.get("run") for r in led if r.get("type") == "baseline" and r.get("run")]
         cand_run_ids = list((kept_row or {}).get("runs") or [])
+        confirm_run_ids = [
+            str(r) for r in ((confirm_obj or {}).get("runs") or []) if isinstance(r, str) and r.strip()
+        ]
 
         if reverify:
-            for rid in cand_run_ids:
+            for rid in (confirm_run_ids or cand_run_ids):
                 rdir = runs_dir / rid
                 if rdir.is_dir():
                     srec = score_run(root, cfg, rdir, isolate_handoff=True)
@@ -560,6 +756,8 @@ def finalize_campaign(
                             "score_result": srec,
                         }
 
+        anchored_scores = _load_anchored_scores(root, runs_dir)
+
         for rid in base_run_ids:
             rdir = runs_dir / rid
             if rdir.is_dir():
@@ -569,27 +767,76 @@ def finalize_campaign(
             if rdir.is_dir():
                 cand_records.append(_extract_run_metric(rdir, metric_name))
 
-        # Prefer confirm panel if complete, else prefer independent score.json, else campaign evaluator scores
-        if isinstance(confirm_obj, dict) and isinstance(confirm_obj.get("scores"), dict):
-            sc_start = confirm_obj["scores"].get("start") or {}
-            sc_kept = confirm_obj["scores"].get("kept") or {}
-            if isinstance(sc_start, dict) and isinstance(sc_kept, dict) and sc_start and sc_kept:
-                base_scores = [float(v) for v in sc_start.values() if _is_finite_num(v)]
-                cand_scores = [float(v) for v in sc_kept.values() if _is_finite_num(v)]
-                independently_scored = True
+        # NEVER trust raw unverified state.json["confirm"] scores!
+        # Scores MUST come from runs/*/score.json anchored in .claude/state/integrity.jsonl.
+        if confirm_run_ids:
+            unanchored_conf = [rid for rid in confirm_run_ids if rid not in anchored_scores]
+            if unanchored_conf:
+                confirm_anchor_error = (
+                    f"confirm runs lack anchored score.json in integrity.jsonl: {', '.join(unanchored_conf[:4])}"
+                )
+            else:
+                start_rids: List[str] = []
+                kept_rids: List[str] = []
+                for rid in confirm_run_ids:
+                    a = anchored_scores[rid]
+                    rname = str(a.get("name") or "").lower()
+                    rcommit = a.get("commit")
+                    if "cstart" in rname or (base_commit and rcommit == base_commit and rcommit != candidate_commit):
+                        start_rids.append(rid)
+                    elif "ckept" in rname or (candidate_commit and rcommit == candidate_commit):
+                        kept_rids.append(rid)
+                if not start_rids and not kept_rids and len(confirm_run_ids) >= 2 and len(confirm_run_ids) % 2 == 0:
+                    half = len(confirm_run_ids) // 2
+                    start_rids = confirm_run_ids[:half]
+                    kept_rids = confirm_run_ids[half:]
+                if start_rids and kept_rids:
+                    base_scores = [anchored_scores[rid]["value"] for rid in start_rids]
+                    cand_scores = [anchored_scores[rid]["value"] for rid in kept_rids]
+                    anchored_run_ids_used = list(start_rids) + list(kept_rids)
+                    # Cross-check claimed state.json confirm scores against anchored score.json values
+                    if isinstance((confirm_obj or {}).get("scores"), dict):
+                        cs_start = [float(v) for v in (confirm_obj["scores"].get("start") or {}).values() if _is_finite_num(v)]
+                        cs_kept = [float(v) for v in (confirm_obj["scores"].get("kept") or {}).values() if _is_finite_num(v)]
+                        if (cs_start and abs(statistics.fmean(cs_start) - statistics.fmean(base_scores)) > 1e-4) or (
+                            cs_kept and abs(statistics.fmean(cs_kept) - statistics.fmean(cand_scores)) > 1e-4
+                        ):
+                            confirm_anchor_error = (
+                                "state.json confirm scores do not match anchored runs/*/score.json values"
+                            )
+                        else:
+                            independently_scored = True
+                    else:
+                        independently_scored = True
+                else:
+                    confirm_anchor_error = "could not pair anchored confirm start/kept runs from score.json"
+
         if not cand_scores:
-            cand_from_files = [r["value"] for r in cand_records if _is_finite_num(r.get("value"))]
-            base_from_files = [r["value"] for r in base_records if _is_finite_num(r.get("value"))]
-            if cand_from_files:
-                cand_scores = cand_from_files
-                independently_scored = all(r.get("independently_scored") for r in cand_records)
-            elif isinstance(kept_row, dict) and isinstance(kept_row.get("scores"), dict):
-                cand_scores = [float(v) for v in kept_row["scores"].values() if _is_finite_num(v)]
-                independently_scored = bool(lcfg.get("eval_command") or (cfg.get("evaluator") or {}).get("command"))
-            if base_from_files:
-                base_scores = base_from_files
-            elif isinstance((st.get("baseline") or {}).get("scores"), dict):
-                base_scores = [float(v) for v in st["baseline"]["scores"].values() if _is_finite_num(v)]
+            anchored_cand = [anchored_scores[r["run_id"]] for r in cand_records if r["run_id"] in anchored_scores]
+            anchored_base = [anchored_scores[r["run_id"]] for r in base_records if r["run_id"] in anchored_scores]
+            if anchored_cand and len(anchored_cand) == len(cand_records):
+                cand_scores = [a["value"] for a in anchored_cand]
+                anchored_run_ids_used.extend(a["run_id"] for a in anchored_cand)
+                if anchored_base and len(anchored_base) == len(base_records):
+                    base_scores = [a["value"] for a in anchored_base]
+                    anchored_run_ids_used.extend(a["run_id"] for a in anchored_base)
+                    independently_scored = True
+                else:
+                    # Baseline lacks anchored score.json
+                    base_scores = [r["value"] for r in base_records if _is_finite_num(r.get("value"))]
+                    independently_scored = False
+                    if not confirm_anchor_error:
+                        confirm_anchor_error = "baseline runs lack anchored score.json records in integrity.jsonl"
+            else:
+                # Fall back to non-anchored scores strictly for diagnostic output (independently_scored stays False!)
+                cand_scores = [r["value"] for r in cand_records if _is_finite_num(r.get("value"))]
+                base_scores = [r["value"] for r in base_records if _is_finite_num(r.get("value"))]
+                independently_scored = False
+                if isinstance(confirm_obj, dict) and confirm_obj.get("status") == "confirmed" and not confirm_anchor_error:
+                    confirm_anchor_error = (
+                        "state.json claims confirm.status='confirmed' without matching anchored "
+                        "runs/*/score.json records in integrity.jsonl"
+                    )
     else:
         # Run mode (explicit run_id or auto-pick best scored run)
         if run_id is None:
@@ -620,6 +867,7 @@ def finalize_campaign(
                     "score_result": srec,
                 }
 
+        anchored_scores = _load_anchored_scores(root, runs_dir)
         target_rec = _extract_run_metric(target_dir, metric_name)
         candidate_commit = target_rec.get("commit")
 
@@ -638,7 +886,17 @@ def finalize_campaign(
 
         cand_scores = [float(r["value"]) for r in cand_records if _is_finite_num(r.get("value"))]
         base_scores = [float(r["value"]) for r in base_records if _is_finite_num(r.get("value"))]
-        independently_scored = bool(cand_records) and all(r.get("independently_scored") for r in cand_records)
+        cand_anchored = bool(cand_records) and all(
+            r.get("independently_scored") and r["run_id"] in anchored_scores for r in cand_records
+        )
+        base_anchored = (not base_records) or all(
+            r.get("independently_scored") and r["run_id"] in anchored_scores for r in base_records
+        )
+        independently_scored = cand_anchored and base_anchored
+        if cand_anchored:
+            anchored_run_ids_used = [r["run_id"] for r in cand_records] + [
+                r["run_id"] for r in base_records if r["run_id"] in anchored_scores
+            ]
         if base_records and base_records[0].get("commit"):
             base_commit = base_records[0]["commit"]
 
@@ -653,7 +911,7 @@ def finalize_campaign(
             "candidate_runs": cand_records,
         }
 
-    # 3. Compute decide.py comparison & Confirmation Gate
+    # 3. Compute decide.py comparison & Anchored Confirmation Gate
     decide_summary = _compute_decide_summary(
         base_scores,
         cand_scores,
@@ -664,18 +922,33 @@ def finalize_campaign(
 
     confirmed = False
     unconfirmed_reason = ""
-    if isinstance(confirm_obj, dict) and confirm_obj.get("status"):
+    if confirm_anchor_error:
+        confirmed = False
+        unconfirmed_reason = confirm_anchor_error
+    elif isinstance(confirm_obj, dict) and confirm_obj.get("status"):
         cstatus = confirm_obj.get("status")
-        if cstatus == "confirmed":
-            confirmed = True
-        else:
+        if cstatus != "confirmed":
             confirmed = False
             unconfirmed_reason = f"campaign confirmation status is '{cstatus}' (expected 'confirmed')"
+        elif not independently_scored:
+            confirmed = False
+            unconfirmed_reason = (
+                "state.json claims confirm.status='confirmed' without matching anchored "
+                "runs/*/score.json records in integrity.jsonl"
+            )
+        elif decide_summary.get("decision") != "keep":
+            confirmed = False
+            unconfirmed_reason = (
+                f"anchored score.json records yield decision '{decide_summary.get('decision')}' "
+                "(not 'keep') despite state.json confirm.status='confirmed'"
+            )
+        else:
+            confirmed = True
     elif independently_scored and decide_summary.get("decision") == "keep":
         confirmed = True
     else:
         if not independently_scored:
-            unconfirmed_reason = "candidate lacks independent score.json verification"
+            unconfirmed_reason = "candidate lacks anchored independent score.json verification in integrity.jsonl"
         else:
             unconfirmed_reason = f"statistical decision is '{decide_summary.get('decision')}' (not 'keep')"
 
@@ -752,6 +1025,7 @@ def finalize_campaign(
     attestation: Dict[str, Any] = {
         "schema": SCHEMA_ATTESTATION,
         "harness_version": VERSION,
+        "repo_name": _detect_repo_name(root),
         "generated_at": _iso(),
         "generated_ts": round(time.time(), 3),
         "campaign": campaign,
@@ -770,6 +1044,7 @@ def finalize_campaign(
             "chain_tip": vinfo.get("chain_tip") or "",
             "freeze_hash": vinfo.get("freeze_hash") or "",
             "events": vinfo.get("events", 0),
+            "anchored_score_runs": sorted(set(anchored_run_ids_used)),
         },
         "metrics": {
             "name": metric_name,

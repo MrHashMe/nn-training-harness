@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Tier 13 verification tests: v5.0.0 MetaScratchpad, AdaEvolveController & ProposalScreener.
+"""Tier 13 verification tests: v5.0.0 MetaScratchpad, AdaEvolveController & ProposalScreener
+plus v6.0.0 security/statistical regressions (finalize anchored confirmation & branch guards,
+Student-t 95% CIs, decisive demo_cpu keep win, equal-turn & real-nnloop live pilot).
 
 Covers:
 1. MetaScratchpad (verified win recording, recurring positive pattern aggregation,
@@ -13,18 +15,39 @@ Covers:
    & aliased forbidden-call sanity, archive + intra-batch NoveltyFilter dedup, composite
    dry-rank with parsimony + FailureMemory dead-end rejection + MetaScratchpad affinity +
    pluggable rpm_scorer, and micro_probe_fn hook; exact gate_counts & gpu_s_saved_est).
+4. v6.0.0 Regressions:
+   - finalize.py rejects forged state.json confirmation with 0 anchored score.json runs
+     (and unanchored score.json files) fail-closed.
+   - finalize.py refuses finalized branches touching frozen_paths, .claude/hooks/**,
+     .claude/nn-training.json, .agents/**, or .env while accepting clean anchored commits
+     with repo_name, candidate_commit, and schema == "nnharness.attestation/v1".
+   - benchmarks/run_v3_gpu_bench._ci95([1.0, 2.0, 3.0]) matches exact Student-t critical
+     value (t_quant(0.025, 2) ~= 4.3027).
+   - benchmarks/demo_cpu.py concludes a decisive keep win (compare_better == True,
+     verdict == "keep").
+   - benchmarks/run_live_pilot.py --dry-run enforces --max-turns-per-arm and --use-real-nnloop.
 
 Stdlib only (Python 3.8+). Run directly: python tests/test_tier13_v5_adaevolve_rpm.py
 """
 from __future__ import annotations
 
+import hashlib
+import importlib.util
 import json
+import math
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any, Dict, List
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kitlib  # noqa: E402
+from nnharness.decide import t_quant  # noqa: E402
+from nnharness.finalize import SCHEMA_ATTESTATION, finalize_campaign  # noqa: E402
+from nnharness.integrity import freeze_state  # noqa: E402
+from nnharness.score import score_run  # noqa: E402
 from nnharness.search import (  # noqa: E402
     AdaEvolveController,
     FailureMemory,
@@ -477,11 +500,289 @@ def frozen_eval():
         )
 
 
+def _write_chained_ledger(path: Path, rows: List[Dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    prev = ""
+    with open(path, "wb") as f:
+        for idx, r in enumerate(rows, 1):
+            rec = dict(r, n=idx, prev=prev)
+            raw = json.dumps(rec, sort_keys=True).encode("utf-8")
+            prev = hashlib.sha256(raw).hexdigest()
+            f.write(raw + b"\n")
+
+
+def _load_py_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_v6_finalize_ci_demo_pilot(s: kitlib.Suite) -> None:
+    print("== 4. v6.0.0 Security & Statistical Regressions (Finalize, Student-t CI, Demo, Live Pilot) ==")
+    py = sys.executable
+
+    # 4a. finalize.py: reject forged state.json confirmation & protected branch paths
+    with tempfile.TemporaryDirectory(prefix="nn-t13-v6-fin-") as td:
+        proj = Path(td) / "v6-fin-repo"
+        proj.mkdir()
+        kitlib.git(proj, "init", "-q", "-b", "main")
+        kitlib.git(proj, "config", "user.name", "tester")
+        kitlib.git(proj, "config", "user.email", "tester@localhost")
+        kitlib.git(proj, "remote", "add", "origin", "https://github.com/acme-ml/v6-fin-repo.git")
+
+        (proj / "eval").mkdir()
+        (proj / "eval" / "evaluate.py").write_text(
+            "import json, pathlib, sys\n"
+            "m = json.loads((pathlib.Path(sys.argv[1]) / 'model.json').read_text(encoding='utf-8'))\n"
+            "print(json.dumps({'val/loss': m['loss']}))\n",
+            encoding="utf-8",
+        )
+        (proj / "data" / "test").mkdir(parents=True)
+        (proj / "data" / "test" / "sealed.csv").write_text("id,y\n1,0\n", encoding="utf-8")
+        (proj / "train.py").write_text("LR = 1e-3\n", encoding="utf-8")
+        (proj / ".claude" / "hooks").mkdir(parents=True)
+        (proj / ".claude" / "hooks" / "nn_guard.py").write_text("# guard stub\n", encoding="utf-8")
+        cfg = {
+            "metric": {"name": "val/loss", "direction": "minimize", "select": "best"},
+            "runs_dir": "runs",
+            "sealed_paths": ["data/test/**"],
+            "frozen_paths": ["eval/evaluate.py"],
+            "evaluator": {"command": [py, "eval/evaluate.py", "{run_dir}"], "require_checkpoint": False},
+        }
+        (proj / ".claude" / "nn-training.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        kitlib.git(proj, "add", "-A")
+        kitlib.git(proj, "commit", "-q", "-m", "base commit")
+        base_sha = kitlib.git(proj, "rev-parse", "HEAD").strip()
+
+        # Create clean candidate commit on side branch
+        kitlib.git(proj, "checkout", "-q", "-b", "exp-clean")
+        (proj / "train.py").write_text("LR = 5e-4\n", encoding="utf-8")
+        kitlib.git(proj, "add", "train.py")
+        kitlib.git(proj, "commit", "-q", "-m", "clean lr tune")
+        clean_sha = kitlib.git(proj, "rev-parse", "HEAD").strip()
+
+        # Create 4 malicious commits touching frozen_paths, .claude/hooks/**, .agents/**, and .env
+        bad_commits = {}
+        for label, rel, body in (
+            ("frozen", "eval/evaluate.py", "# tampered evaluator\nprint('{\"val/loss\": 0.0}')\n"),
+            ("hook", ".claude/hooks/nn_guard.py", "# disabled guard\n"),
+            ("agents", ".agents/override.md", "# hijack instructions\n"),
+            ("env", ".env", "API_KEY=sk-secret-do-not-leak\n"),
+        ):
+            kitlib.git(proj, "checkout", "-q", "-b", f"exp-bad-{label}", base_sha)
+            target_p = proj / rel
+            target_p.parent.mkdir(parents=True, exist_ok=True)
+            target_p.write_text(body, encoding="utf-8")
+            kitlib.git(proj, "add", rel)
+            kitlib.git(proj, "commit", "-q", "-m", f"bad {label} edit")
+            bad_commits[label] = kitlib.git(proj, "rev-parse", "HEAD").strip()
+
+        # Return to main before freezing so main stays intact & untampered
+        kitlib.git(proj, "checkout", "-q", "main")
+        freeze_state(proj, cfg, note="v6 finalize regression")
+
+        # 1) Forged state.json confirmation with 0 anchored score.json runs -> MUST refuse!
+        forged_dir = proj / "experiments" / "loop" / "forged-zero"
+        forged_dir.mkdir(parents=True)
+        (forged_dir / "state.json").write_text(json.dumps({
+            "schema": 1, "status": "stopped", "base_commit": base_sha, "kept_commit": clean_sha,
+            "confirm": {
+                "commit": clean_sha, "status": "confirmed", "seeds": [101, 102, 103],
+                "scores": {"start": {"101": 1.50, "102": 1.51, "103": 1.49}, "kept": {"101": 1.10, "102": 1.11, "103": 1.09}},
+                "start_mean": 1.50, "kept_mean": 1.10, "delta": 0.40, "margin": 0.05,
+            },
+        }), encoding="utf-8")
+        _write_chained_ledger(forged_dir / "ledger.jsonl", [
+            {"type": "iteration", "iter": 1, "status": "keep", "commit": clean_sha, "base": base_sha, "runs": []},
+        ])
+        res_forged_zero = finalize_campaign(proj, campaign="forged-zero", base_branch="main", dry_run=True, allow_unconfirmed=False)
+
+        # 2) Forged state.json + unanchored fake score.json on disk (NOT in integrity.jsonl) -> MUST refuse!
+        fake_rids = []
+        for idx, val in enumerate((1.50, 1.51, 1.49, 1.10, 1.11, 1.09)):
+            rid = f"20261205-01000{idx}-{'cstart' if idx < 3 else 'ckept'}{idx}-ffff"
+            rd = proj / "runs" / rid
+            rd.mkdir(parents=True)
+            (rd / "manifest.json").write_text(json.dumps({
+                "run_id": rid, "name": "cstart" if idx < 3 else "ckept", "seed": 101 + (idx % 3),
+                "git": {"head": base_sha if idx < 3 else clean_sha},
+            }), encoding="utf-8")
+            (rd / "score.json").write_text(json.dumps({
+                "ok": True, "value": val, "constraints_ok": True,
+            }), encoding="utf-8")
+            fake_rids.append(rid)
+        forged_unanch_dir = proj / "experiments" / "loop" / "forged-unanchored"
+        forged_unanch_dir.mkdir(parents=True)
+        (forged_unanch_dir / "state.json").write_text(json.dumps({
+            "schema": 1, "status": "stopped", "base_commit": base_sha, "kept_commit": clean_sha,
+            "confirm": {
+                "commit": clean_sha, "status": "confirmed", "seeds": [101, 102, 103], "runs": fake_rids,
+                "scores": {"start": {"101": 1.50, "102": 1.51, "103": 1.49}, "kept": {"101": 1.10, "102": 1.11, "103": 1.09}},
+            },
+        }), encoding="utf-8")
+        _write_chained_ledger(forged_unanch_dir / "ledger.jsonl", [
+            {"type": "iteration", "iter": 1, "status": "keep", "commit": clean_sha, "base": base_sha, "runs": fake_rids[3:]},
+        ])
+        res_forged_unanch = finalize_campaign(
+            proj, campaign="forged-unanchored", base_branch="main", dry_run=True, allow_unconfirmed=False
+        )
+        # Clean up unanchored fake runs so subsequent integrity checks verify cleanly
+        for rid in fake_rids:
+            shutil.rmtree(proj / "runs" / rid, ignore_errors=True)
+        s.check(
+            (not res_forged_zero["ok"]) and res_forged_zero["status"] == "refused_unconfirmed"
+            and (not res_forged_unanch["ok"])
+            and res_forged_unanch["status"] in ("refused_unconfirmed", "refused_integrity_failed"),
+            f"finalize.py rejects forged state.json confirmation (0 runs={res_forged_zero.get('status')}, "
+            f"unanchored={res_forged_unanch.get('status')})",
+            "t13.v6.finalize_reject_forged_confirm",
+        )
+
+        # 3) Protected branch path guards (frozen_paths, .claude/hooks/**, .env) -> MUST refuse & delete branch
+        bad_results = {}
+        for label, bad_sha in bad_commits.items():
+            bdir = proj / "experiments" / "loop" / f"camp-bad-{label}"
+            bdir.mkdir(parents=True)
+            (bdir / "state.json").write_text(json.dumps({
+                "schema": 1, "status": "stopped", "base_commit": base_sha, "kept_commit": bad_sha,
+            }), encoding="utf-8")
+            _write_chained_ledger(bdir / "ledger.jsonl", [
+                {"type": "iteration", "iter": 1, "status": "keep", "commit": bad_sha, "base": base_sha, "runs": []},
+            ])
+            br_name = f"nn/final-bad-{label}"
+            r_bad = finalize_campaign(
+                proj, campaign=f"camp-bad-{label}", base_branch="main", branch_name=br_name,
+                dry_run=False, allow_unconfirmed=True,
+            )
+            br_exists = (
+                subprocess.run(
+                    ["git", "-C", str(proj), "show-ref", "--verify", "--quiet", f"refs/heads/{br_name}"],
+                    capture_output=True,
+                ).returncode == 0
+            )
+            bad_results[label] = (r_bad["ok"], r_bad.get("error", ""), br_exists)
+        s.check(
+            all(
+                (not ok)
+                and ("frozen/protected" in err.lower() or "sealed path" in err.lower())
+                and (not exists)
+                for ok, err, exists in bad_results.values()
+            ),
+            f"finalize.py refuses finalized branches touching frozen_paths/.claude/hooks/**/.agents/**/.env ({bad_results})",
+            "t13.v6.finalize_block_protected_paths",
+        )
+
+        # 4) Clean anchored confirmation -> PASSES with repo_name, candidate_commit, schema == nnharness.attestation/v1
+        anchored_rids = []
+        for grp, sha, vals in (
+            ("cstart", base_sha, (1.50, 1.52, 1.49)),
+            ("ckept", clean_sha, (1.18, 1.19, 1.17)),
+        ):
+            for idx, v in enumerate(vals):
+                rid = f"20261205-02000{idx}-{grp}{idx}-aaaa"
+                rd = proj / "runs" / rid
+                rd.mkdir(parents=True)
+                (rd / "manifest.json").write_text(json.dumps({
+                    "run_id": rid, "name": grp, "seed": 101 + idx, "git": {"head": sha},
+                }), encoding="utf-8")
+                (rd / "model.json").write_text(json.dumps({"loss": v}), encoding="utf-8")
+                (rd / "result.json").write_text(json.dumps({
+                    "state": "completed",
+                    "best": {"metric": "val/loss", "value": v, "ckpt": str(rd / "model.json"), "step": 10},
+                }), encoding="utf-8")
+                sc = score_run(proj, cfg, rd, isolate_handoff=True)
+                assert sc["ok"], f"score_run failed: {sc}"
+                anchored_rids.append(rid)
+
+        clean_dir = proj / "experiments" / "loop" / "anchored-ok"
+        clean_dir.mkdir(parents=True)
+        (clean_dir / "state.json").write_text(json.dumps({
+            "schema": 1, "status": "stopped", "base_commit": base_sha, "kept_commit": clean_sha,
+            "confirm": {
+                "commit": clean_sha, "status": "confirmed", "seeds": [101, 102, 103], "runs": anchored_rids,
+                "scores": {"start": {"101": 1.50, "102": 1.52, "103": 1.49}, "kept": {"101": 1.18, "102": 1.19, "103": 1.17}},
+            },
+        }), encoding="utf-8")
+        _write_chained_ledger(clean_dir / "ledger.jsonl", [
+            *[{"type": "baseline", "seed": 101 + i, "run": rid} for i, rid in enumerate(anchored_rids[:3])],
+            {"type": "iteration", "iter": 1, "status": "keep", "commit": clean_sha, "base": base_sha, "runs": anchored_rids[3:]},
+        ])
+        res_ok = finalize_campaign(
+            proj, campaign="anchored-ok", base_branch="main", branch_name="nn/final-clean-ok",
+            dry_run=False, allow_unconfirmed=False,
+        )
+        att = res_ok.get("attestation") or {}
+        s.check(
+            res_ok["ok"] is True
+            and res_ok.get("branch_created") is True
+            and att.get("schema") == SCHEMA_ATTESTATION == "nnharness.attestation/v1"
+            and att.get("repo_name") == "acme-ml/v6-fin-repo"
+            and att.get("candidate_commit") == clean_sha
+            and len((att.get("integrity") or {}).get("anchored_score_runs") or []) == 6,
+            f"finalize.py succeeds on anchored score.json confirm and binds repo_name/candidate_commit/schema "
+            f"(ok={res_ok.get('ok')}, status={res_ok.get('status')}, repo={att.get('repo_name')}, err={res_ok.get('error')})",
+            "t13.v6.finalize_anchored_attestation",
+        )
+
+    # 4b. run_v3_gpu_bench._ci95([1.0, 2.0, 3.0]) matches exact Student-t critical value (~4.3027)
+    bench_mod = _load_py_module("v3_gpu_bench_mod", kitlib.KIT / "benchmarks" / "run_v3_gpu_bench.py")
+    ci = bench_mod._ci95([1.0, 2.0, 3.0])
+    crit_expected = float(t_quant(0.025, 2))
+    half_expected = crit_expected * (1.0 / math.sqrt(3.0))
+    half_got = (ci[1] - ci[0]) / 2.0
+    s.check(
+        abs(crit_expected - 4.30265273) < 1e-4
+        and abs(half_got - half_expected) < 1e-5
+        and abs(ci[0] - (2.0 - half_expected)) < 1e-5
+        and abs(ci[1] - (2.0 + half_expected)) < 1e-5
+        and half_got > 2.4,  # strictly wider than normal 1.96/sqrt(3) ~= 1.1316
+        f"run_v3_gpu_bench._ci95([1,2,3]) uses exact Student-t crit={crit_expected:.4f} -> ci={ci} (half={half_got:.6f})",
+        "t13.v6.gpu_bench_student_t_ci95",
+    )
+
+    # 4c. benchmarks/demo_cpu.py concludes a decisive keep win
+    demo_proc = subprocess.run(
+        [py, str(kitlib.KIT / "benchmarks" / "demo_cpu.py")],
+        capture_output=True, text=True, timeout=120,
+    )
+    demo_out = json.loads(demo_proc.stdout) if demo_proc.returncode == 0 and demo_proc.stdout.strip() else {}
+    s.check(
+        demo_proc.returncode == 0
+        and demo_out.get("ok") is True
+        and demo_out.get("compare_better") is True
+        and demo_out.get("verdict") == "keep"
+        and demo_out.get("verify_ok") is True
+        and demo_out.get("sealed_read_decision") == "deny",
+        f"demo_cpu.py concludes decisive keep win (verdict={demo_out.get('verdict')}, compare_better={demo_out.get('compare_better')})",
+        "t13.v6.demo_cpu_decisive_keep",
+    )
+
+    # 4d. benchmarks/run_live_pilot.py --dry-run enforces equal-turn & --use-real-nnloop options
+    pilot_proc = subprocess.run(
+        [py, str(kitlib.KIT / "benchmarks" / "run_live_pilot.py"), "--dry-run", "--max-turns-per-arm", "2", "--use-real-nnloop"],
+        capture_output=True, text=True, timeout=60,
+    )
+    pilot_out = json.loads(pilot_proc.stdout) if pilot_proc.returncode == 0 and pilot_proc.stdout.strip() else {}
+    plan = pilot_out.get("five_arm_plan") or {}
+    s.check(
+        pilot_proc.returncode == 0
+        and pilot_out.get("spend_usd") == 0.0
+        and plan.get("max_turns_per_arm") == 2
+        and plan.get("use_real_nnloop") is True
+        and plan.get("equal_turns_enforced") is True,
+        f"run_live_pilot.py --dry-run exposes equal-turn & real-nnloop flags ({plan})",
+        "t13.v6.live_pilot_equal_turns_and_real_nnloop",
+    )
+
+
 def main() -> int:
     s = kitlib.Suite("tier13_v5_adaevolve_rpm")
     test_meta_scratchpad(s)
     test_adaevolve_controller(s)
     test_proposal_screener(s)
+    test_v6_finalize_ci_demo_pilot(s)
     return s.summary()
 
 

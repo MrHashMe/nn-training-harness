@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""One-minute zero-PyTorch CPU end-to-end demo of nn-training-harness (NEXT.md 3.10 / Codex Rank 12).
+"""One-minute zero-PyTorch CPU end-to-end demo of nn-training-harness (v6.0.0).
 
 Demonstrates in ~5 seconds with zero third-party packages:
 1. Installs harness into a temporary practice repo & passes `expctl selftest`
 2. Freezes the evaluator (`expctl freeze`) -> activates Protection Level 2
-3. Runs two seeds of baseline and two seeds of a noisy 'change', scores each independently (`expctl score --isolate`)
-4. Runs `expctl compare --claim` -> reports noise verdict ("no difference shown")
+3. Runs 3 seeds of baseline (`base`) and 3 seeds of a real candidate improvement (`cand`), scoring each independently (`expctl score --isolate`)
+4. Runs `expctl compare --claim` -> proves a decisive verified improvement (`compare_better: true`, `verdict: "keep"`)
 5. Verifies the entire integrity hash chain (`expctl verify`)
 6. Proves reading sealed test data is refused (`deny`) by the guard hook
 7. Generates standalone Markdown & HTML report (`expctl report`)
@@ -53,7 +53,8 @@ def run_demo(keep_dir: str = None) -> dict:
             "from runlog import RunLog\n"
             "ap = argparse.ArgumentParser(); ap.add_argument('--seed', type=int, default=1); ap.add_argument('--shift', type=float, default=0.0)\n"
             "a = ap.parse_args(); rng = random.Random(a.seed)\n"
-            "score = round(0.75 + a.shift + rng.uniform(-0.02, 0.02), 5)\n"
+            "rng_var = random.Random(a.seed * 1009 + int(round(a.shift * 10000)))\n"
+            "score = round(0.75 + a.shift + rng.uniform(-0.02, 0.02) + rng_var.uniform(-0.0025, 0.0025), 5)\n"
             "with RunLog(seed=a.seed, metric='val/acc', direction='maximize', total_steps=5) as rl:\n"
             "    for st in range(1, 6): rl.log(st, **{'train/loss': 1.0/st, 'val/acc': score})\n"
             "    p = rl.path('model.json'); p.write_text(json.dumps({'score': score, 'seed': a.seed}))\n"
@@ -81,8 +82,8 @@ def run_demo(keep_dir: str = None) -> dict:
         st = json.loads(_run(exp + ["selftest"], proj).stdout)
         fz = json.loads(_run(exp + ["freeze", "--note", "demo v1"], proj).stdout)
 
-        # 2. Train 3 baseline seeds + 3 tiny-noise 'change' seeds & independently score each
-        for grp, shift in (("base", 0.0), ("noise", 0.001)):
+        # 2. Train 3 baseline seeds + 3 candidate improvement seeds & independently score each
+        for grp, shift in (("base", 0.0), ("cand", 0.06)):
             for seed in (1, 2, 3):
                 r = _run(exp + ["launch", "--name", grp, "--seed", str(seed), "--snapshot", "none",
                                 "--", PY, "train.py", "--seed", str(seed), "--shift", str(shift)], proj)
@@ -91,8 +92,8 @@ def run_demo(keep_dir: str = None) -> dict:
                 sc = json.loads(_run(exp + ["score", rid, "--isolate"], proj).stdout)
                 assert sc["ok"], sc
 
-        # 3. Compare -> noise verdict + claim
-        cmp_out = json.loads(_run(exp + ["compare", "--a", "name=base", "--b", "name=noise", "--claim"], proj).stdout)
+        # 3. Compare -> decisive verified keep verdict + claim
+        cmp_out = json.loads(_run(exp + ["compare", "--a", "name=base", "--b", "name=cand", "--claim"], proj).stdout)
 
         # 4. Verify integrity hash chain & claim
         ver_out = json.loads(_run(exp + ["verify"], proj).stdout)
@@ -105,11 +106,14 @@ def run_demo(keep_dir: str = None) -> dict:
         # 6. Standalone report
         rep = json.loads(_run(exp + ["report"], proj).stdout)
 
+        decisive_win = cmp_out["better"] == "b"
         return {
-            "ok": bool(st["ok"] and fz["ok"] and cmp_out["better"] is None and ver_out["ok"] and g_dec == "deny" and rep["ok"]),
+            "ok": bool(st["ok"] and fz["ok"] and decisive_win and ver_out["ok"] and g_dec == "deny" and rep["ok"]),
             "selftest_ok": st["ok"],
             "protection_banner": fz["protection_banner"],
-            "compare_better": cmp_out["better"],
+            "compare_better": decisive_win,
+            "compare_better_arm": cmp_out["better"],
+            "verdict": "keep" if decisive_win else "undecided",
             "compare_verdict": cmp_out["verdict"],
             "independently_scored": cmp_out["score_provenance"]["independently_scored"],
             "verify_ok": ver_out["ok"],

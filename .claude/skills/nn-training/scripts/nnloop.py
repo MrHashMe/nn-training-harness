@@ -511,7 +511,10 @@ t_tail = expctl.t_tail  # P(T > x) for Student's t: `expctl compare` uses it too
 
 def t_mult(z, df):
     """The multiplier that gives a t-test with df degrees of freedom the false-keep rate that z gives a test with a
-    known deviation: 2 becomes 2.87 at 4 degrees of freedom and 2.28 at 10."""
+    known deviation: 2 becomes 2.87 at 4 degrees of freedom and 2.28 at 10. Delegates to nnharness.decide when present."""
+    if expctl._HAS_NNHARNESS:
+        from nnharness.decide import t_mult as _nh_t_mult
+        return _nh_t_mult(z, df)
     if z <= 0 or df < 1:
         return z
     p = statistics.NormalDist().cdf(-z)
@@ -1469,6 +1472,20 @@ class Campaign:
                             for k, pts, trend in self.logged([r for r in e["runs"] if r][-1], 5)[:6])
             if end:
                 ends[e["iter"]] = end
+        hist_txt = "\n".join(line(e) for e in shown) or "- none yet: this is the first iteration"
+        if expctl._HAS_NNHARNESS and (self.dir / "failure-memory.jsonl").is_file():
+            try:
+                from nnharness.search import FailureMemory
+                mem_rows = FailureMemory(self.dir / "failure-memory.jsonl").query(L.get("task") or "", limit=5)
+                if mem_rows:
+                    mem_lines = [
+                        f"- [failure-memory] {r.get('failed_change')}: {r.get('evidence')} "
+                        f"(regime: {r.get('condition')})"
+                        for r in mem_rows
+                    ]
+                    hist_txt += "\n\nRecent negative results from FailureMemory (avoid repeating in this regime):\n" + "\n".join(mem_lines)
+            except Exception:  # noqa: BLE001
+                pass
         return WORKER.format(
             task=L["task"], train=" ".join(L["train_command"]), editable=", ".join(L["editable_paths"]),
             budget=f"{float(L['run_budget_s']):g}", best=f'{st["baseline"]["mean"]:.5g}', direction=L["direction"],
@@ -1476,7 +1493,7 @@ class Campaign:
             env=st.get("env_note") or sys.platform,
             curve=curve and ("\n\nWhat one training run of the current best logged about itself, value at step (the "
                              "script's own numbers, not the evaluator's score):" + curve),
-            history="\n".join(line(e) for e in shown) or "- none yet: this is the first iteration",
+            history=hist_txt,
             notes=notes or "(none: the scouting step was skipped or wrote no notes)",
             untried="; ".join(untried) or "none", search=SEARCH.format(k=k) if k else "")
 
@@ -2098,6 +2115,15 @@ class Campaign:
             self.save()
         if st["counters"]["runs"] or st["counters"]["sessions"]:
             self.journal()
+        try:
+            expctl._nh_notify(self.cfg, "campaign_stop", {
+                "campaign": self.name,
+                "reason": st["stop_reason"],
+                "kept_commit": st.get("kept_commit"),
+                "used": self.used(),
+            })
+        except Exception:  # noqa: BLE001
+            pass
         print(f"nnloop: campaign {self.name} stopped: {st['stop_reason']}", flush=True)
         return 0 if str(st["stop_reason"]).startswith(("limit reached", "stop requested", "search exhausted")) else 1
 

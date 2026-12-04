@@ -90,6 +90,9 @@ def test_nnremote_dryrun_and_gemini_port(s: kitlib.Suite) -> None:
                 and (proj / ".agents/skills/nn-training/SKILL.md").is_file(),
                 "install.py --agents claude,gemini creates GEMINI.md, AGENTS.md & .agents/skills pointer",
                 "t5.port.gemini")
+        st_gem = kitlib.expctl(proj, "selftest")
+        s.check(st_gem.returncode == 0 and kitlib.jout(st_gem)["ok"],
+                "expctl selftest passes with --agents claude,gemini installed", "t5.port.gemini_selftest")
 
         # Configure paid remote target and verify distinct cost accounting fields
         cfg_p = proj / ".claude/nn-training.json"

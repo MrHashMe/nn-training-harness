@@ -154,18 +154,32 @@ def decide_comparison(
         raise ValueError("direction must be 'maximize' or 'minimize'")
     if not (0.0 < alpha < 1.0) or tried < 1:
         raise ValueError("alpha must lie in (0, 1) and tried >= 1")
+    if total_stages < 1 or not (1 <= stage <= total_stages):
+        raise ValueError("stage must satisfy 1 <= stage <= total_stages")
     sign = 1.0 if direction == "maximize" else -1.0
 
     # Feasibility check (hard constraints: VRAM, latency, lossless fidelity)
-    if b_feasible is not None and not all(b_feasible):
+    a_ok = True if a_feasible is None else all(a_feasible)
+    b_ok = True if b_feasible is None else all(b_feasible)
+    if not b_ok:
         return {
             "ok": True,
             "decision": "reject",
-            "better": None,
+            "better": "a" if (a_ok and a_feasible is not None) else None,
             "reason": "candidate violated one or more hard feasibility constraints",
             "objective_mode": objective_mode,
-            "a": {"n": na, "mean": statistics.fmean(xa) if xa else None},
-            "b": {"n": nb, "mean": statistics.fmean(xb) if xb else None},
+            "a": {"n": na, "mean": statistics.fmean(xa) if xa else None, "feasible": a_ok},
+            "b": {"n": nb, "mean": statistics.fmean(xb) if xb else None, "feasible": False},
+        }
+    if not a_ok:
+        return {
+            "ok": True,
+            "decision": "keep",
+            "better": "b",
+            "reason": "baseline violated hard feasibility constraints while candidate satisfied all constraints",
+            "objective_mode": objective_mode,
+            "a": {"n": na, "mean": statistics.fmean(xa) if xa else None, "feasible": False},
+            "b": {"n": nb, "mean": statistics.fmean(xb) if xb else None, "feasible": True},
         }
 
     # Time-to-quality mode (Codex Rank 9 / Auto-Research Arena):
@@ -188,6 +202,8 @@ def decide_comparison(
             }
         if a_times is None or b_times is None:
             raise ValueError("a_times and b_times are required for time_to_quality mode")
+        if len(a_times) != na or len(b_times) != nb:
+            raise ValueError(f"a_times (len={len(a_times)}) and b_times (len={len(b_times)}) must match a ({na}) and b ({nb})")
         # Compare times among runs that reached target quality (lower time is better); timeouts stay in denominator!
         if sum(reached_b) < nb:
             return {

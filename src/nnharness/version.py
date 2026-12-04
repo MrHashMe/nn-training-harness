@@ -91,16 +91,33 @@ def kit_commit(root: Optional[Path] = None) -> Optional[str]:
 
 
 def find_kit_scripts(anchor: Optional[Path] = None) -> Path:
-    """Locate `.claude/skills/nn-training/scripts` from either `src/nnharness` or `.claude/nnharness`."""
-    here = (anchor or Path(__file__)).resolve()
-    for parent in (here, *here.parents):
-        cand = parent / ".claude" / "skills" / "nn-training" / "scripts"
-        if cand.is_dir():
-            return cand
-        cand2 = parent / "skills" / "nn-training" / "scripts"
-        if cand2.is_dir():
-            return cand2
-    raise FileNotFoundError("Could not locate .claude/skills/nn-training/scripts from " + str(here))
+    """Locate `.claude/skills/nn-training/scripts` from the active project (`CLAUDE_PROJECT_DIR` / `cwd`),
+    vendored `.claude/nnharness`, or editable `src/nnharness` install."""
+    bases = []
+    env_root = os.environ.get("CLAUDE_PROJECT_DIR")
+    if env_root:
+        bases.append(Path(env_root).resolve())
+    try:
+        bases.append(Path.cwd().resolve())
+    except OSError:
+        pass
+    bases.append((anchor or Path(__file__)).resolve())
+    seen = set()
+    for base in bases:
+        for parent in (base, *base.parents):
+            if parent in seen:
+                continue
+            seen.add(parent)
+            cand = parent / ".claude" / "skills" / "nn-training" / "scripts"
+            if cand.is_dir():
+                return cand
+            cand2 = parent / "skills" / "nn-training" / "scripts"
+            if cand2.is_dir():
+                return cand2
+    raise FileNotFoundError(
+        "Could not locate .claude/skills/nn-training/scripts in the current project or package tree. "
+        "Run `python install.py --target <repo>` first or invoke `nn` inside an installed project."
+    )
 
 
 def ensure_scripts_on_path(anchor: Optional[Path] = None) -> Path:

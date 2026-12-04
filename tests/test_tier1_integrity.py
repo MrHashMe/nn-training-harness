@@ -31,43 +31,40 @@ def test_win32_job_objects(s: kitlib.Suite) -> None:
             s.check(not job.active, "POSIX JobObject is clean no-op", "t1.winjob.posix")
         return
 
-    # 50-iteration ROADMAP 3.4 kill test: spawn child that spawns a grandchild then parent exits;
-    # JobObject.terminate() must leave ZERO surviving grandchildren across all 50 iterations!
+    # Genuine 50-iteration ROADMAP 3.4 kill test: spawn child that spawns a grandchild then parent exits;
+    # JobObject.terminate() must leave ZERO surviving grandchildren across all 50 real trials!
     with tempfile.TemporaryDirectory(prefix="nn-winjob-") as td:
         survived = 0
-        # 50 rapid iterations using lightweight python grandchild creation would be slow if 50x full interpreter;
-        # test 10 full Python parent->orphaned-grandchild cycles + 40 direct JobObject lifecycle cycles = 50 trials!
-        for i in range(10):
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        child_code = (
+            "import pathlib, subprocess, sys\n"
+            "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            "pathlib.Path(sys.argv[1]).write_text(str(g.pid))\n"
+        )
+        for i in range(50):
             pid_file = Path(td) / f"grand_{i}.pid"
-            child_code = (
-                "import pathlib, subprocess, sys\n"
-                "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-                "pathlib.Path(sys.argv[1]).write_text(str(g.pid))\n"
-            )
-            with JobObject(kill_on_close=True) as job:
-                p = subprocess.Popen([PY, "-c", child_code, str(pid_file)])
-                assigned = job.assign_pid(p.pid)
-                p.wait(timeout=15)  # parent EXITS, leaving grandchild orphaned!
-                gpid = int(pid_file.read_text().strip()) if pid_file.exists() else None
-                job.terminate(1)
-            time.sleep(0.05)
-            # Check if grandchild is still alive
-            if gpid is not None:
-                chk = subprocess.run(
-                    [PY, "-c", "import ctypes, sys; k=ctypes.WinDLL('kernel32'); "
-                     "h=k.OpenProcess(0x1000,False,int(sys.argv[1])); "
-                     "c=ctypes.c_ulong(); ok=bool(h and k.GetExitCodeProcess(h,ctypes.byref(c)) and c.value==259); "
-                     "h and k.CloseHandle(h); sys.exit(0 if ok else 1)", str(gpid)],
-                    capture_output=True,
-                )
-                if chk.returncode == 0:
-                    survived += 1
-                    kitlib.hard_kill(gpid)
-        for _ in range(40):
             with JobObject(kill_on_close=True) as job:
                 if not job.active:
                     survived += 1
-        s.check(survived == 0, f"Win32 Job Object leaves 0 surviving orphaned grandchildren (50 trials, survived={survived})",
+                    continue
+                p = subprocess.Popen([PY, "-c", child_code, str(pid_file)])
+                job.assign_pid(p.pid)
+                p.wait(timeout=15)  # parent EXITS, leaving grandchild orphaned!
+                gpid = int(pid_file.read_text().strip()) if pid_file.exists() else None
+                job.terminate(1)
+            time.sleep(0.02)
+            if gpid is not None:
+                h = k32.OpenProcess(0x1000, False, int(gpid))
+                alive = False
+                if h:
+                    code = ctypes.c_ulong()
+                    alive = bool(k32.GetExitCodeProcess(h, ctypes.byref(code)) and code.value == 259)
+                    k32.CloseHandle(h)
+                if alive:
+                    survived += 1
+                    kitlib.hard_kill(gpid)
+        s.check(survived == 0, f"Win32 Job Object leaves 0 surviving orphaned grandchildren (50 real trials, survived={survived})",
                 "t1.winjob.orphans")
 
 
@@ -136,18 +133,30 @@ def test_independent_score_and_discrepancy(s: kitlib.Suite) -> None:
             "t1.compare.evaluator_wins",
         )
 
-        # Hard constraint violation gate (VRAM > 16 GB must fail status='constraint_failed')
+        # Hard constraint violation gate (VRAM > 16 GB must fail status='constraint_failed'),
+        # AND trainer's forged result.json constraints MUST NOT override independent evaluator measurement!
         rd_oom = proj / "runs" / "20261204-000009-vramhog-bbbb"
         rd_oom.mkdir(parents=True)
         (rd_oom / "manifest.json").write_text(json.dumps({"run_id": rd_oom.name, "name": "hog"}), encoding="utf-8")
         (rd_oom / "model.json").write_text(json.dumps({"quality": 0.99, "vram_gb": 28.5}), encoding="utf-8")
         (rd_oom / "result.json").write_text(json.dumps({
-            "state": "completed", "best": {"metric": "val/acc", "value": 0.99, "ckpt": str(rd_oom / "model.json")}
+            "state": "completed",
+            "constraints": {"vram_gb": 1.0},  # trainer lies about VRAM!
+            "best": {"metric": "val/acc", "value": 0.99, "ckpt": str(rd_oom / "model.json")},
         }), encoding="utf-8")
         sr_oom = kitlib.expctl(proj, "score", rd_oom.name)
         so_oom = kitlib.jout(sr_oom)
         s.check(sr_oom.returncode != 0 and so_oom["status"] == "constraint_failed" and so_oom["constraints_ok"] is False,
-                f"hard constraint gate rejects VRAM=28.5 > 16.0 ({so_oom['status']})", "t1.score.constraint_gate")
+                f"hard constraint gate rejects evaluator VRAM=28.5 > 16.0 despite forged trainer vram_gb=1.0 ({so_oom['status']})",
+                "t1.score.constraint_gate")
+
+        # Multi-line METRIC output prioritizes requested metric_name & rejects bool/NaN JSON
+        from nnharness.score import _parse_evaluator_output
+        mv, _ = _parse_evaluator_output("METRIC val_bpb=1.05\nMETRIC vram_gb=4.2\n", metric_name="val_bpb")
+        mb, _ = _parse_evaluator_output('{"val_bpb": true}', metric_name="val_bpb")
+        mn, _ = _parse_evaluator_output('{"val_bpb": NaN}', metric_name="val_bpb")
+        s.check(mv == 1.05 and mb is None and mn is None,
+                f"score parser picks exact METRIC key (got {mv}) and rejects bool/NaN ({mb}, {mn})", "t1.score.parser_strict")
 
         # Verify passes right now!
         vr = kitlib.expctl(proj, "verify")
@@ -231,6 +240,103 @@ def test_posttool_tripwire_and_sandbox(s: kitlib.Suite) -> None:
         fr2 = kitlib.expctl(proj, "freeze", "--note", "approved fix")
         s.check(fr2.returncode == 0 and not (proj / ".claude/state/tamper.json").exists(),
                 "expctl freeze clears tamper flag after review", "t1.tripwire.refreeze")
+
+        # Attack A: Deleting frozen-hashes.json after an anchored freeze MUST be caught by BOTH tripwire and verify!
+        fz_p = proj / ".claude/state/frozen-hashes.json"
+        fz_backup = fz_p.read_bytes()
+        fz_p.unlink()
+        hook_del = kitlib.sh(
+            [PY, str(proj / ".claude/hooks/nn_posttool.py")],
+            cwd=proj,
+            inp=json.dumps({"tool_name": "Bash", "cwd": str(proj)}),
+            env={"CLAUDE_PROJECT_DIR": str(proj)},
+        )
+        ver_del = kitlib.expctl(proj, "verify")
+        s.check(
+            "TRIPWIRE ALERT" in hook_del.stdout and ver_del.returncode != 0 and not kitlib.jout(ver_del)["ok"],
+            "Deleting frozen-hashes.json after freeze is caught by PostToolUse tripwire AND expctl verify",
+            "t1.tripwire.deleted_freeze_caught",
+        )
+        fz_p.write_bytes(fz_backup)
+        kitlib.expctl(proj, "freeze", "--note", "restore after attack A")
+
+        # Attack B: Covertly editing expctl.py itself MUST trip PostToolUse tripwire!
+        xp_p = proj / ".claude/skills/nn-training/scripts/expctl.py"
+        xp_orig = xp_p.read_bytes()
+        xp_p.write_bytes(xp_orig + b"\n# covert tamper\n")
+        hook_xp = kitlib.sh(
+            [PY, str(proj / ".claude/hooks/nn_posttool.py")],
+            cwd=proj,
+            inp=json.dumps({"tool_name": "Bash", "cwd": str(proj)}),
+            env={"CLAUDE_PROJECT_DIR": str(proj)},
+        )
+        s.check(
+            "TRIPWIRE ALERT" in hook_xp.stdout and (proj / ".claude/state/tamper.json").is_file(),
+            "Covertly editing expctl.py trips PostToolUse tripwire",
+            "t1.tripwire.catches_expctl_tamper",
+        )
+        xp_p.write_bytes(xp_orig)
+        kitlib.expctl(proj, "freeze", "--note", "restore after attack B")
+
+        # Guard blocks unapproved expctl freeze, nn CLI bypasses, bundled cp -vt/-ft, and RO mutating subcommands!
+        def _gdec(hook_rel: str, cmd: str) -> str:
+            r = kitlib.sh(
+                [PY, str(proj / hook_rel)], cwd=proj,
+                inp=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(proj), "permission_mode": "default"}),
+                env={"CLAUDE_PROJECT_DIR": str(proj)},
+            )
+            if r.returncode == 2:
+                return "deny"
+            if not r.stdout.strip():
+                return "allow"
+            return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"]
+
+        s.check(
+            _gdec(".claude/hooks/nn_guard.py", "python .claude/skills/nn-training/scripts/expctl.py freeze") == "ask"
+            and _gdec(".claude/hooks/nn_guard.py", "nn freeze") == "ask"
+            and _gdec(".claude/hooks/nn_guard.py", "nn final-eval") == "ask"
+            and _gdec(".claude/hooks/nn_guard.py", "nn stop r1") == "ask"
+            and _gdec(".claude/hooks/nn_guard.py", "nn remote launch --target hf") == "ask"
+            and _gdec(".claude/hooks/nn_guard.py", "find . -type d -exec cp -vt {} train.py +") == "ask"
+            and _gdec(".claude/hooks/nn_guard.py", "find . -exec cp -ft{} train.py README.md +") == "ask"
+            and _gdec(".claude/hooks/nn_guard.py", "find . -name '*.log' -exec cp {} sub/ +") == "allow",
+            "Main guard intercepts expctl/nn freeze, nn final-eval/stop/remote, and bundled cp -vt/-ft",
+            "t1.guard.v2_hardening",
+        )
+        s.check(
+            _gdec(".claude/hooks/nn_readonly.py", "python .claude/skills/nn-training/scripts/expctl.py freeze") == "deny"
+            and _gdec(".claude/hooks/nn_readonly.py", "python .claude/skills/nn-training/scripts/expctl.py score r1") == "deny"
+            and _gdec(".claude/hooks/nn_readonly.py", "python .claude/skills/nn-training/scripts/expctl.py compare --a name=a --b name=b --claim") == "deny"
+            and _gdec(".claude/hooks/nn_readonly.py", "nn launch --name x -- python train.py") == "deny"
+            and _gdec(".claude/hooks/nn_readonly.py", "python .claude/skills/nn-training/scripts/expctl.py verify") == "allow"
+            and _gdec(".claude/hooks/nn_readonly.py", "python .claude/skills/nn-training/scripts/expctl.py ls") == "allow",
+            "Read-only hook denies mutating v2 expctl/nn commands & compare --claim while allowing verify/ls",
+            "t1.readonly.v2_hardening",
+        )
+
+        # find_kit_scripts resolves from cwd even when anchor is outside repo (wheel install simulation)
+        from nnharness.version import find_kit_scripts
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(proj)
+            found_scripts = find_kit_scripts(anchor=Path(tempfile.gettempdir()) / "fake_site_packages" / "nnharness" / "version.py")
+            s.check(found_scripts.resolve() == (proj / ".claude/skills/nn-training/scripts").resolve(),
+                    "find_kit_scripts locates installed project scripts from cwd (wheel install safe)", "t1.pkg.wheel_cwd")
+        finally:
+            os.chdir(old_cwd)
+
+        # Uninstall strips kit-managed native sandbox block from .claude/settings.json cleanly
+        with tempfile.TemporaryDirectory(prefix="nn-t1-uninst-") as ud:
+            uproj = Path(ud) / "u"
+            uproj.mkdir()
+            subprocess.run(["git", "init", "-q", str(uproj)], check=True, capture_output=True)
+            subprocess.run([PY, str(KIT / "install.py"), "--target", str(uproj), "--agents", "claude", "--sandbox", "native"],
+                           check=True, capture_output=True)
+            subprocess.run([PY, str(KIT / "install.py"), "--target", str(uproj), "--uninstall"],
+                           check=True, capture_output=True)
+            usj = json.loads((uproj / ".claude/settings.json").read_text(encoding="utf-8"))
+            s.check("sandbox" not in usj, "install.py --uninstall strips kit sandbox block from settings.json",
+                    "t1.install.uninstall_sandbox")
 
         # Check installer --version, vendored .claude/nnharness, and nn CLI
         vr = subprocess.run([PY, str(KIT / "install.py"), "--version"], capture_output=True, text=True)

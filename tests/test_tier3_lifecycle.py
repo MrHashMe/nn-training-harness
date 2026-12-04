@@ -40,11 +40,14 @@ def test_decide_and_simulator(s: kitlib.Suite) -> None:
     s.check(d_tie["decision"] == "undecided" and d_tie["better"] is None,
             "decide retains uncertainty on zero-spread tied scores", "t3.decide.tie")
 
-    # Hard constraint violation rejects candidate even with higher quality
+    # Hard constraint violation rejects candidate even with higher quality; infeasible baseline loses to feasible candidate!
     d_con = decide_comparison([0.70, 0.71, 0.72], [0.95, 0.96, 0.97], direction="maximize",
                               b_feasible=[True, False, True])
-    s.check(d_con["decision"] == "reject" and d_con["better"] is None,
-            "decide rejects candidate violating hard feasibility constraint", "t3.decide.constraint")
+    d_a_infeas = decide_comparison([0.95, 0.96, 0.97], [0.70, 0.71, 0.72], direction="maximize",
+                                   a_feasible=[False, True, True], b_feasible=[True, True, True])
+    s.check(d_con["decision"] == "reject" and d_con["better"] is None
+            and d_a_infeas["decision"] == "keep" and d_a_infeas["better"] == "b",
+            "decide enforces both a_feasible and b_feasible hard feasibility constraints", "t3.decide.constraint")
 
     # Time-to-quality: faster run failing target_quality CANNOT win (Codex Rank 9)
     d_ttq_fail = decide_comparison(
@@ -227,6 +230,12 @@ def test_lifecycle_cli_and_leak_audit(s: kitlib.Suite) -> None:
                                "--verify-cmd", f'{PY} -c "import json; print(json.dumps({{\'max_abs_diff\': 0.05}}))"')
         s.check(ec_bad.returncode != 0 and kitlib.jout(ec_bad)["status"] == "parity_failed",
                 "expctl export-check rejects degraded export parity (0.05 > 1e-4)", "t3.export.fail")
+        # Without --verify-cmd, export-check MUST NOT fabricate max_abs_diff=0.0!
+        ec_nover = kitlib.expctl(proj, "export-check", rid, "--tol", "1e-4")
+        eo_nover = kitlib.jout(ec_nover)
+        s.check(eo_nover.get("parity_measured") is False and eo_nover.get("parity_ok") is None
+                and "max_abs_diff" not in (eo_nover.get("measured") or {}),
+                "expctl export-check without --verify-cmd does not fabricate max_abs_diff=0.0", "t3.export.no_fake_zero")
 
         # Indexed ls, report, doctor, OpenLineage & MLflow export, notify
         ls_r = kitlib.expctl(proj, "ls", "--state", "completed")
@@ -311,6 +320,33 @@ def test_lifecycle_cli_and_leak_audit(s: kitlib.Suite) -> None:
             and kitlib.jout(ll_bad)["heldout_label_perturbation"]["ok"] is False,
             "held-out-label perturbation test passes clean featurizer and catches leaky featurizer",
             "t3.leak.label_perturbation",
+        )
+
+        # Numeric temporal ordering ("9" < "10" passes, "100" > "20" fails) & exact PPJoin prefix-shifted near-dup
+        from nnharness.leak_audit import heldout_label_perturbation_test, near_duplicate_audit, temporal_split_audit
+        t_num1 = proj / "data/num_tr.csv"
+        t_num2 = proj / "data/num_va.csv"
+        t_num1.write_text("ts,x\n1,a\n9,b\n", encoding="utf-8")
+        t_num2.write_text("ts,x\n10,c\n20,d\n", encoding="utf-8")
+        ta_ok = temporal_split_audit({"train": t_num1, "val": t_num2}, "ts")
+        t_num1.write_text("ts,x\n100,a\n", encoding="utf-8")
+        ta_bad = temporal_split_audit({"train": t_num1, "val": t_num2}, "ts")
+
+        base_sent = "the quick brown fox jumps over the lazy sleeping dog in the sunny afternoon meadow near the river"
+        nd1 = proj / "data/nd1.txt"
+        nd2 = proj / "data/nd2.txt"
+        nd1.write_text(base_sent + "\n", encoding="utf-8")
+        nd2.write_text("000000 " + base_sent + "\n", encoding="utf-8")  # prefix shifts first 6 lexicographic shingles!
+        nd_res = near_duplicate_audit({"train": nd1, "val": nd2}, threshold=0.85)
+
+        jl_bad = proj / "data/ho.jsonl"
+        jl_bad.write_text('{"x": 1}\n{"x": 2}\n', encoding="utf-8")
+        ll_miss = heldout_label_perturbation_test(proj, train_csv, jl_bad, "nonexistent_col", [PY, "-c", "pass"])
+        s.check(
+            ta_ok["ok"] is True and ta_ok["comparison_mode"] == "numeric" and ta_bad["ok"] is False
+            and nd_res["ok"] is False and ll_miss["ok"] is False,
+            "leak_audit handles numeric timestamps, exact PPJoin prefix-shifted near-dups, and missing jsonl target_col",
+            "t3.leak.edge_cases",
         )
 
     # 1-minute CPU-only zero-PyTorch end-to-end demo

@@ -92,7 +92,10 @@ def main(argv=None) -> int:
     ap.add_argument("--out", help="output JSON path (default stdout)")
     a = ap.parse_args(argv)
     root = Path(a.root).resolve()
-    runs_dir = root / "runs"
+    cfg_p = root / ".claude" / "nn-training.json"
+    cfg_root = _read(cfg_p)
+    runs_rel = cfg_root.get("runs_dir") or "runs"
+    runs_dir = Path(runs_rel) if Path(runs_rel).is_absolute() else (root / runs_rel)
     dirs = sorted(d for d in runs_dir.iterdir() if d.is_dir() and not d.name.startswith((".", "_"))) if runs_dir.is_dir() else []
     fn = to_openlineage_event if a.format == "openlineage" else to_mlflow_record
     payload: List[Dict[str, Any]] = [fn(root, d) for d in dirs]

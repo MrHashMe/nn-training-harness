@@ -112,7 +112,12 @@ from pathlib import Path
 
 def _bootstrap_nnharness():
     here = Path(__file__).resolve()
-    for base in (here.parents[3], here.parents[4] / "src"):
+    cands = []
+    if len(here.parents) > 3:
+        cands.append(here.parents[3])
+    if len(here.parents) > 4:
+        cands.append(here.parents[4] / "src")
+    for base in cands:
         if (base / "nnharness").is_dir():
             s = str(base)
             if s not in sys.path:
@@ -2552,6 +2557,18 @@ def launch_run(args):
             "watch": f"{py_cmd(cfg)} {me_rel} watch {run_id} --until terminal --max-time 25m",
         },
     }
+    if start_error is None and _HAS_NNHARNESS and (
+            (root / ".claude" / "state" / "integrity.jsonl").is_file()
+            or (root / ".claude" / "state" / "frozen-hashes.json").is_file()):
+        try:
+            append_integrity_event(
+                root, "launch",
+                {"run_id": run_id, "name": args.name, "seed": args.seed,
+                 "source_hash": prov["source_hash"], "frozen_hash": manifest.get("frozen_hash")},
+                lock_fn=locked,
+            )
+        except OSError:
+            pass
     if resume_of:
         out["resume_of"] = resume_of.name
     warn = []
@@ -3721,6 +3738,14 @@ def cmd_verify(args):
     return 0 if out.get("ok") else 1
 
 
+def _norm_direction(val):
+    if val in ("max", "maximize"):
+        return "maximize"
+    if val in ("min", "minimize"):
+        return "minimize"
+    return val
+
+
 def cmd_decide(args):
     """Unified pure-function decision engine usable by any loop or external workflow."""
     a_vals = [float(x) for x in args.a.split(",") if x.strip()]
@@ -3729,7 +3754,7 @@ def cmd_decide(args):
     b_times = [float(x) for x in args.b_times.split(",") if x.strip()] if args.b_times else None
     out = _nh_decide(
         a_vals, b_vals,
-        direction=args.direction,
+        direction=_norm_direction(args.direction),
         alpha=args.alpha,
         tried=args.tried,
         paired=bool(args.paired),
@@ -3761,7 +3786,7 @@ def cmd_plan(args):
         root, cfg,
         task=args.task,
         metric=args.metric or (cfg.get("metric") or {}).get("name") or "val/loss",
-        direction=args.direction or (cfg.get("metric") or {}).get("direction") or "minimize",
+        direction=_norm_direction(args.direction) or (cfg.get("metric") or {}).get("direction") or "minimize",
         budget=args.budget,
         seeds=seeds,
         baseline_sd=args.baseline_sd,
@@ -3822,7 +3847,7 @@ def cmd_wrap(args):
         log_path=args.log_path,
         pattern=args.pattern,
         metric=args.metric,
-        direction=args.direction,
+        direction=_norm_direction(args.direction),
         seed=args.seed,
     )
     print(json.dumps(clean(out), indent=1))
@@ -4492,6 +4517,11 @@ def cmd_selftest(args):
         return txt
 
     for agent in agents:
+        if agent == "gemini":
+            add("gemini instructions installed (GEMINI.md + .agents/skills)",
+                (root / "GEMINI.md").is_file() and (root / ".agents" / "skills" / "nn-training" / "SKILL.md").is_file(),
+                "gemini: GEMINI.md + .agents/skills/nn-training/SKILL.md (advisory; no native PreToolUse hook)")
+            continue
         txt = hooks_text(root, agent)
         where = "project settings" if agent == "claude" else hook_files.get(agent, ("?",))[0]
         add(f"guard hook registered in {where}", "nn_guard.py" in txt, f"{agent}: -> .claude/hooks/nn_guard.py")
@@ -4725,7 +4755,7 @@ def main(argv=None):
     s = sub.add_parser("decide", help="unified pure-function statistical decision engine (paired/unpaired, MAD, staged, time-to-quality)")
     s.add_argument("--a", required=True, help="comma-separated baseline scores")
     s.add_argument("--b", required=True, help="comma-separated candidate scores")
-    s.add_argument("--direction", choices=("maximize", "minimize"), default="maximize")
+    s.add_argument("--direction", choices=("maximize", "minimize", "max", "min"), default="maximize")
     s.add_argument("--alpha", type=float, default=0.05)
     s.add_argument("--tried", type=int, default=1)
     s.add_argument("--paired", action="store_true")
@@ -4743,7 +4773,7 @@ def main(argv=None):
     s = sub.add_parser("plan", help="Stage 1 (4-stage lifecycle): generate experiments/PLAN.json + PLAN.md with MDE power analysis")
     s.add_argument("--task", required=True)
     s.add_argument("--metric")
-    s.add_argument("--direction", choices=("maximize", "minimize"))
+    s.add_argument("--direction", choices=("maximize", "minimize", "max", "min"))
     s.add_argument("--budget", default="5m")
     s.add_argument("--seeds", default="1,2,3")
     s.add_argument("--baseline-sd", type=float)
@@ -4773,7 +4803,7 @@ def main(argv=None):
     s.add_argument("--log-path", help="path to trainer_state.json or metrics.csv")
     s.add_argument("--pattern", help="named-group regex for --format regex")
     s.add_argument("--metric")
-    s.add_argument("--direction", choices=("maximize", "minimize"))
+    s.add_argument("--direction", choices=("maximize", "minimize", "max", "min"))
     s.add_argument("--seed", type=int)
     s.add_argument("cmd", nargs=argparse.REMAINDER)
     s.set_defaults(fn=cmd_wrap)

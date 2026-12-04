@@ -15,8 +15,8 @@ In this skill, `expctl` means `python3 .claude/skills/nn-training/scripts/expctl
 |---|---|
 | Setup, Protection Level (1–4) & diagnostics | `expctl selftest` · `expctl doctor` |
 | Live state, GPUs, alerts, disk, Optuna | `expctl status --brief` (JSON without `--brief`; single run: `--run <id>`) |
-| Stage 1 Plan + 80% power MDE | `expctl plan --task <name> --metric <m> --direction <max|min> --seeds 1,2,3` |
-| Freeze evaluator & kit hashes (Level 2) | `expctl freeze --note "protocol v1"` |
+| Stage 1 Plan + 80% power MDE | `expctl plan --task <name> --metric <m> --direction <maximize|minimize> --seeds 1,2,3` |
+| Freeze evaluator & kit hashes (Level 2; needs OK) | `expctl freeze --note "protocol v1"` |
 | Stage 2 Throughput-first profile | `expctl profile --steps 100 -- <cmd...>` |
 | Launch detached run (snapshot + provenance) | `expctl launch --name <n> --note "<hyp>" [--seed S] [--gpus 0] [--deadline 6h] [--via tmux] -- <cmd...>` |
 | Zero-edit wrap (HF / Lightning / regex) | `expctl wrap --name <n> --format hf|lightning|regex [--log-path P] -- <cmd...>` |
@@ -25,7 +25,7 @@ In this skill, `expctl` means `python3 .claude/skills/nn-training/scripts/expctl
 | Fast indexed run listing | `expctl ls [--tag k=v] [--state completed] [--sort metric]` |
 | Stage 3 Independent frozen scoring | `expctl score <run> --isolate` (writes `score.json`; preferred by `compare`) |
 | Statistical comparison & verifiable claim | `expctl compare --a <base> --b <cand> [--tried N] [--unpaired] --claim` |
-| Pure-function decision check | `expctl decide --a <vals> --b <vals> --direction <max|min>` |
+| Pure-function decision check | `expctl decide --a <vals> --b <vals> --direction <maximize|minimize>` |
 | Verify hash chain, frozen files & claims | `expctl verify [claim]` |
 | Stage 4 Export reload & numerical parity | `expctl export-check <run> [--verify-cmd "..."] --tol 1e-4` |
 | Graceful stop / Resume (stop needs OK) | `expctl stop <run> --wait 60s` (set shell `timeout` to `kill_after_s` plus 3 minutes, which is 5 minutes with the default `kill_after_s` (120 s by default, and for a configured 0) — `timeout` 300000 — or pass a shorter `--kill-after`) · `expctl resume <run>` |
@@ -53,7 +53,7 @@ In this skill, `expctl` means `python3 .claude/skills/nn-training/scripts/expctl
 ## 3. Autonomy Contract (Proceed · Ask · Stop)
 
 - **Proceed unasked:** inspection, smoke checks, edits to editable training code, launches within authorised budget, independent scoring, verification, journal/report updates.
-- **Ask once (batched):** budget/new compute, paid remote compute, stopping/restarting live runs, deleting runs/data, protocol/split/evaluator changes, dependency changes while runs are active, `final-eval`, pushing/publishing, or starting `nnloop`/`nnremote`. In unattended mode, leave these undone and report what needs a human decision.
+- **Ask once (batched):** budget/new compute, paid remote compute, stopping/restarting live runs, deleting runs/data, protocol/split/evaluator changes, `expctl freeze` / re-freezing after tamper, dependency changes while runs are active, `final-eval`, pushing/publishing, or starting `nnloop`/`nnremote`. In unattended mode, leave these undone and report what needs a human decision.
 - **Stop immediately:** repeated guard denials for the same goal, PostToolUse tamper alert, evidence of data leakage or broken evaluator, or budget exhaustion.
 - **Finish line:** continue across phases until the authorized campaign completes or hits a named blocker; before finishing, run `expctl verify` and confirm every reported number traces to a run/score artifact.
 

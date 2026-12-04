@@ -61,8 +61,8 @@ def platform_capabilities() -> Dict[str, Dict[str, str]]:
             "independent_score": "live-tested",
             "win32_job_object": "live-tested",
             "agent_sandbox_deny_read": "unavailable",
-            "container_airgap": "fixture-tested",
-            "note": "Native Windows has no built-in Claude Code bash sandbox; Level 2 locally, Level 3/4 via Docker/WSL2.",
+            "container_airgap": "live-tested",
+            "note": "Native Windows has no built-in Claude Code bash sandbox; Level 2 locally, Level 3/4 via Docker (live-tested) or WSL2.",
         },
         "linux-wsl2": {
             "guard_pretool": "live-tested",

@@ -128,7 +128,8 @@ KILL = re.compile(
     r"tmux\s+kill-(?:session|server|window|pane)|tmux\s+send-keys\b[^;&|]{0,200}?\bC-[cd]\b|"
     r"screen\s+[^;&|]{0,200}?-X\s+quit|nvidia-smi\s+[^;&|]{0,200}?(?:--gpu-reset|\s-r\b)|\bfuser\b[^;&|]{0,200}?\s-k\b|"
     r"systemctl\s+(?:stop|kill|restart)|docker\s+(?:stop|kill|rm)\b|podman\s+(?:stop|kill|rm)\b|\bscancel\b|"
-    r"\bqdel\b|\bbkill\b|\bray\s+stop\b|expctl(?:\.py)?\s+stop\b", re.I)
+    r"\bqdel\b|\bbkill\b|\bray\s+stop\b|expctl(?:\.py)?\s+stop\b|"
+    r"(?:^|[\s;&|(`])(?:[^\s;&|()]*[/\\])?nn(?:\.exe)?\s+stop\b", re.I)
 # git's own options, which stand between `git` and its subcommand: those with a value (which may hold a quoted
 # blank), then any other one (-P, --no-pager, --bare, --no-advice ...), so that none hides the subcommand
 _GV = r"(?:\"[^\"]*\"|'[^']*'|[^\s'\"])+"
@@ -220,9 +221,19 @@ PAID_COMPUTE = re.compile(
     r"\bhf\s+jobs\s+(?:run|uv\s+run|scheduled)\b|\bsky\s+(?:launch|jobs\s+launch)\b|\bmodal\s+(?:run|deploy)\b|"
     r"\brunpodctl\s+(?:create|start)\b|\bvastai\s+create\b|\bdstack\s+apply\b|"
     r"\bgcloud\s+compute\s+instances\s+create\b|\baws\s+ec2\s+run-instances\b|\baz\s+vm\s+create\b")
-LOOP_CTL = re.compile(r"\bnn(?:loop|remote)(?:\.py)?\b[^;&|]{0,300}?\b(?:start|resume|launch|stop)\b")
-FINAL_CTL = re.compile(r"\bexpctl(?:\.py)?\b[^;&|]{0,300}?\bfinal-eval\b")
-AUDIT_CTL = re.compile(r"\bexpctl(?:\.py)?\b[^;&|]{0,300}?\baudit-splits\b")
+_NN_CMD = r"(?:^|[\s;&|(`])(?:[^\s;&|()]*[/\\])?nn(?:\.exe)?"
+LOOP_CTL = re.compile(
+    r"\bnn(?:loop|remote)(?:\.py)?\b[^;&|]{0,300}?\b(?:start|resume|launch|stop)\b|"
+    + _NN_CMD + r"\s+(?:loop|remote)\b[^;&|]{0,300}?\b(?:start|resume|launch|stop)\b")
+FINAL_CTL = re.compile(
+    r"\bexpctl(?:\.py)?\b[^;&|]{0,300}?\bfinal-eval\b|"
+    + _NN_CMD + r"\s+(?:--?\S+\s+)*final-eval\b")
+AUDIT_CTL = re.compile(
+    r"\bexpctl(?:\.py)?\b[^;&|]{0,300}?\baudit-splits\b|"
+    + _NN_CMD + r"\s+(?:--?\S+\s+)*audit-splits\b")
+FREEZE_CTL = re.compile(
+    r"\bexpctl(?:\.py)?\b[^;&|]{0,300}?\bfreeze\b|"
+    + _NN_CMD + r"\s+(?:--?\S+\s+)*freeze\b")
 PUBLISH = re.compile(
     r"\b(?:hf|huggingface-cli)\s+(?:upload(?:-large-folder)?|repos?\s+create)\b|\bpush_to_hub\s*\(|\btwine\s+upload\b|"
     r"\bgh\s+(?:repo|release|gist)\s+create\b|\bdocker\s+push\b")
@@ -232,7 +243,12 @@ PIPE_TO_SHELL = re.compile(
     r"python3?\s*-?\s*(?=$|[;&|]))|\b(?:ba|z)?sh\s+(?:-c\s+)?[\"']?(?:<\(|\$\()\s*" + _FETCH, re.I)
 # what the read-only subagents may not run (the shell rules above apply to them as well)
 MUTATING = re.compile(
-    r"\bexpctl(?:\.py)?\s+(?:launch|stop|resume|_supervise)\b|\bnn(?:loop|remote)(?:\.py)?\s+(?!status\b)\w|"
+    r"\bexpctl(?:\.py)?\s+(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report)\b|"
+    r"\bexpctl(?:\.py)?\b[^;&|\n]{0,300}?\bcompare\b[^;&|\n]{0,300}?--claim\b|"
+    + _NN_CMD + r"\s+(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|"
+    r"(?:loop|remote)\s+(?!status\b)\w)\b|"
+    + _NN_CMD + r"\b[^;&|\n]{0,300}?\bcompare\b[^;&|\n]{0,300}?--claim\b|"
+    r"\bnn(?:loop|remote)(?:\.py)?\s+(?!status\b)\w|"
     r"\bgit\s+(?:commit|push|reset|checkout|switch|merge|rebase|stash|clean|restore|add|rm|mv|tag|branch|am|"
     r"cherry-pick|revert|pull|fetch|apply)\b|"
     r"\b(?:pip3?|uv|conda|mamba|micromamba|pixi|poetry|npm|npx)\s+(?:install|add|remove|sync|update|uninstall|lock)\b|"
@@ -704,47 +720,74 @@ TREE_VERBS = re.compile(
 FIND_DELETES = re.compile(r"\b(?i:find)\b[^;&|]*?\s-delete\b")
 FED = re.compile(r"\b(?i:find)\b[^;&|]*?\s-(?:exec|execdir|ok|okdir)\s|\|\s*(?:xargs|while)\b|\$\(|<\(|`")
 _FED_NON_FIND = re.compile(r"\|\s*(?:xargs|while)\b|\$\(|<\(|`")
+_FIND_EXEC_ANY = re.compile(r"\s-(?:exec|execdir|ok|okdir)\s")
 _FIND_EXEC_CLAUSE = re.compile(r"\s-(?:exec|execdir|ok|okdir)\s+([^;&|\n]+?)\s+\+(?=[\s;&|)]|$)")
 
 
 def _find_exec_cp_only_reads(c_noq: str, flat: str) -> bool:
     """True when the ONLY fed mass-edit is `find ... -exec cp ... {} ... <dest> +` where `{}` is
-    strictly a source (never the destination or `-t`/`--target-directory` target). The destination
-    itself is still checked by TREE_VERBS and the normal write rules."""
+    strictly a source (never the destination or `-t`/`--target-directory` target, including bundled
+    short flags like `-vt {}` or `-ft{}`). The destination itself is still checked by TREE_VERBS
+    and the normal write rules."""
     if _FED_NON_FIND.search(c_noq):
         return False
     hits = [m.group(0).strip().lower() for m in MASS_EDIT.finditer(flat)]
     if not hits or any(h != "cp" for h in hits):
         return False
+    all_execs = list(_FIND_EXEC_ANY.finditer(c_noq))
     clauses = list(_FIND_EXEC_CLAUSE.finditer(c_noq))
-    if not clauses:
+    if not clauses or len(clauses) != len(all_execs):
         return False
     for m in clauses:
         toks = lex(m.group(1))
         if not toks or toks[0].rsplit("/", 1)[-1].lower() != "cp":
             return False
-        pos, has_target_flag, target_has_brace, skip_val = [], False, False, False
+        pos, has_target_flag, target_has_brace, skip_kind, end_opts = [], False, False, None, False
         for t in toks[1:]:
-            if skip_val:
-                if "{}" in t:
+            if skip_kind is not None:
+                if skip_kind == "target" and "{}" in t:
                     target_has_brace = True
-                skip_val = False
+                skip_kind = None
                 continue
-            if t in ("-t", "--target-directory"):
-                has_target_flag, skip_val = True, True
+            if not end_opts and t == "--":
+                end_opts = True
                 continue
-            if t.startswith("--target-directory=") or (t.startswith("-t") and len(t) > 2):
-                has_target_flag = True
-                if "{}" in t:
-                    target_has_brace = True
+            if not end_opts and t.startswith("--"):
+                if t == "--target-directory":
+                    has_target_flag, skip_kind = True, "target"
+                elif t.startswith("--target-directory="):
+                    has_target_flag = True
+                    if "{}" in t:
+                        target_has_brace = True
+                elif t == "--suffix":
+                    skip_kind = "other"
+                elif t == "--backup":
+                    pass
+                elif "{}" in t:
+                    return False
                 continue
-            if t in ("-S", "--suffix"):
-                skip_val = True
-                continue
-            if t.startswith("-"):
+            if not end_opts and t.startswith("-") and len(t) > 1:
+                chars = t[1:]
+                for i, ch in enumerate(chars):
+                    if ch == "t":
+                        has_target_flag = True
+                        rest = chars[i + 1:]
+                        if rest:
+                            if "{}" in rest:
+                                target_has_brace = True
+                        else:
+                            skip_kind = "target"
+                        break
+                    if ch == "S":
+                        if i + 1 == len(chars):
+                            skip_kind = "other"
+                        break
+                else:
+                    if "{}" in t:
+                        return False
                 continue
             pos.append(t)
-        if target_has_brace:
+        if skip_kind == "target" or target_has_brace:
             return False
         if has_target_flag:
             if not pos:
@@ -3295,6 +3338,9 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
                              "is sealed each count is a small look at it, and audits repeated on changed data could "
                              "probe which records it holds. Approve it when the data or the splits changed, not as a "
                              "routine; every audit is recorded in .claude/state/final-eval/split-audits.jsonl."))
+    if FREEZE_CTL.search(c_noq):
+        results.append((ASK, "Freezes protocol/kit hashes and clears any tamper lockout (`expctl freeze`). "
+                             "Human inspection and explicit approval are required before freezing or re-freezing."))
     if PIPE_TO_SHELL.search(c):
         results.append((ASK, "Pipes a download straight into an interpreter. Save it, read it, then run it; approve "
                              "only if the source is trusted."))
@@ -3465,7 +3511,7 @@ def check_readonly(tool, ti):
             why = why or "reads credentials or secrets"
         elif KILL.search(c) or PS_KILL.search(c):
             why = why or "signals processes"
-        elif MUTATING.search(c) or LOOP_CTL.search(c) or FINAL_CTL.search(c):
+        elif MUTATING.search(c) or LOOP_CTL.search(c) or FINAL_CTL.search(c) or FREEZE_CTL.search(c):
             why = why or "launches or stops work, or changes the repository or environment"
         elif AUDIT_CTL.search(c):
             why = why or "audits the data splits, which is the main session's step and the user's decision"

@@ -21,7 +21,8 @@ Historical per-round upgrade diaries prior to v2.0.0 are frozen under `docs/upgr
   3. 7 opaque `git` mutations (`stash pop|apply`, `merge`, `cherry-pick`, `rebase`, `pull`, `revert`) now ask while `git stash list|show` remain allowed.
   4. 8 read-only subagent write/HTTP bypasses (`python -m zipfile/tarfile/json.tool/venv/compileall/pydoc/http.server`, `sqlite3` CLI, PowerShell `iwr -OutFile`, `getattr(builtins, ...)`) are blocked while harmless read forms remain allowed.
   5. Bash reads of `.env` (excluding `.env.example`/`.sample`), `~/.ssh/**`, `~/.aws/**`, `~/.netrc`, and `~/.cache/huggingface/token` are guarded.
-  6. Golden master (`tools/guard_golden.py`, 147 cases) verified with 0 behavioral regressions.
+  6. `expctl freeze` / `nn freeze` require explicit user approval (`ASK` / `G-FREEZE`); all `expctl`/`nnloop`/`nnremote` guard rules are mirrored onto the `nn` CLI alias; all v2 mutating `expctl`/`nn` commands (including `compare --claim`) are denied in read-only subagents; bundled short-flag `-t` (`cp -vt {}` / `cp -ft{}`) is caught inside `find -exec cp`.
+  7. Golden master (`tools/guard_golden.py`, 160 cases) verified with 0 behavioral regressions and 6/6 planted mutants caught by `tools/mutation_gate.py`.
 
 ### Modular Package, Unified Decision Engine, 4-Stage Lifecycle & SOTA Recipes (Tiers 2–5)
 - **Pure-stdlib `src/nnharness/` package & `nn` CLI (`pyproject.toml`)**: Zero external dependencies, Python 3.8+, vendored into `.claude/nnharness/` by `install.py` (with thin backwards-compatible `.claude/` shims and single-file-portable `runlog.py`).

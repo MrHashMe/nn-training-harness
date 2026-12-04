@@ -41,6 +41,10 @@ INCLUDE_ROOTS = (
     ".claude/skills",
     "recipes",
     "tools",
+    "benchmarks/demo_cpu.py",
+    "benchmarks/protection_bench.py",
+    "benchmarks/compare_protocol.py",
+    "benchmarks/fixtures",
     "docs",
 )
 

@@ -48,6 +48,20 @@ MUTANTS = [
         "replace": "if False:  # MUTANT: ignore constraint gate failure",
         "probe": "test_score_constraint_gate",
     },
+    {
+        "id": "M5_guard_drops_freeze_approval",
+        "rel_path": ".claude/hooks/nn_guard.py",
+        "find": "if FREEZE_CTL.search(c_noq):",
+        "replace": "if False:  # MUTANT: allow unapproved expctl freeze",
+        "probe": "test_guard_freeze_approval",
+    },
+    {
+        "id": "M6_integrity_skips_freeze_anchor",
+        "rel_path": "src/nnharness/integrity.py",
+        "find": "if latest_fz is not None:\n        anchored_bh = (latest_fz.get(\"data\") or {}).get(\"bundle_hash\")",
+        "replace": "if False:  # MUTANT: skip frozen-hashes bundle_hash anchor check\n        anchored_bh = None",
+        "probe": "test_integrity_rewritten_freeze_file",
+    },
 ]
 
 
@@ -84,8 +98,8 @@ def _run_probe(copy_root: Path, probe: str) -> bool:
             "from nnharness.integrity import append_integrity_event, verify_integrity\n"
             "with tempfile.TemporaryDirectory() as td:\n"
             "    p = Path(td)\n"
-            "    r1 = append_integrity_event(p, 'freeze', {'x': 1})\n"
-            "    r2 = append_integrity_event(p, 'score', {'x': 2})\n"
+            "    r1 = append_integrity_event(p, 'launch', {'x': 1})\n"
+            "    r2 = append_integrity_event(p, 'compare', {'x': 2})\n"
             "    cp = p/'.claude/state/integrity.jsonl'\n"
             "    lines = cp.read_text().splitlines()\n"
             "    # Corrupt prev link while keeping seq valid -> must fail verify!\n"
@@ -107,6 +121,37 @@ def _run_probe(copy_root: Path, probe: str) -> bool:
             "    cfg = {'metric':{'name':'val/acc','direction':'maximize'}, 'constraints':{'max_vram_gb':16.0}, 'evaluator':{'command':[sys.executable, 'ev.py']}}\n"
             "    out = score_run(p, cfg, rd, allow_tampered=True)\n"
             "    assert out['status'] == 'constraint_failed' and not out['ok'], f'LEAKED: {out}'\n"
+        )
+    elif probe == "test_guard_freeze_approval":
+        code = (
+            "import json, subprocess, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1])\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); (p/'.claude').mkdir()\n"
+            "    (p/'.claude/nn-training.json').write_text(json.dumps({'runs_dir':'runs'}))\n"
+            "    pay = json.dumps({'tool_name':'Bash','tool_input':{'command':'python .claude/skills/nn-training/scripts/expctl.py freeze'},'cwd':str(p)})\n"
+            "    r = subprocess.run([sys.executable, str(root/'.claude/hooks/nn_guard.py')], input=pay, capture_output=True, text=True)\n"
+            "    assert r.stdout.strip() and 'ask' in r.stdout, f'LEAKED: {r.stdout}'\n"
+        )
+    elif probe == "test_integrity_rewritten_freeze_file":
+        code = (
+            "import json, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.integrity import freeze_state, tripwire_check, sha256_file\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); (p/'eval').mkdir(); (p/'eval/m.py').write_text('x=1\\n')\n"
+            "    cfg = {'runs_dir': 'runs', 'frozen_paths': ['eval/**']}\n"
+            "    freeze_state(p, cfg)\n"
+            "    # Attacker edits eval/m.py AND rewrites frozen-hashes.json to match the tampered file!\n"
+            "    (p/'eval/m.py').write_text('x=999\\n')\n"
+            "    fp = p/'.claude/state/frozen-hashes.json'\n"
+            "    snap = json.loads(fp.read_text())\n"
+            "    st = (p/'eval/m.py').stat()\n"
+            "    snap['files']['eval/m.py'] = {'sha256': sha256_file(p/'eval/m.py'), 'size': st.st_size, 'mtime_ns': st.st_mtime_ns}\n"
+            "    snap['bundle_hash'] = 'f'*64\n"
+            "    fp.write_text(json.dumps(snap))\n"
+            "    tw = tripwire_check(p, cfg, record_tamper=False, full_hash=True)\n"
+            "    assert tw['tampered'], f'LEAKED: {tw}'\n"
         )
     else:
         raise ValueError(probe)

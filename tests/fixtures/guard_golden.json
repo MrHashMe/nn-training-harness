@@ -1,10 +1,14 @@
 {
-  "case_count": 147,
+  "case_count": 160,
   "decisions": {
     "bash_cat_env": "ask:0",
     "bash_cat_ssh": "ask:0",
     "bash_curl_pipe": "ask:0",
     "bash_env_example": "allow:0",
+    "bash_expctl_freeze": "ask:0",
+    "bash_find_cp_ft_bypass": "ask:0",
+    "bash_find_cp_safe_read": "allow:0",
+    "bash_find_cp_vt_bypass": "ask:0",
     "bash_git_cherry": "ask:0",
     "bash_git_merge": "ask:0",
     "bash_git_pull": "ask:0",
@@ -18,6 +22,10 @@
     "bash_hf_upload": "ask:0",
     "bash_kill": "ask:0",
     "bash_new_run_out": "allow:0",
+    "bash_nn_final_eval": "ask:0",
+    "bash_nn_freeze": "ask:0",
+    "bash_nn_remote_launch": "ask:0",
+    "bash_nn_stop": "ask:0",
     "bash_sealed": "deny:0",
     "bash_train": "allow:0",
     "codex_kill": "deny:2",
@@ -133,9 +141,14 @@
     "read_train": "allow:0",
     "ro_cat_env": "deny:0",
     "ro_compileall": "deny:0",
+    "ro_expctl_compare_claim": "deny:0",
+    "ro_expctl_freeze": "deny:0",
+    "ro_expctl_score": "deny:0",
+    "ro_expctl_verify_ok": "allow:0",
     "ro_http_server": "deny:0",
     "ro_json_tool_read": "allow:0",
     "ro_json_tool_write": "deny:0",
+    "ro_nn_launch": "deny:0",
     "ro_ps_iwr": "deny:0",
     "ro_pydoc": "deny:0",
     "ro_redirect": "deny:0",
@@ -149,6 +162,6 @@
     "ro_zip_list": "allow:0",
     "write_ended_run": "ask:0"
   },
-  "in_process_p50_ms": 3.68,
-  "in_process_p95_ms": 5.13
+  "in_process_p50_ms": 7.65,
+  "in_process_p95_ms": 13.65
 }

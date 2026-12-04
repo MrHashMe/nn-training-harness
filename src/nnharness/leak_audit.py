@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import math
 import os
 import random
 import shutil
@@ -92,10 +93,15 @@ def near_duplicate_audit(
     any_found = False
     for i, a in enumerate(names):
         sa, ex_a, tot_a = data[a]
-        # Build inverted index on first 4 sorted shingles per doc for fast candidate filtering
+        # Exact PPJoin prefix filter: if |A & B| / |A | B| >= t, then |A & B| >= ceil(t * |A|),
+        # so sorted(A)[:|A| - ceil(t * |A|) + 1] and sorted(B)[:|B| - ceil(t * |B|) + 1] MUST share >= 1 shingle.
+        # Guarantees 100% recall (zero false negatives) for Jaccard >= threshold!
         inv: Dict[str, List[int]] = {}
         for idx, sh in enumerate(sa):
-            for tok in sorted(sh)[:6]:
+            if not sh:
+                continue
+            plen = max(1, len(sh) - math.ceil(threshold * len(sh)) + 1)
+            for tok in sorted(sh)[:plen]:
                 inv.setdefault(tok, []).append(idx)
         for b in names[i + 1:]:
             sb, ex_b, tot_b = data[b]
@@ -103,8 +109,9 @@ def near_duplicate_audit(
             for sh_b in sb:
                 if not sh_b:
                     continue
+                plen_b = max(1, len(sh_b) - math.ceil(threshold * len(sh_b)) + 1)
                 cands: Set[int] = set()
-                for tok in sorted(sh_b)[:6]:
+                for tok in sorted(sh_b)[:plen_b]:
                     cands.update(inv.get(tok, ()))
                 for idx_a in cands:
                     sh_a = sa[idx_a]
@@ -205,14 +212,37 @@ def temporal_split_audit(
     time_col: str,
     order: Sequence[str] = ("train", "val", "dev", "test"),
 ) -> Dict[str, Any]:
-    """Verify monotonic temporal ordering across splits (no future timestamps leaking into train)."""
-    ranges: Dict[str, Tuple[str, str, int, int]] = {}
+    """Verify monotonic temporal ordering across splits (no future timestamps leaking into train).
+
+    Uses numeric comparison when all values parse as finite floats (avoiding `"9" > "10"` string
+    misordering on epoch/day/Unix timestamps), and ISO/string comparison otherwise.
+    """
+    raw_vals: Dict[str, Tuple[List[str], int]] = {}
+    all_numeric = True
     for name, p in split_paths.items():
         if not p.is_file():
             continue
         dicts, _, total = _read_rows(p, max_rows=50000)
         vals = [str(d[time_col]).strip() for d in dicts if d.get(time_col) not in (None, "")]
         if vals:
+            raw_vals[name] = (vals, total)
+            if all_numeric:
+                for v in vals:
+                    try:
+                        fv = float(v)
+                        if not math.isfinite(fv):
+                            all_numeric = False
+                            break
+                    except ValueError:
+                        all_numeric = False
+                        break
+
+    ranges: Dict[str, Tuple[Any, Any, int, int]] = {}
+    for name, (vals, total) in raw_vals.items():
+        if all_numeric:
+            nums = [float(v) for v in vals]
+            ranges[name] = (min(nums), max(nums), len(nums), total)
+        else:
             ranges[name] = (min(vals), max(vals), len(vals), total)
 
     ordered = [s for s in order if s in ranges]
@@ -229,6 +259,7 @@ def temporal_split_audit(
     return {
         "ok": len(violations) == 0,
         "time_col": time_col,
+        "comparison_mode": "numeric" if all_numeric else "lexicographic",
         "ranges": {k: {"min": v[0], "max": v[1], "examined": f"{v[2]}/{v[3]}"} for k, v in ranges.items()},
         "violations": violations,
     }
@@ -258,6 +289,21 @@ def heldout_label_perturbation_test(
         perm_ho = tmp / ("perm_" + heldout_path.name)
         shutil.copy2(heldout_path, orig_ho)
 
+        def _permute_distinct(vals: List[Any]) -> Optional[List[Any]]:
+            if len(vals) < 2 or len({repr(v) for v in vals}) < 2:
+                return None
+            rng = random.Random(20261204)
+            shifted = vals[1:] + vals[:1]
+            if shifted != vals:
+                return shifted
+            # Periodic list (e.g. [0,1,0,1]): find a guaranteed distinct shuffle
+            for _ in range(32):
+                cand = list(vals)
+                rng.shuffle(cand)
+                if cand != vals:
+                    return cand
+            return list(reversed(vals)) if list(reversed(vals)) != vals else None
+
         ext = heldout_path.suffix.lower()
         if ext in (".csv", ".tsv"):
             delim = "\t" if ext == ".tsv" else ","
@@ -268,11 +314,9 @@ def heldout_label_perturbation_test(
             if target_col not in fields:
                 return {"ok": False, "error": f"target_col {target_col!r} missing in {heldout_path.name}"}
             labels = [r[target_col] for r in rows]
-            # Guaranteed derangement/shift if >1 unique value
-            rng = random.Random(20261204)
-            shifted = labels[1:] + labels[:1]
-            if shifted == labels:
-                rng.shuffle(shifted)
+            shifted = _permute_distinct(labels)
+            if shifted is None:
+                return {"ok": False, "error": f"heldout {target_col!r} has <2 unique values; cannot run non-trivial permutation"}
             for r, new_y in zip(rows, shifted):
                 r[target_col] = new_y
             with open(perm_ho, "w", encoding="utf-8", newline="") as f:
@@ -281,8 +325,12 @@ def heldout_label_perturbation_test(
                 w.writerows(rows)
         elif ext in (".jsonl", ".ndjson"):
             rows = [json.loads(ln) for ln in heldout_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            if not rows or not any(isinstance(r, dict) and target_col in r for r in rows):
+                return {"ok": False, "error": f"target_col {target_col!r} missing in {heldout_path.name}"}
             labels = [r.get(target_col) for r in rows]
-            shifted = labels[1:] + labels[:1]
+            shifted = _permute_distinct(labels)
+            if shifted is None:
+                return {"ok": False, "error": f"heldout {target_col!r} has <2 unique values; cannot run non-trivial permutation"}
             for r, new_y in zip(rows, shifted):
                 r[target_col] = new_y
             perm_ho.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")

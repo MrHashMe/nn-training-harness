@@ -219,7 +219,7 @@ def export_check(
             reload_ok = False
             err = f"could not start export verifier: {e}"
     else:
-        # Built-in JSON artifact fresh-process reload check
+        # Built-in JSON artifact structural check ONLY: never fabricate max_abs_diff=0.0 when no verifier ran!
         if art.suffix == ".json":
             try:
                 obj = json.loads(art.read_text(encoding="utf-8"))
@@ -229,34 +229,36 @@ def export_check(
             except ValueError as e:
                 reload_ok = False
                 err = f"JSON artifact unreadable: {e}"
-        measured.setdefault("max_abs_diff", 0.0)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     measured.setdefault("reload_ms", elapsed_ms)
 
-    parity_ok = True
-    if "max_abs_diff" in measured and measured["max_abs_diff"] is not None:
-        parity_ok = float(measured["max_abs_diff"]) <= float(tol)
+    parity_measured = "max_abs_diff" in measured and measured["max_abs_diff"] is not None
+    parity_ok: Optional[bool] = (float(measured["max_abs_diff"]) <= float(tol)) if parity_measured else None
 
     constraints_cfg = dict(cfg.get("constraints") or {})
-    if "lossless_max_diff" not in constraints_cfg and "max_abs_diff" in measured:
+    if parity_measured and "lossless_max_diff" not in constraints_cfg:
         constraints_cfg["lossless_max_diff"] = float(tol)
     constraints_ok, verdicts = check_constraints(constraints_cfg, measured)
 
-    ok = reload_ok and parity_ok and constraints_ok
+    parity_pass = (parity_ok is not False)
+    ok = reload_ok and parity_pass and constraints_ok
+    warning = None if parity_measured else "numerical parity not measured (pass --verify-cmd to run fresh-process parity check)"
     rec = {
         "schema": SCHEMA_EXPORT,
         "ok": ok,
-        "status": "ok" if ok else ("parity_failed" if not parity_ok else ("constraint_failed" if not constraints_ok else "reload_failed")),
+        "status": "ok" if ok else ("parity_failed" if parity_ok is False else ("constraint_failed" if not constraints_ok else "reload_failed")),
         "run_id": run_dir.name,
         "artifact": str(art),
         "artifact_sha256": art_sha,
         "size_mb": size_mb,
         "tol": tol,
         "reload_ok": reload_ok,
+        "parity_measured": parity_measured,
         "parity_ok": parity_ok,
         "constraints_ok": constraints_ok,
         "constraints": verdicts,
         "measured": measured,
+        "warning": warning,
         "error": err,
         "checked_at": _iso(),
     }
@@ -368,9 +370,14 @@ def wrap_run(
     env = dict(os.environ, EXP_RUN_DIR=str(rdir), EXP_RUN_ID=rid)
     if seed is not None:
         env["EXP_SEED"] = str(seed)
-    proc = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True)
+        rc = proc.returncode
+        combined = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
+    except OSError as e:
+        rc = 127
+        combined = f"could not start wrapped command: {e}\n"
     t1 = time.time()
-    combined = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
     (rdir / "stdout.log").write_text(combined, encoding="utf-8")
 
     if fmt == "hf":
@@ -404,20 +411,32 @@ def wrap_run(
                         if best is None or (v > best["value"] if mdir == "maximize" else v < best["value"]):
                             best = {"metric": mname, "value": float(v), "step": row.get("step"), "ckpt": None}
 
+    freeze_p = root / ".claude" / "state" / "frozen-hashes.json"
+    frozen_bh = None
+    if freeze_p.is_file():
+        try:
+            frozen_bh = json.loads(freeze_p.read_text(encoding="utf-8")).get("bundle_hash")
+        except (OSError, ValueError):
+            pass
     (rdir / "manifest.json").write_text(json.dumps({
         "schema": "expctl.manifest/v1", "run_id": rid, "name": name, "seed": seed,
         "cmd": cmd, "cwd": str(root), "created_ts": t0, "created_at": _iso(t0),
-        "launched_by": f"expctl-wrap:{fmt}",
+        "frozen_hash": frozen_bh, "launched_by": f"expctl-wrap:{fmt}",
     }, indent=2) + "\n", encoding="utf-8")
-    state = "completed" if proc.returncode == 0 else "failed"
+    (rdir / "exit.json").write_text(json.dumps({
+        "returncode": rc, "ended_ts": round(t1, 3), "ended_at": _iso(t1), "duration_s": round(t1 - t0, 2),
+    }, indent=2) + "\n", encoding="utf-8")
+    state = "completed" if rc == 0 else "failed"
     (rdir / "result.json").write_text(json.dumps({
-        "state": state, "reason": None if proc.returncode == 0 else f"exit code {proc.returncode}",
+        "state": state, "reason": None if rc == 0 else f"exit code {rc}",
         "ended_ts": round(t1, 3), "ended_at": _iso(t1), "duration_s": round(t1 - t0, 2),
         "final_step": rows[-1].get("step") if rows else None,
         "metrics": latest, "best": best, "meta": {"seed": seed, "wrap_format": fmt},
     }, indent=2) + "\n", encoding="utf-8")
+    if (root / ".claude" / "state" / "integrity.jsonl").is_file() or freeze_p.is_file():
+        append_integrity_event(root, "launch", {"run_id": rid, "name": name, "seed": seed, "via": f"wrap:{fmt}"})
     return {
-        "ok": proc.returncode == 0,
+        "ok": rc == 0,
         "run_id": rid,
         "run_dir": rdir.relative_to(root).as_posix(),
         "state": state,
@@ -477,9 +496,17 @@ def list_runs_filtered(
                 dirty = True
         loaded.append(r)
 
+    live_ids = {d.name for d in dirs}
+    stale = [k for k in list(entries.keys()) if k not in live_ids]
+    for k in stale:
+        del entries[k]
+        dirty = True
+
     if dirty:
         idx_path.parent.mkdir(parents=True, exist_ok=True)
-        idx_path.write_text(json.dumps({"schema": "expctl.run_index/v1", "runs": entries}, indent=1) + "\n", encoding="utf-8")
+        tmp_idx = idx_path.with_name(f".{idx_path.name}.{os.getpid()}.{os.urandom(3).hex()}.tmp")
+        tmp_idx.write_text(json.dumps({"schema": "expctl.run_index/v1", "runs": entries}, indent=1) + "\n", encoding="utf-8")
+        os.replace(tmp_idx, idx_path)
 
     # Apply filters
     out = loaded
@@ -720,8 +747,36 @@ def run_doctor(root: Path, cfg: Dict[str, Any], lock_fn=None) -> Dict[str, Any]:
             lock_detail = f"fail-closed lock failed: {e}"
     add("file_locking", lock_ok, lock_detail, "Move runs/state off lockless network filesystem (e.g. NFSv2/sshfs)")
 
-    # 6. Agent CLI version drift canary
-    for agent_bin, verified in (("claude", VERIFIED_AGENTS["claude"]), ("codex", VERIFIED_AGENTS["codex"])):
+    # 6. Sandbox & OS confinement availability (advisory on native Windows)
+    layers = pinfo["layers"]
+    sb_active = layers.get("sandbox_native_effective") or layers.get("container_airgap_configured")
+    sb_detail = (
+        "active (Level 3+ confinement)" if sb_active
+        else (f"off (bwrap={layers.get('bwrap_available')}, docker/podman={layers.get('container_runtime_available')})")
+    )
+    add("sandbox_confinement", True, sb_detail,
+        "" if sb_active else "Run `python install.py --target . --sandbox auto` (or WSL2/Docker on Windows)")
+
+    # 7. Wall-clock sanity check
+    now_year = time.gmtime().tm_year
+    add("system_clock", 2024 <= now_year <= 2040, f"UTC {_iso()}", "Synchronize system NTP clock (affects deadlines & receipts)")
+
+    # 8. Optional PyTorch / accelerator runtime check (advisory — harness core needs zero packages)
+    py_exe = cfg.get("python") or sys.executable
+    torch_detail = "not installed (stdlib core & zero-PyTorch demo still work)"
+    try:
+        r_t = subprocess.run(
+            [py_exe, "-c", "import torch; print(torch.__version__, 'cuda=' + str(torch.cuda.is_available()))"],
+            capture_output=True, text=True, timeout=10,
+        )
+        if r_t.returncode == 0 and r_t.stdout.strip():
+            torch_detail = "torch " + r_t.stdout.strip().splitlines()[-1][:80]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    add("pytorch_runtime", True, torch_detail)
+
+    # 9. Agent CLI version drift canary
+    for agent_bin, verified in VERIFIED_AGENTS.items():
         exe = shutil.which(agent_bin)
         if exe:
             try:
@@ -729,7 +784,11 @@ def run_doctor(root: Path, cfg: Dict[str, Any], lock_fn=None) -> Dict[str, Any]:
                 ver_s = (r.stdout or r.stderr).strip().splitlines()[0][:80] if (r.stdout or r.stderr).strip() else "unknown"
             except (OSError, subprocess.SubprocessError):
                 ver_s = "unreadable"
-            add(f"agent_{agent_bin}", True, f"installed={ver_s} (verified baseline: {verified})")
+            prefix = verified.rstrip(".x")
+            m_ver = re.search(r"(\d+\.\d+)", ver_s)
+            drifted = bool(m_ver and prefix and m_ver.group(1) != prefix)
+            drift_note = f" [DRIFT: newer/different from verified {verified}; run `expctl selftest`]" if drifted else f" (matches verified {verified})"
+            add(f"agent_{agent_bin}", True, f"installed={ver_s}{drift_note}")
 
     acc = detect_accelerators()
     ok_all = all(c["ok"] for c in checks)

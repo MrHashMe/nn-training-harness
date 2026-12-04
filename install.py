@@ -741,6 +741,9 @@ def uninstall(plan: Plan, old: dict):
             strip(data)
             if "nn_statusline.py" in json.dumps(data.get("statusLine") or ""):
                 del data["statusLine"]
+            sb = data.get("sandbox")
+            if isinstance(sb, dict) and any(m in json.dumps(sb) for m in (".claude/hooks/**", ".claude/nnharness/**")):
+                del data["sandbox"]
             plan.put(p, dump(data), kind="strip")
     for rel, digest in sorted((old.get("files") or {}).items()):
         p = target / rel
@@ -823,6 +826,12 @@ def main():
     if not a.dry_run and plan.backed_up:
         print(f"Backups of {plan.backed_up} changed file(s): {os.path.relpath(plan.backup_dir, target)}")
     if not a.dry_run and not a.uninstall:
+        rv = target / ".claude" / "sandbox" / "run_verifier.sh"
+        if rv.is_file() and os.name != "nt":
+            try:
+                rv.chmod(rv.stat().st_mode | 0o111)
+            except OSError:
+                pass
         kickoff = (KIT / "KICKOFF_PROMPT.md").as_posix()
         pinfo = detect_protection_level(target)
         print(f"\n{protection_banner(pinfo)}")

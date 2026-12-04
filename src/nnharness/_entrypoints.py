@@ -10,7 +10,11 @@ from .version import ensure_scripts_on_path
 
 
 def _run_script(script_name: str, argv: Optional[List[str]] = None) -> int:
-    scripts = ensure_scripts_on_path(Path(__file__))
+    try:
+        scripts = ensure_scripts_on_path(Path(__file__))
+    except FileNotFoundError as e:
+        sys.stderr.write(f"nnharness: {e}\n")
+        return 2
     mod_name = script_name[:-3] if script_name.endswith(".py") else script_name
     mod = __import__(mod_name)
     fn = getattr(mod, "main", None)

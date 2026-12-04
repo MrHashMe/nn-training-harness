@@ -11,6 +11,7 @@ and `nnloop` to refuse until the user inspects and re-freezes (`expctl freeze`).
 """
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import hashlib
 import json
@@ -38,6 +39,13 @@ ALWAYS_TRIPWIRE_FILES = (
     ".claude/hooks/nn_readonly.py",
     ".claude/hooks/nn_posttool.py",
     ".claude/hooks/nn_session_status.py",
+    ".claude/hooks/nn_statusline.py",
+    ".claude/skills/nn-training/scripts/expctl.py",
+    ".claude/skills/nn-training/scripts/nnloop.py",
+    ".claude/skills/nn-training/scripts/nnremote.py",
+    ".claude/skills/nn-training/scripts/runlog.py",
+    ".claude/sandbox/Dockerfile.verifier",
+    ".claude/sandbox/run_verifier.sh",
     ".codex/hooks.json",
     ".cursor/hooks.json",
 )
@@ -90,7 +98,7 @@ def _match_glob(rel: str, pattern: str) -> bool:
 
 
 def collect_tracked_files(root: Path, cfg: Dict[str, Any]) -> List[str]:
-    """Return sorted relative POSIX paths of all frozen files + kit/hook files present on disk."""
+    """Return sorted relative POSIX paths of all frozen files + kit/hook/nnharness files present on disk."""
     root = Path(root).resolve()
     patterns = list(cfg.get("frozen_paths") or [])
     found = set()
@@ -98,6 +106,12 @@ def collect_tracked_files(root: Path, cfg: Dict[str, Any]) -> List[str]:
         p = root / rel
         if p.is_file():
             found.add(rel)
+    # Also protect all vendored core library modules in `.claude/nnharness/`
+    vendored = root / ".claude" / "nnharness"
+    if vendored.is_dir():
+        for pyf in vendored.rglob("*.py"):
+            if "__pycache__" not in pyf.parts and pyf.is_file():
+                found.add(pyf.relative_to(root).as_posix())
     if patterns:
         skip = {".git", "__pycache__", ".venv", "venv", "node_modules", ".claude"}
         runs_dir = str(cfg.get("runs_dir") or "runs").strip("/").split("/")[0]
@@ -114,6 +128,75 @@ def collect_tracked_files(root: Path, cfg: Dict[str, Any]) -> List[str]:
                 if any(_match_glob(rel, pat) for pat in patterns):
                     found.add(rel)
     return sorted(found)
+
+
+def _compute_bundle_hash(rel_to_sha: Dict[str, str]) -> str:
+    h_all = hashlib.sha256()
+    for rel in sorted(rel_to_sha.keys()):
+        h_all.update(f"{rel}\0{rel_to_sha[rel]}\n".encode("utf-8"))
+    return h_all.hexdigest()
+
+
+@contextlib.contextmanager
+def _builtin_lock(path: Path, wait: float = 10.0):
+    """Fail-closed cross-platform advisory file lock fallback when caller provides no lock_fn."""
+    lp = path.with_name(path.name + ".lock")
+    lp.parent.mkdir(parents=True, exist_ok=True)
+    f = open(lp, "a+", encoding="utf-8")
+    acquired = False
+    deadline = time.monotonic() + float(wait)
+    try:
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"could not acquire lock on {lp} within {wait}s")
+                time.sleep(0.02)
+        yield
+    finally:
+        if acquired:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        f.close()
+
+
+def _latest_freeze_event(root: Path) -> Optional[Dict[str, Any]]:
+    """Return the latest `freeze` event dict from `.claude/state/integrity.jsonl`, or None."""
+    chain_path = Path(root).resolve() / INTEGRITY_REL
+    if not chain_path.is_file():
+        return None
+    latest = None
+    try:
+        for ln in chain_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            try:
+                row = json.loads(s)
+                if isinstance(row, dict) and row.get("event") == "freeze":
+                    latest = row
+            except ValueError:
+                pass
+    except OSError:
+        return None
+    return latest
 
 
 def _row_hash(row: Dict[str, Any]) -> str:
@@ -170,7 +253,8 @@ def append_integrity_event(root: Path, event: str, data: Dict[str, Any], lock_fn
     if lock_fn is not None:
         with lock_fn(path, fail_closed=True):
             return _do_append()
-    return _do_append()
+    with _builtin_lock(path):
+        return _do_append()
 
 
 def freeze_state(root: Path, cfg: Dict[str, Any], note: str = "", lock_fn=None) -> Dict[str, Any]:
@@ -237,7 +321,35 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
     t0 = time.perf_counter()
     root = Path(root).resolve()
     freeze_path = root / FREEZE_REL
+    latest_fz = _latest_freeze_event(root)
     if not freeze_path.is_file():
+        if latest_fz is not None:
+            # A freeze was previously anchored in integrity.jsonl, yet frozen-hashes.json was deleted!
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            out = {
+                "ok": False,
+                "frozen": True,
+                "tampered": True,
+                "error": "frozen-hashes.json was deleted after an anchored freeze event in integrity.jsonl",
+                "changed": [],
+                "missing": [FREEZE_REL],
+                "checked": 1,
+                "elapsed_ms": elapsed_ms,
+            }
+            if record_tamper:
+                prev_t = read_tamper(root) or {}
+                payload = {
+                    "ts": round(time.time(), 3),
+                    "at": _iso(),
+                    "tool": tool_name,
+                    "changed": [],
+                    "missing": [FREEZE_REL],
+                    "bundle_hash": (latest_fz.get("data") or {}).get("bundle_hash"),
+                }
+                _atomic_write_json(root / TAMPER_REL, payload)
+                if prev_t.get("missing") != [FREEZE_REL] or prev_t.get("changed") != []:
+                    append_integrity_event(root, "tamper", payload, lock_fn=lock_fn)
+            return out
         return {
             "ok": True,
             "frozen": False,
@@ -267,6 +379,17 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
 
     changed: List[str] = []
     missing: List[str] = []
+    # Anchor check: frozen-hashes.json must match the latest anchored freeze event in integrity.jsonl!
+    if latest_fz is not None:
+        anchored_bh = (latest_fz.get("data") or {}).get("bundle_hash")
+        snap_bh = snap.get("bundle_hash")
+        recomputed_snap_bh = _compute_bundle_hash({
+            rel: meta["sha256"]
+            for rel, meta in files_map.items()
+            if isinstance(meta, dict) and isinstance(meta.get("sha256"), str)
+        })
+        if anchored_bh and (snap_bh != anchored_bh or recomputed_snap_bh != anchored_bh):
+            changed.append(FREEZE_REL)
     for rel, meta in files_map.items():
         if not isinstance(meta, dict) or not meta.get("sha256"):
             continue
@@ -305,6 +428,7 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
         "elapsed_ms": elapsed_ms,
     }
     if tampered and record_tamper:
+        prev_t = read_tamper(root) or {}
         payload = {
             "ts": round(time.time(), 3),
             "at": _iso(),
@@ -314,7 +438,8 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
             "bundle_hash": snap.get("bundle_hash"),
         }
         _atomic_write_json(root / TAMPER_REL, payload)
-        append_integrity_event(root, "tamper", payload, lock_fn=lock_fn)
+        if prev_t.get("changed") != changed or prev_t.get("missing") != missing:
+            append_integrity_event(root, "tamper", payload, lock_fn=lock_fn)
     return res
 
 
@@ -441,11 +566,44 @@ def verify_integrity(root: Path, cfg: Dict[str, Any], target: Optional[str] = No
             events.append(row)
         rec_check("integrity_chain_valid", chain_ok, chain_detail)
 
-    # 2. Verify no active tamper & live frozen files match snapshot (full SHA-256)
+    # 2. Verify no active tamper & live frozen files match snapshot + anchored freeze bundle_hash (full SHA-256)
     t_marker = read_tamper(root)
     rec_check("no_active_tamper_marker", t_marker is None,
               "tamper.json present (re-review & run `expctl freeze`)" if t_marker else "clean")
+    freeze_events = [ev for ev in events if ev.get("event") == "freeze"]
+    latest_freeze = freeze_events[-1] if freeze_events else None
     tw = tripwire_check(root, cfg, record_tamper=False, full_hash=True)
+    if latest_freeze is not None:
+        freeze_p = root / FREEZE_REL
+        rec_check("freeze_snapshot_present", freeze_p.is_file(),
+                  f"{FREEZE_REL} present" if freeze_p.is_file() else f"{FREEZE_REL} deleted after freeze event!")
+        if freeze_p.is_file():
+            anchored_bh = (latest_freeze.get("data") or {}).get("bundle_hash")
+            try:
+                snap_obj = json.loads(freeze_p.read_text(encoding="utf-8"))
+                snap_files = snap_obj.get("files") if isinstance(snap_obj.get("files"), dict) else {}
+                live_shas = {
+                    rel: sha256_file(root / rel)
+                    for rel in snap_files.keys()
+                    if (root / rel).is_file()
+                }
+                live_bh = _compute_bundle_hash(live_shas) if len(live_shas) == len(snap_files) else None
+                bh_ok = (
+                    bool(anchored_bh)
+                    and snap_obj.get("bundle_hash") == anchored_bh
+                    and live_bh == anchored_bh
+                )
+                rec_check(
+                    "freeze_bundle_hash_matches_chain",
+                    bh_ok,
+                    f"anchored={str(anchored_bh)[:12]} live={str(live_bh)[:12]}",
+                )
+                untracked = sorted(set(collect_tracked_files(root, cfg)) - set(snap_files.keys()))
+                if untracked:
+                    rec_check("no_untracked_frozen_files", False,
+                              f"new untracked file(s) under frozen/kit paths: {', '.join(untracked[:5])}")
+            except (OSError, ValueError) as e:
+                rec_check("freeze_bundle_hash_matches_chain", False, f"unreadable {FREEZE_REL}: {e}")
     if tw["frozen"]:
         rec_check("frozen_files_match_snapshot", tw["ok"],
                   f"changed={tw['changed']} missing={tw['missing']}" if not tw["ok"] else f"{tw['checked']} files verified")

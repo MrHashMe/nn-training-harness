@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -31,6 +32,36 @@ SCHEMA_SCORE = "expctl.score/v1"
 SECRET_ENV_RE = re.compile(
     r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|COOKIE|PRIVATE)", re.I,
 )
+
+
+def _is_real_num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+
+
+def _split_cmd(text: str) -> List[str]:
+    """Cross-platform command splitter preserving Windows backslashes while stripping outer quotes."""
+    parts = shlex.split(text, posix=(os.name != "nt"))
+    return [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in ("'", '"') else p for p in parts]
+
+
+def _write_json_atomic(path: Path, obj: Dict[str, Any]) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(3).hex()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=2)
+        f.write("\n")
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass
+    os.replace(tmp, path)
+
+
+def _rel_posix(path: Path, root: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.as_posix()
 
 
 def _iso(ts: Optional[float] = None) -> str:
@@ -84,42 +115,69 @@ def _resolve_checkpoint(root: Path, run_dir: Path, res: Dict[str, Any], hb: Dict
 
 
 def _parse_evaluator_output(stdout: str, metric_name: Optional[str] = None) -> Tuple[Optional[float], Dict[str, Any]]:
-    """Parse independent evaluator stdout: JSON object, `METRIC k=v`, or bare float line."""
+    """Parse independent evaluator stdout: JSON object, `METRIC k=v`, or bare float line.
+
+    Rejects booleans and non-finite (NaN/Inf) values, and prioritizes exact `metric_name` matches
+    before generic fallback keys so auxiliary lines like `METRIC vram_gb=4.2` never shadow the score.
+    """
     text = (stdout or "").strip()
     if not text:
         return None, {}
+    lines = text.splitlines()
     # 1. Try last JSON object line or whole JSON payload
-    for chunk in [text] + list(reversed(text.splitlines())):
+    for chunk in [text] + list(reversed(lines)):
         chunk = chunk.strip()
         if chunk.startswith("{") and chunk.endswith("}"):
             try:
                 obj = json.loads(chunk)
                 if isinstance(obj, dict):
                     val = None
-                    if metric_name and isinstance(obj.get(metric_name), (int, float)):
+                    if metric_name and _is_real_num(obj.get(metric_name)):
                         val = float(obj[metric_name])
-                    elif isinstance(obj.get("score"), (int, float)):
-                        val = float(obj["score"])
-                    elif isinstance(obj.get("value"), (int, float)):
-                        val = float(obj["value"])
-                    elif isinstance(obj.get("metrics"), dict) and metric_name and isinstance(obj["metrics"].get(metric_name), (int, float)):
+                    elif isinstance(obj.get("metrics"), dict) and metric_name and _is_real_num(obj["metrics"].get(metric_name)):
                         val = float(obj["metrics"][metric_name])
+                    elif _is_real_num(obj.get("score")):
+                        val = float(obj["score"])
+                    elif _is_real_num(obj.get("value")):
+                        val = float(obj["value"])
                     if val is not None:
                         return val, obj
             except ValueError:
                 pass
-    # 2. METRIC key=val pattern (pi-autoresearch / autoresearch compatible)
-    for line in reversed(text.splitlines()):
-        m = re.search(r"METRIC\s+([\w./-]+)\s*=\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)", line)
-        if m:
-            return float(m.group(2)), {"metric_key": m.group(1)}
+    # 2. METRIC key=val pattern (pi-autoresearch / autoresearch compatible): match metric_name FIRST!
+    metric_pairs: List[Tuple[str, float]] = []
+    for line in lines:
+        for m in re.finditer(r"METRIC\s+([\w./-]+)\s*=\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)", line):
+            fv = float(m.group(2))
+            if math.isfinite(fv):
+                metric_pairs.append((m.group(1), fv))
+    if metric_pairs:
+        if metric_name:
+            for k, v in reversed(metric_pairs):
+                if k == metric_name:
+                    return v, {"metric_key": k, **{mk: mv for mk, mv in metric_pairs}}
+        k, v = metric_pairs[-1]
+        return v, {"metric_key": k, **{mk: mv for mk, mv in metric_pairs}}
+
+    if metric_name:
+        pat_exact = re.compile(re.escape(metric_name) + r"\s*[:=]\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)")
+        for line in reversed(lines):
+            m = pat_exact.search(line)
+            if m:
+                fv = float(m.group(1))
+                if math.isfinite(fv):
+                    return fv, {}
+    for line in reversed(lines):
         m2 = re.search(r"(?:val_bpb|score|loss|acc|exact)\s*[:=]\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)", line, re.I)
         if m2:
-            return float(m2.group(1)), {}
-    # 3. Bare float on last line (matches charlm/finetune evaluate.py)
-    last = text.splitlines()[-1].strip()
+            fv = float(m2.group(1))
+            if math.isfinite(fv):
+                return fv, {}
+    # 3. Bare finite float on last line (matches charlm/finetune evaluate.py)
+    last = lines[-1].strip()
     try:
-        return float(last), {}
+        fv = float(last)
+        return (fv, {}) if math.isfinite(fv) else (None, {})
     except ValueError:
         return None, {}
 
@@ -213,7 +271,7 @@ def score_run(
     ev_cfg = cfg.get("evaluator") if isinstance(cfg.get("evaluator"), dict) else {}
     cmd_tpl = eval_cmd or ev_cfg.get("command") or (cfg.get("loop") or {}).get("eval_command")
     if isinstance(cmd_tpl, str):
-        cmd_tpl = shlex.split(cmd_tpl)
+        cmd_tpl = _split_cmd(cmd_tpl)
     if not cmd_tpl:
         return {
             "ok": False,
@@ -238,7 +296,23 @@ def score_run(
             "scored_ts": round(time.time(), 3),
             "error": "Required checkpoint artifact not found in run directory.",
         }
-        (run_dir / "score.json").write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
+        score_path = run_dir / "score.json"
+        _write_json_atomic(score_path, rec)
+        append_integrity_event(
+            root,
+            "score",
+            {
+                "run_id": rec["run_id"],
+                "status": "missing_artifact",
+                "metric": metric_name,
+                "value": None,
+                "checkpoint_sha256": None,
+                "score_file": _rel_posix(score_path, root),
+                "score_sha256": sha256_file(score_path),
+                "constraints_ok": False,
+            },
+            lock_fn=lock_fn,
+        )
         return rec
 
     handoff_dir: Optional[Path] = None
@@ -312,15 +386,15 @@ def score_run(
             status = "error"
             err = f"Could not parse numeric score from evaluator output: {proc.stdout.strip()[:200]!r}"
 
-    # Hard constraints gate (merge evaluator-reported + RunLog-recorded constraints)
+    # Hard constraints gate: independent evaluator measurements ALWAYS override trainer-reported values!
     measured_constraints: Dict[str, Any] = {}
     if isinstance(res.get("constraints"), dict):
         measured_constraints.update(res["constraints"])
     if isinstance(extra_metrics.get("constraints"), dict):
         measured_constraints.update(extra_metrics["constraints"])
     for k in ("vram_gb", "latency_ms", "params", "wall_s", "max_abs_diff", "fidelity"):
-        if k in extra_metrics and k not in measured_constraints:
-            measured_constraints[k] = extra_metrics[k]
+        if k in extra_metrics and _is_real_num(extra_metrics[k]):
+            measured_constraints[k] = float(extra_metrics[k])
     if score_val is not None:
         measured_constraints["score"] = score_val
 
@@ -364,9 +438,7 @@ def score_run(
     }
 
     score_path = run_dir / "score.json"
-    tmp = score_path.with_name(f".score.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(score_rec, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, score_path)
+    _write_json_atomic(score_path, score_rec)
 
     append_integrity_event(
         root,
@@ -378,7 +450,7 @@ def score_run(
             "value": score_val,
             "trainer_reported_value": trainer_val,
             "checkpoint_sha256": ckpt_sha,
-            "score_file": score_path.relative_to(root).as_posix(),
+            "score_file": _rel_posix(score_path, root),
             "score_sha256": sha256_file(score_path),
             "constraints_ok": constraints_ok,
         },

@@ -1,6 +1,6 @@
-# Recipes & Zero-Edit Integration Guide (`nn-training-harness` v2.0.0)
+# Recipes & Zero-Edit Integration Guide (`nn-training-harness` v3.0.0)
 
-Start in 60 seconds without modifying your training code, or adopt one of the 7 isolated opt-in `uv` SOTA ML recipe packs (keeping the harness core 100% Python 3.8+ standard library with zero dependencies).
+Start in 60 seconds without modifying your training code, or adopt one of the 8 isolated opt-in `uv` SOTA ML & interop recipe packs (keeping the harness core 100% Python 3.8+ standard library with zero dependencies).
 
 ## 1. Zero-Edit Wrappers (`expctl wrap`)
 
@@ -69,7 +69,7 @@ Configure in `.claude/nn-training.json`:
 ```
 Then run `nn freeze` and `nn score <run> --isolate`.
 
-## 4. Seven Opt-In Isolated `uv` SOTA Recipe Packs (`recipes/`)
+## 4. Eight Opt-In Isolated `uv` SOTA & Interop Recipe Packs (`recipes/`)
 
 Each pack carries its own isolated `pyproject.toml`, `nn-training.task.json`, runnable starter/check script, and `README.md`—core harness installs pull **zero** third-party packages.
 
@@ -82,3 +82,9 @@ Each pack carries its own isolated `pyproject.toml`, `nn-training.task.json`, ru
 | **5. Tabular & Time-Series** | `recipes/tabular-ts/` | AutoGluon v1.6 `extreme` / Chronos-2 / GBDT Triad / AIDE ML · GroupKFold `<0.90` AUC & label-perturbation leak audit · TabPFN-3.5 NC-weight license guard |
 | **6. GEPA Prompt Compiler** | `recipes/gepa/` | DSPy v3.5.0 GEPA Pareto reflective evolution + RLM + `prompt-proof` optimizer handoff |
 | **7. AutoKernel & MAP-Elites** | `recipes/autokernel/` | RightNow AutoKernel / Triton v3.9 / TileLang v0.1.15 / OpenEvolve v0.4.1 / ShinkaEvolve multi-island MAP-Elites + 5-stage correctness bench |
+| **8. Harbor & Cloud Sandboxes** | `recipes/harbor/` | Bidirectional Harbor / Terminal-Bench (`task.toml` / `task.yaml`) ↔ `nn-training.task.json` converter + air-gapped Docker runner & Modal/Daytona blueprints |
+
+## 5. Local SQLite / Trackio Mirror & Sub-File `# EVOLVE-BLOCK`
+
+- **SQLite / Trackio Bridge (`tools/sync_trackio.py`):** Ingests `runs/*/manifest.json`, `metrics.jsonl`, `score.json`, and `result.json` idempotently into a pure-stdlib `runs/metrics.sqlite` warehouse (`--push-trackio` lazy-imports `trackio` only on demand).
+- **Sub-File `# EVOLVE-BLOCK` Monorepo Support:** Add `# EVOLVE-BLOCK-START[:name]` / `# EVOLVE-BLOCK-END` (or `//` in CUDA/C++) inside files listed under `region_locked_paths` so agents evolve only approved regions while outer scaffolding stays cryptographically frozen.

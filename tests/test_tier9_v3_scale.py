@@ -1,0 +1,1188 @@
+#!/usr/bin/env python3
+"""Tier 9 verification tests (v3.0.0 Phase 5 — HPC Scale, Harbor Interop & SQLite/Trackio Mirror):
+1. No-daemon Slurm HPC driver in nnremote.py using real temp mock Python executables for
+   sbatch / squeue / scancel / sacct (launch, deterministic script, chained resubmit, pull,
+   LOCAL_ONLY protection, stop, kill, shared <git-common-dir> spending cap settlement,
+   free academic cluster $0.00 mode, SSH-prefix mode, and failure on bad exit codes).
+2. Bidirectional recipes/harbor/ pack (Harbor task.toml & Terminal-Bench task.yaml import ->
+   validate -> export round-trip, frozen evaluate_harbor.py verifier, cloud_sandboxes.py Docker
+   command-builder, Modal/Daytona blueprints, mock Docker execution & live Docker container check).
+3. tools/sync_trackio.py SQLite metric/run warehouse (ingestion, idempotency, incremental updates,
+   SQL query verification, and lazy --push-trackio import).
+
+Stdlib only (Python 3.8+). Run directly: python tests/test_tier9_v3_scale.py
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List
+
+TESTS_DIR = Path(__file__).resolve().parent
+KIT = TESTS_DIR.parent
+PY = sys.executable
+SCRIPTS = KIT / ".claude" / "skills" / "nn-training" / "scripts"
+HARBOR_DIR = KIT / "recipes" / "harbor"
+TOOLS_DIR = KIT / "tools"
+SRC_DIR = KIT / "src"
+
+for _p in (TESTS_DIR, SCRIPTS, HARBOR_DIR, TOOLS_DIR, SRC_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import cloud_sandboxes  # noqa: E402
+import harbor_adapter  # noqa: E402
+import kitlib  # noqa: E402
+import nnremote  # noqa: E402
+import sync_trackio  # noqa: E402
+from nnharness.score import _parse_evaluator_output  # noqa: E402
+
+SLURM_TRAIN = r'''
+import json, os, sys, time
+here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(here, ".claude", "skills", "nn-training", "scripts"))
+from runlog import RunLog
+
+steps = int(sys.argv[1]) if len(sys.argv) > 1 else 6
+sleep_s = float(sys.argv[2]) if len(sys.argv) > 2 else 0.04
+with RunLog(config={"steps": steps}, total_steps=steps, metric="val/acc", direction="maximize", heartbeat_every=0.2) as rl:
+    rl.path("env_seen.json").write_text(json.dumps({"has_tok": "NN_SLURM_TOK" in os.environ}), encoding="utf-8")
+    for step in range(steps):
+        time.sleep(sleep_s)
+        rl.log(step, **{"train/loss": 1.0 / (1.0 + step), "val/acc": (step + 1) / float(steps)})
+        rl.path("ckpt.json").write_text(json.dumps({"step": step}), encoding="utf-8")
+        rl.checkpoint(rl.path("ckpt.json"), step=step)
+        if rl.should_stop():
+            break
+print("slurm_train_done", flush=True)
+'''
+
+MOCK_SBATCH = r'''#!/usr/bin/env python3
+import json, os, shlex, subprocess, sys, time
+from pathlib import Path
+
+STATE = Path(__file__).resolve().parent / "state"
+JOBS = STATE / "jobs"
+JOBS.mkdir(parents=True, exist_ok=True)
+DETACH = {"creationflags": 0x08000000 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
+
+def read_cfg():
+    p = STATE / "config.json"
+    return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+
+def next_job_id():
+    cnt_p = STATE / "counter.txt"
+    n = int(cnt_p.read_text(encoding="utf-8").strip()) if cnt_p.is_file() else 10000
+    n += 1
+    cnt_p.write_text(str(n), encoding="utf-8")
+    return str(n)
+
+def run_worker(job_id):
+    jp = JOBS / f"{job_id}.json"
+    rec = json.loads(jp.read_text(encoding="utf-8"))
+    script_text = Path(rec["script"]).read_text(encoding="utf-8")
+    run_line = None
+    for ln in script_text.splitlines():
+        if "nnremote.py" in ln and " _run " in ln:
+            run_line = ln.strip()
+            break
+    if not run_line:
+        rec["state"] = "FAILED"
+        rec["exit_code"] = "2:0"
+        jp.write_text(json.dumps(rec), encoding="utf-8")
+        return 2
+    argv = shlex.split(run_line)
+    t0 = time.monotonic()
+    p = subprocess.Popen(argv, cwd=rec["work_dir"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    rec["pid"] = p.pid
+    rec["state"] = "RUNNING"
+    jp.write_text(json.dumps(rec), encoding="utf-8")
+    rc = p.wait()
+    rec = json.loads(jp.read_text(encoding="utf-8"))
+    elapsed = round(time.monotonic() - t0, 3)
+    if rec.get("state") != "CANCELLED":
+        rec["state"] = "COMPLETED" if rc == 0 else "FAILED"
+    rec["exit_code"] = f"{rc}:0"
+    cfg = read_cfg()
+    rec["elapsed_raw"] = cfg["elapsed_raw"] if cfg.get("elapsed_raw") is not None else max(1, int(round(elapsed)))
+    jp.write_text(json.dumps(rec), encoding="utf-8")
+    return 0
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] == ["_worker"]:
+        return run_worker(args[1])
+    cfg = read_cfg()
+    log_p = STATE / "sbatch_log.jsonl"
+    prior_count = len(log_p.read_text(encoding="utf-8").splitlines()) if log_p.is_file() else 0
+    script_path = args[-1] if args else ""
+    script_text = Path(script_path).read_text(encoding="utf-8") if script_path and Path(script_path).is_file() else ""
+    dep = None
+    for a in args:
+        if a.startswith("--dependency="):
+            dep = a.split("=", 1)[1]
+    with open(log_p, "a", encoding="utf-8") as f:
+        f.write(json.dumps({
+            "argv": args,
+            "script_path": script_path,
+            "script_has_sbatch": "#SBATCH --partition=" in script_text,
+            "dependency": dep,
+            "secret_in_env": os.environ.get("NN_SLURM_TOK"),
+            "secret_in_script": ("tok-slurm-secret-99" in script_text),
+            "secret_in_argv": any("tok-slurm-secret-99" in x for x in args),
+        }) + "\n")
+    if cfg.get("sbatch_fail"):
+        sys.stderr.write("sbatch: error: Batch job submission failed: Invalid partition name specified\n")
+        return 1
+    fail_after = cfg.get("sbatch_fail_after")
+    if fail_after is not None and prior_count >= int(fail_after):
+        sys.stderr.write("sbatch: error: Batch job submission failed: Job submit/allocate failed\n")
+        return 1
+    if cfg.get("sbatch_bad_output"):
+        print("   ")
+        return 0
+    jid = next_job_id()
+    work_dir = str(Path(script_path).resolve().parent.parent) if script_path else os.getcwd()
+    init_state = cfg.get("initial_state") or ("PENDING" if dep else "RUNNING")
+    rec = {
+        "job_id": jid,
+        "state": init_state,
+        "dependency": dep,
+        "script": script_path,
+        "work_dir": work_dir,
+        "exit_code": "0:0",
+        "elapsed_raw": cfg.get("elapsed_raw", 0),
+        "argv": args,
+    }
+    (JOBS / f"{jid}.json").write_text(json.dumps(rec), encoding="utf-8")
+    if cfg.get("execute_script") and not dep:
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_worker", jid],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         close_fds=True, **DETACH)
+    suffix = ";cluster-hpc" if cfg.get("federated_suffix") else ""
+    print(f"{jid}{suffix}")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+MOCK_SQUEUE = r'''#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+
+STATE = Path(__file__).resolve().parent / "state"
+JOBS = STATE / "jobs"
+ACTIVE = {"PENDING", "PD", "RUNNING", "R", "CONFIGURING", "CF", "COMPLETING", "CG", "SUSPENDED", "S"}
+
+def main():
+    args = sys.argv[1:]
+    cfg_p = STATE / "config.json"
+    cfg = json.loads(cfg_p.read_text(encoding="utf-8")) if cfg_p.is_file() else {}
+    with open(STATE / "squeue_log.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"argv": args}) + "\n")
+    if cfg.get("squeue_fail"):
+        sys.stderr.write("slurm_load_jobs error: Unable to contact slurm controller\n")
+        return 1
+    jids = []
+    for i, a in enumerate(args):
+        if a == "-j" and i + 1 < len(args):
+            jids = [x.strip() for x in args[i + 1].split(",") if x.strip()]
+    lines = []
+    for jid in jids:
+        jp = JOBS / f"{jid}.json"
+        if jp.is_file():
+            rec = json.loads(jp.read_text(encoding="utf-8"))
+            if rec.get("state") in ACTIVE:
+                lines.append(f"{jid}|{rec['state']}")
+    if not lines and cfg.get("squeue_invalid_when_done"):
+        sys.stderr.write("slurm_load_jobs error: Invalid job id specified\n")
+        return 1
+    if lines:
+        print("\n".join(lines))
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+MOCK_SACCT = r'''#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+
+STATE = Path(__file__).resolve().parent / "state"
+JOBS = STATE / "jobs"
+
+def main():
+    args = sys.argv[1:]
+    cfg_p = STATE / "config.json"
+    cfg = json.loads(cfg_p.read_text(encoding="utf-8")) if cfg_p.is_file() else {}
+    with open(STATE / "sacct_log.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"argv": args}) + "\n")
+    if cfg.get("sacct_fail"):
+        sys.stderr.write("sacct: error: slurm_persist_conn_open failed\n")
+        return 1
+    jids = []
+    for i, a in enumerate(args):
+        if a == "-j" and i + 1 < len(args):
+            jids = [x.strip() for x in args[i + 1].split(",") if x.strip()]
+    for jid in jids:
+        jp = JOBS / f"{jid}.json"
+        if jp.is_file():
+            rec = json.loads(jp.read_text(encoding="utf-8"))
+            el = cfg["elapsed_raw"] if cfg.get("elapsed_raw") is not None else rec.get("elapsed_raw", 0)
+            print(f"{jid}|{rec.get('state', 'UNKNOWN')}|{rec.get('exit_code', '0:0')}|{el}")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+MOCK_SCANCEL = r'''#!/usr/bin/env python3
+import json, os, signal, subprocess, sys
+from pathlib import Path
+
+STATE = Path(__file__).resolve().parent / "state"
+JOBS = STATE / "jobs"
+
+def kill_pid(pid):
+    if not pid:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+        else:
+            os.kill(int(pid), signal.SIGKILL)
+    except OSError:
+        pass
+
+def main():
+    args = sys.argv[1:]
+    cfg_p = STATE / "config.json"
+    cfg = json.loads(cfg_p.read_text(encoding="utf-8")) if cfg_p.is_file() else {}
+    sig = None
+    jids = []
+    for a in args:
+        if a.startswith("--signal="):
+            sig = a.split("=", 1)[1]
+        elif not a.startswith("-"):
+            jids.append(a)
+    with open(STATE / "scancel_log.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"argv": args, "signal": sig, "job_ids": jids}) + "\n")
+    if cfg.get("scancel_fail"):
+        sys.stderr.write("scancel: error: Access/permission denied\n")
+        return 1
+    for jid in jids:
+        jp = JOBS / f"{jid}.json"
+        if jp.is_file():
+            rec = json.loads(jp.read_text(encoding="utf-8"))
+            if sig == "TERM":
+                rec["signaled_term"] = True
+                if not cfg.get("keep_running_on_term"):
+                    rec["state"] = "CANCELLED"
+            else:
+                rec["state"] = "CANCELLED"
+                rec["exit_code"] = "0:9"
+                kill_pid(rec.get("pid"))
+            jp.write_text(json.dumps(rec), encoding="utf-8")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+
+def _setup_mock_slurm(base: Path) -> Dict[str, Any]:
+    mdir = base / "mock_slurm"
+    (mdir / "state" / "jobs").mkdir(parents=True, exist_ok=True)
+    files = {
+        "sbatch": (mdir / "mock_sbatch.py", MOCK_SBATCH),
+        "squeue": (mdir / "mock_squeue.py", MOCK_SQUEUE),
+        "sacct": (mdir / "mock_sacct.py", MOCK_SACCT),
+        "scancel": (mdir / "mock_scancel.py", MOCK_SCANCEL),
+    }
+    paths: Dict[str, Any] = {"dir": mdir, "state": mdir / "state"}
+    for name, (p, src) in files.items():
+        p.write_text(src, encoding="utf-8")
+        paths[name] = str(p)
+    (mdir / "state" / "config.json").write_text("{}", encoding="utf-8")
+    return paths
+
+
+def _set_mock_cfg(mock: Dict[str, Any], **updates: Any) -> None:
+    cfg_p = mock["state"] / "config.json"
+    cur = json.loads(cfg_p.read_text(encoding="utf-8")) if cfg_p.is_file() else {}
+    cur.update(updates)
+    cfg_p.write_text(json.dumps(cur), encoding="utf-8")
+
+
+def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
+    if not path.is_file():
+        return []
+    return [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
+def _make_bundle(proj: Path, cfg: Dict[str, Any], st: Dict[str, Any], dst: Path) -> Path:
+    members = nnremote.bundle(proj, cfg, st)
+    with open(dst, "wb") as f:
+        nnremote.write_tar(members, f)
+    return dst
+
+
+def test_slurm_driver(s: kitlib.Suite) -> None:
+    print("== 1. No-Daemon Slurm HPC Driver (mock sbatch/squeue/scancel/sacct) ==")
+    s.check(
+        "slurm" in nnremote.DRIVERS and nnremote.DRIVERS["slurm"] is nnremote.Slurm
+        and nnremote.NEEDS.get("slurm") == ("partition", "work"),
+        "Slurm registered in nnremote.DRIVERS and NEEDS=('partition', 'work')",
+        "t9.slurm.registry",
+    )
+
+    with kitlib.temp_project(prefix="nn-t9-slurm-") as proj:
+        tmp = proj.parent
+        work_root = tmp / "slurm_work"
+        work_root.mkdir()
+        (work_root / "sibling_keep.txt").write_text("do not delete\n", encoding="utf-8")
+        (proj / "train_slurm.py").write_text(SLURM_TRAIN, encoding="utf-8")
+        kitlib.git(proj, "add", "train_slurm.py")
+        kitlib.git(proj, "commit", "-q", "-m", "add slurm trainer")
+
+        mock = _setup_mock_slurm(tmp)
+        cfg_p = proj / ".claude" / "nn-training.json"
+        cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
+        cfg["remote"] = {
+            "cap_usd": 5.0,
+            "env": ["NN_SLURM_TOK"],
+            "poll_s": 0.25,
+            "unreachable_s": 4.0,
+            "targets": {
+                "bad_missing": {"type": "slurm", "partition": "gpu"},
+                "free_hpc": {
+                    "type": "slurm",
+                    "partition": "academic-gpu",
+                    "work": str(work_root),
+                    "gres": "gpu:1",
+                    "account": "lab42",
+                    "qos": "normal",
+                    "cpus_per_task": 8,
+                    "mem": "32G",
+                    "python": PY,
+                    "sbatch_exe": mock["sbatch"],
+                    "squeue_exe": mock["squeue"],
+                    "scancel_exe": mock["scancel"],
+                    "sacct_exe": mock["sacct"],
+                },
+                "paid_hpc": {
+                    "type": "slurm",
+                    "partition": "h100-prod",
+                    "work": str(work_root),
+                    "gres": "gpu:h100:1",
+                    "usd_per_gpu_hour": 4.0,
+                    "python": PY,
+                    "sbatch_exe": mock["sbatch"],
+                    "squeue_exe": mock["squeue"],
+                    "scancel_exe": mock["scancel"],
+                    "sacct_exe": mock["sacct"],
+                },
+                "chained_hpc": {
+                    "type": "slurm",
+                    "partition": "long-gpu",
+                    "work": str(work_root),
+                    "gres": "gpu:2",
+                    "chain_segments": 3,
+                    "python": PY,
+                    "sbatch_exe": mock["sbatch"],
+                    "squeue_exe": mock["squeue"],
+                    "scancel_exe": mock["scancel"],
+                    "sacct_exe": mock["sacct"],
+                },
+                "ssh_hpc": {
+                    "type": "slurm",
+                    "partition": "login-gpu",
+                    "work": str(work_root / "ssh_sub"),
+                    "ssh": [PY, str(TESTS_DIR / "fake_ssh.py")],
+                    "python": PY,
+                    "sbatch_exe": [PY, mock["sbatch"]],
+                    "squeue_exe": [PY, mock["squeue"]],
+                    "scancel_exe": [PY, mock["scancel"]],
+                    "sacct_exe": [PY, mock["sacct"]],
+                },
+            },
+        }
+        cfg_p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        st = nnremote.settings(cfg)
+        env = {"NN_SLURM_TOK": "tok-slurm-secret-99"}
+
+        # 1a. Missing required key ("work") refused; paid without --hours refused; free academic allowed ($0.00)
+        st_noenv = dict(st, env=[])
+        refused_missing = False
+        try:
+            nnremote.start_run(proj, cfg, st_noenv, name="bad", target="bad_missing", cmd=[PY, "train_slurm.py"], hours=1.0, retries=0)
+        except nnremote.Refuse as e:
+            refused_missing = "work" in str(e)
+        refused_paid_no_hours = False
+        try:
+            nnremote.start_run(proj, cfg, st_noenv, name="nohrs", target="paid_hpc", cmd=[PY, "train_slurm.py"], hours=None, retries=0)
+        except nnremote.Refuse as e:
+            refused_paid_no_hours = "--hours" in str(e)
+        refused_neg_rate = False
+        try:
+            nnremote.hourly_rate("neg", {"type": "slurm", "partition": "p", "work": "w", "usd_per_gpu_hour": -1.0}, st_noenv)
+        except nnremote.Refuse:
+            refused_neg_rate = True
+        rate_free, _ = nnremote.hourly_rate("free_hpc", st["targets"]["free_hpc"], st)
+        rate_paid, _ = nnremote.hourly_rate("paid_hpc", st["targets"]["paid_hpc"], st)
+        s.check(
+            refused_missing and refused_paid_no_hours and refused_neg_rate and rate_free == 0.0 and rate_paid == 4.0,
+            f"Slurm target validation enforces NEEDS, paid --hours, non-negative rate, and $0.00 academic rate (free={rate_free}, paid={rate_paid})",
+            "t9.slurm.validation",
+        )
+
+        # 1b. Deterministic sbatch script + secret isolation + federated ";cluster" job_id parsing
+        _set_mock_cfg(mock, execute_script=False, federated_suffix=True, initial_state="RUNNING", elapsed_raw=120)
+        d_det = proj / "runs" / "slurm-det-01"
+        d_det.mkdir(parents=True)
+        man_det = {
+            "run_id": "slurm-det-01",
+            "name": "det-check",
+            "cmd": [PY, "train_slurm.py", "4"],
+            "remote": {"target": "free_hpc", "type": "slurm", "hours": 1.5, "usd_per_hour": 0.0, "reserved_usd": 0.0},
+        }
+        arc_det = _make_bundle(proj, cfg, st, d_det / nnremote.BUNDLE)
+        drv_det = nnremote.Slurm(st, d_det, man_det)
+        script1, t1 = drv_det.render_sbatch_script(nnremote.run_args(man_det))
+        script2, t2 = drv_det.render_sbatch_script(nnremote.run_args(man_det))
+        handle_det = drv_det.start(arc_det, {}, nnremote.run_args(man_det), env)
+        man_det["remote"]["handle"] = handle_det
+        sb_logs = _read_jsonl(mock["state"] / "sbatch_log.jsonl")
+        last_sb = sb_logs[-1]
+        s.check(
+            script1 == script2 and t1 == t2 == "01:30:00"
+            and "#SBATCH --partition=academic-gpu" in script1
+            and "#SBATCH --time=01:30:00" in script1
+            and "#SBATCH --gres=gpu:1" in script1
+            and "#SBATCH --account=lab42" in script1
+            and "#SBATCH --qos=normal" in script1
+            and "#SBATCH --cpus-per-task=8" in script1
+            and "#SBATCH --mem=32G" in script1
+            and "--parsable" in last_sb["argv"]
+            and handle_det["job_id"].isdigit()
+            and last_sb["secret_in_env"] == "tok-slurm-secret-99"
+            and not last_sb["secret_in_script"]
+            and not last_sb["secret_in_argv"],
+            f"Slurm generates deterministic sbatch script, parses --parsable job id ({handle_det['job_id']}), and keeps secrets off disk/CLI",
+            "t9.slurm.sbatch_script",
+        )
+
+        # 1c. Pull + LOCAL_ONLY protection + stop(grace=15) + kill() + teardown()
+        (d_det / "manifest.json").write_text(json.dumps({"local_sentinel": True}), encoding="utf-8")
+        rem_run_dir = Path(drv_det.work) / "runs" / "slurm-det-01"
+        rem_run_dir.mkdir(parents=True, exist_ok=True)
+        (rem_run_dir / "manifest.json").write_text(json.dumps({"from_remote": True}), encoding="utf-8")
+        (rem_run_dir / "metrics.jsonl").write_text('{"step": 0, "val/acc": 0.75}\n', encoding="utf-8")
+        (rem_run_dir / "pid.json").write_text('{"pid": 99999}\n', encoding="utf-8")
+        polled = drv_det.pull()
+        local_man = json.loads((d_det / "manifest.json").read_text(encoding="utf-8"))
+        remote_man = json.loads((d_det / "remote-manifest.json").read_text(encoding="utf-8")) if (d_det / "remote-manifest.json").is_file() else {}
+        s.check(
+            polled["alive"] is True and polled["stage"] == "RUNNING"
+            and local_man.get("local_sentinel") is True
+            and remote_man.get("from_remote") is True
+            and (d_det / "metrics.jsonl").is_file()
+            and not (d_det / "pid.json").exists(),
+            "Slurm pull mirrors metrics/remote-manifest safely without overwriting LOCAL_ONLY files",
+            "t9.slurm.pull_local_only",
+        )
+
+        _set_mock_cfg(mock, keep_running_on_term=True)
+        drv_det.stop(grace=15.0)
+        stop_written = json.loads((rem_run_dir / "stop.json").read_text(encoding="utf-8")) if (rem_run_dir / "stop.json").is_file() else {}
+        sc_logs = _read_jsonl(mock["state"] / "scancel_log.jsonl")
+        drv_det.kill()
+        sc_logs2 = _read_jsonl(mock["state"] / "scancel_log.jsonl")
+        _set_mock_cfg(mock, keep_running_on_term=False, squeue_invalid_when_done=True)
+        polled_after = drv_det.pull(last=True)
+        td_note = drv_det.teardown(polled_after)
+        s.check(
+            stop_written.get("kill_after_s") == 15.0
+            and sc_logs[-1]["signal"] == "TERM" and handle_det["job_id"] in sc_logs[-1]["job_ids"]
+            and sc_logs2[-1]["signal"] is None and handle_det["job_id"] in sc_logs2[-1]["job_ids"]
+            and polled_after["alive"] is False and polled_after["stage"] == "CANCELLED"
+            and not Path(drv_det.work).exists()
+            and (work_root / "sibling_keep.txt").is_file()
+            and "removed" in td_note,
+            "Slurm stop(grace) writes stop.json + scancel --signal=TERM; kill() sends scancel; pull falls back to sacct; teardown cleans only run dir",
+            "t9.slurm.stop_kill_teardown",
+        )
+
+        # 1d. Chained segment submission (--dependency=afterany:<job_id>)
+        _set_mock_cfg(mock, execute_script=False, federated_suffix=False, initial_state=None, squeue_invalid_when_done=False)
+        d_ch = proj / "runs" / "slurm-chain-01"
+        d_ch.mkdir(parents=True)
+        man_ch = {
+            "run_id": "slurm-chain-01",
+            "name": "chain-run",
+            "cmd": [PY, "train_slurm.py", "10"],
+            "remote": {"target": "chained_hpc", "type": "slurm", "hours": 3.0, "usd_per_hour": 0.0, "reserved_usd": 0.0},
+        }
+        drv_ch = nnremote.Slurm(st, d_ch, man_ch)
+        h_ch = drv_ch.start(arc_det, {}, nnremote.run_args(man_ch), env)
+        man_ch["remote"]["handle"] = h_ch
+        ch_logs = _read_jsonl(mock["state"] / "sbatch_log.jsonl")[-3:]
+        seg2_script = Path(h_ch["scripts"][1]).read_text(encoding="utf-8")
+        # Simulate seg1 timing out while seg2 is still PENDING -> pull must stay alive and NOT mirror non-clean exit.json yet
+        j1, j2, j3 = h_ch["job_ids"]
+        j1_p = mock["state"] / "jobs" / f"{j1}.json"
+        j1_rec = json.loads(j1_p.read_text(encoding="utf-8"))
+        j1_rec["state"] = "TIMEOUT"
+        j1_p.write_text(json.dumps(j1_rec), encoding="utf-8")
+        ch_rdir = Path(drv_ch.work) / "runs" / "slurm-chain-01"
+        ch_rdir.mkdir(parents=True, exist_ok=True)
+        (ch_rdir / "exit.json").write_text(json.dumps({"returncode": 1, "stopped_for": "timeout"}), encoding="utf-8")
+        st_mid = drv_ch.pull()
+        mid_has_exit = (d_ch / "remote-exit.json").exists()
+        # Now simulate seg2 completing cleanly -> remote-exit.json is mirrored
+        (ch_rdir / "exit.json").write_text(json.dumps({"returncode": 0, "stopped_for": None}), encoding="utf-8")
+        _ = drv_ch.pull()
+        clean_has_exit = (d_ch / "remote-exit.json").exists()
+        drv_ch.kill()
+        drv_ch.teardown({})
+        s.check(
+            len(h_ch["job_ids"]) == 3
+            and ch_logs[0]["dependency"] is None
+            and ch_logs[1]["dependency"] == f"afterany:{j1}"
+            and ch_logs[2]["dependency"] == f"afterany:{j2}"
+            and "#SBATCH --time=01:00:00" in seg2_script
+            and f"#SBATCH --dependency=afterany:{j1}" in seg2_script
+            and "--resume-from" in seg2_script
+            and st_mid["alive"] is True and not mid_has_exit and clean_has_exit,
+            f"Slurm chain_segments=3 submits --dependency=afterany chain ({h_ch['job_ids']}) and handles mid-chain timeout vs clean completion",
+            "t9.slurm.chained_resubmit",
+        )
+
+        # 1e. End-to-end launch via nnremote.py CLI with paid target + shared <git-common-dir> spending cap settlement
+        _set_mock_cfg(mock, execute_script=True, federated_suffix=False, initial_state="RUNNING", elapsed_raw=900,
+                      squeue_invalid_when_done=True)
+        r_launch = kitlib.sh(
+            [PY, str(proj / ".claude/skills/nn-training/scripts/nnremote.py"),
+             "launch", "--name", "slurm-paid", "--on", "paid_hpc", "--hours", "1.0", "--retries", "0",
+             "--", "{python}", "train_slurm.py", "4", "0.02"],
+            cwd=proj,
+            env=env,
+            timeout=60,
+        )
+        out_l = kitlib.jout(r_launch)
+        rid_paid = out_l.get("run_id")
+        d_paid = proj / "runs" / str(rid_paid)
+        ex_ready = kitlib.wait_for(lambda: (d_paid / "exit.json").is_file(), timeout=40, every=0.2)
+        ex_paid = json.loads((d_paid / "exit.json").read_text(encoding="utf-8")) if ex_ready else {}
+        led_p = nnremote.ledger_path(proj)
+        led_rows = [r for r in nnremote.ledger(proj) if r["run"] == rid_paid]
+        committed_after = nnremote.committed(nnremote.ledger(proj))
+        # Second launch for $4.50 must exceed cap ($5.00 - $1.00 = $4.00 left) and be refused!
+        r_over = kitlib.sh(
+            [PY, str(proj / ".claude/skills/nn-training/scripts/nnremote.py"),
+             "launch", "--name", "slurm-over", "--on", "paid_hpc", "--hours", "1.125", "--retries", "0",
+             "--", "{python}", "train_slurm.py", "2"],
+            cwd=proj,
+            env=env,
+            timeout=30,
+        )
+        over_out = kitlib.jout(r_over)
+        s.check(
+            r_launch.returncode == 0 and out_l.get("ok") is True and out_l.get("reserved_usd") == 4.0
+            and ex_ready and ex_paid.get("returncode") == 0
+            and (d_paid / "metrics.jsonl").is_file() and (d_paid / "ckpt.json").is_file()
+            and ".git" in led_p.as_posix()
+            and len(led_rows) == 2 and led_rows[0]["event"] == "reserve" and led_rows[0]["usd"] == 4.0
+            and led_rows[1]["event"] == "settle" and abs(led_rows[1]["usd"] - 1.0) < 1e-4
+            and abs(committed_after - 1.0) < 1e-4
+            and r_over.returncode == 3 and not over_out.get("ok") and "cap does not cover" in str(over_out.get("error")),
+            f"End-to-end Slurm launch executes staged trainer, mirrors artifacts, settles $1.00 (900s @ $4/h) in shared git-common-dir ledger, and enforces cap (committed={committed_after})",
+            "t9.slurm.e2e_paid_settlement",
+        )
+
+        # 1f. End-to-end academic/free Slurm launch (no cap_usd, no --hours -> $0.00)
+        cfg_free = json.loads(cfg_p.read_text(encoding="utf-8"))
+        cfg_free["remote"]["cap_usd"] = None
+        cfg_p.write_text(json.dumps(cfg_free, indent=2) + "\n", encoding="utf-8")
+        r_free = kitlib.sh(
+            [PY, str(proj / ".claude/skills/nn-training/scripts/nnremote.py"),
+             "launch", "--name", "slurm-free", "--on", "free_hpc", "--retries", "0",
+             "--", "{python}", "train_slurm.py", "3", "0.02"],
+            cwd=proj,
+            env=env,
+            timeout=60,
+        )
+        out_f = kitlib.jout(r_free)
+        d_free = proj / "runs" / str(out_f.get("run_id"))
+        free_done = kitlib.wait_for(lambda: (d_free / "exit.json").is_file(), timeout=40, every=0.2)
+        ex_free = json.loads((d_free / "exit.json").read_text(encoding="utf-8")) if free_done else {}
+        s.check(
+            r_free.returncode == 0 and out_f.get("reserved_usd") == 0.0
+            and free_done and ex_free.get("returncode") == 0 and (ex_free.get("remote") or {}).get("usd") == 0.0,
+            "Academic/owned Slurm target (usd_per_gpu_hour omitted) runs without cap_usd or --hours at $0.00",
+            "t9.slurm.free_academic",
+        )
+
+        # 1g. Failure on bad exit codes (sbatch fail, mid-chain sbatch fail with rollback, bad output, squeue fail, sacct fail, scancel fail)
+        d_fail = proj / "runs" / "slurm-fail-01"
+        d_fail.mkdir(parents=True)
+        man_fail = {
+            "run_id": "slurm-fail-01",
+            "name": "fail-check",
+            "cmd": [PY, "train_slurm.py", "2"],
+            "remote": {"target": "free_hpc", "type": "slurm", "hours": 0.5, "usd_per_hour": 0.0, "reserved_usd": 0.0},
+        }
+        drv_fail = nnremote.Slurm(st, d_fail, man_fail)
+
+        def _raises_transport(fn) -> bool:
+            try:
+                fn()
+                return False
+            except nnremote.Transport:
+                return True
+
+        _set_mock_cfg(mock, execute_script=False, sbatch_fail=True, sbatch_fail_after=None, sbatch_bad_output=False)
+        bad_sbatch = _raises_transport(lambda: drv_fail.start(arc_det, {}, nnremote.run_args(man_fail), env))
+
+        _set_mock_cfg(mock, sbatch_fail=False, sbatch_bad_output=True)
+        bad_output = _raises_transport(lambda: drv_fail.start(arc_det, {}, nnremote.run_args(man_fail), env))
+
+        # Mid-chain sbatch failure on segment 2 must cancel segment 1 and raise Transport
+        cur_sb = len(_read_jsonl(mock["state"] / "sbatch_log.jsonl"))
+        cur_sc = len(_read_jsonl(mock["state"] / "scancel_log.jsonl"))
+        _set_mock_cfg(mock, sbatch_bad_output=False, sbatch_fail_after=cur_sb + 1)
+        man_midfail = dict(man_fail, run_id="slurm-midfail", remote=dict(man_fail["remote"], target="chained_hpc"))
+        drv_midfail = nnremote.Slurm(st, d_fail, man_midfail)
+        bad_midchain = _raises_transport(lambda: drv_midfail.start(arc_det, {}, nnremote.run_args(man_midfail), env))
+        rollback_cancelled = len(_read_jsonl(mock["state"] / "scancel_log.jsonl")) > cur_sc
+
+        # Valid handle for squeue / sacct / scancel failure probes
+        _set_mock_cfg(mock, sbatch_fail=False, sbatch_fail_after=None, initial_state="RUNNING")
+        h_err = drv_fail.start(arc_det, {}, nnremote.run_args(man_fail), env)
+        man_fail["remote"]["handle"] = h_err
+
+        _set_mock_cfg(mock, squeue_fail=True)
+        bad_squeue = _raises_transport(lambda: drv_fail.pull())
+
+        # Transition job out of queue and fail sacct
+        jp_err = mock["state"] / "jobs" / f"{h_err['job_id']}.json"
+        jrec_err = json.loads(jp_err.read_text(encoding="utf-8"))
+        jrec_err["state"] = "COMPLETED"
+        jp_err.write_text(json.dumps(jrec_err), encoding="utf-8")
+        _set_mock_cfg(mock, squeue_fail=False, squeue_invalid_when_done=False, sacct_fail=True)
+        bad_sacct = _raises_transport(lambda: drv_fail.pull())
+
+        _set_mock_cfg(mock, sacct_fail=False, scancel_fail=True)
+        bad_scancel_stop = _raises_transport(lambda: drv_fail.stop(grace=5))
+        bad_scancel_kill = _raises_transport(lambda: drv_fail.kill())
+        _set_mock_cfg(mock, scancel_fail=False)
+        drv_fail.teardown({})
+        drv_midfail.teardown({})
+
+        s.check(
+            bad_sbatch and bad_output and bad_midchain and rollback_cancelled
+            and bad_squeue and bad_sacct and bad_scancel_stop and bad_scancel_kill,
+            "Slurm driver fails closed (raises Transport) on bad exit codes from sbatch/squeue/sacct/scancel and cancels partial chains on mid-chain failure",
+            "t9.slurm.bad_exit_codes",
+        )
+
+        # 1h. SSH-prefixed submission mode using tests/fake_ssh.py
+        _set_mock_cfg(mock, execute_script=False, initial_state="RUNNING", sbatch_fail=False, squeue_fail=False,
+                      sacct_fail=False, scancel_fail=False)
+        d_ssh = proj / "runs" / "slurm-ssh-01"
+        d_ssh.mkdir(parents=True)
+        man_ssh = {
+            "run_id": "slurm-ssh-01",
+            "name": "ssh-slurm",
+            "cmd": [PY, "train_slurm.py", "2"],
+            "remote": {"target": "ssh_hpc", "type": "slurm", "hours": 0.5, "usd_per_hour": 0.0, "reserved_usd": 0.0},
+        }
+        drv_ssh = nnremote.Slurm(st, d_ssh, man_ssh)
+        h_ssh = drv_ssh.start(arc_det, {}, nnremote.run_args(man_ssh), env)
+        man_ssh["remote"]["handle"] = h_ssh
+        st_ssh = drv_ssh.pull()
+        drv_ssh.kill()
+        drv_ssh.teardown(st_ssh)
+        s.check(
+            bool(h_ssh.get("job_id")) and st_ssh.get("alive") is True and not Path(drv_ssh.work).exists(),
+            f"Slurm SSH-prefixed mode stages, submits ({h_ssh.get('job_id')}), polls, cancels, and tears down cleanly",
+            "t9.slurm.ssh_prefix",
+        )
+
+
+def test_harbor_pack_and_sandboxes(s: kitlib.Suite) -> None:
+    print("== 2. Harbor Interop Pack & Cloud Sandboxes ==")
+    # 2a. Verify pack files exist and parse cleanly
+    task_json_pack = json.loads((HARBOR_DIR / "nn-training.task.json").read_text(encoding="utf-8"))
+    pyproject_pack = harbor_adapter.parse_toml((HARBOR_DIR / "pyproject.toml").read_text(encoding="utf-8"))
+    readme_pack = (HARBOR_DIR / "README.md").read_text(encoding="utf-8")
+    s.check(
+        task_json_pack.get("schema") == "expctl.task/v2"
+        and pyproject_pack.get("project", {}).get("name") == "nnharness-recipe-harbor"
+        and "harbor_adapter.py" in readme_pack and "cloud_sandboxes.py" in readme_pack,
+        "recipes/harbor pack ships valid nn-training.task.json, pyproject.toml, and README.md",
+        "t9.harbor.pack_files",
+    )
+
+    with tempfile.TemporaryDirectory(prefix="nn-t9-harbor-") as td:
+        tmp = Path(td)
+
+        # 2b. Full Harbor v1 (task.toml) round-trip: import -> validate -> evaluate -> export -> validate
+        src_harbor = tmp / "src_harbor_task"
+        (src_harbor / "environment").mkdir(parents=True)
+        (src_harbor / "tests").mkdir(parents=True)
+        sample_toml = (
+            'version = "1.0"\n\n'
+            "[metadata]\n"
+            'name = "matrix-opt-bench"\n'
+            'author_name = "bench-author"\n'
+            'difficulty = "hard"\n'
+            'category = "systems-ml"\n'
+            'tags = ["harbor", "cuda", "optimization"]\n\n'
+            "[verifier]\n"
+            "timeout_sec = 180.0\n\n"
+            "[agent]\n"
+            "timeout_sec = 900.0\n\n"
+            "[environment]\n"
+            "build_timeout_sec = 300.0\n"
+            "cpus = 4\n"
+            "memory_mb = 8192\n"
+            "storage_mb = 20480\n"
+            "gpus = 1\n"
+            "allow_internet = false\n"
+        )
+        (src_harbor / "task.toml").write_text(sample_toml, encoding="utf-8")
+        (src_harbor / "instruction.md").write_text(
+            "# Optimize MatMul Kernel\n\nImplement a faster tiled matmul in `solution/matmul.py`.\n",
+            encoding="utf-8",
+        )
+        (src_harbor / "environment" / "Dockerfile").write_text(
+            "FROM python:3.11-slim\nWORKDIR /app\nCOPY . /app\n",
+            encoding="utf-8",
+        )
+        (src_harbor / "tests" / "test.sh").write_text(
+            "#!/usr/bin/env bash\nset -euo pipefail\n"
+            'LOGS="${VERIFIER_LOGS_DIR:-/logs/verifier}"\n'
+            'mkdir -p "$LOGS"\n'
+            'if [ -f "solution/pass.flag" ]; then echo "1.0" > "$LOGS/reward.txt"; exit 0; else echo "0.0" > "$LOGS/reward.txt"; exit 1; fi\n',
+            encoding="utf-8",
+        )
+
+        # Verify pure-stdlib 3.8 fallback TOML parser directly matches parse_toml
+        parsed_fallback = harbor_adapter._parse_toml_simple(sample_toml)
+        parsed_std = harbor_adapter.parse_toml(sample_toml)
+        s.check(
+            parsed_fallback == parsed_std
+            and parsed_fallback["metadata"]["tags"] == ["harbor", "cuda", "optimization"]
+            and parsed_fallback["environment"]["allow_internet"] is False,
+            "Pure-stdlib Python 3.8 TOML parser matches stdlib tomllib identically",
+            "t9.harbor.toml_fallback",
+        )
+
+        imported_dir = tmp / "nn_imported"
+        r_imp = kitlib.sh(
+            [PY, str(HARBOR_DIR / "harbor_adapter.py"), "import", "--src", str(src_harbor), "--out", str(imported_dir), "--json"],
+            cwd=KIT,
+        )
+        imp_res = kitlib.jout(r_imp)
+        imp_task = json.loads((imported_dir / "nn-training.task.json").read_text(encoding="utf-8"))
+        kickoff_txt = (imported_dir / "KICKOFF_TASK.md").read_text(encoding="utf-8")
+        s.check(
+            r_imp.returncode == 0 and imp_res.get("ok") is True
+            and imp_task["name"] == "matrix-opt-bench"
+            and imp_task["metric"]["name"] == "reward" and imp_task["metric"]["direction"] == "maximize"
+            and imp_task["resource_limits"]["cpus"] == 4 and imp_task["resource_limits"]["gpus"] == 1
+            and "evaluate_harbor.py" in imp_task["frozen_paths"]
+            and "tests/**" in imp_task["sealed_paths"]
+            and (imported_dir / "evaluate_harbor.py").is_file()
+            and "Optimize MatMul Kernel" in kickoff_txt,
+            "harbor_adapter import converts Harbor task.toml into nn-training.task.json, evaluate_harbor.py & KICKOFF_TASK.md",
+            "t9.harbor.import_toml",
+        )
+
+        # Execute generated evaluate_harbor.py locally (via .py test script so it is 100% OS-independent, plus test.sh if bash exists)
+        py_verifier = imported_dir / "tests" / "check_solution.py"
+        py_verifier.write_text(
+            "import os, sys\nfrom pathlib import Path\n"
+            "logs = Path(os.environ['VERIFIER_LOGS_DIR'])\n"
+            "ok = Path('solution/pass.flag').is_file()\n"
+            "(logs / 'reward.txt').write_text('1.0\\n' if ok else '0.0\\n', encoding='utf-8')\n"
+            "sys.exit(0 if ok else 1)\n",
+            encoding="utf-8",
+        )
+        ev_fail = kitlib.sh(
+            [PY, str(imported_dir / "evaluate_harbor.py"), "--run-dir", str(imported_dir),
+             "--test-script", str(py_verifier)],
+            cwd=imported_dir,
+        )
+        val_fail, parsed_fail = _parse_evaluator_output(ev_fail.stdout, "reward")
+        (imported_dir / "solution").mkdir(parents=True, exist_ok=True)
+        (imported_dir / "solution" / "pass.flag").write_text("ok\n", encoding="utf-8")
+        ev_pass = kitlib.sh(
+            [PY, str(imported_dir / "evaluate_harbor.py"), "--run-dir", str(imported_dir),
+             "--test-script", str(py_verifier)],
+            cwd=imported_dir,
+        )
+        val_pass, parsed_pass = _parse_evaluator_output(ev_pass.stdout, "reward")
+        s.check(
+            ev_fail.returncode == 0 and val_fail == 0.0 and parsed_fail.get("passed") is False
+            and ev_pass.returncode == 0 and val_pass == 1.0 and parsed_pass.get("passed") is True,
+            f"Generated evaluate_harbor.py scores fail={val_fail} and pass={val_pass} cleanly for nnharness.score parser",
+            "t9.harbor.evaluate_wrapper",
+        )
+
+        # Export back to standard Harbor v1 layout and validate round-trip
+        exported_dir = tmp / "harbor_exported"
+        r_exp = kitlib.sh(
+            [PY, str(HARBOR_DIR / "harbor_adapter.py"), "export", "--src", str(imported_dir), "--out", str(exported_dir), "--json"],
+            cwd=KIT,
+        )
+        exp_res = kitlib.jout(r_exp)
+        r_val = kitlib.sh(
+            [PY, str(HARBOR_DIR / "harbor_adapter.py"), "validate", "--src", str(exported_dir), "--json"],
+            cwd=KIT,
+        )
+        val_res = kitlib.jout(r_val)
+        exp_toml = harbor_adapter._parse_toml_simple((exported_dir / "task.toml").read_text(encoding="utf-8"))
+        test_sh_bytes = (exported_dir / "tests" / "test.sh").read_bytes()
+        s.check(
+            r_exp.returncode == 0 and exp_res.get("ok") is True
+            and r_val.returncode == 0 and val_res.get("ok") is True and not val_res.get("warnings")
+            and exp_toml["metadata"]["name"] == "matrix-opt-bench"
+            and exp_toml["environment"]["cpus"] == 4 and exp_toml["environment"]["gpus"] == 1
+            and (exported_dir / "environment" / "Dockerfile").is_file()
+            and b"\r\n" not in test_sh_bytes
+            and "Optimize MatMul Kernel" in (exported_dir / "instruction.md").read_text(encoding="utf-8"),
+            "Harbor round-trip import -> export -> validate preserves metadata, resources, instruction, Dockerfile, and LF test.sh",
+            "t9.harbor.roundtrip",
+        )
+
+        # 2c. Terminal-Bench task.yaml import
+        tb_dir = tmp / "tb_task"
+        (tb_dir / "tests").mkdir(parents=True)
+        (tb_dir / "task.yaml").write_text(
+            "instruction: |-\n"
+            "  Fix the broken tokenizer bug.\n"
+            "  Ensure all unit tests pass.\n"
+            "author_name: tb-user\n"
+            "difficulty: easy\n"
+            "category: debugging\n"
+            "tags:\n"
+            "  - python\n"
+            "  - bugfix\n"
+            "max_agent_timeout_sec: 420\n"
+            "max_test_timeout_sec: 90\n",
+            encoding="utf-8",
+        )
+        (tb_dir / "Dockerfile").write_text("FROM python:3.11-slim\nWORKDIR /app\n", encoding="utf-8")
+        (tb_dir / "tests" / "test.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        tb_out = tmp / "tb_imported"
+        tb_res = harbor_adapter.import_harbor_task(tb_dir, tb_out)
+        tb_task = json.loads((tb_out / "nn-training.task.json").read_text(encoding="utf-8"))
+        s.check(
+            tb_res["ok"] is True and tb_res["source_format"] == "terminal_bench_yaml"
+            and tb_task["upstream"]["tags"] == ["python", "bugfix"]
+            and tb_task["resource_limits"]["max_wall_s"] == 420
+            and tb_task["resource_limits"]["verifier_timeout_s"] == 90
+            and "Fix the broken tokenizer bug." in (tb_out / "KICKOFF_TASK.md").read_text(encoding="utf-8"),
+            "harbor_adapter imports Terminal-Bench task.yaml + Dockerfile + tests/test.sh cleanly",
+            "t9.harbor.import_yaml",
+        )
+
+        # 2d. Export a native nn-training-harness recipe (without prior Harbor files) -> Harbor v1
+        native_harbor = tmp / "native_exported"
+        nat_res = harbor_adapter.export_to_harbor(KIT / "recipes" / "autoresearch", native_harbor, task_name="ar-harbor")
+        nat_val = harbor_adapter.validate_harbor_dir(native_harbor)
+        s.check(
+            nat_res["ok"] is True and nat_val["ok"] is True
+            and (native_harbor / "tests" / "test.sh").is_file()
+            and "independent_eval.py" in (native_harbor / "tests" / "test.sh").read_text(encoding="utf-8"),
+            "export_to_harbor converts native recipes/autoresearch into a valid Harbor task with generated test.sh",
+            "t9.harbor.export_native",
+        )
+
+        # 2e. cloud_sandboxes.py: Docker command-builder, security validation, Modal & Daytona blueprints
+        work_mnt = tmp / "mnt_app"
+        work_mnt.mkdir()
+        spec_docker = cloud_sandboxes.SandboxSpec(
+            backend="docker",
+            image="python:3.11-slim",
+            command=["python3", "-c", "print('harbor-ok')"],
+            mounts=[cloud_sandboxes.SandboxMount(str(work_mnt), "/app", read_only=True)],
+            env={"EXP_SEED": "42"},
+            cpus=2.0,
+            memory_mb=2048,
+            gpus="1",
+            network_enabled=False,
+            read_only_root=True,
+            labels={"nn.task": "demo"},
+        )
+        dcmd = cloud_sandboxes.build_docker_command(spec_docker)
+        bad_spec = cloud_sandboxes.SandboxSpec(
+            backend="docker",
+            image="python:3.11-slim",
+            command=["echo", "hi"],
+            mounts=[cloud_sandboxes.SandboxMount("/", "/host", read_only=True)],
+        )
+        bad_errs = cloud_sandboxes.validate_spec(bad_spec)
+        modal_bp = cloud_sandboxes.generate_sandbox_blueprint(
+            cloud_sandboxes.SandboxSpec(backend="modal", image="python:3.11-slim", command=["python3", "train.py"], gpus="T4")
+        )
+        daytona_bp = cloud_sandboxes.generate_sandbox_blueprint(
+            cloud_sandboxes.SandboxSpec(backend="daytona", image="python:3.11-slim", command=["python3", "train.py"], gpus="1")
+        )
+        s.check(
+            "--network=none" in dcmd and "--cpus=2" in dcmd and "--memory=2048m" in dcmd
+            and "--gpus" in dcmd and "--read-only" in dcmd and "-e" in dcmd and "EXP_SEED=42" in dcmd
+            and len(bad_errs) >= 1
+            and modal_bp["ok"] is True and modal_bp["config"]["block_network"] is True and "modal.Sandbox.create" in modal_bp["python_script"]
+            and daytona_bp["ok"] is True and daytona_bp["config"]["network_block_all"] is True and "CreateSandboxFromImageParams" in daytona_bp["python_script"],
+            "cloud_sandboxes builds air-gapped Docker command, rejects root mounts, and emits validated Modal/Daytona blueprints without cloud SDKs",
+            "t9.harbor.sandboxes_blueprints",
+        )
+
+        # 2f. Mock Docker subprocess test + live Docker container check when Docker daemon is available
+        mock_docker = tmp / "mock_docker.py"
+        mock_docker.write_text(
+            "import json, sys\n"
+            "a = sys.argv[1:]\n"
+            "if a[:1] == ['info']:\n    print('29.7.2-mock')\n    sys.exit(0)\n"
+            "print(json.dumps({'docker_argv': a}))\n",
+            encoding="utf-8",
+        )
+        mock_avail, mock_ver = cloud_sandboxes.docker_available(docker_exe=str(mock_docker))
+        mock_run = cloud_sandboxes.run_docker_sandbox(spec_docker, docker_exe=str(mock_docker))
+        mock_payload = json.loads(mock_run["stdout"]) if mock_run.get("ok") else {}
+        s.check(
+            mock_avail is True and mock_ver == "29.7.2-mock"
+            and mock_run["ok"] is True and "--network=none" in (mock_payload.get("docker_argv") or []),
+            "cloud_sandboxes.run_docker_sandbox executes Docker subprocess and captures stdout/returncode cleanly",
+            "t9.harbor.docker_mock_run",
+        )
+
+        live_ok, live_info = cloud_sandboxes.docker_available()
+        if live_ok:
+            # Find any locally cached image (e.g. python:3.11-slim / alpine / busybox) so no network pull is needed
+            img_r = subprocess.run(["docker", "images", "--format", "{{.Repository}}:{{.Tag}}"],
+                                   capture_output=True, text=True, timeout=10)
+            local_imgs = [ln.strip() for ln in (img_r.stdout or "").splitlines() if ln.strip() and "<none>" not in ln]
+            chosen = next((i for i in local_imgs if any(k in i for k in ("python", "alpine", "ubuntu", "busybox"))), None)
+            if chosen:
+                live_cmd = ["sh", "-c", "echo live-docker-ok"]
+                live_spec = cloud_sandboxes.SandboxSpec(
+                    backend="docker", image=chosen, command=live_cmd, network_enabled=False, timeout_s=30.0
+                )
+                live_res = cloud_sandboxes.run_docker_sandbox(live_spec)
+                s.check(
+                    live_res["ok"] is True and "live-docker-ok" in live_res.get("stdout", ""),
+                    f"Live air-gapped Docker container executed cleanly on local image {chosen} (Docker {live_info})",
+                    "t9.harbor.docker_live",
+                )
+            else:
+                s.check(True, f"Docker daemon reachable ({live_info}); no local shell image cached — skipped live container pull",
+                        "t9.harbor.docker_live")
+        else:
+            s.check(
+                isinstance(live_info, str) and len(live_info) > 0,
+                f"Docker daemon offline ({live_info}); docker_available() reported clean diagnostic without crashing",
+                "t9.harbor.docker_live",
+            )
+
+
+def test_sync_trackio_sqlite(s: kitlib.Suite) -> None:
+    print("== 3. tools/sync_trackio.py SQLite Warehouse & Optional Trackio Mirror ==")
+    with tempfile.TemporaryDirectory(prefix="nn-t9-sql-") as td:
+        root = Path(td)
+        (root / ".claude").mkdir(parents=True)
+        (root / ".claude" / "nn-training.json").write_text(json.dumps({"runs_dir": "runs"}), encoding="utf-8")
+
+        # Run 1: completed + independently scored + multi-line same-step metrics + NaN edge case
+        r1 = root / "runs" / "20261204-base-a1b2"
+        r1.mkdir(parents=True)
+        (r1 / "manifest.json").write_text(json.dumps({
+            "run_id": "20261204-base-a1b2",
+            "name": "base",
+            "seed": 42,
+            "created_at": "2026-12-04T10:00:00Z",
+            "created_ts": 1796378400.0,
+            "frozen_hash": "fh_1111",
+            "launched_by": "expctl",
+            "tags": {"variant": "baseline"},
+            "snapshot": {"source_hash": "sh_aaaa", "git": {"commit": "deadbeef"}},
+        }), encoding="utf-8")
+        (r1 / "metrics.jsonl").write_text(
+            '{"t": 1796378401.0, "step": 0, "epoch": 0, "train/loss": 2.40, "lr": 0.01}\n'
+            '{"t": 1796378402.0, "step": 5, "epoch": 0, "train/loss": 1.50, "lr": 0.01}\n'
+            '{"t": 1796378402.5, "step": 5, "epoch": 0, "val/bpb": 1.32}\n'
+            '{"t": 1796378403.0, "step": 10, "epoch": 1, "train/loss": "nan", "val/bpb": 1.21}\n'
+            'CORRUPTED_PARTIAL_LINE\n',
+            encoding="utf-8",
+        )
+        (r1 / "result.json").write_text(json.dumps({
+            "state": "completed",
+            "duration_s": 12.5,
+            "ended_at": "2026-12-04T10:00:12Z",
+            "ended_ts": 1796378412.5,
+            "best": {"metric": "val/bpb", "direction": "minimize", "value": 1.21, "step": 10},
+        }), encoding="utf-8")
+        (r1 / "score.json").write_text(json.dumps({
+            "schema": "nnharness.score/v1",
+            "ok": True,
+            "status": "ok",
+            "run_id": "20261204-base-a1b2",
+            "metric": "val/bpb",
+            "direction": "minimize",
+            "value": 1.215,
+            "trainer_reported_value": 1.21,
+            "discrepancy": 0.005,
+            "checkpoint_sha256": "ckpt_sha_001",
+            "constraints_ok": True,
+        }), encoding="utf-8")
+
+        # Run 2: completed but not yet scored
+        r2 = root / "runs" / "20261204-cand-c3d4"
+        r2.mkdir(parents=True)
+        (r2 / "manifest.json").write_text(json.dumps({
+            "run_id": "20261204-cand-c3d4",
+            "name": "cand",
+            "seed": 43,
+            "created_ts": 1796378500.0,
+            "remote": {"target": "hpc-gpu"},
+        }), encoding="utf-8")
+        (r2 / "metrics.jsonl").write_text(
+            '{"t": 1796378501.0, "step": 0, "train/loss": 2.20}\n'
+            '{"t": 1796378502.0, "step": 5, "train/loss": 1.25, "val/bpb": 1.18}\n',
+            encoding="utf-8",
+        )
+        (r2 / "result.json").write_text(json.dumps({
+            "state": "completed",
+            "duration_s": 9.0,
+            "best": {"metric": "val/bpb", "direction": "minimize", "value": 1.18, "step": 5},
+        }), encoding="utf-8")
+
+        db_p = root / "runs" / "metrics.sqlite"
+        proc1 = kitlib.sh(
+            [PY, str(TOOLS_DIR / "sync_trackio.py"), "--root", str(root), "--db", "runs/metrics.sqlite", "--json"],
+            cwd=KIT,
+        )
+        res1 = kitlib.jout(proc1)
+
+        # Direct SQL verification
+        conn = sqlite3.connect(str(db_p))
+        conn.row_factory = sqlite3.Row
+        try:
+            row1 = dict(conn.execute("SELECT * FROM runs WHERE run_id = ?", ("20261204-base-a1b2",)).fetchone())
+            step5 = dict(conn.execute(
+                "SELECT * FROM metric_steps WHERE run_id = ? AND step = 5", ("20261204-base-a1b2",)
+            ).fetchone())
+            nan_row = dict(conn.execute(
+                "SELECT * FROM metrics WHERE run_id = ? AND step = 10 AND metric_key = 'train/loss'",
+                ("20261204-base-a1b2",),
+            ).fetchone())
+            counts1 = (
+                conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0],
+                conn.execute("SELECT COUNT(*) FROM metric_steps").fetchone()[0],
+                conn.execute("SELECT COUNT(*) FROM metrics").fetchone()[0],
+            )
+        finally:
+            conn.close()
+
+        step5_payload = json.loads(step5["metrics_json"])
+        s.check(
+            proc1.returncode == 0 and res1["ok"] is True and res1["runs_synced"] == 2 and res1["skipped_lines"] == 1
+            and row1["verified_score"] == 1.215 and row1["independently_scored"] == 1
+            and row1["checkpoint_sha256"] == "ckpt_sha_001" and row1["discrepancy"] == 0.005
+            and row1["seed"] == 42 and row1["git_commit"] == "deadbeef"
+            and step5_payload.get("train/loss") == 1.5 and step5_payload.get("val/bpb") == 1.32
+            and nan_row["value"] is None and nan_row["raw_value"] == "nan",
+            f"sync_trackio.py ingests manifests, merged same-step metrics, NaNs, result.json & score.json into SQLite (counts={counts1})",
+            "t9.sql.ingest",
+        )
+
+        # Idempotency check: re-run unchanged -> identical row counts
+        proc2 = kitlib.sh(
+            [PY, str(TOOLS_DIR / "sync_trackio.py"), "--root", str(root), "--db", str(db_p), "--json"],
+            cwd=KIT,
+        )
+        res2 = kitlib.jout(proc2)
+        counts2 = (res2["totals"]["runs"], res2["totals"]["metric_steps"], res2["totals"]["metrics"])
+
+        # Incremental update: append step 10 + add score.json to Run 2 -> upserts cleanly in place
+        with open(r2 / "metrics.jsonl", "a", encoding="utf-8") as f:
+            f.write('{"t": 1796378505.0, "step": 10, "val/bpb": 1.12}\n')
+        (r2 / "score.json").write_text(json.dumps({
+            "status": "ok", "metric": "val/bpb", "direction": "minimize", "value": 1.12, "constraints_ok": True,
+        }), encoding="utf-8")
+        res3 = sync_trackio.sync_project(root, db_p)
+        lb = sync_trackio.query_leaderboard(db_p)
+        r2_lb = next(r for r in lb if r["run_id"] == "20261204-cand-c3d4")
+        s.check(
+            proc2.returncode == 0 and counts1 == counts2
+            and res3["totals"]["runs"] == 2
+            and res3["totals"]["metric_steps"] == counts1[1] + 1
+            and r2_lb["verified_score"] == 1.12 and r2_lb["independently_scored"] == 1,
+            f"sync_trackio.py is strictly idempotent ({counts1} == {counts2}) and upserts incremental steps/scores cleanly",
+            "t9.sql.idempotent",
+        )
+
+        # Optional --push-trackio: missing package fails gracefully; fake trackio module succeeds via dynamic import
+        proc_missing = kitlib.sh(
+            [PY, str(TOOLS_DIR / "sync_trackio.py"), "--root", str(root), "--db", str(db_p),
+             "--push-trackio", "--project", "demo-proj", "--json"],
+            cwd=KIT,
+        )
+        miss_out = kitlib.jout(proc_missing)
+        # Inject a temporary fake `trackio` module via PYTHONPATH to verify lazy dynamic import and logging calls
+        fake_pkg = root / "fake_site"
+        fake_pkg.mkdir()
+        trackio_log = root / "trackio_calls.jsonl"
+        (fake_pkg / "trackio.py").write_text(
+            "import json, os\n"
+            "LOG = os.environ['FAKE_TRACKIO_LOG']\n"
+            "def _rec(ev, **kw):\n"
+            "    with open(LOG, 'a', encoding='utf-8') as f: f.write(json.dumps({'ev': ev, **kw}) + '\\n')\n"
+            "def init(project, name=None, config=None): _rec('init', project=project, name=name, config=config)\n"
+            "def log(data): _rec('log', data=data)\n"
+            "def finish(): _rec('finish')\n",
+            encoding="utf-8",
+        )
+        proc_push = kitlib.sh(
+            [PY, str(TOOLS_DIR / "sync_trackio.py"), "--root", str(root), "--db", str(db_p),
+             "--push-trackio", "--project", "nn-demo", "--json"],
+            cwd=KIT,
+            env={"PYTHONPATH": str(fake_pkg), "FAKE_TRACKIO_LOG": str(trackio_log)},
+        )
+        push_out = kitlib.jout(proc_push)
+        calls = _read_jsonl(trackio_log)
+        init_calls = [c for c in calls if c["ev"] == "init"]
+        finish_calls = [c for c in calls if c["ev"] == "finish"]
+        log_calls = [c for c in calls if c["ev"] == "log"]
+        s.check(
+            "trackio" not in sys.modules
+            and (proc_missing.returncode == 1 and "trackio" in str((miss_out.get("trackio") or {}).get("error", "")))
+            and proc_push.returncode == 0 and push_out.get("ok") is True
+            and (push_out.get("trackio") or {}).get("pushed") == 2
+            and len(init_calls) == 2 and len(finish_calls) == 2 and len(log_calls) >= 6
+            and all(c["project"] == "nn-demo" for c in init_calls),
+            f"sync_trackio.py lazy-imports trackio only with --push-trackio (missing fails cleanly; mock trackio pushed {len(init_calls)} runs / {len(log_calls)} logs)",
+            "t9.sql.trackio_push",
+        )
+
+
+def main() -> int:
+    s = kitlib.Suite("tier9")
+    test_slurm_driver(s)
+    test_harbor_pack_and_sandboxes(s)
+    test_sync_trackio_sqlite(s)
+    return s.summary()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

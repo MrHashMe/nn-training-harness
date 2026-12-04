@@ -1,4 +1,4 @@
-# Security & Integrity Model (`nn-training-harness` v2.0.0)
+# Security & Integrity Model (`nn-training-harness` v3.0.0)
 
 One-page threat model describing what the harness enforces, what it detects after the fact, and where platform boundaries lie.
 
@@ -10,10 +10,10 @@ The harness defends against **agent shortcuts, accidental destruction, reward ha
 
 | Layer | Mechanism | Reads text? | Platforms | What it stops or catches |
 |---|---|---|---|---|
-| **1. PreToolUse Guard** | `.claude/hooks/nn_guard.py` + `nn_readonly.py` (`onFailure: block`) | Yes | Windows, WSL2, Linux, macOS | Blocks/asks before sealed reads, frozen/harness/ended-run writes, credential reads (`.env`, `~/.ssh`, `~/.aws`), destructive/opaque git, kill commands, paid compute, and read-only subagent writes (`rule_ids` logged) |
-| **2. PostToolUse Tripwire & Integrity Chain** | `.claude/hooks/nn_posttool.py` + `.claude/state/integrity.jsonl` + `expctl verify` | **No** | Everywhere (incl. native Windows) | Detects any modification to frozen evaluators, kit scripts, or hook settings after every tool call (<20 ms); locks `compare`, `final-eval`, and `nnloop` (`tamper.json`) until `expctl freeze`; detects edited/deleted receipts or forged claims |
-| **3. Independent Frozen Scoring** | `expctl score RUN --isolate` | **No** | Everywhere | Scores the saved checkpoint in a fresh isolated process with sanitized env & Harbor-style artifact handoff; verifies hard constraints (`max_vram_gb`, `max_latency_ms`, `lossless_max_diff`); `compare` prefers `score.json` over trainer `result.json` |
-| **4. OS / Container Confinement** | `install.py --sandbox native|container`, Linux `bwrap` | **No** | macOS, Linux, WSL2 (native); Docker/Podman anywhere | Prevents child processes (including permitted Python training scripts) from reading sealed data (`denyRead`) or mutating frozen/kit files (`denyWrite`) |
+| **1. PreToolUse Guard** | `.claude/hooks/nn_guard.py` + `nn_readonly.py` (`onFailure: block`) | Yes | Windows, WSL2, Linux, macOS | Blocks/asks before sealed reads, frozen/harness/ended-run writes, outside-`# EVOLVE-BLOCK` edits (`G-REGION-EDIT`), unapproved `nn finalize --create-pr/--push` (`G-FINALIZE-PR`), credential reads (`.env`, `~/.ssh`, `~/.aws`), destructive/opaque git, kill commands, paid compute, and read-only subagent writes (`rule_ids` logged) |
+| **2. PostToolUse Tripwire & Trajectory Chain** | `.claude/hooks/nn_posttool.py` + `.claude/state/integrity.jsonl` + `expctl verify --trajectory` | **No** | Everywhere (incl. native Windows) | Detects any modification to frozen evaluators, `# EVOLVE-BLOCK` outer skeletons (`region_hashes`), kit scripts, or hook settings after every tool call (<20 ms); locks `compare`, `final-eval`, `finalize`, and `nnloop` (`tamper.json`) until `expctl freeze`; verifies full freeze→integrity→ledger→score→final-eval chain |
+| **3. Independent Frozen Scoring & Read-Only MCP/UI** | `expctl score RUN --isolate` · `nn mcp` · `nn ui` | **No** | Everywhere | Scores saved checkpoints in a fresh isolated process with sanitized env & Harbor-style artifact handoff and hard feasibility constraints; strictly read-only 8-tool `nn mcp` and `127.0.0.1` SSE `nn ui` exclude `sealed_paths`/`.env*`; `nn finalize` refuses on tamper and never auto-merges |
+| **4. OS / Container Confinement** | `install.py --sandbox native|container`, Linux `bwrap`, macOS `Seatbelt` `.sb` | **No** | macOS (`sandbox-exec`), Linux, WSL2 (`bwrap`); Docker/Podman anywhere | Prevents child processes (including permitted training scripts) from reading sealed data (`denyRead`), opening sockets, or mutating frozen/kit files (`denyWrite`); per-worker isolated `git worktree` eliminates parallel `--gpus` scratch races |
 | **5. Out-of-Reach Verifier / Labels** | `.claude/sandbox/Dockerfile.verifier` + `run_verifier.sh` / remote verifier | **No** | Docker/Podman or external host | Sealed test labels never exist in the training workspace; evaluator runs with `--network=none --read-only --cap-drop=ALL` |
 
 ## 3. Visible Protection Levels (1–4)
@@ -28,4 +28,4 @@ Printed at install, in `expctl selftest`, `expctl doctor`, `nn_session_status.py
 
 - **Native Windows caveat:** Claude Code has no native Windows bash sandbox. On native Windows without Docker/WSL2, protection tops out at **Level 2**: covert writes to frozen files are caught immediately by the PostToolUse tripwire and score forgery is caught by `expctl score`, **but a permitted training script reading sealed test labels leaves no filesystem trace**. For true read air-gapping on Windows, train inside **WSL2** or enable **`install.py --sandbox container`**.
 - **Shared spending caps:** `nnremote.py` enforces caps atomically across linked worktrees on one host via `<git-common-dir>/nn-training-remote-ledger.jsonl` with fail-closed `locked()`. Independent clones on separate machines require a shared external authority.
-- **Zero telemetry:** Nothing leaves the machine unless the user explicitly invokes `nnremote` or enables optional `--mcp` servers.
+- **Zero telemetry:** Nothing leaves the machine unless the user explicitly invokes `nnremote`, `nn finalize --create-pr`, `tools/sync_trackio.py --push-trackio`, or external network MCP servers. Local `nn mcp` and `nn ui` (`127.0.0.1`) are 100% air-gapped and read-only.

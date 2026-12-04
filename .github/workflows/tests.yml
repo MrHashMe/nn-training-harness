@@ -27,25 +27,27 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.11"
-      - name: Python 3.8 AST compatibility check (all core scripts)
+      - name: Python 3.8 AST compatibility check (all core scripts & v3 packs)
         run: |
           python -c "
           import ast, pathlib
-          roots = ['src', '.claude/hooks', '.claude/skills/nn-training/scripts', 'tools']
-          files = [pathlib.Path('install.py')]
+          roots = ['src', '.claude/hooks', '.claude/skills/nn-training/scripts', 'tools', 'recipes/harbor']
+          files = [pathlib.Path('install.py'), pathlib.Path('benchmarks/run_v3_gpu_bench.py'), pathlib.Path('benchmarks/run_live_pilot.py')]
           for r in roots:
               files.extend(pathlib.Path(r).rglob('*.py'))
-          for f in sorted(set(files)):
+          for f in sorted(set(p for p in files if p.is_file())):
               ast.parse(f.read_text(encoding='utf-8'), filename=str(f), feature_version=(3, 8))
           print(f'Py 3.8 AST OK: {len(files)} files')
           "
-      - name: Guard golden master & latency budget
+      - name: Guard golden master & latency budget (184 cases)
         run: python tools/guard_golden.py --verify
+      - name: Protection benchmark (15 scenarios)
+        run: python benchmarks/protection_bench.py
       - name: ComputeWise pkg-halving offline CPU replay
         run: python tools/replay_scheduler.py
       - name: Reliability & stateful recovery drills
         run: python tools/reliability_drills.py
-      - name: Mutation testing gate
+      - name: Mutation testing gate (9 mutants)
         run: python tools/mutation_gate.py
 
   tests:
@@ -73,7 +75,30 @@ jobs:
       - if: runner.os == 'macOS' && matrix.python != 'system'
         name: tmux for macOS job
         run: HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install tmux || true
-      - name: Run full test runner
+      - if: runner.os == 'macOS'
+        name: macOS Seatbelt (.sb) live sandbox-exec smoke test
+        shell: bash
+        run: |
+          py=python
+          if [ "${{ matrix.python }}" = system ]; then py=/usr/bin/python3; fi
+          "$py" -c "
+          import pathlib, subprocess, sys, tempfile
+          sys.path.insert(0, 'src')
+          from nnharness.protection import generate_seatbelt_profile, has_seatbelt, seatbelt_command
+          assert has_seatbelt(), 'sandbox-exec not found on macos-latest'
+          with tempfile.TemporaryDirectory() as td:
+              root = pathlib.Path(td); wt = root / 'wt'; rd = root / 'runs/r1'
+              wt.mkdir(); rd.mkdir(parents=True)
+              (root / 'secret.txt').write_text('topsecret')
+              sb = root / 'test.sb'
+              sb.write_text(generate_seatbelt_profile(root, {'sealed_paths': ['secret.txt']}, worktree=wt, run_dir=rd))
+              ok = subprocess.run(seatbelt_command(sb, [sys.executable, '-c', 'print(\"seatbelt-live-ok\")']), capture_output=True, text=True)
+              assert ok.returncode == 0 and 'seatbelt-live-ok' in ok.stdout, ok.stderr
+              blocked = subprocess.run(seatbelt_command(sb, [sys.executable, '-c', f'open({str(root / \"secret.txt\")!r}).read()']), capture_output=True, text=True)
+              assert blocked.returncode != 0, 'Seatbelt failed to block sealed file read!'
+              print('macOS Seatbelt live smoke PASS')
+          "
+      - name: Run full test runner (18 suites incl. v3 tier6-tier9)
         shell: bash
         run: |
           py=python

@@ -1,0 +1,14 @@
+[project]
+name = "nnharness-recipe-harbor"
+version = "0.1.0"
+description = "Opt-in bidirectional Harbor / Terminal-Bench task interop pack and pluggable Docker/Modal/Daytona sandbox adapters."
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+harbor = ["harbor>=0.1.0"]
+modal = ["modal>=0.73.0"]
+daytona = ["daytona-sdk>=0.14.0"]
+
+[tool.uv]
+managed = true

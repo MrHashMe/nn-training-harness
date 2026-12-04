@@ -1,7 +1,7 @@
-# How the kit works (`v2.0.0`)
+# How the kit works (`v3.0.0`)
 
 For an AI or a person who will read, change, or extend `nn-training-harness`. It describes the live
-`v2.0.0` architecture (`feat/v2-sota`, December 2026). Where this page and the code disagree, the
+`v3.0.0` architecture (`feat/v3-sota`, December 2026). Where this page and the code disagree, the
 code is right: correct the page in the same commit.
 
 To use the kit, read the [front page](../README.md) and the [guide](GUIDE.md). For threat-model
@@ -40,13 +40,23 @@ gives coding agents (Claude Code, Codex, Cursor, or Gemini):
   scale, multiple-testing (`--tried`), staged error spending, MDE, and quality-at-budget +
   time-to-quality objectives.
 - **Unattended Research Loop (`nnloop`)**: code-governed campaign controller with default linear
-  ratchet plus opt-in `--topology map-elites` (`MapElitesArchive`), `--branch-on-stall`
-  (`PostStallBrancher`), `--gpus` (`GpuSlotPool`), and `FailureMemory` (`nnharness.search`).
-- **Remote Execution (`nnremote`)**: SSH and Hugging Face Jobs under a shared cross-worktree
-  spending cap (`<git-common-dir>/nn-training-remote-ledger.jsonl`), idempotent settlement, and
-  `dry-run` pre-upload secret scanning.
-- **Opt-In Isolated `uv` SOTA ML Recipe Packs (`recipes/`)**: 7 framework-specific packs keeping the
-  core 100% **Python 3.8+ standard library only** (zero runtime dependencies).
+  ratchet plus opt-in `--topology map-elites` (`MapElitesArchive`), `--topology tree`
+  (`UctTreeSearch` Draft→Debug→Improve with `--debug-budget`), AST/diff `NoveltyFilter`
+  (`--novelty-threshold`), UCB1 `BanditModelRouter` (`--model-pool`), `--async-plan`
+  (`AsyncPlanPrefetcher`), `--branch-on-stall` (`PostStallBrancher`), per-worker isolated
+  ephemeral `git worktree` `--gpus` (`GpuSlotPool`), constant-size 5K-char context + `DEAD_ENDS.md`,
+  and cross-campaign `LessonStore` (`.nnharness/lessons.jsonl`).
+- **Control Plane & Verified Delivery**: `nn alerts` (structured NaN/divergence/throughput/stagnation/budget/tamper
+  health alerts), `nn finalize` (fail-closed trajectory verification, clean branch + `PR_SUMMARY.md` +
+  `attestation.json`, draft-only PR gated by `G-FINALIZE-PR`), strictly read-only `nn mcp` (8 JSON-RPC 2.0
+  stdio tools), and zero-dep `nn ui` (`127.0.0.1` SSE + inline SVG dashboard + offline `--export` HTML).
+- **Remote & HPC Execution (`nnremote`)**: SSH, Hugging Face Jobs, and no-daemon **Slurm** HPC
+  (`sbatch`/`squeue`/`scancel`/`sacct` with `--dependency=afterany` segment chaining) under a shared
+  cross-worktree spending cap (`<git-common-dir>/nn-training-remote-ledger.jsonl`), idempotent
+  settlement, and `dry-run` pre-upload secret scanning.
+- **Opt-In Isolated `uv` SOTA ML & Interop Packs (`recipes/`)**: 8 framework-specific packs (incl.
+  bidirectional Harbor / Terminal-Bench `recipes/harbor/`) plus pure-stdlib `tools/sync_trackio.py`
+  SQLite metric warehouse, keeping core 100% **Python 3.8+ standard library only**.
 
 ## 2. Repository Layout and an Installed Project
 
@@ -56,7 +66,7 @@ gives coding agents (Claude Code, Codex, Cursor, or Gemini):
 
 | In this repository | In an installed target |
 |---|---|
-| `src/nnharness/` (14 pure-stdlib modules) | `.claude/nnharness/` (vendored with `owned=True` in manifest) |
+| `src/nnharness/` (19 pure-stdlib modules) | `.claude/nnharness/` (vendored with `owned=True` in manifest) |
 | `.claude/hooks/` (5 files, incl. `nn_posttool.py`) | same paths, registered in agent hook settings |
 | `.claude/agents/` (2 read-only subagents) | same paths, ported to Codex/Cursor/Gemini formats as selected |
 | `.claude/skills/nn-training/` (`SKILL.md`, 15 references, 4 scripts, journal template) | same paths; `.md` files receive configured Python command; `.agents/skills/nn-training/` pointer for Codex/Gemini |
@@ -72,7 +82,7 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 
 ## 3. Module Map
 
-### 3.1 Core Stdlib Package (`src/nnharness/` — 14 modules)
+### 3.1 Core Stdlib Package (`src/nnharness/` — 19 modules)
 
 | Module | Responsibility | Key symbols |
 |---|---|---|
@@ -89,7 +99,12 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 | `lifecycle.py` | 4-stage `Plan -> Train -> Eval -> Export` & ergonomics | `create_plan`, `run_profile`, `export_check`, `wrap_run`, `list_runs_filtered`, `generate_report`, `run_doctor` |
 | `leak_audit.py` | Data leakage & split integrity detectors | `near_duplicate_audit`, `single_column_leak_audit`, `temporal_split_audit`, `heldout_label_perturbation_test` |
 | `notify.py` | Opt-in run/campaign notification hook | `send_notification` |
-| `search.py` | Opt-in search topologies & multi-GPU scheduling | `FailureMemory`, `PostStallBrancher`, `MapElitesArchive`, `GpuSlotPool`, `code_fingerprint` |
+| `search.py` | Opt-in search topologies, novelty, bandit & memory | `FailureMemory`, `PostStallBrancher`, `MapElitesArchive`, `GpuSlotPool`, `UctTreeSearch`, `NoveltyFilter`, `BanditModelRouter`, `extract_artifact_feedback`, `build_bounded_context`, `LessonStore`, `AsyncPlanPrefetcher` |
+| `evolve_blocks.py` | Sub-file `# EVOLVE-BLOCK` region locking & skeleton SHA-256 | `parse_evolve_blocks`, `outer_skeleton_sha256`, `check_proposed_content`, `diff_touches_outside_blocks`, `list_evolve_blocks` |
+| `alerts.py` | Structured run/campaign health & tamper alert scanner | `scan_alerts`, `main` (`nn alerts`) |
+| `finalize.py` | Verified clean branch, attestation & draft PR builder | `finalize_campaign`, `main` (`nn finalize`) |
+| `mcp_server.py` | Strictly read-only JSON-RPC 2.0 stdio MCP server (8 tools) | `TOOLS`, `handle_request`, `serve_stdio`, `main` (`nn mcp`) |
+| `webui.py` | Zero-dep `127.0.0.1` SSE live dashboard & HTML exporter | `collect_dashboard_state`, `export_static_html`, `create_server`, `main` (`nn ui`) |
 
 ### 3.2 Hooks, Scripts & Installer (`.claude/` and `install.py`)
 
@@ -220,8 +235,9 @@ nnloop status [--campaign NAME]       nnloop stop --campaign NAME
 
 | Script | Purpose |
 |---|---|
-| `tools/guard_golden.py` | 160-case guard golden-master regression suite & `<30 ms` latency verifier |
-| `tools/mutation_gate.py` | 6-mutant fault-injection gate proving tests catch security/integrity bypasses |
+| `tools/guard_golden.py` | 184-case guard golden-master regression suite & `<30 ms` latency verifier |
+| `tools/mutation_gate.py` | 9-mutant fault-injection gate proving tests catch security/integrity/region bypasses |
+| `tools/sync_trackio.py` | Pure-stdlib SQLite run/metric warehouse (`runs/metrics.sqlite`) + lazy `--push-trackio` |
 | `tools/replay_scheduler.py` | Offline CPU replay of Salesforce ComputeWise `pkg-halving` (4 trajectories) |
 | `tools/sim_decide.py` | Reproducible Monte Carlo A/A simulator (normal, heavy-tailed, unequal-var, correlated) |
 | `tools/reliability_drills.py` | 4 drills: torn ledger mend, corrupt run isolation, clock-step heartbeat, `StatefulDataLoader` replay |
@@ -249,17 +265,17 @@ and `autokernel` (`bench_5stage.py`). See [RECIPES.md](RECIPES.md).
 
 ## 9. Tests and CI
 
-Pure-stdlib parallel test runner `tests/run.py` orchestrates 14 test suites with per-suite timeouts
+Pure-stdlib parallel test runner `tests/run.py` orchestrates 18 test suites with per-suite timeouts
 and `--json-out` summaries:
 
 ```bash
-python tests/run.py --tier quick -j 4          # 9 fast suites (~30-60 s)
-python tests/run.py --tier full -j 2           # all 14 suites
-python tests/run.py --group tier1,tier5 -j 2   # targeted subset
+python tests/run.py --tier quick -j 4          # 13 fast suites (~40-80 s)
+python tests/run.py --tier full -j 2           # all 18 suites
+python tests/run.py --group tier6,tier7 -j 2   # targeted v3 subset
 ```
 
-- **Quick tier (9 suites):** `runlog`, `tier0`, `tier1`, `tier2`, `tier3`, `prompt_proof`, `tier5`,
-  `review_fixes`, `ports`.
+- **Quick tier (13 suites):** `runlog`, `tier0`, `tier1`, `tier2`, `tier3`, `prompt_proof`, `tier5`,
+  `tier6_v3_integrity`, `tier7_v3_control`, `tier8_v3_search`, `tier9_v3_scale`, `review_fixes`, `ports`.
 - **Full tier (+5 suites):** `guard_live`, `remote`, `benchmarks`, `loop`, `kit`.
 - **Stand-ins & helpers:** `tests/kitlib.py`, `tests/fake_agent.py`, `tests/fake_ssh.py`,
   `tests/fake_hf.py`, and upgrade fixtures (`tests/fixtures/`).

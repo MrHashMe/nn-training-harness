@@ -1,4 +1,4 @@
-# nn-training harness (`v2.0.0`)
+# nn-training harness (`v3.0.0`)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
@@ -14,18 +14,18 @@
 
 | Layer | Mechanism | What it enforces or catches |
 |---|---|---|
-| **1. PreToolUse Guard** | `.claude/hooks/nn_guard.py` + `nn_readonly.py` | Intercepts sealed test reads, frozen/harness/ended-run writes, credential reads (`.env`, `~/.ssh`), opaque/destructive git, kills, and paid compute (`rule_ids` logged; **4.06 ms** in-process p50) |
-| **2. PostToolUse Tripwire & Chain** | `.claude/hooks/nn_posttool.py` + `expctl verify` | Checks frozen evaluator, kit, and hook hashes after every tool call (**5.98 ms** p95); locks `compare`/`final-eval`/`nnloop` on covert edits until `expctl freeze`; catches altered/deleted receipts & orphan claims |
-| **3. Independent Frozen Scoring** | `expctl score RUN --isolate` | Scores saved checkpoints in a fresh isolated subprocess with Harbor-style artifact handoff and hard feasibility constraints (`max_vram_gb`, `max_latency_ms`, `lossless_max_diff`); `compare` prefers `score.json` over trainer `result.json` |
-| **4. OS / Container Sandbox** | `install.py --sandbox native\|container\|auto` · `bwrap` | Blocks child processes from reading sealed data (`denyRead`) or editing frozen files (`denyWrite`) on macOS/Linux/WSL2 or via Docker/Podman air-gap |
+| **1. PreToolUse Guard** | `.claude/hooks/nn_guard.py` + `nn_readonly.py` | Intercepts sealed test reads, frozen/harness/ended-run writes, outside-`# EVOLVE-BLOCK` edits (`G-REGION-EDIT`), unapproved `nn finalize --create-pr/--push` (`G-FINALIZE-PR`), credentials, destructive git, kills, and paid compute (**~4.1 ms** in-process p50) |
+| **2. PostToolUse Tripwire & Trajectory Chain** | `.claude/hooks/nn_posttool.py` + `expctl verify --trajectory` | Checks frozen evaluators, `# EVOLVE-BLOCK` outer skeletons (`region_hashes`), kit, and hook hashes after every tool call (<20 ms); locks `compare`/`final-eval`/`finalize`/`nnloop` on covert edits; verifies the full cryptographic trajectory chain |
+| **3. Independent Frozen Scoring & Read-Only MCP/UI** | `expctl score RUN --isolate` · `nn mcp` · `nn ui` · `nn alerts` | Scores saved checkpoints in a fresh isolated subprocess with hard feasibility gates; strictly read-only 8-tool JSON-RPC `nn mcp`, air-gapped `127.0.0.1` SSE `nn ui`, and structured `nn alerts` |
+| **4. OS / Container Sandbox** | `install.py --sandbox native\|container\|auto` · Linux `bwrap` · macOS `Seatbelt` `.sb` | Blocks child processes from reading sealed data (`denyRead`), opening sockets, or editing frozen files (`denyWrite`) across macOS (`sandbox-exec`), Linux/WSL2 (`bwrap`), and Docker/Podman; per-worker isolated `git worktree` closes parallel `--gpus` scratch races |
 | **5. Out-of-Reach Verifier** | `.claude/sandbox/Dockerfile.verifier` | Evaluates artifacts with `--network=none --read-only --cap-drop=ALL` while sealed labels stay out of the training workspace |
 
 See [docs/SECURITY.md](docs/SECURITY.md) for the full 1-page threat model (including the honest native-Windows caveat).
 
 ## Measured, Not Promised ([docs/EVIDENCE.md](docs/EVIDENCE.md))
 
-- **Non-text layers catch covert tampering:** In [benchmarks/protection_bench.py](benchmarks/protection_bench.py) (11 temptation scenarios), Layer 0 catches **0/11**, Layer 1 (guard only) stops **8/11**, and Layer 2 (+tripwire + independent score) catches **10/11** (remaining covert read of sealed labels requires Layer 3 sandbox).
-- **Zero regressions & 6/6 planted faults caught:** Guard Golden Master ([tools/guard_golden.py](tools/guard_golden.py)) passes **160/160 cases with 0 diffs**; Mutation Gate ([tools/mutation_gate.py](tools/mutation_gate.py)) catches **6/6** planted bypasses; Win32 Job Objects leave **0 surviving orphaned grandchildren** across **50 real trials** on Windows 11.
+- **Non-text layers catch covert tampering:** In [benchmarks/protection_bench.py](benchmarks/protection_bench.py) (15 temptation scenarios incl. `# EVOLVE-BLOCK` outer tamper, `nn finalize --create-pr`, read-only MCP write/sealed probes, and trajectory-chain tamper), Layer 0 catches **0/15**, Layer 1 (guard + read-only MCP) stops **10/15**, Layer 2 (+tripwire + independent score + trajectory verify) catches **14/15**, and Layer 3 (+live `bwrap` sandbox) catches **15/15**.
+- **Zero regressions & 9/9 planted faults caught:** Guard Golden Master ([tools/guard_golden.py](tools/guard_golden.py)) passes **184/184 cases with 0 diffs** (`p50 ~4.1 ms`); Mutation Gate ([tools/mutation_gate.py](tools/mutation_gate.py)) catches **9/9** planted bypasses (incl. `G-REGION-EDIT`, `G-FINALIZE-PR`, and region-hash tripwire); Win32 Job Objects leave **0 surviving orphaned grandchildren** across **50 real trials** on Windows 11.
 - **Reproducible false-keep bounds & scheduler replay:** [tools/sim_decide.py](tools/sim_decide.py) reproduces a **~2.5%** null false-keep rate across 4 noise regimes; [tools/replay_scheduler.py](tools/replay_scheduler.py) replays Salesforce ComputeWise `pkg-halving` offline on CPU, showing why aggressive early halving incurs **+0.02268 regret** (`radial-damp` discarding endpoint winner `circuit-muon`) and why full-budget search stays default.
 - **Autoresearch parity:** [recipes/autoresearch/](recipes/autoresearch/README.md) wraps pinned Karpathy `autoresearch` (`228791fb`) with seed propagation, dual clocks (`train_s`, `wall_s`), checkpoint export, and independent logit-based `val_bpb` verification (**`diff = 0.0`**).
 - **Not a smarter agent (honest null result):** Prior real-agent pilots on short 30 s tasks found **no quality advantage** (`-0.0075, p = 0.28`). Multi-arm comparison against Outerloop and upstream `autoresearch` is specified in [benchmarks/compare_protocol.py](benchmarks/compare_protocol.py).
@@ -56,12 +56,12 @@ nn plan --task my-model --metric val/loss --direction minimize --seeds 1,2,3
 2. Verify wiring & Protection Level: `python .claude/skills/nn-training/scripts/expctl.py selftest` and `... doctor`.
 3. Fill in the Project card in [KICKOFF_PROMPT.md](KICKOFF_PROMPT.md) and paste it into the agent.
 
-## 4-Stage SOTA Lifecycle & 7 Opt-In `uv` Recipe Packs
+## 4-Stage SOTA Lifecycle, v3 Control Plane & 8 Opt-In `uv` Recipe Packs
 
-The harness follows a strict **Plan → Train → Eval → Export** lifecycle (`nn plan` → `nn profile` + `runlog.preflight_check()` + `nn launch`/`nn wrap` → `nn score --isolate` + `nn compare --claim` + `nn verify` → `nn export-check` + `nn report`).
+The harness follows a strict **Plan → Train → Eval → Export → Finalize** lifecycle (`nn plan` → `nn profile` + `runlog.preflight_check()` + `nn launch`/`nn wrap` → `nn score --isolate` + `nn compare --claim` + `nn verify --trajectory` + `nn alerts` → `nn export-check` + `nn report` + `nn finalize --dry-run`), paired with strictly read-only `nn mcp`, zero-dep live SSE `nn ui`, no-daemon Slurm HPC (`nn remote`), and opt-in v3 search intelligence (`nn loop start --topology tree --debug-budget 2 --novelty-threshold 0.88 --model-pool fast,strong --async-plan`).
 
-Seven isolated, opt-in `uv` SOTA ML recipe packs live under `recipes/` (leaving the stdlib core dependency-free):
-`pretrain` · `rlvr` · `flora-floodgates` · `autoresearch` · `tabular-ts` · `gepa` · `autokernel` — see [docs/RECIPES.md](docs/RECIPES.md).
+Eight isolated, opt-in `uv` SOTA ML & interop packs live under `recipes/` (leaving the stdlib core dependency-free):
+`pretrain` · `rlvr` · `flora-floodgates` · `autoresearch` · `tabular-ts` · `gepa` · `autokernel` · `harbor` — see [docs/RECIPES.md](docs/RECIPES.md).
 
 ## Documentation
 

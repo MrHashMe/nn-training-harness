@@ -232,6 +232,18 @@ def settle_run(root, run_id, usd, **extra):
 
 def hourly_rate(target, tgt, st):
     """Dollars per hour to reserve: for a rented target the higher of the configured and the listed price."""
+    if tgt["type"] == "slurm":
+        raw = tgt.get("usd_per_gpu_hour")
+        if raw is None:
+            raw = tgt.get("usd_per_hour")
+        if raw is None:
+            return 0.0, None
+        if not expctl.is_num(raw):
+            raise Refuse(f'target "{target}" has non-numeric usd_per_gpu_hour ({raw!r})')
+        val = float(raw)
+        if expctl.finite(val) and val < 0:
+            raise Refuse(f'target "{target}" has negative usd_per_gpu_hour ({val})')
+        return val, None
     conf = tgt.get("usd_per_hour")
     conf = float(conf) if expctl.is_num(conf) else None
     if tgt["type"] != "hfjobs":
@@ -607,8 +619,472 @@ class HfJobs:
         return f"removed hf://buckets/{self.prefix}/"
 
 
-DRIVERS = {"ssh": Ssh, "hfjobs": HfJobs}
-NEEDS = {"ssh": ("exec",), "hfjobs": ("flavor", "image", "bucket")}
+SLURM_ACTIVE = frozenset({
+    "PENDING", "PD", "RUNNING", "R", "CONFIGURING", "CF", "COMPLETING", "CG",
+    "SUSPENDED", "S", "STAGE_OUT", "SO", "RESIZING", "RS", "REQUEUED", "RQ", "SIGNALING", "SI",
+})
+SLURM_ENDED = frozenset({
+    "COMPLETED", "CD", "FAILED", "F", "CANCELLED", "CANCELED", "CA", "TIMEOUT", "TO",
+    "PREEMPTED", "PR", "NODE_FAIL", "NF", "OUT_OF_MEMORY", "OOM", "DEADLINE", "DL", "BOOT_FAIL", "BF",
+})
+
+
+def _slurm_exe(spec, default, use_ssh=False):
+    if spec is None:
+        return [default]
+    if isinstance(spec, (list, tuple)) and spec:
+        return [str(x) for x in spec]
+    if isinstance(spec, str) and spec.strip():
+        if not use_ssh and spec.lower().endswith(".py"):
+            return [sys.executable, spec]
+        return [spec]
+    raise Refuse(f"invalid Slurm executable setting for {default}: {spec!r}")
+
+
+def _format_slurm_time(hours):
+    """Format hours as Slurm HH:MM:SS (minimum 00:01:00 for any positive limit; default 01:00:00)."""
+    if hours is None:
+        return "01:00:00"
+    total_s = max(60, int(math.ceil(float(hours) * 3600.0)))
+    h, rem_s = divmod(total_s, 3600)
+    m, s = divmod(rem_s, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}"
+
+
+def _norm_slurm_state(raw):
+    tok = str(raw or "").strip().upper().split()
+    return tok[0].rstrip("+") if tok else "UNKNOWN"
+
+
+class Slurm:
+    """No-daemon Slurm HPC driver (`sbatch`, `squeue`, `scancel`, `sacct`).
+
+    Stages the run bundle into `<work>/<run_id>`, generates deterministic `sbatch` scripts with
+    `--parsable`, `--partition`, `--time=HH:MM:SS`, optional `--gres`/`--account`/`--qos`/`--cpus-per-task`/`--mem`,
+    and optional `--dependency=afterany:<job_id>` segment chaining for long checkpointed jobs.
+    Supports local login-node execution or SSH-prefixed submission (`ssh` target key), and integrates with
+    the shared `<git-common-dir>` spending cap ledger via `usd_per_gpu_hour` (or $0.00 when omitted/0).
+    """
+
+    def __init__(self, st, d, man):
+        self.tgt = st["targets"][man["remote"]["target"]]
+        self.d, self.man, self.id = d, man, man["run_id"]
+        self.partition = str(self.tgt["partition"])
+        self.py = str(self.tgt.get("python") or "python3")
+        ssh_raw = self.tgt.get("ssh")
+        if isinstance(ssh_raw, str) and ssh_raw.strip():
+            self.ssh = shlex.split(ssh_raw)
+        elif isinstance(ssh_raw, (list, tuple)) and ssh_raw:
+            self.ssh = [str(x) for x in ssh_raw]
+        else:
+            self.ssh = None
+        work_root = str(self.tgt["work"]).rstrip("/\\")
+        if self.ssh:
+            self.work = f"{work_root}/{self.id}"
+        else:
+            self.work = str((Path(work_root) / self.id).resolve())
+        self.tool = f"{self._work_posix()}/{KIT_REL}/"
+        self.sbatch_cmd = _slurm_exe(self.tgt.get("sbatch_exe"), "sbatch", bool(self.ssh))
+        self.squeue_cmd = _slurm_exe(self.tgt.get("squeue_exe"), "squeue", bool(self.ssh))
+        self.scancel_cmd = _slurm_exe(self.tgt.get("scancel_exe"), "scancel", bool(self.ssh))
+        self.sacct_cmd = _slurm_exe(self.tgt.get("sacct_exe"), "sacct", bool(self.ssh))
+        chain = self.tgt.get("chain_segments")
+        if chain is not None and (not expctl.is_num(chain) or int(chain) < 1):
+            raise Refuse(f'target "{man["remote"]["target"]}" has invalid chain_segments ({chain!r})')
+        self.chain_segments = int(chain) if chain is not None else 1
+        self.where = f"slurm:{self.partition} {self.work} (target {man['remote']['target']})"
+        self._seen = {}
+        self.newer = 0.0
+        self.unsure = False
+
+    def _work_posix(self):
+        return self.work.replace("\\", "/")
+
+    def _job_ids(self):
+        h = (self.man.get("remote") or {}).get("handle") or {}
+        ids = h.get("job_ids")
+        if isinstance(ids, list) and ids:
+            return [str(j) for j in ids if j]
+        jid = h.get("job_id") or h.get("job")
+        return [str(jid)] if jid else []
+
+    def _run_cmd(self, argv, *, env=None, stdin=None, data=None, out=None, timeout=300, check=True):
+        if self.ssh:
+            full = self.ssh + [shlex.join([str(x) for x in argv])]
+            run_env = None
+        else:
+            full = [str(x) for x in argv]
+            run_env = dict(os.environ, **env) if env else None
+        kw = {"input": data} if data is not None else {"stdin": stdin or subprocess.DEVNULL}
+        r = subprocess.run(full, stdout=out or subprocess.PIPE, stderr=subprocess.PIPE,
+                           env=run_env, timeout=timeout, **kw, **NOWIN)
+        if check and r.returncode != 0:
+            err_txt = (r.stderr or b"").decode("utf-8", "replace").strip()
+            out_txt = (r.stdout or b"").decode("utf-8", "replace").strip() if out is None else ""
+            tail = (err_txt or out_txt)[-300:]
+            raise Transport(f"slurm command {argv[0]} failed (exit {r.returncode}): {tail}")
+        return r
+
+    def _segment_args(self, base_args, segment, total_segments):
+        seg_args = list(base_args)
+        rem_hours = (self.man.get("remote") or {}).get("hours")
+        if total_segments > 1 and rem_hours:
+            seg_total = (float(rem_hours) * 3600.0) / float(total_segments)
+            seg_budget = str(max(1, int(seg_total - min(300.0, seg_total * 0.1))))
+            if "--budget-s" in seg_args:
+                idx = seg_args.index("--budget-s")
+                if idx + 1 < len(seg_args):
+                    seg_args[idx + 1] = seg_budget
+            else:
+                seg_args += ["--budget-s", seg_budget]
+        if segment > 1:
+            if "--resume-from" in seg_args:
+                idx = seg_args.index("--resume-from")
+                if idx + 1 < len(seg_args):
+                    seg_args[idx + 1] = self.id
+            else:
+                seg_args += ["--resume-from", self.id]
+        return seg_args
+
+    def _sbatch_options(self, time_str, dependency=None):
+        opts = [f"--partition={self.partition}", f"--time={time_str}"]
+        if self.tgt.get("gres"):
+            opts.append(f"--gres={self.tgt['gres']}")
+        if self.tgt.get("account"):
+            opts.append(f"--account={self.tgt['account']}")
+        if self.tgt.get("qos"):
+            opts.append(f"--qos={self.tgt['qos']}")
+        if self.tgt.get("cpus_per_task") is not None:
+            opts.append(f"--cpus-per-task={int(self.tgt['cpus_per_task'])}")
+        if self.tgt.get("mem"):
+            opts.append(f"--mem={self.tgt['mem']}")
+        if dependency:
+            opts.append(f"--dependency=afterany:{dependency}")
+        return opts
+
+    def render_sbatch_script(self, args, *, segment=1, total_segments=1, dependency=None, time_str=None):
+        """Render a deterministic LF-terminated sbatch wrapper script (never embeds secret values)."""
+        rem_hours = (self.man.get("remote") or {}).get("hours")
+        seg_hours = (float(rem_hours) / float(total_segments)) if rem_hours else None
+        t_str = time_str or (str(self.tgt["time"]) if self.tgt.get("time") and seg_hours is None
+                             else _format_slurm_time(seg_hours))
+        sig_s = min(60, max(5, int((seg_hours or 1.0) * 3600.0 * 0.1)))
+        slug = expctl.slug(self.man.get("name") or "run")[:24]
+        job_name = f"nn-{slug}-{self.id[-4:]}" + (f"-s{segment}" if total_segments > 1 else "")
+        work_p = self._work_posix()
+        seg_args = self._segment_args(args, segment, total_segments)
+        lines = [
+            "#!/usr/bin/env bash",
+            f"#SBATCH --job-name={job_name}",
+        ]
+        for opt in self._sbatch_options(t_str, dependency=dependency):
+            lines.append(f"#SBATCH {opt}")
+        lines += [
+            f"#SBATCH --output={work_p}/.slurm/slurm-%j.out",
+            f"#SBATCH --error={work_p}/.slurm/slurm-%j.err",
+            f"#SBATCH --signal=B:TERM@{sig_s}",
+            "#SBATCH --export=ALL",
+            "",
+            "set -euo pipefail",
+            f"export NN_SLURM_RUN_ID={shlex.quote(self.id)}",
+            f"export NN_SLURM_SEGMENT={segment}",
+            f"export NN_SLURM_TOTAL_SEGMENTS={total_segments}",
+            f"WORK_DIR={shlex.quote(work_p)}",
+            'cd "$WORK_DIR"',
+        ]
+        if total_segments > 1 and segment > 1:
+            lines += [
+                'if [ -f "$WORK_DIR/.slurm/completed" ]; then',
+                f'  echo "nnremote slurm: run already completed cleanly; skipping segment {segment}"',
+                "  exit 0",
+                "fi",
+            ]
+        run_cmd = " ".join(shlex.quote(str(x)) for x in [self.py, f"{work_p}/{KIT_REL}/nnremote.py",
+                                                         "_run", "--work", work_p, *seg_args])
+        lines += [
+            "set +e",
+            run_cmd,
+            "RC=$?",
+            "set -e",
+        ]
+        if total_segments > 1:
+            # Mark chain completed only when the inner run exited cleanly without a timeout/deadline stop.
+            check_done = (
+                "import json,os,sys; from pathlib import Path; "
+                "w=Path(sys.argv[1]); rid=sys.argv[2]; "
+                "cfg=json.loads((w/'.claude/nn-training.json').read_text(encoding='utf-8')) "
+                "if (w/'.claude/nn-training.json').is_file() else {}; "
+                "rd=Path(cfg.get('runs_dir') or 'runs'); "
+                "ex_p=(rd if rd.is_absolute() else w/rd)/rid/'exit.json'; "
+                "ex=json.loads(ex_p.read_text(encoding='utf-8')) if ex_p.is_file() else {}; "
+                "clean=(ex.get('returncode')==0 and ex.get('stopped_for') not in ('deadline','timeout')); "
+                "clean and (w/'.slurm/completed').write_text('ok\\n',encoding='utf-8')"
+            )
+            lines.append(f'{shlex.quote(self.py)} -c {shlex.quote(check_done)} "$WORK_DIR" "$NN_SLURM_RUN_ID" || true')
+        lines.append("exit $RC")
+        return "\n".join(lines) + "\n", t_str
+
+    def _stage_bundle(self, arc, extra):
+        if self.ssh:
+            def send(fill):
+                with tempfile.TemporaryFile() as f:
+                    f.write(UNTAR)
+                    fill(f)
+                    f.seek(0)
+                    self._run_cmd([self.py, "-c", BOOT, self.work], stdin=f, timeout=3600)
+            with open(arc, "rb") as a:
+                send(lambda f: shutil.copyfileobj(a, f))
+            if extra:
+                send(lambda f: write_tar(extra, f))
+            self._run_cmd([self.py, "-c", BOOT, f"{self.work}/.slurm"],
+                          data=b"import os;os.makedirs(sys.argv[1],exist_ok=True)\n", timeout=120)
+            return
+        work_dir = Path(self.work)
+        work_dir.mkdir(parents=True, exist_ok=True)
+        (work_dir / ".slurm").mkdir(parents=True, exist_ok=True)
+        with tarfile.open(arc, "r:gz") as tar:
+            tar.extractall(work_dir, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+        for rel, src in extra.items():
+            dest = work_dir / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dest)
+
+    def _write_remote_text(self, rel_path, text):
+        if self.ssh:
+            dest = f"{self._work_posix()}/{rel_path}"
+            payload = json.dumps({"path": dest, "text": text}).encode("utf-8")
+            code = (b'import json,os;d=json.loads(sys.stdin.read());'
+                    b'os.makedirs(os.path.dirname(d["path"]),exist_ok=True);'
+                    b'open(d["path"],"w",encoding="utf-8",newline="\\n").write(d["text"])\n')
+            self._run_cmd([self.py, "-c", BOOT], data=code + payload, timeout=120)
+            return dest
+        dest_p = Path(self.work) / rel_path
+        dest_p.parent.mkdir(parents=True, exist_ok=True)
+        with open(dest_p, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        return str(dest_p)
+
+    def _submit_one(self, cmd, env):
+        if self.ssh and env:
+            # Pass secret env vars via stdin to avoid exposing them on remote shell command lines.
+            helper = (b'import json,os,subprocess;p=json.loads(sys.stdin.read());'
+                      b'e=dict(os.environ);e.update({str(k):str(v) for k,v in p["env"].items()});'
+                      b'r=subprocess.run(p["cmd"],env=e);sys.exit(r.returncode)\n')
+            payload = json.dumps({"cmd": [str(x) for x in cmd], "env": env}).encode("utf-8")
+            r = self._run_cmd([self.py, "-c", BOOT], data=helper + payload, timeout=180, check=True)
+            return r.stdout.decode("utf-8", "replace")
+        r = self._run_cmd(cmd, env=env, timeout=180, check=True)
+        return r.stdout.decode("utf-8", "replace")
+
+    def _cancel_quiet(self, job_ids):
+        if not job_ids:
+            return
+        try:
+            self._run_cmd(self.scancel_cmd + list(job_ids), timeout=60, check=False)
+        except PULL_ERRORS:
+            pass
+
+    def start(self, arc, extra, args, env):
+        self._stage_bundle(arc, extra)
+        job_ids, scripts = [], []
+        for seg in range(1, self.chain_segments + 1):
+            dep = job_ids[-1] if job_ids else None
+            script_rel = ".slurm/submit.sbatch" if seg == 1 else f".slurm/submit_seg{seg}.sbatch"
+            script_text, t_str = self.render_sbatch_script(
+                args, segment=seg, total_segments=self.chain_segments, dependency=dep)
+            script_path = self._write_remote_text(script_rel, script_text)
+            cmd = list(self.sbatch_cmd) + ["--parsable"] + self._sbatch_options(t_str, dependency=dep) + [script_path]
+            self.unsure = True
+            try:
+                out = self._submit_one(cmd, env)
+            except PULL_ERRORS:
+                self._cancel_quiet(job_ids)
+                self.unsure = False
+                raise
+            lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+            raw_id = lines[-1].split(";")[0].strip() if lines else ""
+            if not raw_id or not re.fullmatch(r"[A-Za-z0-9_.-]+", raw_id):
+                self._cancel_quiet(job_ids)
+                self.unsure = False
+                raise Transport(f"sbatch --parsable returned no valid job id ({out.strip()[:120]!r})")
+            job_ids.append(raw_id)
+            scripts.append(script_path)
+            self.unsure = False
+        return {"job_id": job_ids[0], "job_ids": job_ids, "chain_segments": self.chain_segments,
+                "partition": self.partition, "work": self.work, "scripts": scripts}
+
+    def _query_jobs(self, job_ids):
+        if not job_ids:
+            return {"alive": False, "stage": "UNKNOWN", "jobs": {}, "exit_codes": {}, "slurm_elapsed_s": None}
+        id_csv = ",".join(job_ids)
+        r_sq = self._run_cmd(self.squeue_cmd + ["-h", "-j", id_csv, "-o", "%i|%T"], timeout=60, check=False)
+        sq_out = (r_sq.stdout or b"").decode("utf-8", "replace")
+        sq_err = (r_sq.stderr or b"").decode("utf-8", "replace")
+        sq_invalid = r_sq.returncode != 0 and "invalid job id" in sq_err.lower()
+        if r_sq.returncode != 0 and not sq_invalid:
+            raise Transport(f"squeue failed (exit {r_sq.returncode}): {(sq_err or sq_out).strip()[-300:]}")
+        squeue_states = {}
+        for line in sq_out.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split("|", 1) if "|" in line else line.split(None, 1)
+            if len(parts) == 2:
+                squeue_states[parts[0].strip()] = _norm_slurm_state(parts[1])
+            elif len(parts) == 1 and len(job_ids) == 1:
+                squeue_states[job_ids[0]] = _norm_slurm_state(parts[0])
+
+        sacct_states, exit_codes = {}, {}
+        total_elapsed, saw_elapsed = 0.0, False
+        missing = [j for j in job_ids if j not in squeue_states]
+        if missing:
+            r_sa = self._run_cmd(
+                self.sacct_cmd + ["-n", "-P", "-X", "-j", id_csv, "--format=JobID,State,ExitCode,ElapsedRaw"],
+                timeout=60, check=False)
+            sa_out = (r_sa.stdout or b"").decode("utf-8", "replace")
+            sa_err = (r_sa.stderr or b"").decode("utf-8", "replace")
+            if r_sa.returncode != 0 and "accounting storage is disabled" not in sa_err.lower():
+                raise Transport(f"sacct failed (exit {r_sa.returncode}): {(sa_err or sa_out).strip()[-300:]}")
+            for line in sa_out.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                cols = line.split("|")
+                jid = cols[0].strip()
+                if "." in jid or jid not in job_ids:
+                    continue
+                if len(cols) >= 2:
+                    sacct_states[jid] = _norm_slurm_state(cols[1])
+                if len(cols) >= 3 and cols[2].strip():
+                    exit_codes[jid] = cols[2].strip()
+                if len(cols) >= 4 and cols[3].strip():
+                    try:
+                        ev = float(cols[3].strip())
+                        if math.isfinite(ev) and ev >= 0:
+                            total_elapsed += ev
+                            saw_elapsed = True
+                    except ValueError:
+                        pass
+
+        merged = {j: squeue_states.get(j) or sacct_states.get(j) or "UNKNOWN" for j in job_ids}
+        alive = any(s in SLURM_ACTIVE for s in merged.values())
+        vals = list(merged.values())
+        if any(s in ("RUNNING", "R") for s in vals):
+            stage = "RUNNING"
+        elif any(s in SLURM_ACTIVE for s in vals):
+            stage = next(s for s in vals if s in SLURM_ACTIVE)
+        elif any(s in ("FAILED", "F", "TIMEOUT", "TO", "OUT_OF_MEMORY", "OOM", "NODE_FAIL", "NF") for s in vals):
+            stage = next(s for s in vals if s in ("FAILED", "F", "TIMEOUT", "TO", "OUT_OF_MEMORY", "OOM", "NODE_FAIL", "NF"))
+        elif any(s in ("CANCELLED", "CANCELED", "CA") for s in vals):
+            stage = "CANCELLED"
+        elif vals and all(s in ("COMPLETED", "CD") for s in vals):
+            stage = "COMPLETED"
+        else:
+            stage = vals[-1] if vals else "UNKNOWN"
+        return {"alive": alive, "stage": stage, "jobs": merged, "exit_codes": exit_codes,
+                "slurm_elapsed_s": total_elapsed if saw_elapsed else None}
+
+    def _remote_run_dir(self):
+        work_p = Path(self.work)
+        cfg = expctl.load_config(work_p) if (work_p / expctl.CONFIG_REL).is_file() else {}
+        return expctl.runs_root(work_p, cfg) / self.id
+
+    def _mirror_local(self, last=False, alive=False):
+        rdir = self._remote_run_dir()
+        files, sums = {}, {}
+        if not rdir.is_dir():
+            return files, sums
+        for p in sorted(files_in(rdir), key=lambda q: (q.name == "exit.json", q)):
+            rel = p.relative_to(rdir).as_posix()
+            name = RENAME.get(rel, rel)
+            if name is None or not safe(name) or not p.is_file():
+                continue
+            if rel == "exit.json" and self.chain_segments > 1 and alive:
+                rex = expctl.read_json(p)
+                if not (isinstance(rex, dict) and rex.get("returncode") == 0
+                        and rex.get("stopped_for") not in ("deadline", "timeout")):
+                    continue
+            try:
+                s = p.stat()
+                files[name] = s.st_size
+                target = self.d.joinpath(*name.split("/"))
+                need = last or self._seen.get(rel) != (s.st_size, s.st_mtime_ns) or not target.is_file()
+                if need:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    part = target.with_name(target.name + ".part")
+                    sha = digest(p, part)
+                    os.replace(part, target)
+                    self._seen[rel] = (s.st_size, s.st_mtime_ns)
+                    if last:
+                        sums[name] = sha
+                elif last:
+                    sums[name] = digest(p)
+            except OSError:
+                pass
+        return files, sums
+
+    def pull(self, last=False):
+        job_ids = self._job_ids()
+        q = self._query_jobs(job_ids)
+        if self.ssh:
+            with tempfile.TemporaryFile() as f:
+                self._run_cmd([self.py, self.tool + "nnremote.py", "_pack", "--work", self.work, "--id", self.id,
+                               "--newer", f"{self.newer:.3f}"] + (["--sums"] if last else []), out=f, timeout=3600)
+                f.seek(0)
+                state = extract(f, self.d)
+            if expctl.is_num(state.get("now")):
+                self.newer = state["now"] - 5
+            state.update(q)
+            state["job_ids"] = job_ids
+            return state
+        files, sums = self._mirror_local(last=last, alive=q["alive"])
+        return {**q, "job_ids": job_ids, "files": files, "sums": sums}
+
+    def again(self, state):
+        self._seen.clear()
+        self.newer = 0.0
+        return self.pull(last=True)
+
+    def stop(self, grace=None):
+        req = {"requested_ts": time.time()}
+        if grace is not None and expctl.finite(grace):
+            req["kill_after_s"] = max(0.0, float(grace))
+        if self.ssh:
+            code = (b'import json,os;p=json.loads(sys.stdin.read());'
+                    b'cfg=json.loads(open(os.path.join(p["work"],".claude/nn-training.json")).read()) '
+                    b'if os.path.isfile(os.path.join(p["work"],".claude/nn-training.json")) else {};'
+                    b'rd=cfg.get("runs_dir") or "runs";'
+                    b'd=os.path.join(rd if os.path.isabs(rd) else os.path.join(p["work"],rd),p["id"]);'
+                    b'os.makedirs(d,exist_ok=True);'
+                    b'open(os.path.join(d,"stop.json"),"w",encoding="utf-8").write(json.dumps(p["req"]))\n')
+            payload = json.dumps({"work": self.work, "id": self.id, "req": req}).encode("utf-8")
+            self._run_cmd([self.py, "-c", BOOT], data=code + payload, timeout=120)
+        else:
+            rdir = self._remote_run_dir()
+            rdir.mkdir(parents=True, exist_ok=True)
+            expctl.write_json_atomic(rdir / "stop.json", req)
+        job_ids = self._job_ids()
+        if job_ids:
+            self._run_cmd(self.scancel_cmd + ["--signal=TERM"] + job_ids, timeout=120, check=True)
+
+    def kill(self):
+        job_ids = self._job_ids()
+        if job_ids:
+            self._run_cmd(self.scancel_cmd + job_ids, timeout=120, check=True)
+
+    def teardown(self, state):
+        if self.ssh:
+            self._run_cmd([self.py, "-c", BOOT, self.work],
+                          data=b"import shutil;shutil.rmtree(sys.argv[1],ignore_errors=True)\n", timeout=120)
+        else:
+            work_p = Path(self.work)
+            if work_p.exists():
+                shutil.rmtree(work_p)
+        return f"removed {self.work} (slurm:{self.partition})"
+
+
+DRIVERS = {"ssh": Ssh, "hfjobs": HfJobs, "slurm": Slurm}
+NEEDS = {"ssh": ("exec",), "hfjobs": ("flavor", "image", "bucket"), "slurm": ("partition", "work")}
 
 
 # ---------------------------------------------------------------- the local controller of one remote run
@@ -848,7 +1324,7 @@ def finish(root, cfg, st, drv, d, man, why, state, flag):
         rex = rex if isinstance(rex, dict) and "_error" not in rex else None
         if rex is not None and why in (GONE, USED_UP):
             why = None  # it ended by itself after all; its own exit record says how
-        if state.get("alive") and rex is None:
+        if state.get("alive") and (rex is None or rem.get("type") == "slurm"):
             quiet(drv.kill)  # whatever else happens, a job that may cost money is not left running
         ended = pulled and (rex is not None or not state.get("alive"))
         if done:
@@ -864,7 +1340,12 @@ def finish(root, cfg, st, drv, d, man, why, state, flag):
         # (Was until 2 December 2026: also where nothing was sent, as with an archive that was not the launch's. That
         # call has an hour, and a target that did not answer held this run's exit record back for as long.)
         quiet(drv.teardown, state)
-    used = used_s(rem, drv, t1) / 3600
+    used_wall = used_s(rem, drv, t1)
+    slurm_el = state.get("slurm_elapsed_s") if isinstance(state, dict) else None
+    if rem.get("type") == "slurm" and expctl.finite(slurm_el) and slurm_el > 0:
+        used = float(slurm_el) / 3600
+    else:
+        used = used_wall / 3600
     usd = round(min(rem.get("reserved_usd") or 0.0, used * (rem.get("usd_per_hour") or 0.0)), 4)
     if not ended:  # its end is not confirmed: the whole reservation stays booked (the provider's time limit bounds it)
         usd = rem.get("reserved_usd") or 0.0

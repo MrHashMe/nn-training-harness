@@ -1,0 +1,35 @@
+{
+  "schema": "expctl.task/v2",
+  "name": "harbor-interop",
+  "upstream": {
+    "format": "harbor_v1_terminal_bench",
+    "spec": "https://harborframework.com",
+    "notes": "Bidirectional Harbor / Terminal-Bench task importer & exporter plus pluggable Docker, Modal, and Daytona sandbox adapters."
+  },
+  "objective_mode": "quality_at_budget",
+  "metric": {
+    "name": "reward",
+    "direction": "maximize",
+    "select": "evaluator"
+  },
+  "resource_limits": {
+    "max_wall_s": 600,
+    "verifier_timeout_s": 300,
+    "cpus": 2,
+    "memory_mb": 4096,
+    "storage_mb": 10240,
+    "gpus": 0
+  },
+  "sandboxes": {
+    "default": "docker",
+    "supported": ["docker", "modal", "daytona"],
+    "air_gapped_by_default": true
+  },
+  "evaluator": {
+    "command": ["{python}", "recipes/harbor/harbor_adapter.py", "validate", "--src", "{run_dir}"],
+    "require_checkpoint": false
+  },
+  "sealed_paths": ["tests/**"],
+  "frozen_paths": ["recipes/harbor/harbor_adapter.py", "recipes/harbor/cloud_sandboxes.py"],
+  "editable_paths": ["solution/**"]
+}

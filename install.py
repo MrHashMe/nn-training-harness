@@ -57,6 +57,9 @@ from nnharness.version import VERSION, kit_commit  # noqa: E402
 
 BEGIN = "<!-- nn-training-harness:begin -->"
 END = "<!-- nn-training-harness:end -->"
+MCP_TOML_BEGIN = "# nn-training-harness:mcp:begin"
+MCP_TOML_END = "# nn-training-harness:mcp:end"
+LOCAL_MCP_KEY = "nn-training"
 GITIGNORE_MARK = "# nn-training harness"
 COPY_TREES = [".claude/skills/nn-training", ".claude/agents", ".claude/hooks"]
 MANIFEST = ".claude/nn-training.manifest.json"
@@ -582,6 +585,48 @@ def ensure_gitignore(plan: Plan, runs_dir: str):
     plan.put(path, text + add, kind="append")
 
 
+def local_mcp_entry(py: str) -> dict:
+    """Strictly read-only stdio MCP server entry (`nn mcp` via vendored `expctl.py mcp`)."""
+    return {
+        "type": "stdio",
+        "command": py.replace("\\", "/"),
+        "args": [".claude/skills/nn-training/scripts/expctl.py", "mcp"],
+    }
+
+
+def codex_mcp_toml_block(py: str) -> str:
+    cmd_q = json.dumps(py.replace("\\", "/"))
+    return (
+        f"{MCP_TOML_BEGIN}\n"
+        "[mcp_servers.nn_training]\n"
+        f"command = {cmd_q}\n"
+        'args = [".claude/skills/nn-training/scripts/expctl.py", "mcp"]\n'
+        f"{MCP_TOML_END}"
+    )
+
+
+def strip_codex_mcp_block(plan: Plan, path: Path) -> None:
+    if not path.exists():
+        return
+    text = path.read_text(encoding="utf-8")
+    if MCP_TOML_BEGIN in text and MCP_TOML_END in text:
+        pre, rest = text.split(MCP_TOML_BEGIN, 1)
+        new = (pre.rstrip() + "\n" + rest.split(MCP_TOML_END, 1)[1].lstrip("\n")).strip()
+        plan.put(path, new + "\n", kind="strip") if new else plan.remove(path, "held only the kit's MCP block")
+
+
+def strip_json_mcp_entry(plan: Plan, path: Path) -> None:
+    if not path.exists():
+        return
+    data = load_json(path)
+    servers = data.get("mcpServers")
+    if isinstance(servers, dict) and LOCAL_MCP_KEY in servers:
+        del servers[LOCAL_MCP_KEY]
+        if not servers:
+            del data["mcpServers"]
+        plan.put(path, dump(data), kind="strip") if data else plan.remove(path, "held only the kit's MCP entry")
+
+
 def install(plan: Plan, a, agents, py: str, old: dict):
     target = plan.target
     if not (target / ".git").exists():
@@ -666,18 +711,37 @@ def install(plan: Plan, a, agents, py: str, old: dict):
     port_agents(plan, agents, py)
 
     mcp = json.loads((KIT / "mcp.json").read_text(encoding="utf-8")).get("mcpServers", {})
+    local_mcp = local_mcp_entry(py)
     for name, mp in (("claude", target / ".mcp.json"), ("cursor", target / ".cursor" / "mcp.json")):
         cur = load_json(mp) if name in agents else {}
-        have = [k for k in mcp if k in cur.get("mcpServers", {})]
+        have_ext = [k for k in mcp if k in cur.get("mcpServers", {})]
         if a.mcp and name in agents:
-            new = [k for k in mcp if k not in have]
-            cur.setdefault("mcpServers", {}).update({k: mcp[k] for k in new})
+            servers = cur.setdefault("mcpServers", {})
+            added_names = []
+            if servers.get(LOCAL_MCP_KEY) != local_mcp:
+                servers[LOCAL_MCP_KEY] = local_mcp
+                added_names.append(f"{LOCAL_MCP_KEY} (strictly read-only local stdio)")
+            for k in mcp:
+                if k not in servers:
+                    servers[k] = mcp[k]
+                    added_names.append(k)
             plan.put(mp, dump(cur), kind="merge")
-            if new:
-                plan.note("note", mp, "added MCP servers: " + ", ".join(new) + " (the agent asks you to approve them)")
-        elif have:
-            plan.note("note", mp, "MCP servers " + ", ".join(have) + " are configured and were left as they are; "
+            if added_names:
+                plan.note("note", mp, "added MCP servers: " + ", ".join(added_names))
+        elif have_ext:
+            plan.note("note", mp, "MCP servers " + ", ".join(have_ext) + " are configured and were left as they are; "
                                   "they are optional now (network access): remove them here if you do not use them")
+    if a.mcp and "codex" in agents:
+        cp = target / ".codex" / "config.toml"
+        cur_toml = cp.read_text(encoding="utf-8") if cp.exists() else ""
+        blk = codex_mcp_toml_block(py)
+        if MCP_TOML_BEGIN in cur_toml and MCP_TOML_END in cur_toml:
+            pre, rest = cur_toml.split(MCP_TOML_BEGIN, 1)
+            new_toml = pre + blk + rest.split(MCP_TOML_END, 1)[1]
+        else:
+            new_toml = (cur_toml.rstrip() + "\n\n" if cur_toml.strip() else "") + blk + "\n"
+        plan.put(cp, new_toml, kind="merge")
+        plan.note("note", cp, "registered read-only local MCP server [mcp_servers.nn_training]")
 
     block = localize((KIT / "instructions-block.md").read_text(encoding="utf-8"), py)
     hashes = dict(old.get("blocks") or {})
@@ -753,6 +817,9 @@ def uninstall(plan: Plan, old: dict):
             plan.note("keep", p, "edited after install: left in place")
     for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
         strip_block(plan, target / name)
+    for mp in (target / ".mcp.json", target / ".cursor" / "mcp.json"):
+        strip_json_mcp_entry(plan, mp)
+    strip_codex_mcp_block(plan, target / ".codex" / "config.toml")
     plan.remove(target / MANIFEST)
     if not plan.dry:  # bytecode caches of the removed scripts, then the folders that are empty now
         for d in sorted({(target / rel).parent for rel in old.get("files") or {}}, key=lambda p: -len(p.parts)):

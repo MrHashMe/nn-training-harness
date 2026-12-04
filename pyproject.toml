@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nnharness"
-version = "2.0.0"
+version = "3.0.0"
 description = "Integrity, experiment control, independent verification, and SOTA ML workflow harness for AI coding agents (stdlib only)."
 readme = "README.md"
 license = {text = "MIT"}

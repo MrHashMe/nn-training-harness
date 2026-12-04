@@ -1,0 +1,1162 @@
+"""Strictly read-only MCP (Model Context Protocol) server over JSON-RPC 2.0 stdio (`nn mcp`).
+
+Hard security invariants:
+- ZERO write, edit, execute, shell, or state-mutation tools.
+- NEVER writes any file to disk during request handling.
+- NEVER returns contents or diff hunks of any path matching `sealed_paths`, `.env*`,
+  or configured `sealed_tokens`.
+- Auto-detects both `Content-Length` framed JSON-RPC and newline-delimited JSON-RPC
+  over stdio (matching both standard MCP clients and test harnesses).
+
+Exposes exactly 8 read-only tools:
+  1. nn_status
+  2. nn_leaderboard
+  3. nn_run_curve
+  4. nn_run_diff
+  5. nn_alerts
+  6. nn_failure_memory
+  7. nn_verify_integrity
+  8. nn_evolve_blocks
+
+Python 3.8+, pure standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import io
+import json
+import math
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from .alerts import (
+    load_config,
+    path_is_sealed,
+    read_json_safe,
+    read_remote_spend,
+    safe_git,
+    scan_alerts,
+    verify_chain_readonly,
+)
+from .integrity import read_tamper
+from .protection import detect_protection_level, protection_banner
+from .search import FailureMemory
+from .version import VERSION
+
+PROTOCOL_VERSION = "2024-11-05"
+
+# JSON-RPC 2.0 standard error codes
+ERR_PARSE = -32700
+ERR_INVALID_REQUEST = -32600
+ERR_METHOD_NOT_FOUND = -32601
+ERR_INVALID_PARAMS = -32602
+ERR_INTERNAL = -32603
+
+_READ_ONLY_ANNOTATIONS = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": False,
+}
+
+TOOLS: List[Dict[str, Any]] = [
+    {
+        "name": "nn_status",
+        "description": "Read-only project overview: Protection Level (0-4), tamper status, active/recent runs, campaigns, and remote spend cap.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Max recent runs to return (default 15)."},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
+    },
+    {
+        "name": "nn_leaderboard",
+        "description": "Ranked experiment runs preferring independent score.json over trainer-reported result.json, with constraint status and discrepancy checks.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Max runs to return (default 20)."},
+                "state": {"type": "string", "description": "Optional run state filter (e.g. completed, running, failed)."},
+                "only_scored": {"type": "boolean", "description": "If true, include only runs with independent score.json."},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
+    },
+    {
+        "name": "nn_run_curve",
+        "description": "Downsampled metric trajectory and summary statistics from a run's metrics.jsonl.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string", "description": "Run ID under runs_dir."},
+                "keys": {"type": "array", "items": {"type": "string"}, "description": "Optional metric keys to include."},
+                "points": {"type": "integer", "minimum": 2, "maximum": 500, "description": "Max downsampled points per series (default 50)."},
+                "since_step": {"type": "number", "description": "Optional minimum step filter."},
+            },
+            "required": ["run_id"],
+            "additionalProperties": False,
+        },
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
+    },
+    {
+        "name": "nn_run_diff",
+        "description": "Read-only diffstat and bounded unified diff between two runs or git commits (strictly excludes sealed_paths and .env* files).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "a": {"type": "string", "description": "Baseline run ID or git commit SHA."},
+                "b": {"type": "string", "description": "Candidate run ID or git commit SHA."},
+                "max_chars": {"type": "integer", "minimum": 200, "maximum": 60000, "description": "Max patch characters returned (default 12000)."},
+            },
+            "required": ["a", "b"],
+            "additionalProperties": False,
+        },
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
+    },
+    {
+        "name": "nn_alerts",
+        "description": "Structured health, integrity, divergence, throughput, stagnation, and budget alerts.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string", "description": "Optional run ID to scope alerts."},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
+    },
+    {
+        "name": "nn_failure_memory",
+        "description": "Query negative results from FailureMemory (failure-memory.jsonl) and distilled cross-campaign lessons (LessonStore).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Optional keyword query."},
+                "tags": {"type": "array", "items": {"type": "string"}, "description": "Optional tag filters."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Max rows per store (default 10)."},
+                "campaign": {"type": "string", "description": "Optional campaign name filter."},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
+    },
+    {
+        "name": "nn_verify_integrity",
+        "description": "Read-only hash-chain, frozen-file, and trajectory verification status.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "campaign": {"type": "string", "description": "Optional campaign name to include in trajectory verification."},
+                "run_id": {"type": "string", "description": "Optional run ID to check."},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
+    },
+    {
+        "name": "nn_evolve_blocks",
+        "description": "List editable # EVOLVE-BLOCK spans in region_locked_paths (excludes sealed_paths and .env*).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Optional relative path substring filter."},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
+    },
+]
+
+TOOL_NAMES = frozenset(t["name"] for t in TOOLS)
+
+RESOURCES: List[Dict[str, Any]] = [
+    {"uri": "nn://status", "name": "Project Status", "mimeType": "application/json",
+     "description": "Read-only protection level, runs, campaigns, and spend summary."},
+    {"uri": "nn://leaderboard", "name": "Run Leaderboard", "mimeType": "application/json",
+     "description": "Ranked experiment runs with independent score.json provenance."},
+    {"uri": "nn://alerts", "name": "Active Alerts", "mimeType": "application/json",
+     "description": "Structured health, integrity, throughput, stagnation, and budget alerts."},
+    {"uri": "nn://integrity", "name": "Integrity Verification", "mimeType": "application/json",
+     "description": "Hash-chain and trajectory verification report."},
+    {"uri": "nn://failure-memory", "name": "Failure Memory & Lessons", "mimeType": "application/json",
+     "description": "Recorded negative results and distilled cross-campaign lessons."},
+    {"uri": "nn://evolve-blocks", "name": "Evolve Blocks", "mimeType": "application/json",
+     "description": "Editable # EVOLVE-BLOCK regions inside region_locked_paths."},
+]
+
+_EVOLVE_START_RE = re.compile(r"^\s*(?:#|//)\s*EVOLVE-BLOCK-START(?::([A-Za-z0-9_.\-/]+))?\s*$")
+_EVOLVE_END_RE = re.compile(r"^\s*(?:#|//)\s*EVOLVE-BLOCK-END\s*$")
+_REV_SAFE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-^~]{0,120}$")
+
+
+class _RpcError(Exception):
+    def __init__(self, code: int, message: str, data: Optional[Any] = None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.data = data
+
+
+def _is_finite_num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+
+
+def _validate_run_id(run_id: Any, runs_dir: Path) -> Path:
+    if not isinstance(run_id, str) or not run_id.strip():
+        raise _RpcError(ERR_INVALID_PARAMS, "run_id must be a non-empty string")
+    rid = run_id.strip()
+    if "/" in rid or "\\" in rid or ".." in rid or rid.startswith("."):
+        raise _RpcError(ERR_INVALID_PARAMS, f"invalid run_id: {rid!r}")
+    rdir = (runs_dir / rid).resolve()
+    try:
+        rdir.relative_to(runs_dir.resolve())
+    except ValueError:
+        raise _RpcError(ERR_INVALID_PARAMS, f"run_id escapes runs_dir: {rid!r}")
+    if not rdir.is_dir():
+        raise _RpcError(ERR_INVALID_PARAMS, f"run not found: {rid!r}")
+    return rdir
+
+
+def _validate_campaign_name(name: Any) -> str:
+    if not isinstance(name, str) or not name.strip():
+        raise _RpcError(ERR_INVALID_PARAMS, "campaign must be a non-empty string")
+    cn = name.strip()
+    if "/" in cn or "\\" in cn or ".." in cn or cn.startswith("."):
+        raise _RpcError(ERR_INVALID_PARAMS, f"invalid campaign name: {cn!r}")
+    return cn
+
+
+def _redact_tokens(text: str, cfg: Dict[str, Any]) -> str:
+    tokens = [str(t) for t in (cfg.get("sealed_tokens") or []) if t]
+    out = text
+    for tok in tokens:
+        if tok in out:
+            out = out.replace(tok, "[REDACTED_SEALED_TOKEN]")
+    return out
+
+
+# ------------------------------------------------------------------ Shared Read-Only Data Collectors
+
+def collect_runs(root: Path, cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Collect read-only run summaries from `runs_dir`, preferring `score.json` over `result.json`."""
+    root = Path(root).resolve()
+    runs_dir = root / (cfg.get("runs_dir") or "runs")
+    if not runs_dir.is_dir():
+        return []
+    mcfg = cfg.get("metric") if isinstance(cfg.get("metric"), dict) else {}
+    m_name = mcfg.get("name")
+
+    out: List[Dict[str, Any]] = []
+    for d in sorted(runs_dir.iterdir(), key=lambda p: p.name):
+        if not d.is_dir() or d.name.startswith((".", "_")):
+            continue
+        man = read_json_safe(d / "manifest.json") or {}
+        res = read_json_safe(d / "result.json") or {}
+        sc = read_json_safe(d / "score.json") or {}
+        hb = read_json_safe(d / "heartbeat.json") or {}
+        ex = read_json_safe(d / "exit.json") or {}
+        ec = read_json_safe(d / "export_check.json")
+
+        # Determine state strictly read-only
+        state = res.get("state")
+        if not state:
+            if ex:
+                state = "completed" if ex.get("returncode") == 0 else "failed"
+            elif hb:
+                state = "running"
+            elif (d / "pid.json").is_file():
+                state = "running"
+            else:
+                state = "unknown"
+
+        trainer_val = None
+        if isinstance(res.get("best"), dict) and _is_finite_num(res["best"].get("value")):
+            trainer_val = float(res["best"]["value"])
+        elif m_name and isinstance(res.get("metrics"), dict) and _is_finite_num(res["metrics"].get(m_name)):
+            trainer_val = float(res["metrics"][m_name])
+        elif isinstance(hb.get("best"), dict) and _is_finite_num(hb["best"].get("value")):
+            trainer_val = float(hb["best"]["value"])
+        elif m_name and isinstance(hb.get("latest"), dict) and _is_finite_num(hb["latest"].get(m_name)):
+            trainer_val = float(hb["latest"][m_name])
+
+        metric_val = None
+        metric_src = None
+        independently_scored = False
+        constraints_ok: Optional[bool] = None
+        discrepancy = None
+
+        if _is_finite_num(sc.get("value")):
+            metric_val = float(sc["value"])
+            metric_src = "evaluator"
+            independently_scored = bool(sc.get("ok", True))
+            if "constraints_ok" in sc:
+                constraints_ok = bool(sc["constraints_ok"])
+            if _is_finite_num(sc.get("discrepancy")):
+                discrepancy = float(sc["discrepancy"])
+            elif trainer_val is not None:
+                discrepancy = round(metric_val - trainer_val, 8)
+        elif trainer_val is not None:
+            metric_val = trainer_val
+            metric_src = "trainer"
+
+        duration_s = res.get("duration_s")
+        if not _is_finite_num(duration_s):
+            duration_s = ex.get("duration_s")
+        created_ts = man.get("created_ts")
+        if not _is_finite_num(created_ts):
+            try:
+                created_ts = d.stat().st_mtime
+            except OSError:
+                created_ts = 0.0
+
+        git_info = man.get("git") if isinstance(man.get("git"), dict) else {}
+        commit = git_info.get("head") or git_info.get("commit") or man.get("commit")
+
+        # Extract auxiliary resource metrics (vram_gb, latency_ms) if recorded
+        extra = sc.get("extra") if isinstance(sc.get("extra"), dict) else {}
+        vram_gb = extra.get("vram_gb") if _is_finite_num(extra.get("vram_gb")) else None
+        if vram_gb is None and isinstance(res.get("constraints"), dict) and _is_finite_num(res["constraints"].get("vram_gb")):
+            vram_gb = float(res["constraints"]["vram_gb"])
+
+        out.append({
+            "run_id": man.get("run_id") or d.name,
+            "name": man.get("name") or d.name,
+            "state": state,
+            "seed": man.get("seed"),
+            "tags": man.get("tags") if isinstance(man.get("tags"), dict) else {},
+            "metric_name": sc.get("metric") or m_name,
+            "metric_value": metric_val,
+            "metric_source": metric_src,
+            "independently_scored": independently_scored,
+            "trainer_reported_value": trainer_val,
+            "discrepancy": discrepancy,
+            "constraints_ok": constraints_ok,
+            "duration_s": round(float(duration_s), 3) if _is_finite_num(duration_s) else None,
+            "vram_gb": round(float(vram_gb), 3) if _is_finite_num(vram_gb) else None,
+            "commit": commit,
+            "source_hash": (man.get("snapshot") or {}).get("source_hash") if isinstance(man.get("snapshot"), dict) else man.get("source_hash"),
+            "created_at": man.get("created_at"),
+            "created_ts": float(created_ts),
+            "export_ok": bool(ec.get("ok")) if isinstance(ec, dict) else None,
+        })
+    return out
+
+
+def compute_run_curve(
+    root: Path,
+    cfg: Dict[str, Any],
+    run_id: str,
+    *,
+    keys: Optional[Sequence[str]] = None,
+    points: int = 50,
+    since_step: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Read and downsample `metrics.jsonl` for `run_id` strictly read-only."""
+    root = Path(root).resolve()
+    runs_dir = root / (cfg.get("runs_dir") or "runs")
+    rdir = _validate_run_id(run_id, runs_dir)
+    mpath = rdir / "metrics.jsonl"
+    max_pts = max(2, min(int(points), 500))
+    want_keys = set(str(k) for k in keys) if keys else None
+
+    raw_series: Dict[str, List[Tuple[float, float]]] = {}
+    non_finite_count = 0
+    total_rows = 0
+
+    if mpath.is_file():
+        try:
+            for idx, ln in enumerate(mpath.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                s = ln.strip()
+                if not s:
+                    continue
+                try:
+                    row = json.loads(s)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                total_rows += 1
+                raw_step = row.get("step")
+                step = float(raw_step) if _is_finite_num(raw_step) else float(idx)
+                if since_step is not None and step < float(since_step):
+                    continue
+                for k, v in row.items():
+                    if k in ("step", "t", "ts", "time", "at", "epoch"):
+                        continue
+                    if want_keys is not None and k not in want_keys:
+                        continue
+                    if isinstance(v, float) and not math.isfinite(v):
+                        non_finite_count += 1
+                        continue
+                    if isinstance(v, str) and v.strip().lower() in ("nan", "inf", "-inf", "infinity", "-infinity"):
+                        non_finite_count += 1
+                        continue
+                    if _is_finite_num(v):
+                        raw_series.setdefault(str(k), []).append((step, float(v)))
+        except OSError:
+            pass
+
+    series_out: Dict[str, Dict[str, Any]] = {}
+    for k, pts in sorted(raw_series.items()):
+        if not pts:
+            continue
+        vals = [v for _, v in pts]
+        # Downsample evenly preserving first and last point
+        if len(pts) > max_pts:
+            idxs = sorted({0, len(pts) - 1} | {int(round(i * (len(pts) - 1) / float(max_pts - 1))) for i in range(max_pts)})
+            sampled = [[pts[i][0], pts[i][1]] for i in idxs]
+        else:
+            sampled = [[s, v] for s, v in pts]
+
+        trend = "flat"
+        if len(vals) >= 5:
+            tail_n = max(2, len(vals) // 5)
+            head_tail = vals[-tail_n]
+            end_v = vals[-1]
+            scale = max(abs(head_tail), 1e-9)
+            rel = (end_v - head_tail) / scale
+            if rel > 0.01:
+                trend = "rising"
+            elif rel < -0.01:
+                trend = "falling"
+        else:
+            trend = "short"
+
+        series_out[k] = {
+            "count": len(pts),
+            "min": round(min(vals), 8),
+            "max": round(max(vals), 8),
+            "first": round(vals[0], 8),
+            "last": round(vals[-1], 8),
+            "last20pct_trend": trend,
+            "points": sampled,
+        }
+
+    return {
+        "ok": True,
+        "run_id": rdir.name,
+        "total_rows": total_rows,
+        "non_finite_count": non_finite_count,
+        "series": series_out,
+    }
+
+
+def _resolve_diff_ref(root: Path, runs_dir: Path, ref: str, cfg: Dict[str, Any]) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+    """Resolve `ref` (run_id or git revision) -> `(git_commit_sha, run_meta_or_None)`. Rejects unsafe/sealed refs."""
+    if not isinstance(ref, str) or not ref.strip():
+        raise _RpcError(ERR_INVALID_PARAMS, "diff reference must be a non-empty string")
+    s = ref.strip()
+    if s.startswith("-") or ":" in s or ".." in s or "\x00" in s:
+        raise _RpcError(ERR_INVALID_PARAMS, f"unsafe diff reference rejected: {s!r}")
+    if path_is_sealed(s, cfg):
+        raise _RpcError(ERR_INVALID_PARAMS, "access to sealed path is forbidden")
+
+    # 1. Try matching a run directory
+    if "/" not in s and "\\" not in s and not s.startswith("."):
+        rdir = runs_dir / s
+        if rdir.is_dir():
+            man = read_json_safe(rdir / "manifest.json") or {}
+            git_info = man.get("git") if isinstance(man.get("git"), dict) else {}
+            sha = git_info.get("head") or git_info.get("commit") or man.get("commit")
+            if isinstance(sha, str) and _REV_SAFE_RE.match(sha):
+                rc, out, _ = safe_git(root, "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}")
+                if rc == 0 and out.strip():
+                    return out.strip(), man
+            return None, man
+
+    # 2. Try resolving as a git revision
+    if not _REV_SAFE_RE.match(s):
+        raise _RpcError(ERR_INVALID_PARAMS, f"invalid git revision or run_id: {s!r}")
+    rc, out, _ = safe_git(root, "rev-parse", "--verify", "--quiet", f"{s}^{{commit}}")
+    if rc == 0 and out.strip():
+        return out.strip(), None
+    raise _RpcError(ERR_INVALID_PARAMS, f"could not resolve run or commit: {s!r}")
+
+
+def _parse_diff_header_paths(header_line: str) -> Tuple[str, str]:
+    """Extract `(a_path, b_path)` from `diff --git a/... b/...`."""
+    rest = header_line[len("diff --git "):].strip()
+    # Handle quoted paths if any, else split on " b/"
+    if " b/" in rest:
+        left, right = rest.split(" b/", 1)
+        a_p = left[2:] if left.startswith("a/") else left
+        b_p = right
+        return a_p.strip('"'), b_p.strip('"')
+    parts = rest.split()
+    if len(parts) >= 2:
+        a_p = parts[0][2:] if parts[0].startswith("a/") else parts[0]
+        b_p = parts[1][2:] if parts[1].startswith("b/") else parts[1]
+        return a_p.strip('"'), b_p.strip('"')
+    return rest, rest
+
+
+def compute_run_diff(
+    root: Path,
+    cfg: Dict[str, Any],
+    a: str,
+    b: str,
+    *,
+    max_chars: int = 12000,
+) -> Dict[str, Any]:
+    """Compute strictly read-only, sealed-path-filtered diffstat & bounded patch between two runs/commits."""
+    root = Path(root).resolve()
+    runs_dir = root / (cfg.get("runs_dir") or "runs")
+    max_c = max(200, min(int(max_chars), 60000))
+
+    sha_a, man_a = _resolve_diff_ref(root, runs_dir, a, cfg)
+    sha_b, man_b = _resolve_diff_ref(root, runs_dir, b, cfg)
+
+    if not sha_a or not sha_b:
+        # Fallback: compare non-sensitive manifest metadata when runs lack git commits
+        safe_keys = ("run_id", "name", "seed", "tags", "cmd", "frozen_hash", "source_hash")
+        meta_a = {k: (man_a or {}).get(k) for k in safe_keys}
+        meta_b = {k: (man_b or {}).get(k) for k in safe_keys}
+        return {
+            "ok": True,
+            "mode": "metadata_only",
+            "a": a,
+            "b": b,
+            "commit_a": sha_a,
+            "commit_b": sha_b,
+            "files": [],
+            "redacted_files_count": 0,
+            "diffstat": "(no git commits recorded on one or both runs)",
+            "patch": "",
+            "truncated": False,
+            "metadata": {"a": meta_a, "b": meta_b},
+        }
+
+    # Fetch numstat for clean per-file stats while filtering sealed paths
+    rc_ns, ns_out, _ = safe_git(root, "diff", "--no-ext-diff", "--numstat", sha_a, sha_b, "--")
+    files_info: List[Dict[str, Any]] = []
+    redacted_paths = set()
+    if rc_ns == 0:
+        for ln in ns_out.splitlines():
+            parts = ln.split("\t")
+            if len(parts) < 3:
+                continue
+            ins_s, del_s, rel = parts[0], parts[1], parts[2].strip()
+            # Handle rename format `{old => new}` or `old => new`
+            check_paths = [rel]
+            if " => " in rel:
+                m_ren = re.sub(r"\{([^}]*?) => ([^}]*?)\}", r"\1", rel)
+                m_ren2 = re.sub(r"\{([^}]*?) => ([^}]*?)\}", r"\2", rel)
+                check_paths = [m_ren, m_ren2]
+            if any(path_is_sealed(p, cfg) for p in check_paths):
+                redacted_paths.add(rel)
+                continue
+            files_info.append({
+                "path": rel,
+                "added": int(ins_s) if ins_s.isdigit() else None,
+                "deleted": int(del_s) if del_s.isdigit() else None,
+            })
+
+    # Fetch unified diff and filter every file hunk against sealed_paths + .env*
+    rc_df, df_out, err_df = safe_git(root, "diff", "--no-ext-diff", sha_a, sha_b, "--")
+    if rc_df != 0:
+        raise _RpcError(ERR_INTERNAL, f"git diff failed: {err_df.strip()[:200]}")
+
+    kept_chunks: List[str] = []
+    cur_chunk: List[str] = []
+    cur_sealed = False
+    redacted_in_patch = 0
+
+    def _flush() -> None:
+        nonlocal redacted_in_patch
+        if not cur_chunk:
+            return
+        if cur_sealed:
+            redacted_in_patch += 1
+        else:
+            kept_chunks.append("\n".join(cur_chunk))
+
+    for ln in df_out.splitlines():
+        if ln.startswith("diff --git "):
+            _flush()
+            cur_chunk = [ln]
+            p1, p2 = _parse_diff_header_paths(ln)
+            cur_sealed = path_is_sealed(p1, cfg) or path_is_sealed(p2, cfg)
+        else:
+            if ln.startswith("--- a/"):
+                if path_is_sealed(ln[6:].strip().strip('"'), cfg):
+                    cur_sealed = True
+            elif ln.startswith("+++ b/"):
+                if path_is_sealed(ln[6:].strip().strip('"'), cfg):
+                    cur_sealed = True
+            cur_chunk.append(ln)
+    _flush()
+
+    full_patch = _redact_tokens("\n".join(kept_chunks), cfg)
+    truncated = len(full_patch) > max_c
+    bounded_patch = full_patch[:max_c] + ("\n... [truncated]" if truncated else "")
+
+    stat_lines = [
+        f"{f['path']} | +{f['added'] if f['added'] is not None else '?'} -{f['deleted'] if f['deleted'] is not None else '?'}"
+        for f in files_info
+    ]
+    redacted_total = max(len(redacted_paths), redacted_in_patch)
+    if redacted_total:
+        stat_lines.append(f"[{redacted_total} sealed/.env file(s) excluded]")
+
+    return {
+        "ok": True,
+        "mode": "git_diff",
+        "a": a,
+        "b": b,
+        "commit_a": sha_a,
+        "commit_b": sha_b,
+        "files": files_info,
+        "redacted_files_count": redacted_total,
+        "diffstat": "\n".join(stat_lines) if stat_lines else "(no changes)",
+        "patch": bounded_patch,
+        "truncated": truncated,
+    }
+
+
+def query_failure_memory_and_lessons(
+    root: Path,
+    *,
+    query: str = "",
+    tags: Optional[Sequence[str]] = None,
+    limit: int = 10,
+    campaign: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Query `FailureMemory` across campaigns and `LessonStore` (`.nnharness/lessons.jsonl`)."""
+    root = Path(root).resolve()
+    lim = max(1, min(int(limit), 100))
+    paths: List[Tuple[str, Path]] = []
+    if campaign:
+        cn = _validate_campaign_name(campaign)
+        paths.append((cn, root / "experiments" / "loop" / cn / "failure-memory.jsonl"))
+    else:
+        loop_root = root / "experiments" / "loop"
+        if loop_root.is_dir():
+            for p in sorted(loop_root.glob("*/failure-memory.jsonl")):
+                paths.append((p.parent.name, p))
+        paths.append(("global", root / ".nnharness" / "failure-memory.jsonl"))
+
+    all_failures: List[Dict[str, Any]] = []
+    total_failures = 0
+    for src_label, fp in paths:
+        if not fp.is_file():
+            continue
+        fm = FailureMemory(fp)
+        total_failures += len(fm.all_rows())
+        for r in fm.query(query, tags=tags, limit=lim):
+            row = dict(r)
+            row.setdefault("campaign", src_label)
+            all_failures.append(row)
+    all_failures.sort(key=lambda r: float(r.get("ts") or 0.0), reverse=True)
+    failures_out = all_failures[:lim]
+
+    # Query LessonStore (Phase 4 search.py) with pure-stdlib JSONL fallback
+    lessons_path = root / ".nnharness" / "lessons.jsonl"
+    lessons_out: List[Dict[str, Any]] = []
+    total_lessons = 0
+    if lessons_path.is_file():
+        try:
+            from . import search as _search_mod  # type: ignore
+            if hasattr(_search_mod, "LessonStore"):
+                ls = _search_mod.LessonStore(lessons_path)
+                total_lessons = len(ls.all_rows())
+                lessons_out = list(ls.query(query, tags=tags, limit=lim))
+            else:
+                raise AttributeError("LessonStore not yet available")
+        except Exception:  # noqa: BLE001
+            # Graceful stdlib fallback when reading .nnharness/lessons.jsonl directly
+            raw_lessons: List[Dict[str, Any]] = []
+            try:
+                for ln in lessons_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    s = ln.strip()
+                    if not s:
+                        continue
+                    try:
+                        obj = json.loads(s)
+                        if isinstance(obj, dict):
+                            raw_lessons.append(obj)
+                    except ValueError:
+                        pass
+            except OSError:
+                raw_lessons = []
+            total_lessons = len(raw_lessons)
+            q_toks = set(re.findall(r"[a-z0-9_]+", (query or "").lower()))
+            w_tags = {str(t).lower() for t in (tags or ()) if str(t).strip()}
+            scored: List[Tuple[int, float, Dict[str, Any]]] = []
+            for r in raw_lessons:
+                blob = " ".join(str(r.get(k, "")) for k in ("condition", "failure_class", "rule", "tags")).lower()
+                rtoks = set(re.findall(r"[a-z0-9_]+", blob))
+                rtags = {str(t).lower() for t in (r.get("tags") or [])}
+                ov = len(q_toks & rtoks) + 3 * len(w_tags & rtags)
+                if not q_toks and not w_tags:
+                    ov = 1
+                if ov > 0:
+                    scored.append((ov, float(r.get("hits") or r.get("ts") or 0.0), r))
+            scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+            lessons_out = [r for _, _, r in scored[:lim]]
+
+    return {
+        "ok": True,
+        "query": query,
+        "total_failures": total_failures,
+        "total_lessons": total_lessons,
+        "failures": failures_out,
+        "lessons": lessons_out,
+    }
+
+
+def _fallback_parse_evolve_blocks(text: str) -> Dict[str, Any]:
+    blocks: List[Dict[str, Any]] = []
+    open_block: Optional[Dict[str, Any]] = None
+    for idx, line in enumerate(text.splitlines(), 1):
+        m_start = _EVOLVE_START_RE.match(line)
+        if m_start:
+            if open_block is not None:
+                return {"ok": False, "error": f"nested EVOLVE-BLOCK-START at line {idx}", "blocks": [], "has_blocks": False}
+            open_block = {"name": m_start.group(1) or f"block_{len(blocks) + 1}", "start_line": idx}
+        elif _EVOLVE_END_RE.match(line):
+            if open_block is None:
+                return {"ok": False, "error": f"orphan EVOLVE-BLOCK-END at line {idx}", "blocks": [], "has_blocks": False}
+            open_block["end_line"] = idx
+            blocks.append(open_block)
+            open_block = None
+    if open_block is not None:
+        return {"ok": False, "error": f"unclosed EVOLVE-BLOCK-START at line {open_block['start_line']}", "blocks": [], "has_blocks": False}
+    return {"ok": True, "error": None, "blocks": blocks, "has_blocks": bool(blocks)}
+
+
+def list_evolve_blocks_safe(
+    root: Path,
+    cfg: Dict[str, Any],
+    *,
+    path_filter: Optional[str] = None,
+) -> Dict[str, Any]:
+    """List `# EVOLVE-BLOCK` spans in `region_locked_paths`, strictly excluding sealed/.env paths."""
+    root = Path(root).resolve()
+    items: List[Dict[str, Any]] = []
+    used_module = False
+
+    try:
+        from . import evolve_blocks as _eb  # type: ignore
+        if hasattr(_eb, "list_evolve_blocks"):
+            raw = _eb.list_evolve_blocks(root, cfg)
+            used_module = True
+            for entry in raw or []:
+                rel = str(entry.get("path") or "").replace("\\", "/")
+                if not rel or path_is_sealed(rel, cfg):
+                    continue
+                if path_filter and path_filter not in rel:
+                    continue
+                items.append(dict(entry))
+    except Exception:  # noqa: BLE001
+        used_module = False
+
+    if not used_module:
+        patterns = list(cfg.get("region_locked_paths") or [])
+        if patterns:
+            skip = {".git", "__pycache__", ".venv", "venv", "node_modules", ".claude"}
+            matched: List[str] = []
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = [d for d in dirnames if d not in skip]
+                for fn in filenames:
+                    fp = Path(dirpath) / fn
+                    try:
+                        rel = fp.relative_to(root).as_posix()
+                    except ValueError:
+                        continue
+                    if path_is_sealed(rel, cfg):
+                        continue
+                    if any(fnmatch.fnmatch(rel, pat.replace("\\", "/").lstrip("/") if not pat.startswith("./") else pat[2:]) for pat in patterns):
+                        matched.append(rel)
+            for rel in sorted(set(matched)):
+                if path_filter and path_filter not in rel:
+                    continue
+                try:
+                    txt = (root / rel).read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                parsed = _fallback_parse_evolve_blocks(txt)
+                items.append({
+                    "path": rel,
+                    "ok": parsed["ok"],
+                    "error": parsed["error"],
+                    "blocks": parsed["blocks"],
+                    "has_blocks": parsed["has_blocks"],
+                })
+
+    return {
+        "ok": True,
+        "region_locked_paths": list(cfg.get("region_locked_paths") or []),
+        "files": items,
+        "file_count": len(items),
+        "total_blocks": sum(len(f.get("blocks") or []) for f in items),
+    }
+
+
+# ------------------------------------------------------------------ 8 Read-Only Tool Dispatchers
+
+def _tool_nn_status(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    limit = max(1, min(int(args.get("limit", 15)), 100))
+    pinfo = detect_protection_level(root, cfg)
+    tamper = read_tamper(root)
+    runs = collect_runs(root, cfg)
+    runs_sorted = sorted(runs, key=lambda r: r.get("created_ts") or 0.0, reverse=True)
+    counts: Dict[str, int] = {}
+    for r in runs:
+        st = str(r.get("state") or "unknown")
+        counts[st] = counts.get(st, 0) + 1
+    active = [r for r in runs_sorted if r.get("state") in ("starting", "running", "stalled")]
+    spend = read_remote_spend(root, cfg)
+
+    campaigns: List[Dict[str, Any]] = []
+    loop_root = root / "experiments" / "loop"
+    if loop_root.is_dir():
+        for cdir in sorted(d for d in loop_root.iterdir() if d.is_dir()):
+            st = read_json_safe(cdir / "state.json")
+            if st:
+                campaigns.append({
+                    "name": cdir.name,
+                    "status": st.get("status"),
+                    "topology": st.get("topology") or "linear",
+                    "kept_commit": st.get("kept_commit"),
+                    "base_commit": st.get("base_commit"),
+                    "best_mean": (st.get("baseline") or {}).get("mean"),
+                    "stall": st.get("stall", 0),
+                    "counters": st.get("counters") or {},
+                    "limits": st.get("limits") or {},
+                    "confirm_status": (st.get("confirm") or {}).get("status"),
+                })
+
+    return {
+        "ok": True,
+        "harness_version": VERSION,
+        "root": str(root),
+        "protection": pinfo,
+        "protection_banner": protection_banner(pinfo),
+        "tampered": tamper is not None,
+        "tamper": tamper,
+        "metric": cfg.get("metric") or {},
+        "total_runs": len(runs),
+        "counts_by_state": counts,
+        "active_runs": active[:limit],
+        "recent_runs": runs_sorted[:limit],
+        "remote_spend": spend,
+        "campaigns": campaigns,
+    }
+
+
+def _tool_nn_leaderboard(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    limit = max(1, min(int(args.get("limit", 20)), 200))
+    state_filter = args.get("state")
+    only_scored = bool(args.get("only_scored", False))
+    direction = (cfg.get("metric") or {}).get("direction") or "minimize"
+    maximize = direction == "maximize"
+
+    runs = collect_runs(root, cfg)
+    if state_filter:
+        runs = [r for r in runs if r.get("state") == str(state_filter)]
+    if only_scored:
+        runs = [r for r in runs if r.get("independently_scored")]
+
+    def _rank_key(r: Dict[str, Any]) -> Tuple[int, int, float]:
+        # Independently scored feasible runs rank ahead of unverified / constraint-failed runs
+        has_val = 0 if _is_finite_num(r.get("metric_value")) else 1
+        feasible = 0 if r.get("constraints_ok") is not False else 1
+        val = float(r["metric_value"]) if has_val == 0 else 0.0
+        return (has_val, feasible, -val if maximize else val)
+
+    runs.sort(key=_rank_key)
+    return {
+        "ok": True,
+        "metric": (cfg.get("metric") or {}).get("name"),
+        "direction": direction,
+        "total_matched": len(runs),
+        "runs": runs[:limit],
+    }
+
+
+def _tool_nn_run_curve(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    return compute_run_curve(
+        root,
+        cfg,
+        args.get("run_id"),
+        keys=args.get("keys"),
+        points=int(args.get("points", 50)),
+        since_step=args.get("since_step"),
+    )
+
+
+def _tool_nn_run_diff(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    return compute_run_diff(
+        root,
+        cfg,
+        args.get("a"),
+        args.get("b"),
+        max_chars=int(args.get("max_chars", 12000)),
+    )
+
+
+def _tool_nn_alerts(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    rid = args.get("run_id")
+    if rid is not None:
+        runs_dir = root / (cfg.get("runs_dir") or "runs")
+        _validate_run_id(rid, runs_dir)
+    return scan_alerts(root, cfg, run_id=rid)
+
+
+def _tool_nn_failure_memory(root: Path, _cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    return query_failure_memory_and_lessons(
+        root,
+        query=str(args.get("query") or ""),
+        tags=args.get("tags"),
+        limit=int(args.get("limit", 10)),
+        campaign=args.get("campaign"),
+    )
+
+
+def _tool_nn_verify_integrity(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    camp_dir = None
+    if args.get("campaign"):
+        cn = _validate_campaign_name(args["campaign"])
+        camp_dir = root / "experiments" / "loop" / cn
+    rid = args.get("run_id")
+    if rid is not None:
+        runs_dir = root / (cfg.get("runs_dir") or "runs")
+        _validate_run_id(rid, runs_dir)
+    return verify_chain_readonly(root, cfg, campaign_dir=camp_dir, run_id=rid)
+
+
+def _tool_nn_evolve_blocks(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    pf = args.get("path")
+    if pf is not None:
+        if not isinstance(pf, str):
+            raise _RpcError(ERR_INVALID_PARAMS, "path filter must be a string")
+        if path_is_sealed(pf, cfg):
+            raise _RpcError(ERR_INVALID_PARAMS, "access to sealed path is forbidden")
+    return list_evolve_blocks_safe(root, cfg, path_filter=pf)
+
+
+_DISPATCH = {
+    "nn_status": _tool_nn_status,
+    "nn_leaderboard": _tool_nn_leaderboard,
+    "nn_run_curve": _tool_nn_run_curve,
+    "nn_run_diff": _tool_nn_run_diff,
+    "nn_alerts": _tool_nn_alerts,
+    "nn_failure_memory": _tool_nn_failure_memory,
+    "nn_verify_integrity": _tool_nn_verify_integrity,
+    "nn_evolve_blocks": _tool_nn_evolve_blocks,
+}
+
+
+def _read_resource(root: Path, cfg: Dict[str, Any], uri: Any) -> Dict[str, Any]:
+    if not isinstance(uri, str) or not uri.strip():
+        raise _RpcError(ERR_INVALID_PARAMS, "resources/read requires a string 'uri'")
+    u = uri.strip()
+    if u == "nn://status":
+        data = _tool_nn_status(root, cfg, {})
+    elif u == "nn://leaderboard":
+        data = _tool_nn_leaderboard(root, cfg, {})
+    elif u == "nn://alerts":
+        data = _tool_nn_alerts(root, cfg, {})
+    elif u == "nn://integrity":
+        data = _tool_nn_verify_integrity(root, cfg, {})
+    elif u == "nn://failure-memory":
+        data = _tool_nn_failure_memory(root, cfg, {})
+    elif u == "nn://evolve-blocks":
+        data = _tool_nn_evolve_blocks(root, cfg, {})
+    else:
+        raise _RpcError(
+            ERR_INVALID_PARAMS,
+            f"Unsupported or forbidden resource URI {u!r}; MCP server only serves whitelisted read-only nn:// URIs",
+        )
+    return {
+        "contents": [
+            {
+                "uri": u,
+                "mimeType": "application/json",
+                "text": json.dumps(data, indent=2, default=str),
+            }
+        ]
+    }
+
+
+def _rpc_ok(req_id: Any, result: Dict[str, Any]) -> Dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def _rpc_err(req_id: Any, code: int, message: str, data: Optional[Any] = None) -> Dict[str, Any]:
+    err: Dict[str, Any] = {"code": int(code), "message": str(message)}
+    if data is not None:
+        err["data"] = data
+    return {"jsonrpc": "2.0", "id": req_id, "error": err}
+
+
+def handle_request(root: Path, req: Any) -> Optional[Dict[str, Any]]:
+    """Handle one parsed JSON-RPC 2.0 request dict. Returns response dict, or None for notifications."""
+    root = Path(root).resolve()
+    if not isinstance(req, dict):
+        return _rpc_err(None, ERR_INVALID_REQUEST, "JSON-RPC request must be a JSON object")
+
+    has_id = "id" in req
+    req_id = req.get("id")
+    method = req.get("method")
+    params = req.get("params")
+
+    if not isinstance(method, str) or not method:
+        return _rpc_err(req_id, ERR_INVALID_REQUEST, "Missing or invalid 'method' string")
+    if params is not None and not isinstance(params, dict):
+        return _rpc_err(req_id, ERR_INVALID_PARAMS, "'params' must be an object when provided")
+    params = params or {}
+
+    # Notifications produce no response per JSON-RPC 2.0
+    if method == "notifications/initialized" or (method.startswith("notifications/") and not has_id):
+        return None
+
+    cfg = load_config(root)
+    try:
+        if method == "initialize":
+            client_proto = params.get("protocolVersion")
+            proto = str(client_proto) if isinstance(client_proto, str) and client_proto else PROTOCOL_VERSION
+            result = {
+                "protocolVersion": proto,
+                "capabilities": {
+                    "tools": {"listChanged": False},
+                    "resources": {"subscribe": False, "listChanged": False},
+                },
+                "serverInfo": {
+                    "name": "nn-training-harness",
+                    "version": VERSION,
+                    "readOnly": True,
+                },
+            }
+            return _rpc_ok(req_id, result)
+
+        if method == "ping":
+            return _rpc_ok(req_id, {})
+
+        if method == "tools/list":
+            return _rpc_ok(req_id, {"tools": TOOLS})
+
+        if method == "tools/call":
+            tname = params.get("name")
+            targs = params.get("arguments")
+            if not isinstance(tname, str) or not tname:
+                raise _RpcError(ERR_INVALID_PARAMS, "tools/call requires a non-empty string 'name'")
+            if targs is None:
+                targs = {}
+            if not isinstance(targs, dict):
+                raise _RpcError(ERR_INVALID_PARAMS, "tools/call 'arguments' must be an object")
+            if tname not in _DISPATCH:
+                raise _RpcError(
+                    ERR_METHOD_NOT_FOUND,
+                    f"Unknown or disallowed tool {tname!r}: nn mcp is strictly read-only and exposes only {sorted(TOOL_NAMES)}",
+                )
+            payload = _DISPATCH[tname](root, cfg, targs)
+            result = {
+                "content": [{"type": "text", "text": json.dumps(payload, indent=2, default=str)}],
+                "structuredContent": payload,
+                "isError": False,
+            }
+            return _rpc_ok(req_id, result)
+
+        if method == "resources/list":
+            return _rpc_ok(req_id, {"resources": RESOURCES})
+
+        if method == "resources/read":
+            return _rpc_ok(req_id, _read_resource(root, cfg, params.get("uri")))
+
+        return _rpc_err(req_id, ERR_METHOD_NOT_FOUND, f"Unknown JSON-RPC method: {method!r}")
+    except _RpcError as e:
+        return _rpc_err(req_id, e.code, e.message, e.data)
+    except Exception as e:  # noqa: BLE001
+        return _rpc_err(req_id, ERR_INTERNAL, f"Internal error: {type(e).__name__}: {e}")
+
+
+# ------------------------------------------------------------------ Dual-Framing Stdio Transport
+
+def _read_next_message(stream: Any, is_text: bool) -> Tuple[Optional[bytes], str]:
+    """Read one JSON-RPC message from `stream`, auto-detecting Content-Length vs NDJSON framing."""
+    while True:
+        raw = stream.readline()
+        if not raw:
+            return None, "ndjson"
+        line = raw.encode("utf-8") if is_text else bytes(raw)
+        if not line.strip():
+            continue
+        low = line.lower()
+        if low.startswith(b"content-length:"):
+            try:
+                content_len = int(line.split(b":", 1)[1].strip())
+            except ValueError:
+                return b"__INVALID_CONTENT_LENGTH__", "content-length"
+            # Consume remaining headers up to blank line
+            while True:
+                hline = stream.readline()
+                if not hline:
+                    break
+                hb = hline.encode("utf-8") if is_text else bytes(hline)
+                if hb in (b"\r\n", b"\n") or not hb.strip():
+                    break
+            if content_len < 0:
+                return b"__INVALID_CONTENT_LENGTH__", "content-length"
+            body_raw = stream.read(content_len)
+            body = body_raw.encode("utf-8") if is_text else bytes(body_raw)
+            return body, "content-length"
+        return line, "ndjson"
+
+
+def _write_message(stream: Any, is_text: bool, obj: Dict[str, Any], framing: str) -> None:
+    payload = json.dumps(obj, separators=(",", ":"), default=str).encode("utf-8")
+    if framing == "content-length":
+        frame = f"Content-Length: {len(payload)}\r\n\r\n".encode("ascii") + payload
+    else:
+        frame = payload + b"\n"
+    if is_text:
+        stream.write(frame.decode("utf-8"))
+    else:
+        stream.write(frame)
+    stream.flush()
+
+
+def serve_stdio(root: Path, stdin: Any = None, stdout: Any = None) -> int:
+    """Serve JSON-RPC 2.0 MCP requests over stdio until EOF."""
+    root = Path(root).resolve()
+    in_stream = stdin if stdin is not None else getattr(sys.stdin, "buffer", sys.stdin)
+    out_stream = stdout if stdout is not None else getattr(sys.stdout, "buffer", sys.stdout)
+    in_text = isinstance(in_stream, io.TextIOBase)
+    out_text = isinstance(out_stream, io.TextIOBase)
+
+    while True:
+        body, framing = _read_next_message(in_stream, in_text)
+        if body is None:
+            break
+        try:
+            req = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as e:
+            _write_message(out_stream, out_text, _rpc_err(None, ERR_PARSE, f"Parse error: {e}"), framing)
+            continue
+        resp = handle_request(root, req)
+        if resp is not None:
+            _write_message(out_stream, out_text, resp, framing)
+    return 0
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="nn mcp",
+        description="Run the strictly read-only nn-training-harness MCP JSON-RPC 2.0 server over stdio.",
+    )
+    ap.add_argument("--root", default=".", help="Project root directory (default: .)")
+    args = ap.parse_args(argv)
+    return serve_stdio(Path(args.root))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

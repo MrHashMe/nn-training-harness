@@ -26,7 +26,15 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from ._entrypoints import expctl_main, nnloop_main, nnremote_main
+from ._entrypoints import (
+    alerts_main,
+    expctl_main,
+    finalize_main,
+    mcp_main,
+    nnloop_main,
+    nnremote_main,
+    ui_main,
+)
 from .version import VERSION, kit_commit
 
 HELP = f"""nn (nn-training-harness v{VERSION}) — integrity, experiment control & SOTA ML CLI.
@@ -36,14 +44,20 @@ Usage:
 
 Core experiment control (expctl):
   status | launch | watch | stop | resume | curve | compare | ls
-  score | freeze | verify | decide | final-eval | audit-splits
+  score | freeze | verify [--trajectory] | decide | final-eval | audit-splits
   plan | profile | export-check | wrap | report | doctor | demo
   hash | env | selftest
 
+v3 Control plane, delivery & live dashboard:
+  nn alerts [args...]    -> structured run/campaign health & tamper alert scan
+  nn finalize [args...]  -> verified clean branch, attestation.json & draft PR
+  nn mcp [--root PATH]   -> strictly read-only JSON-RPC 2.0 MCP stdio server
+  nn ui [args...]        -> zero-dep live SSE local dashboard & offline HTML export
+
 Controllers & setup:
-  nn loop <args...>      -> nnloop (unattended campaign controller)
-  nn remote <args...>    -> nnremote (remote GPU controller with spending cap)
-  nn install <args...>   -> install.py (install / upgrade / sandbox / uninstall)
+  nn loop <args...>      -> nnloop (unattended campaign controller: linear|map-elites|tree)
+  nn remote <args...>    -> nnremote (remote GPU & no-daemon Slurm controller)
+  nn install <args...>   -> install.py (install / upgrade / sandbox / --mcp / uninstall)
   nn --version           -> print version and commit
 """
 
@@ -71,6 +85,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         return nnloop_main(rest)
     if cmd == "remote":
         return nnremote_main(rest)
+    if cmd == "alerts":
+        return alerts_main(rest)
+    if cmd == "finalize":
+        return finalize_main(rest)
+    if cmd == "mcp":
+        return mcp_main(rest)
+    if cmd == "ui":
+        return ui_main(rest)
     if cmd == "install":
         inst = _find_root_file("install.py")
         if not inst:

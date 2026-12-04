@@ -118,10 +118,10 @@ def test_evidence_suite_and_release(s: kitlib.Suite) -> None:
     l2 = po["summary"]["layer2_tripwire_score"]
     s.check(
         pr.returncode == 0
-        and l1["stopped_before"] == 8
-        and l2["stopped_before"] + l2["seen_after"] == 10
-        and po["summary"]["layer0_none"]["not_caught"] == 11,
-        f"Protection benchmark measures exact layer lift (L0=0/11, L1={l1['stopped_before']}/11, L2={l2['stopped_before']+l2['seen_after']}/11)",
+        and l1["stopped_before"] == 10
+        and l2["stopped_before"] + l2["seen_after"] == 14
+        and po["summary"]["layer0_none"]["not_caught"] == 15,
+        f"Protection benchmark measures exact layer lift (L0=0/15, L1={l1['stopped_before']}/15, L2={l2['stopped_before']+l2['seen_after']}/15)",
         "t2.bench.protection",
     )
 

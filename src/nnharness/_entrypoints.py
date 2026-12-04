@@ -34,3 +34,27 @@ def nnloop_main(argv: Optional[List[str]] = None) -> int:
 
 def nnremote_main(argv: Optional[List[str]] = None) -> int:
     return _run_script("nnremote.py", argv)
+
+
+def alerts_main(argv: Optional[List[str]] = None) -> int:
+    from .alerts import main as _main
+
+    return int(_main(argv) or 0)
+
+
+def finalize_main(argv: Optional[List[str]] = None) -> int:
+    from .finalize import main as _main
+
+    return int(_main(argv) or 0)
+
+
+def mcp_main(argv: Optional[List[str]] = None) -> int:
+    from .mcp_server import main as _main
+
+    return int(_main(argv) or 0)
+
+
+def ui_main(argv: Optional[List[str]] = None) -> int:
+    from .webui import main as _main
+
+    return int(_main(argv) or 0)

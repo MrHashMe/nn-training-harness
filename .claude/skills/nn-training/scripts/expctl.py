@@ -140,6 +140,7 @@ if _HAS_NNHARNESS:
         freeze_state as _nh_freeze,
         read_tamper as _nh_read_tamper,
         verify_integrity as _nh_verify,
+        verify_trajectory as _nh_verify_trajectory,
         write_claim as _nh_write_claim,
     )
     from nnharness.leak_audit import (  # noqa: E402
@@ -164,7 +165,7 @@ if _HAS_NNHARNESS:
     from nnharness.version import VERSION as HARNESS_VERSION  # noqa: E402
     from nnharness.winjob import JobObject as _WinJobObject  # noqa: E402
 else:
-    HARNESS_VERSION = "2.0.0"
+    HARNESS_VERSION = "3.0.0"
 
     def _nh_missing(*_a, **_kw):
         raise RuntimeError("nnharness package not found in .claude/nnharness or src/nnharness; run install.py")
@@ -3777,12 +3778,90 @@ def cmd_freeze(args):
 
 
 def cmd_verify(args):
-    """Verify hash-chained integrity.jsonl, live frozen files, recorded scores, and claim files."""
+    """Verify hash-chained integrity.jsonl, live frozen files, scores, claims, or full trajectory."""
     root = find_root(args.root)
     cfg = load_config(root)
+    if getattr(args, "trajectory", False):
+        camp = Path(args.campaign) if getattr(args, "campaign", None) else None
+        out = _nh_verify_trajectory(root, campaign_dir=camp, run_id=getattr(args, "run", None), cfg=cfg)
+        print(json.dumps(clean(out), indent=1))
+        return 0 if out.get("ok") else 1
     out = _nh_verify(root, cfg, target=getattr(args, "target", None))
     print(json.dumps(clean(out), indent=1))
     return 0 if out.get("ok") else 1
+
+
+def cmd_alerts(args):
+    """Scan runs, campaigns, integrity state, and spend caps for structured health alerts."""
+    if not _HAS_NNHARNESS:
+        return fail(2, "nnharness.alerts unavailable; run install.py")
+    from nnharness.alerts import main as _alerts_main
+
+    root = find_root(args.root)
+    argv = ["--root", str(root)]
+    if getattr(args, "run", None):
+        argv += ["--run", args.run]
+    if getattr(args, "as_json", False):
+        argv.append("--json")
+    if getattr(args, "fail_on_critical", False):
+        argv.append("--fail-on-critical")
+    return int(_alerts_main(argv) or 0)
+
+
+def cmd_finalize(args):
+    """Verify trajectory/decision, generate PR_SUMMARY.md + attestation.json, and optionally build clean branch/PR."""
+    if not _HAS_NNHARNESS:
+        return fail(2, "nnharness.finalize unavailable; run install.py")
+    from nnharness.finalize import main as _finalize_main
+
+    root = find_root(args.root)
+    argv = ["--root", str(root)]
+    if getattr(args, "campaign", None):
+        argv += ["--campaign", args.campaign]
+    if getattr(args, "run", None):
+        argv += ["--run", args.run]
+    if getattr(args, "base", None):
+        argv += ["--base", args.base]
+    if getattr(args, "branch", None):
+        argv += ["--branch", args.branch]
+    if getattr(args, "reverify", False):
+        argv.append("--reverify")
+    if getattr(args, "create_pr", False):
+        argv.append("--create-pr")
+    if getattr(args, "dry_run", False):
+        argv.append("--dry-run")
+    if getattr(args, "allow_unconfirmed", False):
+        argv.append("--allow-unconfirmed")
+    if getattr(args, "as_json", False):
+        argv.append("--json")
+    return int(_finalize_main(argv) or 0)
+
+
+def cmd_mcp(args):
+    """Run the strictly read-only JSON-RPC 2.0 MCP server over stdio."""
+    if not _HAS_NNHARNESS:
+        return fail(2, "nnharness.mcp_server unavailable; run install.py")
+    from nnharness.mcp_server import main as _mcp_main
+
+    root = find_root(args.root)
+    return int(_mcp_main(["--root", str(root)]) or 0)
+
+
+def cmd_ui(args):
+    """Launch the zero-dependency read-only live SSE local dashboard or export static offline HTML."""
+    if not _HAS_NNHARNESS:
+        return fail(2, "nnharness.webui unavailable; run install.py")
+    from nnharness.webui import main as _ui_main
+
+    root = find_root(args.root)
+    argv = ["--root", str(root), "--host", args.host, "--port", str(args.port)]
+    if getattr(args, "export", None):
+        argv += ["--export", args.export]
+    if getattr(args, "open_browser", False):
+        argv.append("--open")
+    if getattr(args, "verbose", False):
+        argv.append("--verbose")
+    return int(_ui_main(argv) or 0)
 
 
 def _norm_direction(val):
@@ -4795,9 +4874,43 @@ def main(argv=None):
     s.add_argument("--note", help="optional protocol note recorded in integrity.jsonl")
     s.set_defaults(fn=cmd_freeze)
 
-    s = sub.add_parser("verify", help="verify integrity.jsonl hash chain, live frozen files, scores and claim files")
+    s = sub.add_parser("verify", help="verify integrity.jsonl hash chain, live frozen files, scores, claims or full trajectory")
     s.add_argument("target", nargs="?", help="optional claim file path or name (default: verify all claims)")
+    s.add_argument("--trajectory", action="store_true",
+                   help="verify full end-to-end cryptographic trajectory (freeze -> integrity -> ledger -> runs/scores -> final-eval)")
+    s.add_argument("--campaign", help="optional campaign directory for --trajectory")
+    s.add_argument("--run", help="optional single run id for --trajectory")
+    s.add_argument("--json", action="store_true", dest="as_json", help="JSON output (default)")
     s.set_defaults(fn=cmd_verify)
+
+    s = sub.add_parser("alerts", help="scan runs, campaigns, integrity chain and spend caps for structured health alerts")
+    s.add_argument("--run", help="limit alert scan to a single run id")
+    s.add_argument("--json", action="store_true", dest="as_json", help="emit structured JSON")
+    s.add_argument("--fail-on-critical", action="store_true", help="exit 1 if any critical alert is present")
+    s.set_defaults(fn=cmd_alerts)
+
+    s = sub.add_parser("finalize", help="verify trajectory & decision, render PR_SUMMARY.md + attestation.json, and build clean branch/draft PR")
+    s.add_argument("--campaign", help="nnloop campaign name under experiments/loop/")
+    s.add_argument("--run", help="standalone run id under runs/")
+    s.add_argument("--base", default="main", help="base git branch (default: main)")
+    s.add_argument("--branch", help="override target branch name")
+    s.add_argument("--reverify", action="store_true", help="re-run independent frozen evaluator (`nn score --isolate`)")
+    s.add_argument("--create-pr", action="store_true", help="open a draft PR via `gh pr create --draft` (gated by G-FINALIZE-PR)")
+    s.add_argument("--dry-run", action="store_true", help="generate attestation & PR_SUMMARY.md without mutating git branches")
+    s.add_argument("--allow-unconfirmed", action="store_true", help="allow finalizing without full confirmation panel")
+    s.add_argument("--json", action="store_true", dest="as_json", help="emit JSON output")
+    s.set_defaults(fn=cmd_finalize)
+
+    s = sub.add_parser("mcp", help="run the strictly read-only JSON-RPC 2.0 MCP server over stdio")
+    s.set_defaults(fn=cmd_mcp)
+
+    s = sub.add_parser("ui", help="launch zero-dep live SSE local dashboard (127.0.0.1) or export offline HTML report")
+    s.add_argument("--host", default="127.0.0.1", help="bind address (default: 127.0.0.1)")
+    s.add_argument("--port", type=int, default=8765, help="port (0 for free ephemeral port; default: 8765)")
+    s.add_argument("--export", help="export a frozen standalone offline HTML artifact and exit")
+    s.add_argument("--open", action="store_true", dest="open_browser", help="open dashboard in default browser")
+    s.add_argument("--verbose", action="store_true", help="log HTTP requests to stderr")
+    s.set_defaults(fn=cmd_ui)
 
     s = sub.add_parser("decide", help="unified pure-function statistical decision engine (paired/unpaired, MAD, staged, time-to-quality)")
     s.add_argument("--a", required=True, help="comma-separated baseline scores")

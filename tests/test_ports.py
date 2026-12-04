@@ -334,10 +334,10 @@ def install_tests(tmp: Path):
     check(r.returncode != 0 and "does not run" in r.stderr and not listing(t), "a --python-cmd that does not run is refused before anything is written")
     r = install(t, "--dry-run", "--python-cmd", PY, "--agents", "all", env=env)
     check(r.returncode == 0 and "DRY RUN" in r.stdout and not listing(t), "a dry run prints the plan and writes nothing")
-    r_all_agy = install(t, "--dry-run", "--python-cmd", PY, "--agents", "all,agy", "--mcp", env=env)
+    r_all_agy = install(t, "--dry-run", "--python-cmd", PY, "--agents", "all,agy,gemini", "--mcp", env=env)
     out_norm = r_all_agy.stdout.replace("\\", "/")
-    check(r_all_agy.returncode == 0 and ".agent/hooks.json" in out_norm and ".claude/settings.json" in out_norm and not listing(t),
-          "--agents all,agy expands cleanly without error")
+    check(r_all_agy.returncode == 0 and ".agents/hooks.json" in out_norm and ".gemini/settings.json" in out_norm and ".claude/settings.json" in out_norm and not listing(t),
+          "--agents all,agy,gemini expands cleanly without error")
     check(install(t, "--agents", "claude,emacs", env=env).returncode != 0 and not listing(t), "an unknown agent name is refused")
     check(install(t, "--uninstall", env=env).returncode != 0, "removal without an install manifest is refused")
     (t / ".claude").mkdir()

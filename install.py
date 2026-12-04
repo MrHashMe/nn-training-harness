@@ -60,6 +60,7 @@ END = "<!-- nn-training-harness:end -->"
 MCP_TOML_BEGIN = "# nn-training-harness:mcp:begin"
 MCP_TOML_END = "# nn-training-harness:mcp:end"
 LOCAL_MCP_KEY = "nn-training"
+AGY_HOOK_NAME = "nn-training-harness"
 GITIGNORE_MARK = "# nn-training harness"
 COPY_TREES = [".claude/skills/nn-training", ".claude/agents", ".claude/hooks"]
 MANIFEST = ".claude/nn-training.manifest.json"
@@ -369,14 +370,15 @@ def merge_settings(existing: dict, frag: dict, statusline: bool, py: str):
 
 def codex_hooks(py: str) -> dict:
     """Codex runs a hook from the session's directory: the POSIX form asks git for the root (as its docs do);
-    the Windows form has no quotes, because Codex's Windows hook runner is unreliable with them."""
+    the Windows form is PowerShell-compatible (prefixing `& ` when the interpreter path contains spaces)."""
     unix, win = (py, "python") if os.name != "nt" else ("python3", py)
     win = exe_text(win).replace("/", "\\")  # cmd.exe reads a forward slash in the program path as a switch
+    win_call = f"& {win}" if win.startswith('"') else win
 
     def h(script, extra, timeout):
         return {"type": "command", "timeout": timeout,
                 "command": f'{exe_text(unix)} "$(git rev-parse --show-toplevel)/.claude/hooks/{script}"{extra}',
-                "commandWindows": f"{win} .claude\\hooks\\{script}{extra}"}
+                "commandWindows": f"{win_call} .claude\\hooks\\{script}{extra}"}
     return {"PreToolUse": [{"hooks": [h("nn_guard.py", " --agent codex", 20)]}],
             "PostToolUse": [{"hooks": [h("nn_posttool.py", "", 10)]}],
             "SessionStart": [{"hooks": [h("nn_session_status.py", "", 30)]}]}
@@ -393,16 +395,54 @@ def cursor_hooks(py: str) -> dict:
 
 
 def agy_hooks(py: str) -> dict:
-    """Antigravity (agy) project hooks invoking the vendored guard, PostToolUse tripwire, and session status."""
+    """Canonical Antigravity (.agents/hooks.json) named hook object.
+    Antigravity executes commands with cwd=.agents/ (so paths use ../.claude/hooks/), requires
+    matcher='*' on PreToolUse/PostToolUse, and uses a flat handler array for SessionStart."""
     exe = exe_text(py)
-
-    def h(script, extra, timeout):
-        return {"type": "command", "timeout": timeout, "command": f"{exe} .claude/hooks/{script}{extra}"}
-
     return {
-        "PreToolUse": [{"hooks": [h("nn_guard.py", " --agent agy", 20)]}],
-        "PostToolUse": [{"hooks": [h("nn_posttool.py", "", 10)]}],
-        "SessionStart": [{"hooks": [h("nn_session_status.py", "", 30)]}],
+        AGY_HOOK_NAME: {
+            "PreToolUse": [{
+                "matcher": "*",
+                "hooks": [{"type": "command", "command": f"{exe} ../.claude/hooks/nn_guard.py --agent agy", "timeout": 20}],
+            }],
+            "PostToolUse": [{
+                "matcher": "*",
+                "hooks": [{"type": "command", "command": f"{exe} ../.claude/hooks/nn_posttool.py --agent agy", "timeout": 10}],
+            }],
+            "SessionStart": [
+                {"type": "command", "command": f"{exe} ../.claude/hooks/nn_session_status.py --agent agy", "timeout": 30},
+            ],
+        }
+    }
+
+
+def merge_agy_hooks(existing: dict, fresh: dict) -> dict:
+    out = json.loads(json.dumps(existing)) if isinstance(existing, dict) else {}
+    out.update(json.loads(json.dumps(fresh)))
+    return out
+
+
+def strip_agy_hooks(data: dict) -> None:
+    if isinstance(data, dict):
+        data.pop(AGY_HOOK_NAME, None)
+
+
+def gemini_hooks(py: str) -> dict:
+    """Gemini CLI (.gemini/settings.json) hooks (BeforeTool, AfterTool, SessionStart)."""
+    exe = exe_text(py)
+    return {
+        "BeforeTool": [{
+            "matcher": "*",
+            "hooks": [{"type": "command", "command": f"{exe} .claude/hooks/nn_guard.py --agent gemini", "timeout": 20000}],
+        }],
+        "AfterTool": [{
+            "matcher": "*",
+            "hooks": [{"type": "command", "command": f"{exe} .claude/hooks/nn_posttool.py --agent gemini", "timeout": 10000}],
+        }],
+        "SessionStart": [{
+            "matcher": "*",
+            "hooks": [{"type": "command", "command": f"{exe} .claude/hooks/nn_session_status.py --agent gemini", "timeout": 30000}],
+        }],
     }
 
 
@@ -599,13 +639,15 @@ def ensure_gitignore(plan: Plan, runs_dir: str):
     plan.put(path, text + add, kind="append")
 
 
-def local_mcp_entry(py: str) -> dict:
+def local_mcp_entry(py: str, *, include_type: bool = True) -> dict:
     """Strictly read-only stdio MCP server entry (`nn mcp` via vendored `expctl.py mcp`)."""
-    return {
-        "type": "stdio",
+    entry = {
         "command": py.replace("\\", "/"),
         "args": [".claude/skills/nn-training/scripts/expctl.py", "mcp"],
     }
+    if include_type:
+        entry = dict(type="stdio", **entry)
+    return entry
 
 
 def codex_mcp_toml_block(py: str) -> str:
@@ -656,11 +698,18 @@ def install(plan: Plan, a, agents, py: str, old: dict):
                 data = localize(data.decode("utf-8"), py)
             plan.put(target / src.relative_to(KIT), data, owned=True)
 
-    # Vendor pure-stdlib nnharness package into .claude/nnharness/ (zero external deps, tracked for clean uninstall)
+    # Vendor pure-stdlib nnharness package (+ static WebUI assets, excluding _kit_data) into .claude/nnharness/
     pkg_src = KIT / "src" / "nnharness"
+    if not pkg_src.is_dir():
+        import nnharness as _nnh
+        pkg_src = Path(_nnh.__file__).resolve().parent
     if pkg_src.is_dir():
-        for src in sorted(p for p in pkg_src.rglob("*") if p.is_file() and "__pycache__" not in p.parts and p.suffix == ".py"):
-            plan.put(target / ".claude" / "nnharness" / src.relative_to(pkg_src), src.read_bytes(), owned=True)
+        for src in sorted(p for p in pkg_src.glob("*.py") if p.is_file()):
+            plan.put(target / ".claude" / "nnharness" / src.name, src.read_bytes(), owned=True)
+        static_src = pkg_src / "static"
+        if static_src.is_dir():
+            for src in sorted(p for p in static_src.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+                plan.put(target / ".claude" / "nnharness" / src.relative_to(pkg_src), src.read_bytes(), owned=True)
 
     cfg_path = target / ".claude" / "nn-training.json"
     default_cfg = json.loads((KIT / ".claude" / "nn-training.json").read_text(encoding="utf-8"))
@@ -669,11 +718,16 @@ def install(plan: Plan, a, agents, py: str, old: dict):
     if a.python_cmd or not cfg.get("python"):
         cfg["python"] = py.replace("\\", "/")  # shown in suggested commands, which must also work in Git Bash
     must_harness = list(default_cfg["harness_paths"]) + [
+        ".agents/hooks.json",
+        ".agents/mcp_config.json",
+        ".agents/rules/**",
+        ".agents/skills/nn-training/**",
         ".agent/hooks.json",
         ".agent/mcp.json",
         ".agent/rules/**",
-        ".agents/skills/nn-training/**",
+        ".gemini/settings.json",
         ".claude/state/grader-vaccine.json",
+        ".claude/state/allowed_signers",
     ]
     added = [p for p in dict.fromkeys(must_harness) if p not in cfg.get("harness_paths", [])]
     if added:  # a list the user may have extended: new protected paths are added, none removed
@@ -730,14 +784,24 @@ def install(plan: Plan, a, agents, py: str, old: dict):
         fm, _ = frontmatter((KIT / ".claude/skills/nn-training/SKILL.md").read_text(encoding="utf-8"))
         plan.put(target / ".agents/skills/nn-training/SKILL.md",
                  f"---\nname: {fm['name']}\ndescription: {fm['description']}\n---\n\n{POINTER}", owned=True)
-    if "agy" in agents:
-        hp = target / ".agent" / "hooks.json"
-        merged, notes = load_json(hp), []
-        with shape_of(hp):
-            merge_hooks(merged, agy_hooks(py), notes)
-        plan.put(hp, dump(merged), kind="merge")
+    if "gemini" in agents:
+        gp = target / ".gemini" / "settings.json"
+        merged, notes = load_json(gp), []
+        with shape_of(gp):
+            merge_hooks(merged, gemini_hooks(py), notes)
+        if a.mcp:
+            servers = merged.setdefault("mcpServers", {})
+            g_mcp = local_mcp_entry(py, include_type=False)
+            if servers.get(LOCAL_MCP_KEY) != g_mcp:
+                servers[LOCAL_MCP_KEY] = g_mcp
+                notes.append(f"added MCP server: {LOCAL_MCP_KEY} (strictly read-only local stdio)")
+        plan.put(gp, dump(merged), kind="merge")
         for n in notes:
-            plan.note("note", hp, n)
+            plan.note("note", gp, n)
+    if "agy" in agents:
+        hp = target / ".agents" / "hooks.json"
+        merged = merge_agy_hooks(load_json(hp), agy_hooks(py))
+        plan.put(hp, dump(merged), kind="merge")
         agy_rule = (
             "---\n"
             "trigger: always_on\n"
@@ -746,22 +810,23 @@ def install(plan: Plan, a, agents, py: str, old: dict):
             + POINTER + "\n"
             + localize((KIT / "instructions-block.md").read_text(encoding="utf-8"), py)
         )
-        plan.put(target / ".agent" / "rules" / "nn-training.md", agy_rule, owned=True)
+        plan.put(target / ".agents" / "rules" / "nn-training.md", agy_rule, owned=True)
     port_agents(plan, agents, py)
 
     mcp = json.loads((KIT / "mcp.json").read_text(encoding="utf-8")).get("mcpServers", {})
-    local_mcp = local_mcp_entry(py)
-    for name, mp in (
-        ("claude", target / ".mcp.json"),
-        ("cursor", target / ".cursor" / "mcp.json"),
-        ("agy", target / ".agent" / "mcp.json"),
+    local_mcp_stdio = local_mcp_entry(py, include_type=True)
+    local_mcp_plain = local_mcp_entry(py, include_type=False)
+    for name, mp, entry_val in (
+        ("claude", target / ".mcp.json", local_mcp_stdio),
+        ("cursor", target / ".cursor" / "mcp.json", local_mcp_stdio),
+        ("agy", target / ".agents" / "mcp_config.json", local_mcp_plain),
     ):
         cur = load_json(mp) if name in agents else {}
         have_ext = [k for k in mcp if k in cur.get("mcpServers", {})]
         if a.mcp and name in agents:
             servers = cur.setdefault("mcpServers", {})
-            changed_local = servers.get(LOCAL_MCP_KEY) != local_mcp
-            servers[LOCAL_MCP_KEY] = local_mcp
+            changed_local = servers.get(LOCAL_MCP_KEY) != entry_val
+            servers[LOCAL_MCP_KEY] = entry_val
             plan.put(mp, dump(cur), kind="merge")
             if changed_local:
                 plan.note("note", mp, f"added MCP server: {LOCAL_MCP_KEY} (strictly read-only local stdio)")
@@ -836,17 +901,27 @@ def uninstall(plan: Plan, old: dict):
                          "the file writable and run --uninstall again.")
     for rel, strip in ((".claude/settings.json", strip_hooks), (".codex/hooks.json", strip_hooks),
                        (".agent/hooks.json", strip_hooks),
+                       (".agents/hooks.json", strip_agy_hooks),
+                       (".gemini/settings.json", strip_hooks),
                        (".cursor/hooks.json", lambda d: d.update(merge_cursor_hooks(d, {})))):
         p = target / rel
         if p.exists():
             data = load_json(p)
             strip(data)
+            if rel == ".gemini/settings.json":
+                servers = data.get("mcpServers")
+                if isinstance(servers, dict) and LOCAL_MCP_KEY in servers:
+                    del servers[LOCAL_MCP_KEY]
+                    if not servers:
+                        del data["mcpServers"]
+                if data.get("hooks") == {}:
+                    del data["hooks"]
             if "nn_statusline.py" in json.dumps(data.get("statusLine") or ""):
                 del data["statusLine"]
             sb = data.get("sandbox")
             if isinstance(sb, dict) and any(m in json.dumps(sb) for m in (".claude/hooks/**", ".claude/nnharness/**")):
                 del data["sandbox"]
-            if rel == ".agent/hooks.json" and (not data or data == {"hooks": {}}):
+            if rel in (".agent/hooks.json", ".agents/hooks.json", ".gemini/settings.json") and (not data or data == {"hooks": {}}):
                 plan.remove(p, "held only the kit's hooks")
             else:
                 plan.put(p, dump(data), kind="strip")
@@ -858,13 +933,24 @@ def uninstall(plan: Plan, old: dict):
             plan.note("keep", p, "edited after install: left in place")
     for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
         strip_block(plan, target / name)
-    for mp in (target / ".mcp.json", target / ".cursor" / "mcp.json", target / ".agent" / "mcp.json"):
+    for mp in (
+        target / ".mcp.json",
+        target / ".cursor" / "mcp.json",
+        target / ".agent" / "mcp.json",
+        target / ".agents" / "mcp_config.json",
+    ):
         strip_json_mcp_entry(plan, mp)
     strip_codex_mcp_block(plan, target / ".codex" / "config.toml")
     plan.remove(target / MANIFEST)
     if not plan.dry:  # bytecode caches of the removed scripts, then the folders that are empty now
         cleanup_dirs = {(target / rel).parent for rel in old.get("files") or {}} | {
-            target / ".agent", target / ".agent" / "rules", target / ".agents" / "skills" / "nn-training"
+            target / ".agent",
+            target / ".agent" / "rules",
+            target / ".agents",
+            target / ".agents" / "rules",
+            target / ".agents" / "skills" / "nn-training",
+            target / ".gemini",
+            target / ".claude" / "nnharness" / "static",
         }
         for d in sorted(cleanup_dirs, key=lambda p: -len(p.parts)):
             if d.is_dir():

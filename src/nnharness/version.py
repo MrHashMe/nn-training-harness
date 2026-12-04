@@ -7,8 +7,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-VERSION = "5.0.0"
-SCHEMA_VERSION = 5
+VERSION = "6.0.0"
+SCHEMA_VERSION = 6
 MIN_PYTHON: Tuple[int, int] = (3, 8)
 
 # Agent host versions last checked against the harness hook contracts (drift canary baseline).
@@ -28,7 +28,7 @@ KNOWN_SCHEMAS: Dict[str, int] = {
     "expctl.integrity": 1,
     "expctl.plan": 1,
     "expctl.export": 1,
-    "nnloop.state": 5,
+    "nnloop.state": 6,
     "nnharness.vaccine": 1,
     "nnharness.trace": 1,
     "nnharness.cache_pacing": 1,
@@ -106,9 +106,21 @@ def kit_commit(root: Optional[Path] = None) -> Optional[str]:
         return None
 
 
+def find_kit_root(anchor: Optional[Path] = None) -> Optional[Path]:
+    """Locate the kit root (repo checkout or packaged `nnharness/_kit_data` bundle)."""
+    here = (anchor or Path(__file__)).resolve()
+    for p in (here, *here.parents):
+        if (p / "install.py").is_file() and (p / ".claude" / "nn-training.json").is_file():
+            return p
+    bundled = Path(__file__).resolve().parent / "_kit_data"
+    if (bundled / "install.py").is_file() and (bundled / ".claude" / "nn-training.json").is_file():
+        return bundled
+    return None
+
+
 def find_kit_scripts(anchor: Optional[Path] = None) -> Path:
     """Locate `.claude/skills/nn-training/scripts` from the active project (`CLAUDE_PROJECT_DIR` / `cwd`),
-    vendored `.claude/nnharness`, or editable `src/nnharness` install."""
+    vendored `.claude/nnharness`, editable `src/nnharness`, or packaged wheel `_kit_data`."""
     bases = []
     env_root = os.environ.get("CLAUDE_PROJECT_DIR")
     if env_root:
@@ -130,9 +142,12 @@ def find_kit_scripts(anchor: Optional[Path] = None) -> Path:
             cand2 = parent / "skills" / "nn-training" / "scripts"
             if cand2.is_dir():
                 return cand2
+    bundled = Path(__file__).resolve().parent / "_kit_data" / ".claude" / "skills" / "nn-training" / "scripts"
+    if bundled.is_dir():
+        return bundled
     raise FileNotFoundError(
         "Could not locate .claude/skills/nn-training/scripts in the current project or package tree. "
-        "Run `python install.py --target <repo>` first or invoke `nn` inside an installed project."
+        "Run `nn install --target <repo>` first or invoke `nn` inside an installed project."
     )
 
 

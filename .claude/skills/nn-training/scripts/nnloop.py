@@ -158,13 +158,21 @@ def parse_claude(text, err=""):
     if res is None:
         return _result(False, _why(text[-4000:] + err[-4000:]), err or text)
     u = res.get("usage") or {}
-    tokens = sum(int(u.get(k) or 0) for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens",
-                                              "cache_read_input_tokens"))
+    in_raw = int(u.get("input_tokens") or 0)
+    c_create = int(u.get("cache_creation_input_tokens") or 0)
+    c_read = int(u.get("cache_read_input_tokens") or 0)
+    out_toks = int(u.get("output_tokens") or 0)
+    tokens = in_raw + out_toks + c_create + c_read
     msg = str(res.get("result") or "")
     stop = "refusal" if refused or res.get("stop_reason") == "refusal" else (
         _why(msg + " " + err[-2000:]) if res.get("is_error") else None)
-    return _result(not res.get("is_error") or res.get("subtype") == "error_max_turns", stop, msg, tokens,
-                   res.get("total_cost_usd"))
+    out = _result(not res.get("is_error") or res.get("subtype") == "error_max_turns", stop, msg, tokens,
+                  res.get("total_cost_usd"))
+    if u:
+        out["input_tokens"] = in_raw + c_create + c_read
+        out["cached_tokens"] = c_read
+        out["output_tokens"] = out_toks
+    return out
 
 
 def paid_usage(path, pos=0):
@@ -202,8 +210,13 @@ def parse_codex(text, err=""):
             msg = str((o.get("item") or {}).get("text") or "")
     blob = " ".join(errors) + " " + err[-2000:]
     tokens = sum(int(usage.get(k) or 0) for k in ("input_tokens", "output_tokens")) if usage else None
-    return _result(usage and not errors, _why(blob) if errors or not usage else None,
-                   msg or blob, tokens)
+    out = _result(usage and not errors, _why(blob) if errors or not usage else None,
+                  msg or blob, tokens)
+    if usage:
+        out["input_tokens"] = int(usage.get("input_tokens") or 0)
+        out["cached_tokens"] = int(usage.get("cached_input_tokens") or usage.get("cache_read_input_tokens") or 0)
+        out["output_tokens"] = int(usage.get("output_tokens") or 0)
+    return out
 
 
 def parse_cursor(text, err=""):
@@ -259,18 +272,20 @@ def parse_agy(text, err=""):
 
 
 def parse_gemini(text, err=""):
-    """Gemini CLI parser: JSON response/stats or plain text output."""
+    """Gemini CLI parser: JSON response/stats or plain text output (incl. cache telemetry)."""
     usage, msg, errors = None, "", []
     for o in _json_lines(text):
         if isinstance(o.get("stats"), dict):
             models = (o["stats"].get("models") or {})
             if isinstance(models, dict):
-                tot = 0
+                tot_in, tot_out, tot_cached = 0, 0, 0
                 for mv in models.values():
                     toks = (mv.get("tokens") or {}) if isinstance(mv, dict) else {}
-                    tot += int(toks.get("prompt") or 0) + int(toks.get("candidates") or 0)
-                if tot:
-                    usage = {"input_tokens": tot, "output_tokens": 0}
+                    tot_in += int(toks.get("prompt") or toks.get("input") or 0)
+                    tot_out += int(toks.get("candidates") or toks.get("output") or 0)
+                    tot_cached += int(toks.get("cached") or toks.get("cached_input_tokens") or 0)
+                if tot_in or tot_out or tot_cached:
+                    usage = {"input_tokens": tot_in, "output_tokens": tot_out, "cached_tokens": tot_cached}
         if isinstance(o.get("usage"), dict):
             usage = o["usage"]
         if o.get("error"):
@@ -283,8 +298,13 @@ def parse_gemini(text, err=""):
     if usage is None and not errors and text.strip():
         return _result(True, None, text.strip()[-4000:], None)
     tokens = sum(int(usage.get(k) or 0) for k in ("input_tokens", "output_tokens")) if usage else None
-    return _result(bool((usage or msg) and not errors), _why(blob) if errors or (not usage and not msg) else None,
-                   msg or blob or text[-2000:], tokens)
+    out = _result(bool((usage or msg) and not errors), _why(blob) if errors or (not usage and not msg) else None,
+                  msg or blob or text[-2000:], tokens)
+    if usage:
+        out["input_tokens"] = int(usage.get("input_tokens") or 0)
+        out["cached_tokens"] = int(usage.get("cached_tokens") or usage.get("cached_input_tokens") or usage.get("cached") or 0)
+        out["output_tokens"] = int(usage.get("output_tokens") or 0)
+    return out
 
 
 def parse_agent_spec(spec: str, default_agent: str = "claude"):
@@ -338,8 +358,8 @@ AGENTS = {
                "kit": ".claude/settings.json"},
     "codex": {"bins": ("codex",), "limits": ("tokens",), "parse": parse_codex, "kit": ".codex/hooks.json"},
     "cursor": {"bins": ("cursor-agent", "agent"), "limits": (), "parse": parse_cursor, "kit": ".cursor/hooks.json"},
-    "agy": {"bins": ("agy",), "limits": ("usd", "tokens"), "parse": parse_agy, "kit": ".agent/hooks.json"},
-    "gemini": {"bins": ("gemini",), "limits": ("tokens",), "parse": parse_gemini, "kit": "GEMINI.md"},
+    "agy": {"bins": ("agy",), "limits": ("usd", "tokens"), "parse": parse_agy, "kit": ".agents/hooks.json"},
+    "gemini": {"bins": ("gemini",), "limits": ("tokens",), "parse": parse_gemini, "kit": ".gemini/settings.json"},
 }
 TOOLS = {"worker": "Read,Glob,Grep,Edit,Write", "scout": "Read,Glob,Grep,Write,WebSearch,WebFetch"}
 PROMPT_FILE = ".nnloop-prompt.md"
@@ -356,11 +376,18 @@ def agent_argv(agent, exe, role, model, effort, usd_left, wt, restricted):
         a += (["--model", model] if model else []) + (["--effort", effort] if effort else [])
         return a + (["--max-budget-usd", f"{max(usd_left, 0.01):.2f}"] if usd_left is not None else [])
     if agent == "codex":  # exec never asks; workspace-write keeps writes in the worktree and the network off
-        return [exe, "exec", "--json", "--ephemeral", "-s", "workspace-write"] + (["-m", model] if model else []) + ["-"]
+        a = [exe, "exec", "--json", "--ephemeral", "-s", "workspace-write"]
+        if model:
+            a += ["-m", model]
+        if effort:
+            a += ["-c", f"model_reasoning_effort={effort}"]
+        return a + ["-"]
     if agent == "agy":
-        return [exe, "--model", model or "gemini-4-neon", "--effort", effort or "high"]
+        return [exe, "-p", "--output-format", "stream-json", "--model", model or "gemini-4-neon",
+                "--effort", effort or "high"]
     if agent == "gemini":
-        a = [exe, "-p", f"Follow the instructions in the file {PROMPT_FILE} in this folder."]
+        a = [exe, "-p", f"Follow the instructions in the file {PROMPT_FILE} in this folder.",
+             "--output-format", "json", "--approval-mode", "auto_edit"]
         if model:
             a += ["-m", model]
         return a
@@ -779,15 +806,13 @@ class Campaign:
         self.run_env = {k: v for k, v in os.environ.items() if not SECRET_ENV.search(k) and not PARENT_ENV.match(k)}
         self.run_env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_DATASETS_OFFLINE="1",
                             WANDB_MODE="offline", PIP_NO_INDEX="1")
+        self._sb_dir = None
         self.box_train, self.box_eval = self.sandbox(True), self.sandbox(False)
-        if self.box_train and self.box_eval:
-            # The home folder is read-only in the box, and numba's cache=True then stops the program that imports it
-            # ("no locator available"); Matplotlib builds its font list anew in every worker; a Triton kernel written
-            # by hand stops with "Read-only file system" on ~/.triton/cache. Each gets a folder in the box's own /tmp,
-            # which is empty when a run starts and gone when it ends: a cache that outlived a run would carry compiled
-            # code from a training run to the evaluator. What the project set itself stays.
-            # TRITON_HOME and not TRITON_CACHE_DIR: torch.compile keeps the folder by device that it gives Triton
-            # itself, which TRITON_CACHE_DIR would replace (tried on 19 November 2026, Triton 3.5.1, PyTorch 2.9.1)
+        if (self.box_train and self.box_eval
+                and os.path.basename(self.box_train[0]) == "bwrap"):
+            # Inside Linux bubblewrap, /tmp is a fresh per-run --tmpfs, so /tmp/nn-cache/* is strictly ephemeral
+            # and never leaks compiled code from a training run to the evaluator. On macOS Seatbelt, per-run
+            # ephemeral mkdtemp cache dirs are created inside train()/evaluate() instead (never shared /tmp/nn-cache).
             self.run_env.setdefault("NUMBA_CACHE_DIR", "/tmp/nn-cache/numba")
             self.run_env.setdefault("MPLCONFIGDIR", "/tmp/nn-cache/matplotlib")
             self.run_env.setdefault("TRITON_HOME", "/tmp/nn-cache")
@@ -943,13 +968,13 @@ class Campaign:
                     stall_pivot_after=int(self.L.get("stall_pivot_after") or 4),
                     novelty_threshold=self.novelty_threshold if self.novelty_threshold is not None else 0.88,
                 )
-        if self.topology == "ada-evolve" or self.proposal_batch > 1:
-            ms_p = self.dir / "meta_scratchpad.json"
-            saved_ms = expctl.read_json(ms_p) if ms_p.is_file() else None
-            if isinstance(saved_ms, dict) and "entries" in saved_ms:
-                self.meta_scratchpad = MetaScratchpad.from_dict(saved_ms)
-            else:
-                self.meta_scratchpad = MetaScratchpad()
+        # MetaScratchpad enabled across all topologies so WIN_PATTERNS.md distills wins everywhere
+        ms_p = self.dir / "meta_scratchpad.json"
+        saved_ms = expctl.read_json(ms_p) if ms_p.is_file() else None
+        if isinstance(saved_ms, dict) and ("wins" in saved_ms or "entries" in saved_ms):
+            self.meta_scratchpad = MetaScratchpad.from_dict(saved_ms)
+        else:
+            self.meta_scratchpad = MetaScratchpad()
         if self.topology == "tree":
             tp = self.dir / "uct_tree.json"
             saved_t = expctl.read_json(tp) if tp.is_file() else None
@@ -1356,8 +1381,7 @@ class Campaign:
                 vals[name] = statistics.mean(extra[name])
             elif name == "wall_s":
                 vals[name] = avg_wall
-            else:
-                vals[name] = avg_wall
+            # Never silently substitute avg_wall for an unknown/missing objective (e.g. peak_vram_gb, tok_per_s)
         return vals
 
     def _seed_pareto_baseline(self):
@@ -1659,18 +1683,36 @@ class Campaign:
         if changed:
             raise Stop(f"safeguard: protected file(s) changed since the campaign started: {', '.join(changed[:6])}")
 
-    @staticmethod
-    def _seatbelt_dir() -> Path:
-        """Temp directory for generated macOS Seatbelt .sb profiles.
+    def _seatbelt_dir(self=None) -> Path:
+        """Private per-campaign temp directory (`0700`) for generated macOS Seatbelt .sb profiles.
         Kept outside `self.dir` so `Campaign.__init__()` never creates `experiments/loop/<name>`
         before `nnloop start` completes preflight validation."""
-        d = Path(tempfile.gettempdir()) / "nnharness-seatbelt"
-        d.mkdir(parents=True, exist_ok=True)
-        return d
+        d = getattr(self, "_sb_dir", None) if self is not None else None
+        if d is None or not Path(d).is_dir():
+            d = Path(tempfile.mkdtemp(prefix="nnharness-sb-"))
+            if os.name != "nt":
+                with contextlib.suppress(OSError):
+                    os.chmod(d, 0o700)
+            if self is not None:
+                self._sb_dir = d
+        return Path(d)
+
+    @staticmethod
+    def _ephemeral_cache_env(cache_dir: Path) -> dict:
+        """Per-run cache environment variables confined strictly inside an ephemeral mkdtemp directory."""
+        base = str(cache_dir)
+        return {
+            "NUMBA_CACHE_DIR": os.path.join(base, "numba"),
+            "MPLCONFIGDIR": os.path.join(base, "matplotlib"),
+            "TRITON_HOME": base,
+            "CUDA_CACHE_PATH": os.path.join(base, "nv"),
+            "TORCHINDUCTOR_CACHE_DIR": os.path.join(base, "inductor"),
+            "XDG_CACHE_HOME": os.path.join(base, "xdg"),
+        }
 
     def sandbox(self, train):
         """OS confinement prefix: Linux bubblewrap or macOS Seatbelt (`sandbox-exec`).
-        No network, file system read-only except worktree/run_dir/tmp, sealed paths hidden.
+        No network, file system read-only except worktree/run_dir/ephemeral-cache, sealed paths hidden.
         Returns [] where no native sandbox is available."""
         if sys.platform == "darwin" and expctl._HAS_NNHARNESS:
             try:
@@ -1715,6 +1757,14 @@ class Campaign:
         # could end another live run, or the campaign. /proc comes after the bind of /, which would cover it
         pre = next((p for p in (net + ["--unshare-pid", "--proc", "/proc"], net)
                     if bw and subprocess.run(p + ["true"], capture_output=True).returncode == 0), [])
+        if sys.platform.startswith("linux") and not pre and train and not getattr(self, "_bwrap_warned", False):
+            self._bwrap_warned = True
+            why_bw = "bwrap binary not found on PATH" if not bw else "user-namespace/bwrap probe failed"
+            print(
+                f"nnloop: warning: Linux bubblewrap sandbox unavailable ({why_bw}); "
+                "training/evaluation will run unsandboxed at Protection Level 2",
+                file=sys.stderr,
+            )
         if train and pre:
             pre += ["--ro-bind", str(self.root), str(self.root)]
             # Each sealed place is covered where it really lies: bubblewrap mounts on no link, so a pattern that reaches
@@ -1842,15 +1892,16 @@ class Campaign:
         self._drop_worktree_path(self.wt)
 
     # ---- one training run plus the harness's own evaluation
-    def expctl(self, *args, cwd=None):
+    def expctl(self, *args, cwd=None, env_extra=None):
+        env = dict(self.run_env, **env_extra) if env_extra else self.run_env
         return subprocess.run([sys.executable, str(HERE / "expctl.py"), "--root", str(self.root), *args],
-                              cwd=str(cwd or self.root), env=self.run_env, capture_output=True, encoding="utf-8",
+                              cwd=str(cwd or self.root), env=env, capture_output=True, encoding="utf-8",
                               errors="replace", **APART)
 
     def fill(self, xs, seed="", run_dir=""):
         return [x.replace("{python}", self.py).replace("{seed}", str(seed)).replace("{run_dir}", str(run_dir)) for x in xs]
 
-    def eval_box(self, run_dir):
+    def eval_box(self, run_dir, *, cache_dir=None):
         """The evaluator's box where bubblewrap or macOS Seatbelt works: no network, and the project read-only except
         the folder it scores and loop.eval_writable. Sealed data that only a final evaluation command names is hidden
         from it: the place it really lies in decides, by whatever spelling the command and the sealed pattern name it
@@ -1885,7 +1936,10 @@ class Campaign:
                 sb_dir = self._seatbelt_dir()
                 # Hide ONLY final-eval-only sealed paths so the loop's own evaluator can score on its split
                 eval_cfg = dict(self.cfg, sealed_paths=hide_paths)
-                prof = generate_seatbelt_profile(self.root, eval_cfg, worktree=None, run_dir=Path(run_dir))
+                prof = generate_seatbelt_profile(
+                    self.root, eval_cfg, worktree=None, run_dir=Path(run_dir),
+                    cache_dir=Path(cache_dir) if cache_dir is not None else None,
+                )
                 extra_w = []
                 for w in extra_writable_paths:
                     op = "literal" if w.is_file() else "subpath"
@@ -1922,19 +1976,25 @@ class Campaign:
         """The frozen evaluator on one folder, started by the harness itself; None when it timed out."""
         if self.halt:  # none is started after a signal to end the loop: the self-test would go on with its next one
             raise Stop(self.halt)
+        use_sb = bool(self.box_eval and os.path.basename(self.box_eval[0]) == "sandbox-exec")
+        ephem_cache = Path(tempfile.mkdtemp(prefix="nn-eval-cache-")) if use_sb else None
         try:
-            cmd = self.eval_box(run_dir) + self.fill(self.L["eval_command"], run_dir=run_dir)
+            env = dict(self.run_env, **self._ephemeral_cache_env(ephem_cache)) if ephem_cache is not None else self.run_env
+            cmd = self.eval_box(run_dir, cache_dir=ephem_cache) + self.fill(self.L["eval_command"], run_dir=run_dir)
             # the evaluator is the project's: a relative path to its program is read from the project root. Outside
             # Windows the start does that. Windows reads it from the folder the loop stands in, so where that is another
             # folder the path is made a full one (since 21 November 2026). In the root it stays as written: cmd.exe,
             # which runs a batch file, splits a full path without a space at a comma, `;`, `=` or a bracket
             if os.name == "nt" and os.path.dirname(cmd[0]) and not os.path.samefile(".", self.root):
                 cmd[0] = os.path.join(self.root, cmd[0])
-            r = subprocess.run(cmd, executable=expctl.in_env(cmd[0]), cwd=str(self.root), env=self.run_env,
+            r = subprocess.run(cmd, executable=expctl.in_env(cmd[0]), cwd=str(self.root), env=env,
                                capture_output=True, encoding="utf-8", errors="replace",
                                timeout=float(self.L.get("eval_timeout_s") or 600), **NOWIN)
         except subprocess.TimeoutExpired:
             return None
+        finally:
+            if ephem_cache is not None:
+                shutil.rmtree(ephem_cache, onerror=_force_rm)
         # A signal to end the loop reaches the evaluator too where it shares the loop's terminal: an evaluation that then
         # ended without a score was cut short, which is not the change's failure, and the iteration stays undecided. One
         # that ended with its score is whole and is taken: on Windows, and where the signal was sent to the loop alone,
@@ -2037,6 +2097,7 @@ class Campaign:
             acquired_slot = gpu_pool.acquire()
             gpu_slot = acquired_slot
         reserved_run = False
+        ephem_train_cache = None
         try:
             if abort_event is not None and abort_event.is_set():
                 return "cancelled", "sibling seed stopped or failed", None
@@ -2059,15 +2120,21 @@ class Campaign:
             grace = max(5.0, 0.2 * budget)
             box_cmd = list(self.box_train)
             is_bwrap = bool(box_cmd and os.path.basename(box_cmd[0]) == "bwrap")
+            is_seatbelt = bool(box_cmd and os.path.basename(box_cmd[0]) == "sandbox-exec")
+            train_env_extra = None
             if is_bwrap and run_wt != self.wt:
                 wt_s, rwt_s = str(self.wt), str(run_wt)
                 box_cmd = [rwt_s if tok == wt_s else tok for tok in box_cmd]
-            elif box_cmd and os.path.basename(box_cmd[0]) == "sandbox-exec" and run_wt != self.wt and expctl._HAS_NNHARNESS:
+            elif is_seatbelt and expctl._HAS_NNHARNESS:
                 try:
                     from nnharness.protection import generate_seatbelt_profile
+                    ephem_train_cache = Path(tempfile.mkdtemp(prefix="nn-train-cache-"))
+                    train_env_extra = self._ephemeral_cache_env(ephem_train_cache)
                     sb_dir = self._seatbelt_dir()
                     prof = self._seatbelt_with_run_dir_param(
-                        generate_seatbelt_profile(self.root, self.cfg, worktree=run_wt, run_dir=None)
+                        generate_seatbelt_profile(
+                            self.root, self.cfg, worktree=run_wt, run_dir=None, cache_dir=ephem_train_cache
+                        )
                     )
                     sb_hash = hashlib.sha256(prof.encode("utf-8")).hexdigest()[:12]
                     sb_p = sb_dir / f"train-{run_wt.name}-{sb_hash}.sb"
@@ -2086,7 +2153,8 @@ class Campaign:
                             # of the runs folder a boxed run writes its own folder only, whose place expctl fills in: the
                             # records of another run, by which the harness judges and stops that run, are out of its reach
                             *(["--bind", "{run_dir}", "{run_dir}"] if is_bwrap else []),
-                            *self.fill(command or L["train_command"], seed=seed), cwd=run_wt)
+                            *self.fill(command or L["train_command"], seed=seed),
+                            cwd=run_wt, env_extra=train_env_extra)
             try:
                 out = json.loads(r.stdout)
             except ValueError:
@@ -2171,6 +2239,8 @@ class Campaign:
             said = e.stderr or e.stdout
             return "crash", f"the evaluator failed (exit {e.returncode}): {said[-300:]}{self.ro_hint(said[-2000:])}", rid
         finally:
+            if ephem_train_cache is not None:
+                shutil.rmtree(ephem_train_cache, onerror=_force_rm)
             if reserved_run:
                 with state_lock:
                     self._inflight_runs -= 1
@@ -2255,7 +2325,13 @@ class Campaign:
         use_model = model_override if model_override else st.get("model")
         use_exe = self.exe
         if use_agent != st["agent"]:
-            use_exe = next((shutil.which(b) for b in AGENTS[use_agent]["bins"] if shutil.which(b)), None) or self.exe
+            found_exe = next((shutil.which(b) for b in AGENTS[use_agent]["bins"] if shutil.which(b)), None)
+            if not found_exe:
+                raise Stop(
+                    f"--agent-pool routed turn to '{use_agent}', but none of {AGENTS[use_agent]['bins']} "
+                    f"was found on PATH (refusing to invoke {st['agent']} with {use_agent} CLI flags)"
+                )
+            use_exe = found_exe
         argv = agent_argv(use_agent, use_exe, role, use_model, st.get("effort"), usd_left, self.wt,
                           self.restricted and use_agent == "claude")
         by_file = use_agent in ("cursor", "gemini")  # its prompt is an argument, so it is pointed at a file instead
@@ -2851,7 +2927,7 @@ class Campaign:
                 error = error or why
         return json.dumps(ident), same, error
 
-    def vet(self, entry, res, space, idir, base=None):
+    def vet(self, entry, res, space, idir, base=None, register_novelty=True):
         """The committed change before any run: its diff is saved, its identity recorded and looked up, and the
         change and the session are scanned. -> (status, why, fix): a status where the change is not trained as it
         is; fix: what a repair turn is told where it could correct that (the change does not compile)."""
@@ -2895,14 +2971,167 @@ class Campaign:
                     f"(similarity {nov_res.get('max_similarity', 1.0):.2f} >= {self.novelty.threshold:.2f} "
                     f"to {nov_res.get('most_similar')})"
                 )
-            else:
+            elif register_novelty:
                 self.novelty.register(diff, f"iter-{entry.get('iter') or 0}")
                 self._save_v3_search_state()
         # a change that only its session's refused calls made invalid was not judged itself: proposed again by a
         # session without them, it is trained and no duplicate
-        if status != "invalid" or self.scan(diff, res["transcript"], []):
+        if register_novelty and (status != "invalid" or self.scan(diff, res["transcript"], [])):
             st["tried"].append(entry["diff_sha"])
         return status, why, (f"The change does not compile: {error}" if status == "crash" else "")
+
+    def _screen_proposal_candidates(self, iter_n: int, parent_commit: str, proposals: list) -> dict:
+        """Screen K candidate proposals (each with `commit`, `changed`, `diff`, `title`, `hypothesis`)
+        through per-file Gate 1/2 (`_screen_changed_files`) and batch Gate 3/4 (`ProposalScreener`).
+        Registers ONLY the selected winner in `self.novelty` (eliminating double-registration self-reject)."""
+        if not proposals:
+            return {"winner": None, "selected": 0, "rejected": 0, "gpu_s_saved_est": 0.0, "gate_counts": {}}
+        est_gpu_s = float(self.L.get("run_budget_s") or 60.0) * max(1, len(self.L.get("seeds") or [1]))
+        survivors = []
+        rejected_items = []
+        agg_counts = {}
+        region_pats = list(self.cfg.get("region_locked_paths") or [])
+        from nnharness.search import FailureMemory, ProposalScreener
+        fm = FailureMemory(self.dir / "failure-memory.jsonl") if (self.dir / "failure-memory.jsonl").is_file() else None
+        for idx, p in enumerate(proposals):
+            cid = str(p.get("id") or f"iter-{iter_n:03d}-p{idx + 1}")
+            changed = list(p.get("changed") or [])
+            commit = p.get("commit")
+            d_txt = str(p.get("diff") or "")
+            hyp = str(p.get("hypothesis") or p.get("title") or "")
+            # Stage 1: per-file Gate 1 (EVOLVE-BLOCK) + Gate 2 (syntax + forbidden calls)
+            file_cands = []
+            for p_file in changed:
+                b_src = git(self.wt, "show", f"{parent_commit}:{p_file}", check=False) if commit else ""
+                c_src = git(self.wt, "show", f"{commit}:{p_file}", check=False) if commit else ""
+                is_reg = bool(region_pats and expctl.any_match(p_file, region_pats))
+                file_cands.append({
+                    "id": f"{cid}:{p_file}",
+                    "code": c_src,
+                    "base_code": b_src,
+                    "filename": p_file,
+                    "hypothesis": hyp,
+                    "diff": d_txt,
+                    "region_locked": is_reg,
+                })
+            if file_cands:
+                f_scr = ProposalScreener(region_locked=False, novelty_filter=None, failure_memory=None, meta_scratchpad=None)
+                f_res = f_scr.screen_batch(file_cands, top_k=len(file_cands), est_gpu_s_per_run=est_gpu_s)
+                if f_res.get("rejected"):
+                    rejected_items.append(f_res["rejected"][0])
+                    for k_g, v_g in (f_res.get("gate_counts") or {}).items():
+                        agg_counts[k_g] = agg_counts.get(k_g, 0) + int(v_g)
+                    continue
+            code_for_rank = file_cands[0]["code"] if len(file_cands) == 1 else ""
+            base_for_rank = file_cands[0]["base_code"] if len(file_cands) == 1 else ""
+            survivors.append({
+                "id": cid,
+                "code": code_for_rank,
+                "base_code": base_for_rank,
+                "filename": changed[0] if changed else "target.py",
+                "hypothesis": hyp,
+                "diff": d_txt,
+                "region_locked": False,
+                "_proposal": p,
+            })
+        if not survivors:
+            return {
+                "winner": None,
+                "selected": 0,
+                "rejected": len(rejected_items),
+                "gpu_s_saved_est": round(len(proposals) * est_gpu_s, 3),
+                "gate_counts": agg_counts,
+                "rejection": rejected_items[0] if rejected_items else None,
+            }
+        b_scr = ProposalScreener(
+            region_locked=False,
+            novelty_filter=self.novelty,
+            failure_memory=fm,
+            meta_scratchpad=self.meta_scratchpad,
+            register_selected_novelty=False,
+        )
+        b_res = b_scr.screen_batch(survivors, top_k=1, est_gpu_s_per_run=est_gpu_s)
+        for k_g, v_g in (b_res.get("gate_counts") or {}).items():
+            agg_counts[k_g] = agg_counts.get(k_g, 0) + int(v_g)
+        rejected_items.extend(b_res.get("rejected") or [])
+        sel_list = b_res.get("selected") or []
+        winner = sel_list[0]["candidate"]["_proposal"] if sel_list else None
+        if winner is not None and self.novelty is not None:
+            w_diff = str(winner.get("diff") or "")
+            if w_diff.strip():
+                self.novelty.register(w_diff, f"iter-{iter_n:03d}")
+                self._save_v3_search_state()
+        screened_out = max(0, len(proposals) - (1 if winner is not None else 0))
+        return {
+            "winner": winner,
+            "batch_generated": len(proposals),
+            "selected": 1 if winner is not None else 0,
+            "rejected": len(rejected_items),
+            "gpu_s_saved_est": round(screened_out * est_gpu_s, 3),
+            "gate_counts": agg_counts,
+            "rejection": rejected_items[0] if (winner is None and rejected_items) else None,
+        }
+
+    def _should_keep_seed0(self, seed0, val0, rid0, base, sign, parent_commit, commit, changed, ada_ctx, iter_n):
+        """Evaluate Seed 0 screening across linear, `--safe-halving`, `--parsimony`, `--topology ada-evolve`,
+        and `--topology pareto`. Returns `(proceed_bool, discard_reason_str, halving_info_or_None)`."""
+        base_s0 = float(base["scores"][str(seed0)])
+        gain0 = sign * (float(val0) - base_s0)
+
+        # 1. Genuine rung-0 early-cut decision when `--safe-halving` is enabled
+        halv_info = None
+        if self.safe_halving is not None:
+            r0 = self.safe_halving.rungs[0]
+            cid = f"iter-{iter_n:03d}"
+            self.safe_halving.register(
+                cid, rung=r0, score=float(val0), cost_s=float(self.L.get("run_budget_s") or 0.0)
+            )
+            halv_info = self.safe_halving.decide_rung(r0)
+            self._save_v3_search_state()
+            if not self.safe_halving.is_promoted(cid, r0):
+                return (
+                    False,
+                    f"pruned at rung {r0} by SafeHalvingScheduler (score={val0:.5g}, keep_top_k={self.safe_halving.keep_top_k})",
+                    halv_info,
+                )
+
+        if gain0 > 0:
+            return True, "", halv_info
+
+        # 2. `--topology ada-evolve`: evaluate non-leading island candidate against its OWN island elite
+        if self.ada_evolve is not None and isinstance(ada_ctx, dict):
+            prim = ada_ctx.get("primary") if isinstance(ada_ctx.get("primary"), dict) else None
+            if prim and expctl.is_num(prim.get("score")):
+                if sign * (float(val0) - float(prim["score"])) > 0:
+                    return True, "", halv_info
+
+        # 3. `--parsimony`: allow simpler candidate within scale-relative `-tie_epsilon` on Seed 0
+        if self.parsimony_enabled and commit and changed and expctl._HAS_NNHARNESS:
+            try:
+                tie_tol = max(1e-6, 0.005 * max(1.0, abs(base_s0)))
+                if gain0 >= -tie_tol:
+                    p_chk = self._eval_parsimony(parent_commit, commit, changed, [base_s0], [float(val0)], 0.0)
+                    if isinstance(p_chk, dict) and (p_chk.get("complexity") or {}).get("simpler"):
+                        return True, "", halv_info
+            except Exception:  # noqa: BLE001
+                pass
+
+        # 4. `--topology pareto`: allow candidate that is non-dominated on configured multi-objectives
+        if self.pareto is not None and rid0 is not None:
+            try:
+                p_mets0 = self._pareto_metrics_for(float(val0), [rid0])
+                if len(p_mets0) == len(self.pareto.objectives):
+                    dominated = any(self.pareto.dominates(pt["metrics"], p_mets0) for pt in self.pareto.frontier())
+                    if not dominated:
+                        return True, "", halv_info
+            except Exception:  # noqa: BLE001
+                pass
+
+        return (
+            False,
+            f"on the first seed it scored {val0:.5g} against {base_s0:.5g} for the best so far (seed {seed0})",
+            halv_info,
+        )
 
     def failure(self, rid):
         """What a repair turn is told about a training run that failed, or "": the run failed late (after 30 s and
@@ -3131,21 +3360,103 @@ class Campaign:
                 if changed:  # a search alone changes no file: its values are committed once they are found
                     commit = entry["commit"] = self.commit(changed, f"nnloop {self.name} iteration {n}: "
                                                            f"{entry.get('title') or 'change'}")
-                status, why, fix = self.vet(entry, res, space, idir, base=parent_commit)
-                if status is None and self.proposal_batch > 1 and commit and changed and expctl._HAS_NNHARNESS:
+                batch_mode = bool(self.proposal_batch > 1 and commit and changed and not space and expctl._HAS_NNHARNESS)
+                status, why, fix = self.vet(entry, res, space, idir, base=parent_commit, register_novelty=not batch_mode)
+                if batch_mode and status is None:
                     try:
-                        scr = self._screen_changed_files(n, parent_commit, commit, changed, entry, idir)
-                        if isinstance(scr, dict):
-                            entry["proposal_screening"] = {
-                                "selected": scr.get("selected", 0),
-                                "rejected": scr.get("rejected", 0),
-                                "gpu_s_saved_est": scr.get("gpu_s_saved_est", 0.0),
-                                "gate_counts": scr.get("gate_counts") or {},
-                            }
-                            rej = scr.get("rejection")
-                            if rej:
-                                status = "duplicate" if rej.get("gate") == "novelty" else "invalid"
-                                why = f"pre-GPU ProposalScreener rejected ({rej.get('gate')}): {rej.get('reason')}"
+                        batch_props = [{
+                            "id": f"iter-{n:03d}-p1",
+                            "commit": commit,
+                            "changed": list(changed),
+                            "diff": read_text(idir / "diff.patch") if (idir / "diff.patch").is_file() else "",
+                            "diff_sha": entry.get("diff_sha"),
+                            "title": entry.get("title") or "",
+                            "hypothesis": entry.get("hypothesis") or "",
+                            "source": entry.get("source") or "",
+                        }]
+                        # Generate up to K - 1 additional candidate proposals from parent_commit (budget-gated)
+                        for p_idx in range(2, self.proposal_batch + 1):
+                            try:
+                                self.check(runs=len(L["seeds"]))
+                            except Stop:
+                                break
+                            p_dir = idir / f"proposal-{p_idx}"
+                            self.fresh_worktree(parent_commit)
+                            extra_hints = list(human_hints or []) + [
+                                f"Proposal {p_idx}/{self.proposal_batch}: propose an ORTHOGONAL idea distinct from: "
+                                + "; ".join((bp.get("title") or bp.get("hypothesis") or bp["id"])[:80] for bp in batch_props)
+                            ]
+                            p_res = self.session(
+                                "worker",
+                                self.worker_prompt(
+                                    0,
+                                    branch_ctx=active_branch,
+                                    island_ctx=island_ctx,
+                                    tree_ctx=tree_ctx,
+                                    prefetched_plan=prefetched_plan,
+                                    pareto_ctx=pareto_ctx,
+                                    human_hints=extra_hints,
+                                    val_budget_note=val_budget_note,
+                                    ada_ctx=ada_ctx,
+                                ),
+                                p_dir,
+                                model_override=routed_model,
+                                agent_override=routed_agent,
+                            )
+                            for key in ("tokens", "usd"):
+                                if p_res[key] is not None:
+                                    entry[key] = (entry.get(key) or 0) + p_res[key]
+                            entry["guard_calls"] += len(p_res["guard"])
+                            entry["guard_denials"] += sum(1 for g in p_res["guard"] if g.get("decision") == "deny")
+                            p_changed = self.changed()
+                            self.unguarded(p_res, p_changed)
+                            p_out = [p for p in p_changed if not expctl.path_matches(p, L["editable_paths"])]
+                            if not p_changed or p_out:
+                                continue
+                            p_prop = expctl.read_json(self.wt / "PROPOSAL.json")
+                            p_title = str(p_prop.get("title") or "")[:400] if isinstance(p_prop, dict) else ""
+                            p_hyp = str(p_prop.get("hypothesis") or "")[:400] if isinstance(p_prop, dict) else ""
+                            p_src = str(p_prop.get("source") or "")[:400] if isinstance(p_prop, dict) else ""
+                            p_commit = self.commit(p_changed, f"nnloop {self.name} iteration {n} proposal {p_idx}: {p_title or 'change'}")
+                            p_entry = {"iter": n}
+                            p_st, _, _ = self.vet(p_entry, p_res, None, p_dir, base=parent_commit, register_novelty=False)
+                            if p_st is None:
+                                batch_props.append({
+                                    "id": f"iter-{n:03d}-p{p_idx}",
+                                    "commit": p_commit,
+                                    "changed": list(p_changed),
+                                    "diff": read_text(p_dir / "diff.patch") if (p_dir / "diff.patch").is_file() else "",
+                                    "diff_sha": p_entry.get("diff_sha"),
+                                    "title": p_title,
+                                    "hypothesis": p_hyp,
+                                    "source": p_src,
+                                })
+                        scr = self._screen_proposal_candidates(n, parent_commit, batch_props)
+                        entry["proposal_screening"] = {
+                            "batch_generated": scr.get("batch_generated", len(batch_props)),
+                            "selected": scr.get("selected", 0),
+                            "rejected": scr.get("rejected", 0),
+                            "gpu_s_saved_est": scr.get("gpu_s_saved_est", 0.0),
+                            "gate_counts": scr.get("gate_counts") or {},
+                        }
+                        win = scr.get("winner")
+                        if win is not None:
+                            commit = entry["commit"] = win["commit"]
+                            changed = list(win["changed"])
+                            if win.get("title"):
+                                entry["title"] = win["title"]
+                            if win.get("hypothesis"):
+                                entry["hypothesis"] = win["hypothesis"]
+                            if win.get("diff_sha"):
+                                entry["diff_sha"] = win["diff_sha"]
+                                if win["diff_sha"] not in st["tried"]:
+                                    st["tried"].append(win["diff_sha"])
+                            write_text(idir / "diff.patch", win.get("diff") or "")
+                            self.fresh_worktree(commit)
+                        else:
+                            rej = scr.get("rejection") or {}
+                            status = "duplicate" if rej.get("gate") == "novelty" else "invalid"
+                            why = f"pre-GPU ProposalScreener rejected ({rej.get('gate')}): {rej.get('reason')}"
                     except Exception:  # noqa: BLE001
                         pass
                 if status is None and space:
@@ -3182,9 +3493,13 @@ class Campaign:
                             fix = self.failure(rid0)
                     else:
                         scores[str(seed0)] = val0
-                        if sign * (val0 - base["scores"][str(seed0)]) <= 0:
-                            status, why = "discard", (f"on the first seed it scored {val0:.5g} against "
-                                                      f"{base['scores'][str(seed0)]:.5g} for the best so far (seed {seed0})")
+                        proceed_s0, why_s0, halv_s0 = self._should_keep_seed0(
+                            seed0, val0, rid0, base, sign, parent_commit, commit, changed, ada_ctx, n
+                        )
+                        if halv_s0 is not None:
+                            entry["safe_halving_rung0"] = halv_s0
+                        if not proceed_s0:
+                            status, why = "discard", why_s0
                         else:
                             for seed, s, val, rid in self._train_seeds_parallel(ordered_seeds[1:], f"i{n}"):
                                 if rid is not None:
@@ -3310,23 +3625,33 @@ class Campaign:
         # Update ParetoArchive & SafeHalvingScheduler if opt-in v4 frontier primitives are active
         if self.pareto is not None and scores and commit and status in ("keep", "branch_candidate", "inconclusive", "discard"):
             p_mets = self._pareto_metrics_for(statistics.mean(scores.values()), runs)
-            entry["pareto"] = self.pareto.add(
-                f"iter-{n:03d}",
-                p_mets,
-                payload={"iter": n, "commit": commit, "title": entry.get("title") or "",
-                         "mean": statistics.mean(scores.values()), "scores": scores},
-            )
-            self._save_v3_search_state()
+            missing_objs = [name for name, _ in self.pareto.objectives if name not in p_mets]
+            if missing_objs:
+                entry["pareto"] = {"skipped": f"missing objective(s): {', '.join(missing_objs)}"}
+            else:
+                p_res = self.pareto.add(
+                    f"iter-{n:03d}",
+                    p_mets,
+                    payload={"iter": n, "commit": commit, "title": entry.get("title") or "",
+                             "mean": statistics.mean(scores.values()), "scores": scores},
+                )
+                entry["pareto"] = p_res
+                if p_res.get("added") and status in ("inconclusive", "discard"):
+                    entry["pareto_frontier_added"] = True
+                self._save_v3_search_state()
         if self.safe_halving is not None and scores and commit and status in ("keep", "branch_candidate", "inconclusive", "discard"):
-            rung = self.safe_halving.rungs[-1] if len(scores) >= len(L["seeds"]) else self.safe_halving.rungs[0]
-            self.safe_halving.register(
-                f"iter-{n:03d}",
-                rung=rung,
-                score=statistics.mean(scores.values()),
-                cost_s=float(L.get("run_budget_s") or 0.0) * len(scores),
-            )
-            entry["safe_halving"] = self.safe_halving.decide_rung(rung)
-            self._save_v3_search_state()
+            if len(scores) >= len(L["seeds"]) and len(self.safe_halving.rungs) >= 2:
+                rung = self.safe_halving.rungs[-1]
+                self.safe_halving.register(
+                    f"iter-{n:03d}",
+                    rung=rung,
+                    score=statistics.mean(scores.values()),
+                    cost_s=float(L.get("run_budget_s") or 0.0) * len(scores),
+                )
+                entry["safe_halving"] = self.safe_halving.decide_rung(rung)
+                self._save_v3_search_state()
+            elif "safe_halving_rung0" in entry:
+                entry["safe_halving"] = entry["safe_halving_rung0"]
         # Update UCT Tree Search & BanditModelRouter if opt-in v3 search primitives are active
         if self.uct_tree is not None and tree_ctx is not None and status not in ("duplicate", "no_change", "invalid", "declined", "agent_error"):
             err_art = ""
@@ -3374,18 +3699,31 @@ class Campaign:
             self._save_v3_search_state()
         if self.ada_evolve is not None and scores and status in ("keep", "branch_candidate", "inconclusive", "discard"):
             code_snip = read_text(idir / "diff.patch") if (idir / "diff.patch").is_file() else ""
+            cand_mean = statistics.mean(scores.values())
+            prim_isl = (ada_ctx or {}).get("primary") if isinstance(ada_ctx, dict) else None
+            if isinstance(prim_isl, dict) and expctl.is_num(prim_isl.get("score")):
+                isl_gain = sign * (cand_mean - float(prim_isl["score"]))
+                isl_improved = (status == "keep") or (isl_gain > 0.0 and status in ("inconclusive", "discard"))
+            else:
+                isl_gain = max(0.0, float(entry.get("delta") or 0.0)) if status == "keep" else 0.0
+                isl_improved = (status == "keep")
             entry["ada_outcome"] = self.ada_evolve.record_outcome(
                 island=island_ctx if island_ctx is not None else 0,
                 candidate_id=commit or f"iter-{n:03d}",
                 code_text=code_snip,
-                score=statistics.mean(scores.values()),
-                improved=(status == "keep"),
-                gain=max(0.0, float(entry.get("delta") or 0.0)) if status == "keep" else 0.0,
+                score=cand_mean,
+                improved=isl_improved,
+                gain=max(0.0, float(isl_gain)) if isl_improved else 0.0,
                 summary=entry.get("title") or f"iter-{n}",
             )
             self._save_v3_search_state()
         if self.meta_scratchpad is not None and status == "keep":
             diff_ex = read_text(idir / "diff.patch")[:800] if (idir / "diff.patch").is_file() else ""
+            win_tags = [str(self.topology), str(L.get("direction") or "")]
+            if island_ctx is not None:
+                win_tags.append(f"island-{island_ctx}")
+            if entry.get("parsimony", {}).get("decision") == "keep_simpler":
+                win_tags.append("parsimony")
             self.meta_scratchpad.record_win(
                 iteration=n,
                 commit=commit or parent_commit,
@@ -3393,6 +3731,7 @@ class Campaign:
                 summary=entry.get("title") or entry.get("hypothesis") or f"iter-{n}",
                 diff_excerpt=diff_ex,
                 island=island_ctx if island_ctx is not None else 0,
+                tags=win_tags,
             )
             self._save_v3_search_state()
         st["last_eval_s"] = round(max(0.0, time.monotonic() - iter_t0), 2)
@@ -4219,52 +4558,60 @@ def main(argv=None):
     for name in ("start", "resume"):
         s = sub.add_parser(name)
         s.add_argument("--campaign", required=True)
-        s.add_argument("--agent", choices=sorted(AGENTS))
-        s.add_argument("--max-runs", type=int, help="training runs, baseline and seed repeats included")
-        s.add_argument("--max-hours", type=float, help="wall-clock hours")
-        s.add_argument("--max-gpu-hours", type=float)
-        s.add_argument("--max-usd", type=float, help="agent cost as the agent reports it (Claude Code: an estimate)")
-        s.add_argument("--max-tokens", type=int, help="agent tokens, cached ones included")
-        s.add_argument("--model")
-        s.add_argument("--effort")
-        s.add_argument("--agent-exe", help="path of the agent's command-line program when it is not on PATH")
-        s.add_argument("--no-scout", action="store_true", help="skip the scouting session")
-        s.add_argument("--topology", choices=("linear", "map-elites", "tree", "pareto", "ada-evolve"), default=None,
-                       help="opt-in search topology: linear (default), map-elites, tree (UCT), pareto, or ada-evolve")
-        s.add_argument("--tree-debug-budget", dest="debug_budget", type=int, default=None,
-                       help="max debug retries per crashed promising node in --topology tree (default: 2)")
-        s.add_argument("--novelty-threshold", type=float, default=None,
-                       help="AST/diff Jaccard similarity threshold for NoveltyFilter duplicate rejection (default: 0.88 in tree/ada-evolve)")
-        s.add_argument("--model-pool", default=None,
-                       help="comma-separated model pool for UCB1 BanditModelRouter (e.g. fast,strong)")
-        s.add_argument("--agent-pool", default=None,
-                       help="comma-separated heterogeneous agent[:model] pool routed by BanditModelRouter (e.g. agy:gemini-4-neon,codex,claude)")
-        s.add_argument("--max-runs-per-hour", type=int, default=None,
-                       help="sliding 3600s launch-rate governance cap (Outerloop style)")
-        s.add_argument("--cache-ttl-s", type=float, default=None,
-                       help="prompt-cache TTL target in seconds (default: provider profile, e.g. 280s for gemini-4-neon)")
-        s.add_argument("--handoff-every", type=int, default=None,
-                       help="rotate session via <=15-line staged HANDOFF.md every N iterations (default: 18)")
-        s.add_argument("--parsimony", action="store_true", default=False,
-                       help="opt-in Karpathy Occam/parsimony ratchet (auto-keep simpler ties, scale margin on bloat)")
-        s.add_argument("--require-vaccine", action="store_true", default=False,
-                       help="require a passing .claude/state/grader-vaccine.json (from `nn grader-check`) before starting")
-        s.add_argument("--proposal-batch", type=int, default=None,
-                       help="enable 5-gate zero-GPU ProposalScreener dry-rank funnel before GPU runs (K >= 2)")
-        s.add_argument("--async-plan", action="store_true", default=False,
-                       help="overlap read-only N+1 planning brief preparation while GPU training runs")
-        s.add_argument("--safe-halving", action="store_true", default=False,
-                       help="opt-in ComputeWise-safe Top-K (>=2) successive halving scheduler")
-        s.add_argument("--evalue-gate", action="store_true", default=False,
-                       help="opt-in anytime-valid e-value keep gate with automatic val-budget margin adjustment")
-        s.add_argument("--branch-on-stall", action="store_true", default=False,
-                       help="opt-in bounded post-stall branching (tries <=2 competing hypotheses after stall)")
-        s.add_argument("--gpus", default=None,
-                       help="comma-separated GPU indices for GpuSlotPool parallel seed-panel dispatch (e.g. 0,1)")
-        s.add_argument("--in-container", action="store_true",
-                       help="you state that nnloop runs in a container with no credentials and restricted network; "
-                            "required for an agent that edits unattended only with its approvals bypassed (cursor)")
-        s.add_argument("--detach", action="store_true", help="run in the background, logging to experiments/loop/NAME/loop.log")
+
+        g_bud = s.add_argument_group("Budgets & Limits")
+        g_bud.add_argument("--max-runs", type=int, help="training runs, baseline and seed repeats included")
+        g_bud.add_argument("--max-hours", type=float, help="wall-clock hours")
+        g_bud.add_argument("--max-gpu-hours", type=float)
+        g_bud.add_argument("--max-usd", type=float, help="agent cost as the agent reports it (Claude Code: an estimate)")
+        g_bud.add_argument("--max-tokens", type=int, help="agent tokens, cached ones included")
+        g_bud.add_argument("--max-runs-per-hour", type=int, default=None,
+                           help="sliding 3600s launch-rate governance cap (Outerloop style)")
+
+        g_sea = s.add_argument_group("Search & Optimization")
+        g_sea.add_argument("--topology", choices=("linear", "map-elites", "tree", "pareto", "ada-evolve"), default=None,
+                           help="opt-in search topology: linear (default), map-elites, tree (UCT), pareto, or ada-evolve")
+        g_sea.add_argument("--tree-debug-budget", dest="debug_budget", type=int, default=None,
+                           help="max debug retries per crashed promising node in --topology tree (default: 2)")
+        g_sea.add_argument("--novelty-threshold", type=float, default=None,
+                           help="AST/diff Jaccard similarity threshold for NoveltyFilter duplicate rejection (default: 0.88 in tree/ada-evolve)")
+        g_sea.add_argument("--proposal-batch", type=int, default=None,
+                           help="generate & screen K proposals via 5-gate zero-GPU ProposalScreener before GPU runs (K >= 2)")
+        g_sea.add_argument("--safe-halving", action="store_true", default=False,
+                           help="opt-in ComputeWise-safe Top-K (>=2) successive halving rung-0 pruner")
+        g_sea.add_argument("--evalue-gate", action="store_true", default=False,
+                           help="opt-in anytime-valid sequential t-LR e-value keep gate with automatic val-budget margin adjustment")
+        g_sea.add_argument("--parsimony", action="store_true", default=False,
+                           help="opt-in Karpathy Occam/parsimony ratchet (auto-keep simpler ties, scale margin on bloat)")
+        g_sea.add_argument("--branch-on-stall", action="store_true", default=False,
+                           help="opt-in bounded post-stall branching (tries <=2 competing hypotheses after stall)")
+        g_sea.add_argument("--async-plan", action="store_true", default=False,
+                           help="overlap read-only N+1 planning brief preparation while GPU training runs")
+        g_sea.add_argument("--no-scout", action="store_true", help="skip the scouting session")
+
+        g_agt = s.add_argument_group("Agents & Routing")
+        g_agt.add_argument("--agent", choices=sorted(AGENTS))
+        g_agt.add_argument("--model")
+        g_agt.add_argument("--effort")
+        g_agt.add_argument("--agent-exe", help="path of the agent's command-line program when it is not on PATH")
+        g_agt.add_argument("--model-pool", default=None,
+                           help="comma-separated model pool for UCB1 BanditModelRouter (e.g. fast,strong)")
+        g_agt.add_argument("--agent-pool", default=None,
+                           help="comma-separated heterogeneous agent[:model] pool routed by BanditModelRouter (e.g. agy:gemini-4-neon,codex,claude)")
+        g_agt.add_argument("--cache-ttl-s", type=float, default=None,
+                           help="prompt-cache TTL target in seconds (default: provider profile, e.g. 280s for gemini-4-neon)")
+        g_agt.add_argument("--handoff-every", type=int, default=None,
+                           help="rotate session via <=15-line staged HANDOFF.md every N iterations (default: 18)")
+        g_agt.add_argument("--gpus", default=None,
+                           help="comma-separated GPU indices for GpuSlotPool parallel seed-panel dispatch (e.g. 0,1)")
+
+        g_saf = s.add_argument_group("Safety & Execution")
+        g_saf.add_argument("--require-vaccine", action="store_true", default=False,
+                           help="require an integrity-anchored passing .claude/state/grader-vaccine.json before starting")
+        g_saf.add_argument("--in-container", action="store_true",
+                           help="you state that nnloop runs in a container with no credentials and restricted network; "
+                                "required for an agent that edits unattended only with its approvals bypassed (cursor)")
+        g_saf.add_argument("--detach", action="store_true", help="run in the background, logging to experiments/loop/NAME/loop.log")
         s.set_defaults(fn=lambda a, n=name: cmd_run(a, n == "resume"))
     s = sub.add_parser("status")
     s.add_argument("--campaign")

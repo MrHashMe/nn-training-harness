@@ -76,9 +76,11 @@ def val_budget_main(argv: Optional[List[str]] = None) -> int:
         description="Report cumulative adaptive validation query budget and multiplicity margin multiplier.",
     )
     ap.add_argument("--root", default=".", help="Project root directory (default: .)")
+    ap.add_argument("--n-val", type=int, default=None, dest="n_val",
+                    help="Validation set size for adaptive-query sqrt(n_val) limit scaling")
     ap.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output (default)")
     args = ap.parse_args(argv)
-    out = val_budget_report(Path(args.root).resolve())
+    out = val_budget_report(Path(args.root).resolve(), n_val=args.n_val)
     print(json.dumps(out, indent=2, sort_keys=True))
     return 0 if out.get("ok") else 1
 

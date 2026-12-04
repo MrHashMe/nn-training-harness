@@ -993,8 +993,8 @@ def test_nnloop_v3_wiring_and_install_mcp(s: kitlib.Suite) -> None:
 
         # 7. H3 regression: rotated seed insertion order aligns paired e-value scores on shared seed keys
         from nnharness.decide import e_value_test
-        rot_base = {"1": 1.0, "2": 2.0, "3": 3.0}
-        rot_cand = {"2": 2.051, "3": 3.049, "1": 1.050}
+        rot_base = {"1": 1.0, "2": 2.0, "3": 3.0, "4": 4.0}
+        rot_cand = {"2": 2.051, "3": 3.049, "4": 4.050, "1": 1.050}
         al_b, al_c = nnloop.Campaign._align_evalue_scores(rot_base, rot_cand)
         ev_aligned = e_value_test(al_b, al_c, direction="maximize", alpha=0.05)
         ev_scrambled = e_value_test(
@@ -1010,8 +1010,8 @@ def test_nnloop_v3_wiring_and_install_mcp(s: kitlib.Suite) -> None:
         )
         _, pinned_blob = C_v4._poll_human_controls()
         s.check(
-            al_b == [1.0, 2.0, 3.0]
-            and al_c == [1.050, 2.051, 3.049]
+            al_b == [1.0, 2.0, 3.0, 4.0]
+            and al_c == [1.050, 2.051, 3.049, 4.050]
             and ev_aligned.get("reject_null") is True
             and ev_aligned.get("e_value", 0.0) > 20.0
             and ev_scrambled.get("reject_null") is False
@@ -1068,9 +1068,10 @@ def test_nnloop_v3_wiring_and_install_mcp(s: kitlib.Suite) -> None:
             "t8.int.v401_macos_regressions",
         )
 
-        # 9. v5.0.0 Universal Verification Engine integration: agy/gemini/--agent-pool, rate cap, ada-evolve, parsimony, vaccine gate, fencing, traces, HANDOFF/WIN_PATTERNS, install --agents agy --mcp, nn/expctl v5 CLI
+        # 9. v5/v6 Universal Verification Engine integration: real agy/gemini/codex CLI flags & cache telemetry
         agy_cmd = nnloop.agent_argv("agy", "agy", "worker", None, None, None, proj, False)
         gem_cmd = nnloop.agent_argv("gemini", "gemini", "worker", "gemini-4-neon", None, None, proj, False)
+        cod_cmd = nnloop.agent_argv("codex", "codex", "worker", "gpt-5", "high", None, proj, False)
         err_tb, warn_tb = nnloop.validate_agy_options("agy", "gemini-4-neon", "high", {"thinking_budget": 1024})
         err_xh, warn_xh = nnloop.validate_agy_options("agy", "gemini-4-neon", "xhigh", {})
         err_xh_pool, warn_xh_pool = nnloop.validate_agy_options(
@@ -1079,16 +1080,27 @@ def test_nnloop_v3_wiring_and_install_mcp(s: kitlib.Suite) -> None:
         parsed_agy = nnloop.parse_agy(
             _json.dumps({"type": "result", "result": "ok", "total_cost_usd": 0.12, "usage": {"input_tokens": 5000, "cached_input_tokens": 4500, "output_tokens": 200}}) + "\n"
         )
-        parsed_gem = nnloop.parse_gemini(_json.dumps({"response": "done", "usage": {"input_tokens": 300, "output_tokens": 50}}) + "\n")
+        parsed_gem = nnloop.parse_gemini(
+            _json.dumps({"response": "done", "stats": {"models": {"g": {"tokens": {"prompt": 300, "cached": 200, "candidates": 50}}}}}) + "\n"
+        )
+        parsed_cl = nnloop.parse_claude(
+            _json.dumps({"type": "result", "result": "ok", "total_cost_usd": 0.05, "usage": {"input_tokens": 100, "cache_read_input_tokens": 900, "output_tokens": 40}}) + "\n"
+        )
+        parsed_cx = nnloop.parse_codex(
+            _json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1000, "cached_input_tokens": 800, "output_tokens": 50}}) + "\n"
+        )
         s.check(
-            agy_cmd == ["agy", "--model", "gemini-4-neon", "--effort", "high"]
-            and gem_cmd[:2] == ["gemini", "-p"] and "-m" in gem_cmd
+            agy_cmd == ["agy", "-p", "--output-format", "stream-json", "--model", "gemini-4-neon", "--effort", "high"]
+            and gem_cmd[:2] == ["gemini", "-p"] and "--output-format" in gem_cmd and "--approval-mode" in gem_cmd and "-m" in gem_cmd
+            and "-c" in cod_cmd and "model_reasoning_effort=high" in cod_cmd
             and err_tb is not None and "thinking_budget" in err_tb
             and err_xh is None and warn_xh is not None and "70%" in warn_xh
             and err_xh_pool is None and warn_xh_pool is not None and "70%" in warn_xh_pool
             and parsed_agy["ok"] is True and parsed_agy["cached_tokens"] == 4500 and abs(parsed_agy["usd"] - 0.12) < 1e-6
-            and parsed_gem["ok"] is True and parsed_gem["tokens"] == 350,
-            "nnloop supports --agent agy & gemini, rejects deprecated thinking_budget fail-closed, and warns on neon xhigh (incl. agent_pool)",
+            and parsed_gem["ok"] is True and parsed_gem["tokens"] == 350 and parsed_gem["cached_tokens"] == 200
+            and parsed_cl["cached_tokens"] == 900 and parsed_cl["input_tokens"] == 1000 and parsed_cl["output_tokens"] == 40
+            and parsed_cx["cached_tokens"] == 800 and parsed_cx["input_tokens"] == 1000 and parsed_cx["output_tokens"] == 50,
+            "nnloop wires real agy/gemini/codex CLI flags, cache telemetry in all parsers, thinking_budget reject & neon xhigh warn",
             "t8.int.v5_agy_gemini",
         )
 
@@ -1201,18 +1213,28 @@ def test_nnloop_v3_wiring_and_install_mcp(s: kitlib.Suite) -> None:
             "t8.int.v5_nnloop_superpowers",
         )
 
-        # Install --agents agy --mcp (vendors all 27 nnharness .py modules) + symmetric --uninstall + nn/expctl v5 CLI
+        # Install --agents agy,gemini --mcp (vendors >=29 nnharness .py modules + static/ assets) + symmetric --uninstall + v6 CLI
         agy_proj = Path(td) / "agy_proj"
         agy_proj.mkdir()
         _sub.run(["git", "init", "-q"], cwd=agy_proj, check=True)
         r_agy_in = _sub.run(
-            [PY, str(KIT / "install.py"), "--target", str(agy_proj), "--agents", "agy", "--mcp", "--python-cmd", PY],
+            [PY, str(KIT / "install.py"), "--target", str(agy_proj), "--agents", "agy,gemini", "--mcp", "--python-cmd", PY],
             capture_output=True, text=True, timeout=60,
         )
         vend_cnt = len(list((agy_proj / ".claude" / "nnharness").glob("*.py")))
-        agy_hooks_ok = (agy_proj / ".agent" / "hooks.json").is_file() and "nn_guard.py" in (agy_proj / ".agent" / "hooks.json").read_text(encoding="utf-8")
-        agy_rule_ok = (agy_proj / ".agent" / "rules" / "nn-training.md").is_file()
-        agy_mcp_ok = (agy_proj / ".agent" / "mcp.json").is_file() and "nn-training" in (agy_proj / ".agent" / "mcp.json").read_text(encoding="utf-8")
+        static_ok = (agy_proj / ".claude" / "nnharness" / "static" / "index.html").is_file()
+        agy_hj = _json.loads((agy_proj / ".agents" / "hooks.json").read_text(encoding="utf-8")) if (agy_proj / ".agents" / "hooks.json").is_file() else {}
+        agy_hooks_ok = (
+            "nn-training-harness" in agy_hj
+            and "../.claude/hooks/nn_guard.py" in _json.dumps(agy_hj["nn-training-harness"].get("PreToolUse"))
+            and isinstance(agy_hj["nn-training-harness"].get("SessionStart"), list)
+            and "command" in (agy_hj["nn-training-harness"]["SessionStart"][0] if agy_hj["nn-training-harness"].get("SessionStart") else {})
+        )
+        agy_rule_ok = (agy_proj / ".agents" / "rules" / "nn-training.md").is_file()
+        agy_mj = _json.loads((agy_proj / ".agents" / "mcp_config.json").read_text(encoding="utf-8")) if (agy_proj / ".agents" / "mcp_config.json").is_file() else {}
+        agy_mcp_ok = "nn-training" in (agy_mj.get("mcpServers") or {}) and "type" not in agy_mj["mcpServers"]["nn-training"]
+        gem_sj = _json.loads((agy_proj / ".gemini" / "settings.json").read_text(encoding="utf-8")) if (agy_proj / ".gemini" / "settings.json").is_file() else {}
+        gem_ok = "BeforeTool" in (gem_sj.get("hooks") or {}) and "nn-training" in (gem_sj.get("mcpServers") or {})
         r_agy_un = _sub.run(
             [PY, str(KIT / "install.py"), "--target", str(agy_proj), "--uninstall"],
             capture_output=True, text=True, timeout=60,
@@ -1221,6 +1243,10 @@ def test_nnloop_v3_wiring_and_install_mcp(s: kitlib.Suite) -> None:
         init_j = _json.loads(r_init_ls.stdout) if r_init_ls.returncode == 0 else {}
         r_gc_h = _sub.run([PY, "-m", "nnharness.cli", "grader-check", "--help"], capture_output=True, text=True, env=env, timeout=30)
         r_rl_h = _sub.run([PY, "-m", "nnharness.cli", "export-rl", "--help"], capture_output=True, text=True, env=env, timeout=30)
+        r_sync_h = _sub.run([PY, "-m", "nnharness.cli", "sync", "--help"], capture_output=True, text=True, env=env, timeout=30)
+        r_exp_h = _sub.run([PY, str(KIT / ".claude/skills/nn-training/scripts/expctl.py"), "--help"], capture_output=True, text=True, env=env, timeout=30)
+        r_root_after = _sub.run([PY, "-m", "nnharness.cli", "val-budget", "--root", str(proj), "--n-val", "500"], capture_output=True, text=True, env=env, timeout=30)
+        r_root_before = _sub.run([PY, "-m", "nnharness.cli", "--root", str(proj), "val-budget", "--n-val", "500"], capture_output=True, text=True, env=env, timeout=30)
         bf_p, cf_p = Path(td) / "base_p.py", Path(td) / "cand_p.py"
         bf_p.write_text("def f(x):\n    y = x + 1\n    z = y * 2\n    return z - 2\n", encoding="utf-8")
         cf_p.write_text("def f(x):\n    return x * 2\n", encoding="utf-8")
@@ -1232,16 +1258,78 @@ def test_nnloop_v3_wiring_and_install_mcp(s: kitlib.Suite) -> None:
         )
         par_j = _json.loads(r_par.stdout) if r_par.returncode == 0 else {}
         s.check(
-            r_agy_in.returncode == 0 and vend_cnt >= 27 and agy_hooks_ok and agy_rule_ok and agy_mcp_ok
+            r_agy_in.returncode == 0 and vend_cnt >= 29 and static_ok and agy_hooks_ok and agy_rule_ok and agy_mcp_ok and gem_ok
             and r_agy_un.returncode == 0
-            and not (agy_proj / ".agent" / "hooks.json").exists()
-            and not (agy_proj / ".agent" / "mcp.json").exists()
-            and not (agy_proj / ".agent" / "rules" / "nn-training.md").exists()
+            and not (agy_proj / ".agents" / "hooks.json").exists()
+            and not (agy_proj / ".agents" / "mcp_config.json").exists()
+            and not (agy_proj / ".agents" / "rules" / "nn-training.md").exists()
+            and not (agy_proj / ".gemini" / "settings.json").exists()
             and r_init_ls.returncode == 0 and len(init_j.get("templates") or []) == 6
-            and r_gc_h.returncode == 0 and r_rl_h.returncode == 0
+            and r_gc_h.returncode == 0 and r_rl_h.returncode == 0 and r_sync_h.returncode == 0
+            and r_exp_h.returncode == 0 and "_supervise" not in r_exp_h.stdout
+            and r_root_after.returncode == 0 and r_root_before.returncode == 0
             and r_par.returncode == 0 and par_j.get("decision") == "keep_simpler",
-            f"install.py --agents agy --mcp (vendored={vend_cnt}) + symmetric --uninstall + v5 nn/expctl CLI (init/grader-check/export-rl/decide --parsimony) PASS",
+            f"install.py --agents agy,gemini --mcp (vendored={vend_cnt}+static) + symmetric --uninstall + v6 nn CLI (global --root, sync, hidden _supervise, --n-val) PASS",
             "t8.int.v5_install_agy_cli",
+        )
+
+        # 10. v6.0.0 nnloop 6 wiring fixes: MetaScratchpad resume ("wins"), SafeHalving rung-0 early cut,
+        # parsimony/ada-evolve Seed 0, Pareto missing-obj no wall_s fallback, ProposalScreener no self-reject, grouped help
+        C_v6 = nnloop.Campaign(proj, cfg, "t8v6", None)
+        C_v6.dir.mkdir(parents=True, exist_ok=True)
+        C_v6.st = {
+            "agent": "claude",
+            "kept_commit": base_sha,
+            "base_commit": base_sha,
+            "start_mean": 1.7,
+            "baseline": {"mean": 1.7, "scores": {"1": 1.7, "2": 1.7}},
+            "margin": 0.01,
+            "tried": [],
+            "topology": "linear",
+            "safe_halving": True,
+            "parsimony": True,
+            "novelty_threshold": 0.88,
+            "proposal_batch": 2,
+            "counters": {"runs": 0, "elapsed_s": 0.0, "gpu_s": 0.0, "usd": 0.0, "tokens": 0, "sessions": 0},
+        }
+        C_v6._init_search_helpers()
+        C_v6.meta_scratchpad.record_win(iteration=1, commit=base_sha, gain=0.05, summary="cosine warmup", tags=["linear"])
+        C_v6._save_v3_search_state()
+        # Reload MetaScratchpad from disk -> MUST restore "wins" across topologies!
+        C_v6_re = nnloop.Campaign(proj, cfg, "t8v6", None)
+        C_v6_re.st = dict(C_v6.st)
+        C_v6_re._init_search_helpers()
+        ms_resumed_ok = C_v6_re.meta_scratchpad is not None and len(C_v6_re.meta_scratchpad.to_dict().get("wins") or []) == 1
+        # SafeHalving rung-0 pruning: register 2 good candidates first, 3rd worse candidate MUST be pruned at rung 0!
+        C_v6.safe_halving.register("iter-001", rung=1, score=1.50, cost_s=1.0)
+        C_v6.safe_halving.register("iter-002", rung=1, score=1.55, cost_s=1.0)
+        proc_bad, why_bad, _ = C_v6._should_keep_seed0(1, 1.80, None, C_v6.st["baseline"], -1, base_sha, base_sha, [], None, 3)
+        halv_pruned_ok = (proc_bad is False) and ("SafeHalvingScheduler" in why_bad)
+        # Parsimony Seed 0 tie band: simpler commit scoring within -tie_epsilon on Seed 0 MUST proceed!
+        C_v6.safe_halving = None
+        C_v6.wt = mf_wt
+        (mf_wt / "a.py").write_text("def a(x):\n    return x\n", encoding="utf-8")
+        _sub.run(["git", "commit", "-q", "-am", "simpler_a"], cwd=mf_wt, check=True)
+        mf_simp = _sub.check_output(["git", "rev-parse", "HEAD"], cwd=mf_wt, text=True).strip()
+        proc_simp, _, _ = C_v6._should_keep_seed0(1, 1.703, None, C_v6.st["baseline"], -1, mf_base, mf_simp, ["a.py"], None, 4)
+        # ProposalScreener batch: 1 valid + 1 syntax-broken -> selects valid WITHOUT self-rejecting via NoveltyFilter!
+        scr_batch = C_v6._screen_proposal_candidates(5, mf_base, [
+            {"id": "p1_bad", "commit": mf_syn, "changed": ["a.py", "b.py"], "diff": "diff bad", "title": "bad"},
+            {"id": "p2_good", "commit": mf_simp, "changed": ["a.py"], "diff": "diff --git a/a.py b/a.py\n+return x\n", "title": "simp"},
+        ])
+        # Pareto missing non-wall_s objective MUST NOT silently substitute wall_s
+        C_v6.pareto = ParetoArchive(objectives=[("val_loss", "minimize"), ("peak_vram_gb", "minimize")])
+        pm_missing = C_v6._pareto_metrics_for(1.6, [])
+        pareto_no_fake_ok = "peak_vram_gb" not in pm_missing
+        # Grouped nnloop start --help
+        r_loop_h = _sub.run([PY, str(KIT / ".claude/skills/nn-training/scripts/nnloop.py"), "start", "--help"], capture_output=True, text=True, timeout=30)
+        grouped_h_ok = all(g in r_loop_h.stdout for g in ("Budgets & Limits", "Search & Optimization", "Agents & Routing", "Safety & Execution"))
+        s.check(
+            ms_resumed_ok and halv_pruned_ok and proc_simp is True
+            and scr_batch.get("winner") is not None and scr_batch["winner"]["id"] == "p2_good" and scr_batch.get("rejected") == 1
+            and pareto_no_fake_ok and grouped_h_ok,
+            "v6.0.0 nnloop wiring fixes PASS (MetaScratchpad resume, SafeHalving rung-0 cut, parsimony Seed 0, batch screener no self-reject, Pareto no wall_s spoof, grouped help)",
+            "t8.int.v6_nnloop_wiring_and_cli",
         )
 
 

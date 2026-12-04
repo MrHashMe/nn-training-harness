@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nnharness"
-version = "5.0.0"
+version = "6.0.0"
 description = "Integrity, experiment control, independent verification, and SOTA ML workflow harness for AI coding agents (pure Python 3.8+ stdlib)."
 readme = "README.md"
 license = {text = "MIT"}
@@ -58,3 +58,19 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+exclude = ["nnharness._kit_data*"]
+
+[tool.setuptools.package-data]
+nnharness = [
+    "static/*",
+    "_kit_data/*",
+    "_kit_data/benchmarks/*",
+    "_kit_data/tools/*",
+    "_kit_data/.claude/*",
+    "_kit_data/.claude/hooks/*",
+    "_kit_data/.claude/agents/*",
+    "_kit_data/.claude/skills/nn-training/*",
+    "_kit_data/.claude/skills/nn-training/scripts/*",
+    "_kit_data/.claude/skills/nn-training/references/*",
+    "_kit_data/.claude/skills/nn-training/templates/*",
+]

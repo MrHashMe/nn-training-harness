@@ -123,7 +123,13 @@ def _bootstrap_nnharness():
             if s not in sys.path:
                 sys.path.insert(0, s)
             return True
-    return False
+    try:
+        import importlib.util
+        if importlib.util.find_spec("nnharness") is not None:
+            return True
+    except Exception:
+        pass
+    return "nnharness" in sys.modules
 
 
 _HAS_NNHARNESS = _bootstrap_nnharness()
@@ -144,6 +150,7 @@ if _HAS_NNHARNESS:
         write_claim as _nh_write_claim,
     )
     from nnharness.leak_audit import (  # noqa: E402
+        group_overlap_audit as _nh_group_audit,
         heldout_label_perturbation_test as _nh_label_leak,
         near_duplicate_audit as _nh_near_dup,
         single_column_leak_audit as _nh_col_leak,
@@ -197,7 +204,7 @@ else:
 
     _nh_freeze = _nh_verify = _nh_write_claim = _nh_score_run = _nh_decide = _nh_mde = _nh_missing
     _nh_plan = _nh_profile = _nh_export_check = _nh_wrap = _nh_ls = _nh_report = _nh_doctor = _nh_missing
-    _nh_near_dup = _nh_col_leak = _nh_time_audit = _nh_label_leak = _nh_missing
+    _nh_group_audit = _nh_near_dup = _nh_col_leak = _nh_time_audit = _nh_label_leak = _nh_missing
 
 SCHEMA_STATUS = "expctl.status/v1"
 SCHEMA_MANIFEST = "expctl.manifest/v1"
@@ -3869,7 +3876,7 @@ def cmd_val_budget(args):
 
     root = find_root(args.root)
     cfg = load_config(root)
-    out = val_budget_report(root, cfg)
+    out = val_budget_report(root, cfg, n_val=getattr(args, "n_val", None))
     print(json.dumps(clean(out), indent=1))
     return 0 if out.get("ok") else 1
 
@@ -4524,8 +4531,12 @@ def cmd_audit_splits(args):
         cl = _nh_col_leak(split_paths[tr_name], args.target_col, auc_threshold=float(getattr(args, "auc_threshold", 0.90)))
         res["single_column_leak"] = cl
         ok_all = ok_all and bool(cl["ok"])
+    if getattr(args, "group_col", None):
+        ga = _nh_group_audit(split_paths, args.group_col)
+        res["group_overlap"] = ga
+        ok_all = ok_all and bool(ga["ok"])
     if getattr(args, "time_col", None):
-        ta = _nh_time_audit(split_paths, args.time_col)
+        ta = _nh_time_audit(split_paths, args.time_col, embargo=float(getattr(args, "embargo", 0.0) or 0.0))
         res["temporal_order"] = ta
         ok_all = ok_all and bool(ta["ok"])
     if getattr(args, "label_leak_cmd", None):
@@ -4779,22 +4790,21 @@ def cmd_selftest(args):
     agents = (read_json(root / ".claude" / "nn-training.manifest.json") or {}).get("agents") or ["claude"]
     hook_files = {"claude": (".claude/settings.json", ".claude/settings.local.json"),
                   "codex": (".codex/hooks.json",), "cursor": (".cursor/hooks.json",),
-                  "agy": (".agent/hooks.json",)}
+                  "agy": (".agents/hooks.json", ".agent/hooks.json"),
+                  "gemini": (".gemini/settings.json",)}
 
     def hooks_text(base, agent):
         txt = ""
         for rel in hook_files.get(agent, ()):
             sj = read_json(base / rel)
             if isinstance(sj, dict) and "_error" not in sj:
-                txt += json.dumps(sj.get("hooks") or {})
+                if agent == "agy" and "hooks" not in sj:
+                    txt += json.dumps(sj)
+                else:
+                    txt += json.dumps(sj.get("hooks") or {})
         return txt
 
     for agent in agents:
-        if agent == "gemini":
-            add("gemini instructions installed (GEMINI.md + .agents/skills)",
-                (root / "GEMINI.md").is_file() and (root / ".agents" / "skills" / "nn-training" / "SKILL.md").is_file(),
-                "gemini: GEMINI.md + .agents/skills/nn-training/SKILL.md (advisory; no native PreToolUse hook)")
-            continue
         txt = hooks_text(root, agent)
         where = "project settings" if agent == "claude" else hook_files.get(agent, ("?",))[0]
         add(f"guard hook registered in {where}", "nn_guard.py" in txt, f"{agent}: -> .claude/hooks/nn_guard.py")
@@ -4919,7 +4929,12 @@ def cmd_selftest(args):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="expctl", description=__doc__.split("\n\n")[0])
     ap.add_argument("--root", help="project root (default: $CLAUDE_PROJECT_DIR or nearest dir with .claude/nn-training.json / .git)")
-    sub = ap.add_subparsers(dest="command")
+    _PUBLIC_CMDS = (
+        "status,launch,stop,resume,watch,curve,compare,score,freeze,verify,sign,val-budget,"
+        "grader-check,init,export-rl,alerts,finalize,mcp,ui,decide,plan,profile,export-check,"
+        "wrap,ls,report,doctor,final-eval,audit-splits,hash,selftest,env"
+    )
+    sub = ap.add_subparsers(dest="command", metavar="{" + _PUBLIC_CMDS + "}")
 
     s = sub.add_parser("status", help="overview of runs/studies/alerts (JSON by default)")
     s.add_argument("--brief", action="store_true", help="short human/LLM-readable text")
@@ -5043,6 +5058,8 @@ def main(argv=None):
     s.set_defaults(fn=cmd_sign)
 
     s = sub.add_parser("val-budget", help="report cumulative adaptive validation query budget and multiplicity margin multiplier")
+    s.add_argument("--n-val", type=int, default=None, dest="n_val",
+                   help="validation set size for adaptive-query sqrt(n_val) limit scaling")
     s.add_argument("--json", action="store_true", dest="as_json", help="emit JSON output (default)")
     s.set_defaults(fn=cmd_val_budget)
 
@@ -5185,7 +5202,9 @@ def main(argv=None):
     s.add_argument("--near-dup-threshold", type=float, default=0.85)
     s.add_argument("--target-col", help="run single-column ROC-AUC leak audit (<0.90) on training split")
     s.add_argument("--auc-threshold", type=float, default=0.90)
+    s.add_argument("--group-col", help="check entity/user/patient/scaffold group-ID overlap across splits")
     s.add_argument("--time-col", help="verify monotonic temporal split ordering (train <= val <= test)")
+    s.add_argument("--embargo", type=float, default=0.0, help="required forward-horizon embargo gap for --time-col (default: 0.0)")
     s.add_argument("--label-leak-cmd", help="held-out-label perturbation test command ({train}, {heldout}, {out})")
     s.set_defaults(fn=cmd_audit_splits)
 

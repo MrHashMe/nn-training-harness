@@ -1021,6 +1021,53 @@ def test_nnloop_v3_wiring_and_install_mcp(s: kitlib.Suite) -> None:
             "t8.int.v4_audit_regressions",
         )
 
+        # 8. v4.0.1 macOS Seatbelt hotfix regressions: ~/ symlink-dir canonicalization in expctl.path_matches + temp Seatbelt dir
+        import os as _os
+        import tempfile as _tf
+        orig_exp = _os.path.expanduser
+        orig_real = _os.path.realpath
+
+        def _fake_exp(p):
+            s_p = str(p)
+            if s_p == "~":
+                return "/var/tmp/nnkit-vault-fake"
+            if s_p.startswith("~/"):
+                return "/var/tmp/nnkit-vault-fake/" + s_p[2:]
+            return orig_exp(p)
+
+        def _fake_real(p):
+            s_p = str(p).replace("\\", "/")
+            if s_p.startswith("/var/tmp/"):
+                return "/private" + s_p
+            return orig_real(p)
+
+        _os.path.expanduser = _fake_exp
+        _os.path.realpath = _fake_real
+        try:
+            m_tilde_real = nnloop.expctl.path_matches(
+                "/private/var/tmp/nnkit-vault-fake/held.vault/labels.csv", ["~/held.vault/**"]
+            )
+            m_tilde_raw = nnloop.expctl.path_matches(
+                "~/held.vault/labels.csv", ["~/held.vault/**"]
+            )
+            m_abs_real = nnloop.expctl.path_matches(
+                "/private/var/tmp/nnkit-vault-fake/held.vault/labels.csv", ["/var/tmp/nnkit-vault-fake/held.vault/*.csv"]
+            )
+        finally:
+            _os.path.expanduser = orig_exp
+            _os.path.realpath = orig_real
+        sb_d = nnloop.Campaign._seatbelt_dir()
+        fresh_c = nnloop.Campaign(proj, cfg, "uncreated-camp", None)
+        s.check(
+            m_tilde_real == "~/held.vault/**"
+            and m_tilde_raw == "~/held.vault/**"
+            and m_abs_real == "/var/tmp/nnkit-vault-fake/held.vault/*.csv"
+            and sb_d.parent == Path(_tf.gettempdir())
+            and not fresh_c.dir.exists(),
+            "v4.0.1 expctl.path_matches canonicalizes ~/ & /var->/private/var realpaths and Seatbelt uses tempdir without creating campaign dir",
+            "t8.int.v401_macos_regressions",
+        )
+
 
 def test_pareto_archive(s: kitlib.Suite) -> None:
     print("== 9. ParetoArchive (Exact 2D/3D Hypervolume, Dominance, Crowding & Round-Trip) ==")

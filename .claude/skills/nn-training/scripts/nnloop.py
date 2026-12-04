@@ -40,6 +40,7 @@ import stat
 import statistics
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -1175,6 +1176,15 @@ class Campaign:
         if changed:
             raise Stop(f"safeguard: protected file(s) changed since the campaign started: {', '.join(changed[:6])}")
 
+    @staticmethod
+    def _seatbelt_dir() -> Path:
+        """Temp directory for generated macOS Seatbelt .sb profiles.
+        Kept outside `self.dir` so `Campaign.__init__()` never creates `experiments/loop/<name>`
+        before `nnloop start` completes preflight validation."""
+        d = Path(tempfile.gettempdir()) / "nnharness-seatbelt"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
     def sandbox(self, train):
         """OS confinement prefix: Linux bubblewrap or macOS Seatbelt (`sandbox-exec`).
         No network, file system read-only except worktree/run_dir/tmp, sealed paths hidden.
@@ -1183,8 +1193,7 @@ class Campaign:
             try:
                 from nnharness.protection import generate_seatbelt_profile, has_seatbelt, seatbelt_command
                 if has_seatbelt():
-                    sb_dir = self.dir / ".sandbox"
-                    sb_dir.mkdir(parents=True, exist_ok=True)
+                    sb_dir = self._seatbelt_dir()
                     prof = generate_seatbelt_profile(
                         self.root,
                         self.cfg,
@@ -1193,9 +1202,10 @@ class Campaign:
                     )
                     if train:
                         prof = self._seatbelt_with_run_dir_param(prof)
-                    sb_hash = hashlib.sha256(prof.encode("utf-8")).hexdigest()[:8]
+                    sb_hash = hashlib.sha256(prof.encode("utf-8")).hexdigest()[:12]
                     sb_path = sb_dir / (f"train-{sb_hash}.sb" if train else f"eval-{sb_hash}.sb")
-                    write_text(sb_path, prof)
+                    if not sb_path.is_file():
+                        write_text(sb_path, prof)
                     sb_real = os.path.realpath(sb_dir)
                     probe = (
                         ["sandbox-exec", "-D", f"RUN_DIR={sb_dir}", "-D", f"RUN_DIR_REAL={sb_real}", "-f", str(sb_path), "--", "/usr/bin/true"]
@@ -1389,18 +1399,7 @@ class Campaign:
         if os.path.basename(self.box_eval[0]) == "sandbox-exec" and expctl._HAS_NNHARNESS:
             try:
                 from nnharness.protection import _sb_escape, _sb_path_variants, generate_seatbelt_profile, seatbelt_command
-                sb_dir = self.dir / ".sandbox"
-                sb_dir.mkdir(parents=True, exist_ok=True)
-                key_src = json.dumps(
-                    {
-                        "run_dir": os.path.realpath(str(run_dir)),
-                        "hide_paths": sorted(hide_paths),
-                        "extra_writables": sorted(os.path.realpath(str(w)) for w in extra_writable_paths),
-                    },
-                    sort_keys=True,
-                ).encode("utf-8")
-                sb_hash = hashlib.sha256(key_src).hexdigest()[:8]
-                sb_path = sb_dir / f"eval-{Path(run_dir).name}-{sb_hash}.sb"
+                sb_dir = self._seatbelt_dir()
                 # Hide ONLY final-eval-only sealed paths so the loop's own evaluator can score on its split
                 eval_cfg = dict(self.cfg, sealed_paths=hide_paths)
                 prof = generate_seatbelt_profile(self.root, eval_cfg, worktree=None, run_dir=Path(run_dir))
@@ -1413,7 +1412,10 @@ class Campaign:
                     rule = ";; Loop eval_writable paths\n(allow file-write*\n" + "\n".join(extra_w) + "\n)\n\n"
                     marker = ";; Protect harness state"
                     prof = prof.replace(marker, rule + marker, 1) if marker in prof else (prof + "\n" + rule)
-                write_text(sb_path, prof)
+                sb_hash = hashlib.sha256(prof.encode("utf-8")).hexdigest()[:12]
+                sb_path = sb_dir / f"eval-{Path(run_dir).name}-{sb_hash}.sb"
+                if not sb_path.is_file():
+                    write_text(sb_path, prof)
                 return seatbelt_command(sb_path, [])
             except Exception:  # noqa: BLE001
                 return list(self.box_eval)
@@ -1575,13 +1577,14 @@ class Campaign:
             elif box_cmd and os.path.basename(box_cmd[0]) == "sandbox-exec" and run_wt != self.wt and expctl._HAS_NNHARNESS:
                 try:
                     from nnharness.protection import generate_seatbelt_profile
-                    sb_dir = self.dir / ".sandbox"
-                    sb_dir.mkdir(parents=True, exist_ok=True)
-                    sb_p = sb_dir / f"train-{run_wt.name}.sb"
+                    sb_dir = self._seatbelt_dir()
                     prof = self._seatbelt_with_run_dir_param(
                         generate_seatbelt_profile(self.root, self.cfg, worktree=run_wt, run_dir=None)
                     )
-                    write_text(sb_p, prof)
+                    sb_hash = hashlib.sha256(prof.encode("utf-8")).hexdigest()[:12]
+                    sb_p = sb_dir / f"train-{run_wt.name}-{sb_hash}.sb"
+                    if not sb_p.is_file():
+                        write_text(sb_p, prof)
                     box_cmd = ["sandbox-exec", "-D", "RUN_DIR={run_dir}", "-D", "RUN_DIR_REAL={run_dir_real}", "-f", str(sb_p), "--"]
                 except Exception:  # noqa: BLE001
                     pass

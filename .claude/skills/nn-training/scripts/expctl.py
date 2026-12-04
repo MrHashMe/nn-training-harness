@@ -1022,13 +1022,28 @@ def path_matches(rel: str, patterns):
         return None
     low = rel.lower() if NOCASE else rel
     for p in patterns or []:
-        p2 = os.path.expanduser(str(p).strip()).replace("\\", "/")
-        p2 = p2[2:] if p2.startswith("./") else p2.lstrip("/")  # was: /held/** matched no path, rel has no first slash
-        base = p2[:-3] if p2.endswith("/**") else p2.rstrip("/")
-        b = base.lower() if NOCASE else base
-        if _glob_re(p2).match(rel) or low == b or (
-                not any(ch in base for ch in "*?[") and low.startswith(b + "/")):
-            return p
+        p_raw = str(p).strip()
+        p_exp = os.path.expanduser(p_raw).replace("\\", "/")
+        cands = [p_exp]
+        if p_raw == "~" or p_raw.startswith(("~/", "~\\")):
+            home_raw = os.path.expanduser("~").replace("\\", "/").rstrip("/")
+            home_real = os.path.realpath(home_raw).replace("\\", "/").rstrip("/")
+            if home_real and home_real != home_raw and p_exp.startswith(home_raw):
+                cands.append(home_real + p_exp[len(home_raw):])
+            cands.append(p_raw.replace("\\", "/"))
+        elif p_exp.startswith("/"):
+            head_lit = re.split(r"[*?\[]", p_exp)[0].rstrip("/")
+            if head_lit and head_lit != "/":
+                head_real = os.path.realpath(head_lit).replace("\\", "/").rstrip("/")
+                if head_real and head_real != head_lit:
+                    cands.append(head_real + p_exp[len(head_lit):])
+        for p2 in cands:
+            p2 = p2[2:] if p2.startswith("./") else p2.lstrip("/")  # was: /held/** matched no path, rel has no first slash
+            base = p2[:-3] if p2.endswith("/**") else p2.rstrip("/")
+            b = base.lower() if NOCASE else base
+            if _glob_re(p2).match(rel) or low == b or (
+                    not any(ch in base for ch in "*?[") and low.startswith(b + "/")):
+                return p
     return None
 
 

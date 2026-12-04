@@ -1425,6 +1425,7 @@ def test_v4_ci_plugins_gepa_and_profiles(s: kitlib.Suite) -> None:
         and "nn --version" in rel_txt and "nn --help" in rel_txt and "nn alerts --json" in rel_txt
         and "tools/release_bundle.py" in rel_txt
         and "gh release create" in rel_txt
+        and '--repo "$GITHUB_REPOSITORY"' in rel_txt
         and "pypa/gh-action-pypi-publish@" in rel_txt
         and "id-token: write" in rel_txt
         and "vars.ENABLE_PYPI_PUBLISH == 'true'" in rel_txt,
@@ -1442,16 +1443,17 @@ def test_v4_ci_plugins_gepa_and_profiles(s: kitlib.Suite) -> None:
     plug_skills_ok = bool(plug.get("skills")) and all((KIT / str(p)).resolve().exists() for p in (plug.get("skills") or []))
     plug_agents_ok = bool(plug.get("agents")) and all((KIT / str(p)).resolve().exists() for p in (plug.get("agents") or []))
     hooks_blob = json.dumps(plug.get("hooks") or {})
+    from nnharness.version import VERSION as _NN_VER
     s.check(
         plug.get("name") == "nn-training-harness"
-        and plug.get("version") == "4.0.0"
+        and plug.get("version") == _NN_VER
         and plug.get("license") == "MIT"
         and plug.get("repository") == "https://github.com/MrHashMe/nn-training-harness"
         and plug_skills_ok and plug_agents_ok
         and "nn_guard.py" in hooks_blob and "nn_posttool.py" in hooks_blob and "nn_session_status.py" in hooks_blob
         and mcp_nn.get("type") == "stdio" and mcp_nn.get("readOnly") is True and "mcp" in (mcp_nn.get("args") or [])
         and len(mkt_plugins) >= 1 and mkt_plugins[0].get("name") == "nn-training-harness"
-        and mkt_plugins[0].get("version") == "4.0.0" and mkt_plugins[0].get("license") == "MIT"
+        and mkt_plugins[0].get("version") == _NN_VER and mkt_plugins[0].get("license") == "MIT"
         and mkt_plugins[0].get("source") == "./",
         ".claude-plugin/plugin.json & marketplace.json validate cleanly with real skill/agent/hook paths and read-only nn mcp",
         "t9.v4.plugin_manifests",

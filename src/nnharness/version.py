@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-VERSION = "4.0.0"
+VERSION = "4.0.1"
 SCHEMA_VERSION = 4
 MIN_PYTHON: Tuple[int, int] = (3, 8)
 

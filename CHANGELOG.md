@@ -3,6 +3,13 @@
 All notable changes to `nn-training-harness` are documented here.
 Historical per-round upgrade diaries prior to v2.0.0 are frozen under `docs/upgrade/REPORT.md` and `docs/upgrade/PROGRESS.md`.
 
+## [4.0.1] — 2026-12-04 (`main`)
+
+### CI & macOS Seatbelt Hotfixes
+- **GitHub Release Workflow (`.github/workflows/release.yml`):** Pass `--repo "$GITHUB_REPOSITORY"` to `gh release view`, `gh release upload`, and `gh release create` inside the `Publish GitHub Release` job so tag pushes publish releases cleanly without a local `.git` checkout.
+- **macOS Seatbelt Temp Dir (`nnloop.py`):** Store generated `.sb` profiles under `<tempdir>/nnharness-seatbelt/` instead of creating `experiments/loop/<campaign>/.sandbox` during `Campaign.__init__()`, ensuring failed preflight refusals leave `experiments/loop/<campaign>` completely untouched.
+- **macOS `~/` Symlink Canonicalization (`expctl.py::path_matches`):** Canonicalize expanded `~/` and absolute pattern prefixes via `os.path.realpath` so macOS symlinked home/temp roots (`/var/tmp` -> `/private/var/tmp`) match realpath-resolved sealed paths identically to Linux.
+
 ## [4.0.0] — 2026-12-04 (`feat/v4-sota`)
 
 ### Adaptive-Overfitting Defense & Zero-Trust Ed25519 Signing

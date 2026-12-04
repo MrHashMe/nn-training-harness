@@ -121,10 +121,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" dist/* dist-bundle/* --clobber
+          if gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" dist/* dist-bundle/* --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$TAG_NAME" dist/* dist-bundle/* \
+              --repo "$GITHUB_REPOSITORY" \
               --title "nn-training-harness $TAG_NAME" \
               --generate-notes \
               --verify-tag

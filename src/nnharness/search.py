@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import re
 import threading
 import time
@@ -2143,3 +2144,597 @@ class AsyncPlanPrefetcher:
 
     def __exit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> None:
         self.close(wait=False)
+
+
+# ------------------------------------------------------------------ 12. Multi-Objective Pareto Archive (Exact HV)
+class ParetoArchive:
+    """Multi-objective non-dominated Pareto frontier archive with exact 2D/3D hypervolume.
+
+    Configured with `objectives` such as:
+        [("val_bpb", "minimize"), ("tok_per_s", "maximize"), ("peak_vram_gb", "minimize")]
+    and optional `ref_point`. Computes exact dominated hypervolume via sweep-line (2D) and
+    z-slice sweep (3D), falling back to fixed-seed Monte Carlo integration for >3D.
+    """
+
+    def __init__(
+        self,
+        objectives: Sequence[Tuple[str, str]],
+        ref_point: Optional[Any] = None,
+        *,
+        mc_samples: int = 8192,
+        mc_seed: int = 42,
+    ):
+        objs: List[Tuple[str, str]] = []
+        seen_names: Set[str] = set()
+        for item in objectives or ():
+            if not isinstance(item, (tuple, list)) or len(item) != 2:
+                raise ValueError(f"Each objective must be a (name, direction) pair, got {item!r}")
+            name = str(item[0]).strip()
+            direction = str(item[1]).strip().lower()
+            if not name:
+                raise ValueError("Objective name must be non-empty")
+            if name in seen_names:
+                raise ValueError(f"Duplicate objective name: {name!r}")
+            if direction not in ("minimize", "maximize"):
+                raise ValueError(f"Objective direction must be 'minimize' or 'maximize', got {direction!r}")
+            seen_names.add(name)
+            objs.append((name, direction))
+        if not objs:
+            raise ValueError("ParetoArchive requires at least one objective")
+
+        self.objectives: List[Tuple[str, str]] = objs
+        self._signs: List[float] = [1.0 if d == "maximize" else -1.0 for _, d in objs]
+        self.mc_samples = max(256, int(mc_samples))
+        self.mc_seed = int(mc_seed)
+
+        self.ref_point: Optional[List[float]] = None
+        if ref_point is not None:
+            self.ref_point = self._coerce_vector(ref_point)
+
+        self._frontier: Dict[str, Dict[str, Any]] = {}
+        self._seen_min_y: Optional[List[float]] = None
+        self._seen_max_y: Optional[List[float]] = None
+
+    def _coerce_vector(self, raw: Any) -> List[float]:
+        if isinstance(raw, dict):
+            vec: List[float] = []
+            for name, _ in self.objectives:
+                if name not in raw:
+                    raise ValueError(f"Missing objective {name!r} in metrics")
+                fv = _finite_float(raw[name])
+                if fv is None:
+                    raise ValueError(f"Non-finite value for objective {name!r}: {raw[name]!r}")
+                vec.append(fv)
+            return vec
+        if isinstance(raw, (list, tuple)):
+            if len(raw) != len(self.objectives):
+                raise ValueError(f"Expected {len(self.objectives)} objective values, got {len(raw)}")
+            out: List[float] = []
+            for idx, v in enumerate(raw):
+                fv = _finite_float(v)
+                if fv is None:
+                    raise ValueError(f"Non-finite objective value at index {idx}: {v!r}")
+                out.append(fv)
+            return out
+        raise TypeError(f"Expected metric dict or sequence of floats, got {type(raw).__name__}")
+
+    def _to_max_space(self, raw: Any) -> List[float]:
+        vec = self._coerce_vector(raw)
+        return [s * v for s, v in zip(self._signs, vec)]
+
+    def dominates(self, a: Any, b: Any) -> bool:
+        """Return True iff point `a` Pareto-dominates point `b` (>= on all objectives, > on at least one)."""
+        ya = self._to_max_space(a)
+        yb = self._to_max_space(b)
+        strictly_better = False
+        for va, vb in zip(ya, yb):
+            if va < vb:
+                return False
+            if va > vb:
+                strictly_better = True
+        return strictly_better
+
+    def _effective_ref_max(self, extra_y: Optional[List[float]] = None) -> List[float]:
+        if self.ref_point is not None:
+            return [s * v for s, v in zip(self._signs, self.ref_point)]
+        lo = list(self._seen_min_y) if self._seen_min_y is not None else None
+        hi = list(self._seen_max_y) if self._seen_max_y is not None else None
+        if extra_y is not None:
+            if lo is None:
+                lo = list(extra_y)
+                hi = list(extra_y)
+            else:
+                for i, v in enumerate(extra_y):
+                    if v < lo[i]:
+                        lo[i] = v
+                    if hi is not None and v > hi[i]:
+                        hi[i] = v
+        if lo is None or hi is None:
+            return [0.0 for _ in self.objectives]
+        ref_max: List[float] = []
+        for l_val, h_val in zip(lo, hi):
+            span = max(0.0, h_val - l_val)
+            margin = max(1e-6, 0.1 * max(1.0, span))
+            ref_max.append(l_val - margin)
+        return ref_max
+
+    @staticmethod
+    def _hv_2d(pts: Sequence[Tuple[float, float]]) -> float:
+        """Exact 2D dominated hypervolume above origin (0, 0) via sweep-line."""
+        if not pts:
+            return 0.0
+        ordered = sorted(pts, key=lambda p: (p[0], p[1]), reverse=True)
+        hv = 0.0
+        max_y = 0.0
+        for x, y in ordered:
+            if y > max_y:
+                hv += x * (y - max_y)
+                max_y = y
+        return hv
+
+    @classmethod
+    def _hv_3d(cls, pts: Sequence[Tuple[float, float, float]]) -> float:
+        """Exact 3D dominated hypervolume above origin (0, 0, 0) via z-slice sweep."""
+        if not pts:
+            return 0.0
+        ordered = sorted(pts, key=lambda p: p[2], reverse=True)
+        hv = 0.0
+        active_2d: List[Tuple[float, float]] = []
+        i = 0
+        n = len(ordered)
+        while i < n:
+            z_cur = ordered[i][2]
+            while i < n and ordered[i][2] == z_cur:
+                active_2d.append((ordered[i][0], ordered[i][1]))
+                i += 1
+            z_next = ordered[i][2] if i < n else 0.0
+            dz = z_cur - z_next
+            if dz > 0.0:
+                hv += cls._hv_2d(active_2d) * dz
+        return hv
+
+    def _hv_mc(self, pts: Sequence[Tuple[float, ...]]) -> float:
+        """Deterministic fixed-seed Monte Carlo hypervolume for >3 objectives."""
+        if not pts:
+            return 0.0
+        d = len(pts[0])
+        if len(pts) == 1:
+            vol = 1.0
+            for v in pts[0]:
+                vol *= v
+            return vol
+        upper = [max(p[j] for p in pts) for j in range(d)]
+        box_vol = 1.0
+        for u in upper:
+            box_vol *= u
+        if box_vol <= 0.0:
+            return 0.0
+        rng = random.Random(self.mc_seed)
+        hits = 0
+        samples = self.mc_samples
+        for _ in range(samples):
+            q = [rng.random() * upper[j] for j in range(d)]
+            for p in pts:
+                dominated = True
+                for j in range(d):
+                    if p[j] < q[j]:
+                        dominated = False
+                        break
+                if dominated:
+                    hits += 1
+                    break
+        return box_vol * (float(hits) / float(samples))
+
+    def _compute_hv_from_y(self, y_points: Sequence[Sequence[float]], ref_max: Sequence[float]) -> float:
+        shifted: List[Tuple[float, ...]] = []
+        for y in y_points:
+            u = tuple(y_i - r_i for y_i, r_i in zip(y, ref_max))
+            if all(v > 0.0 for v in u):
+                shifted.append(u)
+        if not shifted:
+            return 0.0
+        dim = len(self.objectives)
+        if dim == 1:
+            return max(p[0] for p in shifted)
+        if dim == 2:
+            return self._hv_2d([(p[0], p[1]) for p in shifted])
+        if dim == 3:
+            return self._hv_3d([(p[0], p[1], p[2]) for p in shifted])
+        return self._hv_mc(shifted)
+
+    def hypervolume(self, ref_point: Optional[Any] = None) -> float:
+        """Compute dominated hypervolume of the current Pareto frontier."""
+        if not self._frontier:
+            return 0.0
+        if ref_point is not None:
+            ref_max = self._to_max_space(ref_point)
+        else:
+            ref_max = self._effective_ref_max()
+        y_pts = [item["y"] for item in self._frontier.values()]
+        return float(self._compute_hv_from_y(y_pts, ref_max))
+
+    def _update_seen_bounds(self, y: Sequence[float]) -> None:
+        if self._seen_min_y is None or self._seen_max_y is None:
+            self._seen_min_y = list(y)
+            self._seen_max_y = list(y)
+            return
+        for i, v in enumerate(y):
+            if v < self._seen_min_y[i]:
+                self._seen_min_y[i] = v
+            if v > self._seen_max_y[i]:
+                self._seen_max_y[i] = v
+
+    def add(
+        self,
+        item_id: str,
+        metrics: Any,
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Insert candidate into the archive, pruning dominated frontier entries and computing HV gain."""
+        cid = str(item_id).strip()
+        if not cid:
+            raise ValueError("item_id must be non-empty")
+        raw_vec = self._coerce_vector(metrics)
+        y_new = [s * v for s, v in zip(self._signs, raw_vec)]
+        metrics_dict = {name: val for (name, _), val in zip(self.objectives, raw_vec)}
+
+        # Compute ref_max shared across before/after so hv_gain is strictly monotonic even when ref_point is None
+        ref_max = self._effective_ref_max(extra_y=y_new)
+        before_y = [e["y"] for k, e in self._frontier.items() if k != cid]
+        hv_before = self._compute_hv_from_y(before_y, ref_max)
+
+        self._update_seen_bounds(y_new)
+
+        # Check if any existing frontier entry dominates the incoming candidate
+        for other_id, entry in self._frontier.items():
+            if other_id == cid:
+                continue
+            if self.dominates(entry["metrics"], metrics_dict):
+                return {
+                    "on_frontier": False,
+                    "dominated_removed": [],
+                    "hv_before": round(hv_before, 8),
+                    "hv_after": round(hv_before, 8),
+                    "hv_gain": 0.0,
+                    "frontier_size": len(self._frontier),
+                }
+
+        # Prune any existing frontier items dominated by the incoming candidate
+        dominated_removed: List[str] = []
+        for other_id, entry in list(self._frontier.items()):
+            if other_id == cid:
+                continue
+            if self.dominates(metrics_dict, entry["metrics"]):
+                dominated_removed.append(other_id)
+                self._frontier.pop(other_id, None)
+        dominated_removed.sort()
+
+        self._frontier[cid] = {
+            "item_id": cid,
+            "metrics": metrics_dict,
+            "y": y_new,
+            "payload": dict(payload) if isinstance(payload, dict) else ({} if payload is None else {"value": payload}),
+            "visits": 0,
+            "created_ts": round(time.time(), 3),
+        }
+
+        after_y = [e["y"] for e in self._frontier.values()]
+        hv_after = self._compute_hv_from_y(after_y, ref_max)
+        hv_gain = max(0.0, hv_after - hv_before)
+        return {
+            "on_frontier": True,
+            "dominated_removed": dominated_removed,
+            "hv_before": round(hv_before, 8),
+            "hv_after": round(hv_after, 8),
+            "hv_gain": round(hv_gain, 8),
+            "frontier_size": len(self._frontier),
+        }
+
+    def _crowding_distances(self) -> Dict[str, float]:
+        ids = sorted(self._frontier.keys())
+        n = len(ids)
+        if n == 0:
+            return {}
+        dim = len(self.objectives)
+        if n <= 2:
+            return {cid: float(1.5 * dim) for cid in ids}
+
+        dist: Dict[str, float] = {cid: 0.0 for cid in ids}
+        for d in range(dim):
+            ordered = sorted(ids, key=lambda cid: (self._frontier[cid]["y"][d], cid))
+            lo = self._frontier[ordered[0]]["y"][d]
+            hi = self._frontier[ordered[-1]]["y"][d]
+            span = hi - lo
+            # Boundary points receive a finite bonus > max possible interior contribution (1.0)
+            # so sparse extremes are favored while still decaying cleanly with visits.
+            dist[ordered[0]] += 1.5
+            dist[ordered[-1]] += 1.5
+            if span <= 1e-12:
+                continue
+            for idx in range(1, n - 1):
+                prev_v = self._frontier[ordered[idx - 1]]["y"][d]
+                next_v = self._frontier[ordered[idx + 1]]["y"][d]
+                dist[ordered[idx]] += (next_v - prev_v) / span
+        return dist
+
+    def select_parent(self) -> Optional[Dict[str, Any]]:
+        """Select the frontier point maximizing crowding distance per visit to expand the frontier."""
+        if not self._frontier:
+            return None
+        cd = self._crowding_distances()
+        scored: List[Tuple[float, float, int, str]] = []
+        for cid, entry in self._frontier.items():
+            visits = max(0, int(entry.get("visits", 0)))
+            c_val = cd.get(cid, 0.0)
+            priority = c_val / float(visits + 1)
+            scored.append((priority, c_val, -visits, cid))
+        scored.sort(key=lambda x: (-x[0], -x[1], -x[2], x[3]))
+        chosen_id = scored[0][3]
+        entry = self._frontier[chosen_id]
+        entry["visits"] = int(entry.get("visits", 0)) + 1
+        return {
+            "item_id": entry["item_id"],
+            "metrics": dict(entry["metrics"]),
+            "payload": dict(entry.get("payload") or {}),
+            "visits": entry["visits"],
+            "crowding_distance": round(cd.get(chosen_id, 0.0), 6),
+        }
+
+    def frontier(self) -> List[Dict[str, Any]]:
+        """Return non-dominated frontier points sorted best-first by the primary objective."""
+        if not self._frontier:
+            return []
+        cd = self._crowding_distances()
+        ordered = sorted(
+            self._frontier.values(),
+            key=lambda e: (-e["y"][0], e["item_id"]),
+        )
+        return [
+            {
+                "item_id": e["item_id"],
+                "metrics": dict(e["metrics"]),
+                "payload": dict(e.get("payload") or {}),
+                "visits": int(e.get("visits", 0)),
+                "crowding_distance": round(cd.get(e["item_id"], 0.0), 6),
+            }
+            for e in ordered
+        ]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "schema": "nnharness.pareto_archive/v1",
+            "objectives": [[name, d] for name, d in self.objectives],
+            "ref_point": list(self.ref_point) if self.ref_point is not None else None,
+            "mc_samples": self.mc_samples,
+            "mc_seed": self.mc_seed,
+            "seen_min_y": list(self._seen_min_y) if self._seen_min_y is not None else None,
+            "seen_max_y": list(self._seen_max_y) if self._seen_max_y is not None else None,
+            "frontier": [
+                {
+                    "item_id": e["item_id"],
+                    "metrics": dict(e["metrics"]),
+                    "payload": dict(e.get("payload") or {}),
+                    "visits": int(e.get("visits", 0)),
+                    "created_ts": float(e.get("created_ts", 0.0)),
+                }
+                for e in self._frontier.values()
+            ],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "ParetoArchive":
+        objs = [(str(o[0]), str(o[1])) for o in (data.get("objectives") or [])]
+        obj = cls(
+            objectives=objs,
+            ref_point=data.get("ref_point"),
+            mc_samples=int(data.get("mc_samples", 8192)),
+            mc_seed=int(data.get("mc_seed", 42)),
+        )
+        if data.get("seen_min_y") is not None and data.get("seen_max_y") is not None:
+            obj._seen_min_y = [float(v) for v in data["seen_min_y"]]
+            obj._seen_max_y = [float(v) for v in data["seen_max_y"]]
+        for e in data.get("frontier") or []:
+            if not isinstance(e, dict):
+                continue
+            cid = str(e.get("item_id") or "").strip()
+            if not cid:
+                continue
+            raw_vec = obj._coerce_vector(e.get("metrics") or {})
+            y = [s * v for s, v in zip(obj._signs, raw_vec)]
+            obj._frontier[cid] = {
+                "item_id": cid,
+                "metrics": {name: val for (name, _), val in zip(obj.objectives, raw_vec)},
+                "y": y,
+                "payload": dict(e.get("payload") or {}),
+                "visits": int(e.get("visits", 0)),
+                "created_ts": float(e.get("created_ts", 0.0)),
+            }
+            obj._update_seen_bounds(y)
+        return obj
+
+
+# ------------------------------------------------------------------ 13. ComputeWise-Safe Top-K Halving Scheduler
+class SafeHalvingScheduler:
+    """ComputeWise-calibrated rung halving scheduler with Top-K safety floor.
+
+    At every rung, promotes `min(n, max(keep_top_k, ceil(n * keep_fraction)))` candidates.
+    With the default `keep_top_k=2`, at least 2 candidates survive early noisy cuts so
+    late-blooming winners (such as `circuit-muon` on the ComputeWise `pkg-halving` fixture)
+    are preserved while bottom candidates are pruned early to save GPU budget.
+    """
+
+    def __init__(
+        self,
+        rungs: Sequence[int],
+        keep_top_k: int = 2,
+        keep_fraction: float = 0.5,
+        direction: str = "minimize",
+    ):
+        clean_rungs = sorted({int(r) for r in (rungs or ())})
+        if not clean_rungs or any(r <= 0 for r in clean_rungs):
+            raise ValueError(f"rungs must be a non-empty sequence of positive ints, got {rungs!r}")
+        d = str(direction).strip().lower()
+        if d not in ("minimize", "maximize"):
+            raise ValueError(f"direction must be 'minimize' or 'maximize', got {direction!r}")
+        frac = float(keep_fraction)
+        if not (0.0 < frac <= 1.0):
+            raise ValueError(f"keep_fraction must be in (0.0, 1.0], got {keep_fraction!r}")
+
+        self.rungs: List[int] = clean_rungs
+        self.keep_top_k: int = max(1, int(keep_top_k))
+        self.keep_fraction: float = frac
+        self.direction: str = d
+        self._records: Dict[int, Dict[str, Dict[str, Any]]] = {}
+        self._decisions: Dict[int, Dict[str, Any]] = {}
+
+    def register(
+        self,
+        candidate_id: str,
+        rung: int,
+        score: Optional[float],
+        cost_s: float = 0.0,
+    ) -> Dict[str, Any]:
+        """Register a candidate's observed `score` and incremental `cost_s` at `rung`."""
+        cid = str(candidate_id).strip()
+        if not cid:
+            raise ValueError("candidate_id must be non-empty")
+        r = int(rung)
+        if r <= 0:
+            raise ValueError(f"rung must be positive, got {rung!r}")
+        fscore = _finite_float(score)
+        fcost = _finite_float(cost_s)
+        eff_cost = max(0.0, fcost if fcost is not None else 0.0)
+        rec = {"score": fscore, "cost_s": eff_cost, "ts": round(time.time(), 3)}
+        self._records.setdefault(r, {})[cid] = rec
+        self._decisions.pop(r, None)
+        return {"candidate_id": cid, "rung": r, "score": fscore, "cost_s": eff_cost}
+
+    def _rank_rung(self, entries: Dict[str, Dict[str, Any]]) -> List[str]:
+        def _sort_key(cid: str) -> Tuple[int, float, str]:
+            sc = entries[cid].get("score")
+            if sc is None:
+                return (1, 0.0, cid)
+            val = float(sc) if self.direction == "minimize" else -float(sc)
+            return (0, val, cid)
+
+        return sorted(entries.keys(), key=_sort_key)
+
+    def decide_rung(self, rung: int) -> Dict[str, Any]:
+        """Compute promoted and pruned candidates at `rung` enforcing `max(keep_top_k, ceil(n * keep_fraction))`."""
+        r = int(rung)
+        if r in self._decisions:
+            cached = self._decisions[r]
+            return {
+                "rung": cached["rung"],
+                "promoted": list(cached["promoted"]),
+                "pruned": list(cached["pruned"]),
+                "scores": dict(cached["scores"]),
+                "keep_top_k": cached["keep_top_k"],
+                "winner": cached["winner"],
+            }
+        entries = self._records.get(r) or {}
+        ordered = self._rank_rung(entries)
+        n = len(ordered)
+        keep_n = min(n, max(self.keep_top_k, int(math.ceil(n * self.keep_fraction)))) if n > 0 else 0
+        promoted = ordered[:keep_n]
+        pruned = ordered[keep_n:]
+        scores = {cid: entries[cid]["score"] for cid in ordered}
+        dec = {
+            "rung": r,
+            "promoted": promoted,
+            "pruned": pruned,
+            "scores": scores,
+            "keep_top_k": self.keep_top_k,
+            "winner": promoted[0] if promoted else None,
+        }
+        self._decisions[r] = dec
+        return {
+            "rung": dec["rung"],
+            "promoted": list(dec["promoted"]),
+            "pruned": list(dec["pruned"]),
+            "scores": dict(dec["scores"]),
+            "keep_top_k": dec["keep_top_k"],
+            "winner": dec["winner"],
+        }
+
+    def is_promoted(self, candidate_id: str, rung: int) -> bool:
+        """Return True iff `candidate_id` survives the cut at `rung`."""
+        dec = self.decide_rung(rung)
+        return str(candidate_id).strip() in dec["promoted"]
+
+    def savings_summary(self, full_rung_cost_s: float) -> Dict[str, Any]:
+        """Summarize actual vs full-budget cost and percentage saved across all registered candidates."""
+        full_c = max(0.0, float(_finite_float(full_rung_cost_s) or 0.0))
+        all_cands: Set[str] = set()
+        recorded_per_cand: Dict[str, float] = {}
+        max_rung_per_cand: Dict[str, int] = {}
+        for r, entries in self._records.items():
+            for cid, rec in entries.items():
+                all_cands.add(cid)
+                recorded_per_cand[cid] = recorded_per_cand.get(cid, 0.0) + float(rec.get("cost_s") or 0.0)
+                if cid not in max_rung_per_cand or r > max_rung_per_cand[cid]:
+                    max_rung_per_cand[cid] = r
+
+        n_cands = len(all_cands)
+        full_total = float(n_cands) * full_c
+        recorded_sum = sum(recorded_per_cand.values())
+        if recorded_sum > 0.0:
+            per_cand = recorded_per_cand
+            cost_source = "recorded"
+        else:
+            max_rung = float(max(self.rungs))
+            per_cand = {
+                cid: full_c * (float(max_rung_per_cand.get(cid, 0)) / max_rung)
+                for cid in all_cands
+            }
+            cost_source = "rung_proportional"
+
+        actual_total = sum(per_cand.values())
+        saved = max(0.0, full_total - actual_total)
+        savings_pct = (100.0 * saved / full_total) if full_total > 0.0 else 0.0
+        return {
+            "candidates": n_cands,
+            "full_rung_cost_s": round(full_c, 4),
+            "full_budget_cost_s": round(full_total, 4),
+            "actual_cost_s": round(actual_total, 4),
+            "saved_cost_s": round(saved, 4),
+            "savings_pct": round(savings_pct, 2),
+            "cost_source": cost_source,
+            "per_candidate_cost_s": {cid: round(per_cand[cid], 4) for cid in sorted(all_cands)},
+        }
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "schema": "nnharness.safe_halving/v1",
+            "rungs": list(self.rungs),
+            "keep_top_k": self.keep_top_k,
+            "keep_fraction": self.keep_fraction,
+            "direction": self.direction,
+            "records": {
+                str(r): {cid: dict(rec) for cid, rec in entries.items()}
+                for r, entries in sorted(self._records.items())
+            },
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "SafeHalvingScheduler":
+        obj = cls(
+            rungs=[int(r) for r in (data.get("rungs") or [])],
+            keep_top_k=int(data.get("keep_top_k", 2)),
+            keep_fraction=float(data.get("keep_fraction", 0.5)),
+            direction=str(data.get("direction", "minimize")),
+        )
+        raw_recs = data.get("records") or {}
+        for r_key, entries in raw_recs.items():
+            if not isinstance(entries, dict):
+                continue
+            r_int = int(r_key)
+            obj._records[r_int] = {}
+            for cid, rec in entries.items():
+                if isinstance(rec, dict):
+                    obj._records[r_int][str(cid)] = {
+                        "score": _finite_float(rec.get("score")),
+                        "cost_s": max(0.0, float(_finite_float(rec.get("cost_s")) or 0.0)),
+                        "ts": float(rec.get("ts") or 0.0),
+                    }
+        return obj

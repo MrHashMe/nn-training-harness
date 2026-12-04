@@ -36,6 +36,8 @@ from nnharness.search import (  # noqa: E402
     FailureMemory,
     LessonStore,
     NoveltyFilter,
+    ParetoArchive,
+    SafeHalvingScheduler,
     UctTreeSearch,
     build_bounded_context,
     extract_artifact_feedback,
@@ -849,14 +851,15 @@ def test_nnloop_v3_wiring_and_install_mcp(s: kitlib.Suite) -> None:
             if C.async_prefetcher is not None:
                 C.async_prefetcher.close()
 
-        # 3. Unified `nn` CLI version == 3.0.0 and `nn alerts --json`
+        # 3. Unified `nn` CLI version == VERSION and `nn alerts --json`
+        from nnharness.version import VERSION as _NN_VER
         env = dict(__import__("os").environ, PYTHONPATH=str(KIT / "src"))
         r_ver = _sub.run([PY, "-m", "nnharness.cli", "--version"], capture_output=True, text=True, env=env, timeout=30)
         r_al = _sub.run([PY, "-m", "nnharness.cli", "alerts", "--root", str(proj), "--json"], capture_output=True, text=True, env=env, timeout=30)
         al_j = _json.loads(r_al.stdout) if r_al.returncode == 0 else {}
         s.check(
-            r_ver.returncode == 0 and "3.0.0" in r_ver.stdout and r_al.returncode == 0 and al_j.get("ok") is True,
-            f"nn CLI reports v3.0.0 ({r_ver.stdout.strip()}) and routes `nn alerts --json` cleanly",
+            r_ver.returncode == 0 and _NN_VER in r_ver.stdout and r_al.returncode == 0 and al_j.get("ok") is True,
+            f"nn CLI reports v{_NN_VER} ({r_ver.stdout.strip()}) and routes `nn alerts --json` cleanly",
             "t8.int.cli_v3",
         )
 
@@ -932,6 +935,291 @@ def test_nnloop_v3_wiring_and_install_mcp(s: kitlib.Suite) -> None:
             "t8.int.live_pilot_fixes",
         )
 
+        # 6. v4.0.0 nnloop pareto + safe_halving + evalue_gate + human interactive controls + expctl/nn v4 CLI
+        C_v4 = nnloop.Campaign(proj, cfg, "t8v4", None)
+        C_v4.dir.mkdir(parents=True, exist_ok=True)
+        C_v4.st = {
+            "kept_commit": base_sha,
+            "base_commit": base_sha,
+            "start_mean": 1.7,
+            "baseline": {"mean": 1.7, "scores": {"1": 1.7, "2": 1.7}},
+            "margin": 0.01,
+            "tried": [],
+            "topology": "pareto",
+            "safe_halving": True,
+            "evalue_gate": True,
+            "counters": {"runs": 0, "elapsed_s": 0.0, "gpu_s": 0.0, "usd": 0.0, "tokens": 0, "sessions": 0},
+        }
+        C_v4._init_search_helpers()
+        C_v4._seed_pareto_baseline()
+        (C_v4.dir / "human_hints.jsonl").write_text(
+            _json.dumps({"text": "Try RMSNorm + cosine schedule"}) + "\n", encoding="utf-8"
+        )
+        (C_v4.dir / "pinned_candidate.json").write_text(
+            _json.dumps({"commit": base_sha, "pinned_ts": 12345.0}), encoding="utf-8"
+        )
+        hints_got, pinned_got = C_v4._poll_human_controls()
+        hints_again, pinned_again = C_v4._poll_human_controls()
+        p_ctx = C_v4.pareto.select_parent() if C_v4.pareto is not None else None
+        wp_v4 = C_v4.worker_prompt(pareto_ctx=p_ctx, human_hints=hints_got, val_budget_note="HIGH")
+        r_vb = _sub.run([PY, "-m", "nnharness.cli", "val-budget", "--root", str(proj)], capture_output=True, text=True, env=env, timeout=30)
+        vb_j = _json.loads(r_vb.stdout) if r_vb.returncode == 0 else {}
+        r_dec = _sub.run(
+            [PY, str(KIT / ".claude/skills/nn-training/scripts/expctl.py"), "--root", str(proj),
+             "decide", "--a", "2.0,2.1,2.05", "--b", "1.5,1.55,1.52", "--direction", "minimize",
+             "--paired", "--queries", "20", "--evalue"],
+            capture_output=True, text=True, env=env, timeout=30,
+        )
+        dec_j = _json.loads(r_dec.stdout) if r_dec.returncode == 0 else {}
+        s.check(
+            C_v4.pareto is not None
+            and C_v4.safe_halving is not None
+            and C_v4.evalue_gate is True
+            and hints_got == ["Try RMSNorm + cosine schedule"]
+            and pinned_got == base_sha
+            and hints_again == []
+            and pinned_again is None
+            and "Pareto frontier topology" in wp_v4
+            and "Try RMSNorm + cosine schedule" in wp_v4
+            and r_vb.returncode == 0 and vb_j.get("ok") is True
+            and r_dec.returncode == 0
+            and "e_value" in dec_j
+            and (dec_j.get("multiplicity_adjustment") or {}).get("n_queries") == 20
+            and dec_j["e_value"].get("anytime_valid") is True
+            and dec_j["e_value"].get("e_value", 0.0) > 1.0,
+            "v4.0.0 nnloop pareto/safe-halving/evalue/human-controls and nn val-budget / expctl decide --queries --evalue wire cleanly",
+            "t8.int.v4_nnloop_cli",
+        )
+
+
+def test_pareto_archive(s: kitlib.Suite) -> None:
+    print("== 9. ParetoArchive (Exact 2D/3D Hypervolume, Dominance, Crowding & Round-Trip) ==")
+    # 1. 2D exact hypervolume, dominance pruning & strict HV monotonicity
+    pa2 = ParetoArchive(
+        objectives=[("val_bpb", "minimize"), ("tok_per_s", "maximize")],
+        ref_point=[2.0, 0.0],
+    )
+    s.check(
+        pa2.dominates({"val_bpb": 1.2, "tok_per_s": 1000.0}, {"val_bpb": 1.4, "tok_per_s": 900.0}) is True
+        and pa2.dominates([1.2, 1000.0], [1.2, 1000.0]) is False
+        and pa2.dominates([1.2, 800.0], [1.4, 1000.0]) is False,
+        "ParetoArchive.dominates() handles mixed minimize/maximize dicts, vectors, ties & trade-offs",
+        "t8.pareto.dominates",
+    )
+
+    r_a = pa2.add("A", {"val_bpb": 1.5, "tok_per_s": 1000.0}, payload={"commit": "cA"})
+    r_b = pa2.add("B", {"val_bpb": 1.0, "tok_per_s": 600.0}, payload={"commit": "cB"})
+    r_dom = pa2.add("C", {"val_bpb": 1.6, "tok_per_s": 500.0}, payload={"commit": "cC"})
+    r_d = pa2.add("D", {"val_bpb": 0.9, "tok_per_s": 1100.0}, payload={"commit": "cD"})
+    s.check(
+        r_a["on_frontier"] is True and abs(r_a["hv_after"] - 500.0) < 1e-6 and abs(r_a["hv_gain"] - 500.0) < 1e-6
+        and r_b["on_frontier"] is True and abs(r_b["hv_before"] - 500.0) < 1e-6
+        and abs(r_b["hv_after"] - 800.0) < 1e-6 and abs(r_b["hv_gain"] - 300.0) < 1e-6
+        and r_dom["on_frontier"] is False and r_dom["hv_gain"] == 0.0 and r_dom["frontier_size"] == 2
+        and r_d["on_frontier"] is True and r_d["dominated_removed"] == ["A", "B"]
+        and abs(r_d["hv_after"] - 1210.0) < 1e-6 and abs(r_d["hv_gain"] - 410.0) < 1e-6
+        and r_d["frontier_size"] == 1,
+        f"2D exact sweep HV & dominance pruning match analytical areas (500 -> 800 -> 1210, removed={r_d['dominated_removed']})",
+        "t8.pareto.hv_2d_exact",
+    )
+
+    # 2. 3D exact hypervolume via z-slice sweep vs exact analytical inclusion-exclusion
+    pa3 = ParetoArchive(
+        objectives=[("val_bpb", "minimize"), ("tok_per_s", "maximize"), ("peak_vram_gb", "minimize")],
+        ref_point=[5.0, 0.0, 5.0],
+    )
+    # Shifted positive coordinates: p1=(4,2,3) [V=24], p2=(2,5,2) [union=36], p3=(3,3,1) [union=37]
+    r3_1 = pa3.add("p1", {"val_bpb": 1.0, "tok_per_s": 2.0, "peak_vram_gb": 2.0})
+    r3_2 = pa3.add("p2", {"val_bpb": 3.0, "tok_per_s": 5.0, "peak_vram_gb": 3.0})
+    r3_3 = pa3.add("p3", {"val_bpb": 2.0, "tok_per_s": 3.0, "peak_vram_gb": 4.0})
+    # Symmetric 3D triple: shifted (3,1,1), (1,3,1), (1,1,3) -> exact union = 3+3+3 - 3 + 1 = 7.0
+    pa3_sym = ParetoArchive(
+        objectives=[("x", "maximize"), ("y", "maximize"), ("z", "maximize")],
+        ref_point=[0.0, 0.0, 0.0],
+    )
+    pa3_sym.add("s1", [3.0, 1.0, 1.0])
+    pa3_sym.add("s2", [1.0, 3.0, 1.0])
+    pa3_sym.add("s3", [1.0, 1.0, 3.0])
+    s.check(
+        abs(r3_1["hv_after"] - 24.0) < 1e-6
+        and abs(r3_2["hv_after"] - 36.0) < 1e-6
+        and abs(r3_3["hv_after"] - 37.0) < 1e-6
+        and r3_1["hv_after"] <= r3_2["hv_after"] <= r3_3["hv_after"]
+        and abs(pa3_sym.hypervolume() - 7.0) < 1e-6,
+        f"3D exact z-slice HV matches inclusion-exclusion identically (24 -> 36 -> 37, sym={pa3_sym.hypervolume():.4f})",
+        "t8.pareto.hv_3d_exact",
+    )
+
+    # 3. >3D deterministic fixed-seed Monte Carlo fallback + auto ref_point monotonicity
+    pa4_a = ParetoArchive(
+        objectives=[("a", "maximize"), ("b", "maximize"), ("c", "maximize"), ("d", "maximize")],
+        ref_point=[0.0, 0.0, 0.0, 0.0],
+        mc_samples=12000,
+        mc_seed=123,
+    )
+    pa4_b = ParetoArchive(
+        objectives=[("a", "maximize"), ("b", "maximize"), ("c", "maximize"), ("d", "maximize")],
+        ref_point=[0.0, 0.0, 0.0, 0.0],
+        mc_samples=12000,
+        mc_seed=123,
+    )
+    # Exact union of [0,2]^4 (vol 16) and [0,3]x[0,1]^3 (vol 3) with overlap [0,2]x[0,1]^3 (vol 2) = 17.0
+    for pa4 in (pa4_a, pa4_b):
+        pa4.add("q1", [2.0, 2.0, 2.0, 2.0])
+        pa4.add("q2", [3.0, 1.0, 1.0, 1.0])
+    hv4_a, hv4_b = pa4_a.hypervolume(), pa4_b.hypervolume()
+
+    pa_auto = ParetoArchive(objectives=[("loss", "minimize"), ("speed", "maximize")])
+    ra1 = pa_auto.add("x1", {"loss": 1.5, "speed": 100.0})
+    ra2 = pa_auto.add("x2", {"loss": 1.2, "speed": 80.0})
+    ra3 = pa_auto.add("x3", {"loss": 1.6, "speed": 70.0})
+    s.check(
+        hv4_a == hv4_b and abs(hv4_a - 17.0) < 0.75
+        and ra1["hv_gain"] > 0.0 and ra2["hv_gain"] > 0.0 and ra3["hv_gain"] == 0.0 and ra3["on_frontier"] is False,
+        f"4D MC HV is deterministic & accurate ({hv4_a:.3f} vs 17.0) and auto ref_point preserves monotonicity",
+        "t8.pareto.hv_4d_and_auto_ref",
+    )
+
+    # 4. Crowding-distance parent selection prefers sparse regions & diversifies via visits
+    # Trade-off frontier: lower loss (minimize) trades off against higher tps (maximize)
+    pa_cd = ParetoArchive(objectives=[("loss", "minimize"), ("tps", "maximize")], ref_point=[3.0, 0.0])
+    pa_cd.add("A_ext", {"loss": 1.00, "tps": 10.0})
+    pa_cd.add("B_crowd", {"loss": 1.10, "tps": 15.0})
+    pa_cd.add("C_crowd", {"loss": 1.12, "tps": 16.0})
+    pa_cd.add("D_sparse", {"loss": 1.50, "tps": 50.0})
+    pa_cd.add("E_ext", {"loss": 2.00, "tps": 100.0})
+    picks = [pa_cd.select_parent()["item_id"] for _ in range(3)]
+    fr = pa_cd.frontier()
+    cd_map = {item["item_id"]: item["crowding_distance"] for item in fr}
+    s.check(
+        set(picks[:2]) == {"A_ext", "E_ext"}
+        and picks[2] == "D_sparse"
+        and cd_map["D_sparse"] > cd_map["B_crowd"]
+        and cd_map["D_sparse"] > cd_map["C_crowd"],
+        f"select_parent() picks sparse frontier points ahead of crowded cluster (picks={picks}, sparse_cd={cd_map['D_sparse']})",
+        "t8.pareto.crowding_select",
+    )
+
+    # 5. Serialization round-trip
+    pa_rt = ParetoArchive.from_dict(json.loads(json.dumps(pa3.to_dict())))
+    s.check(
+        len(pa_rt.frontier()) == len(pa3.frontier())
+        and abs(pa_rt.hypervolume() - pa3.hypervolume()) < 1e-9
+        and pa_rt.select_parent()["item_id"] == pa3.select_parent()["item_id"],
+        "ParetoArchive to_dict()/from_dict() preserves frontier, exact HV, and parent selection",
+        "t8.pareto.roundtrip",
+    )
+
+
+def test_safe_halving_scheduler(s: kitlib.Suite) -> None:
+    print("== 10. SafeHalvingScheduler (Top-K Floor, ComputeWise pkg-halving & Savings) ==")
+    import subprocess as _sub
+
+    # 1. Safety invariant: max(keep_top_k, ceil(n * keep_fraction)) clamped to n
+    sh = SafeHalvingScheduler(rungs=[100, 200, 400], keep_top_k=2, keep_fraction=0.25, direction="minimize")
+    # n=3 with keep_fraction=0.25 -> ceil(0.75)=1, MUST still promote keep_top_k=2!
+    sh.register("c1", 100, 1.50, cost_s=10.0)
+    sh.register("c2", 100, 1.40, cost_s=10.0)
+    sh.register("c3", 100, 1.60, cost_s=10.0)
+    sh.register("c_nan", 100, float("nan"), cost_s=10.0)
+    dec100 = sh.decide_rung(100)
+    s.check(
+        dec100["promoted"] == ["c2", "c1"]
+        and dec100["pruned"] == ["c3", "c_nan"]
+        and sh.is_promoted("c2", 100) is True
+        and sh.is_promoted("c1", 100) is True
+        and sh.is_promoted("c_nan", 100) is False,
+        f"SafeHalvingScheduler enforces keep_top_k=2 floor over aggressive fraction and prunes NaN ({dec100['promoted']})",
+        "t8.halving.safety_floor",
+    )
+
+    # n=6 with keep_fraction=0.5 -> ceil(3)=3 > keep_top_k=2 -> promotes 3; n=1 clamped to 1
+    sh_max = SafeHalvingScheduler(rungs=[50, 100], keep_top_k=2, keep_fraction=0.5, direction="maximize")
+    for idx, val in enumerate([0.60, 0.85, 0.72, 0.91, 0.55, 0.79], 1):
+        sh_max.register(f"m{idx}", 50, val, cost_s=5.0)
+    d50 = sh_max.decide_rung(50)
+    sh_one = SafeHalvingScheduler(rungs=[50], keep_top_k=2, keep_fraction=0.5, direction="minimize")
+    sh_one.register("solo", 50, 1.2)
+    d_solo = sh_one.decide_rung(50)
+    s.check(
+        d50["promoted"] == ["m4", "m2", "m6"] and len(d50["pruned"]) == 3 and d_solo["promoted"] == ["solo"],
+        "SafeHalvingScheduler scales up with ceil(n*keep_fraction), supports maximize, and clamps to n",
+        "t8.halving.fraction_and_clamp",
+    )
+
+    # 2. Direct ComputeWise pkg-halving replay: keep_top_k=1 vs SafeHalvingScheduler(keep_top_k=2)
+    fx_path = kitlib.KIT / "benchmarks" / "fixtures" / "computewise_pkg_halving.json"
+    fx = json.loads(fx_path.read_text(encoding="utf-8"))
+    rungs = [int(r) for r in fx["rungs"]]
+    trajs = {name: {int(k): float(v) for k, v in pts.items()} for name, pts in fx["trajectories"].items()}
+    names = sorted(trajs.keys())
+
+    def _run_sched(top_k: int, frac: float):
+        sc = SafeHalvingScheduler(rungs=rungs, keep_top_k=top_k, keep_fraction=frac, direction="minimize")
+        active = list(names)
+        prev = 0
+        for step in rungs:
+            seg = float(step - prev)
+            for c in active:
+                sc.register(c, step, trajs[c][step], cost_s=seg)
+            active = sc.decide_rung(step)["promoted"]
+            prev = step
+        return sc, active
+
+    sc_bad, act_bad = _run_sched(1, 0.25)
+    sc_safe, act_safe = _run_sched(2, 0.5)
+    sav_safe = sc_safe.savings_summary(full_rung_cost_s=float(fx["endpoint_step"]))
+    regret_bad = round(trajs[act_bad[0]][2250] - trajs["circuit-muon"][2250], 5)
+    regret_safe = round(trajs[act_safe[0]][2250] - trajs["circuit-muon"][2250], 5)
+    s.check(
+        act_bad[0] == "radial-damp"
+        and abs(regret_bad - 0.02268) < 1e-5
+        and act_safe[0] == "circuit-muon"
+        and regret_safe == 0.0
+        and sc_safe.decide_rung(625)["pruned"] == ["soda-fade", "contra-soft-muon"]
+        and abs(sav_safe["saved_cost_s"] - 3250.0) < 1e-6
+        and abs(sav_safe["savings_pct"] - 36.11) < 0.05,
+        f"ComputeWise pkg-halving: keep_top_k=1 drops circuit-muon (+{regret_bad:.5f}) while keep_top_k=2 keeps 0.0 regret & saves {sav_safe['savings_pct']:.1f}%",
+        "t8.halving.computewise_direct",
+    )
+
+    # 3. GPU-second savings with omitted cost_s (rung-proportional fallback) & round-trip serialization
+    sc_prop = SafeHalvingScheduler(rungs=[625, 1500, 2250], keep_top_k=2, keep_fraction=0.5, direction="minimize")
+    for c in names:
+        sc_prop.register(c, 625, trajs[c][625])
+    for c in sc_prop.decide_rung(625)["promoted"]:
+        sc_prop.register(c, 1500, trajs[c][1500])
+        sc_prop.register(c, 2250, trajs[c][2250])
+    sav_prop = sc_prop.savings_summary(full_rung_cost_s=100.0)
+
+    sc_rt = SafeHalvingScheduler.from_dict(json.loads(json.dumps(sc_safe.to_dict())))
+    s.check(
+        sav_prop["cost_source"] == "rung_proportional"
+        and abs(sav_prop["savings_pct"] - 36.11) < 0.05
+        and sc_rt.decide_rung(625) == sc_safe.decide_rung(625)
+        and sc_rt.decide_rung(2250) == sc_safe.decide_rung(2250)
+        and sc_rt.savings_summary(2250.0) == sav_safe,
+        f"rung-proportional GPU savings ({sav_prop['savings_pct']}%) and to_dict()/from_dict() round-trip match identically",
+        "t8.halving.savings_and_roundtrip",
+    )
+
+    # 4. tools/replay_scheduler.py CLI --verify-safe-halving verification path
+    rr = _sub.run(
+        [kitlib.PY, str(kitlib.KIT / "tools/replay_scheduler.py"), "--verify-safe-halving", "--json"],
+        capture_output=True, text=True, timeout=30,
+    )
+    rj = json.loads(rr.stdout) if rr.returncode == 0 and rr.stdout.strip() else {}
+    sv = rj.get("safe_halving_verification") or {}
+    s.check(
+        rr.returncode == 0
+        and sv.get("verified") is True
+        and abs(float(sv.get("regret_avoided") or 0.0) - 0.02268) < 1e-5
+        and (sv.get("safe_top2") or {}).get("chosen") == "circuit-muon"
+        and (sv.get("unsafe_top1") or {}).get("chosen") == "radial-damp",
+        f"tools/replay_scheduler.py --verify-safe-halving passes (regret_avoided={sv.get('regret_avoided')})",
+        "t8.halving.replay_cli",
+    )
+
 
 def main() -> int:
     s = kitlib.Suite("tier8_v3_search")
@@ -943,6 +1231,8 @@ def main() -> int:
     test_lesson_store(s)
     test_async_plan_prefetcher(s)
     test_nnloop_v3_wiring_and_install_mcp(s)
+    test_pareto_archive(s)
+    test_safe_halving_scheduler(s)
     return s.summary()
 
 

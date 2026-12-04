@@ -1991,7 +1991,172 @@ def render_markdown(report: Dict[str, Any]) -> str:
         )
         lines.append("")
 
+    ph = report.get("pareto_halving")
+    if ph:
+        sv = ph.get("savings") or {}
+        lines += [
+            f"## 3. Multi-Objective Pareto Frontier & Safe Top-K Halving (`{ph.get('workload')}`)",
+            "",
+            f"- **Rung 1 (`{ph.get('rung1_budget_s')}s`) -> Promoted Top-2:** `{ph.get('promoted')}` | **Pruned:** `{ph.get('pruned')}`",
+            f"- **GPU Budget Saved (`SafeHalvingScheduler`):** `{sv.get('saved_cost_s', 0.0):.1f}s` (`{sv.get('savings_pct', 0.0):.1f}%`, actual `{sv.get('actual_cost_s', 0.0):.1f}s` vs full `{sv.get('full_budget_cost_s', 0.0):.1f}s`)",
+            f"- **3D Pareto Frontier (`val_bpb` ↓, `tok_per_s` ↑, `peak_vram_gb` ↓):** `{ph.get('pareto_frontier_size')}` non-dominated points, exact hypervolume `{ph.get('pareto_hypervolume')}`",
+            "",
+            "| Frontier Item | `val_bpb` ↓ | `tok_per_s` ↑ | `peak_vram_gb` ↓ | Crowding |",
+            "|---|---:|---:|---:|---:|",
+        ]
+        for pt_item in ph.get("pareto_frontier") or []:
+            m = pt_item.get("metrics") or {}
+            lines.append(
+                f"| `{pt_item.get('item_id')}` | `{m.get('val_bpb')}` | `{m.get('tok_per_s')}` | `{m.get('peak_vram_gb')}` | `{pt_item.get('crowding_distance')}` |"
+            )
+        lines.append("")
+
     return "\n".join(lines) + "\n"
+
+
+# ------------------------------------------------------------------ Section C: v4.0.0 Pareto Frontier + Safe Halving
+
+def run_pareto_halving_benchmark(
+    *,
+    py_exe: str,
+    workdir: Path,
+    seeds: Sequence[int],
+    time_budget: float,
+    cpu_fallback: bool,
+    hw: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Run real GPU/CPU multi-objective ParetoArchive (val_bpb, tok_per_s, peak_vram_gb) +
+    ComputeWise-safe SafeHalvingScheduler(keep_top_k=2) on benchmarks/charlm."""
+    import math as _math
+    from nnharness.search import ParetoArchive, SafeHalvingScheduler
+
+    ws = workdir / "pareto_charlm_ws"
+    _prepare_charlm_workspace(ws)
+    baseline_core = _charlm_evolve_baseline()
+    baseline_full = CHARLM_BOILERPLATE_HEAD + "\n" + baseline_core + "\n" + CHARLM_BOILERPLATE_TAIL
+    pool = _build_charlm_pool()
+    by_id = {c["id"]: c for c in pool}
+    selected = [
+        {"id": "baseline", "title": "baseline charlm", "full_code": baseline_full},
+        by_id["cand_01_null_smooth"],
+        by_id["cand_03_fast_adamw"],
+        by_id["cand_05_cosine_bf16"],
+    ]
+
+    rung1_budget = max(0.8, round(0.4 * float(time_budget), 2))
+    rung2_budget = float(time_budget)
+    rung1_seeds = [int(seeds[0])] if seeds else [1]
+    rung2_seeds = [int(s) for s in (seeds or [1, 2, 3])]
+
+    sched = SafeHalvingScheduler(rungs=[1, 2], keep_top_k=2, keep_fraction=0.5, direction="minimize")
+    pareto = ParetoArchive(
+        objectives=[("val_bpb", "minimize"), ("tok_per_s", "maximize"), ("peak_vram_gb", "minimize")]
+    )
+
+    rung1_results: List[Dict[str, Any]] = []
+    t0 = time.perf_counter()
+    print(f"[pareto-halving] Rung 1 ({rung1_budget}s, seed={rung1_seeds[0]}) across {len(selected)} candidates ...", flush=True)
+    for cand in selected:
+        ev = _eval_charlm_candidate(
+            py_exe=py_exe,
+            ws=ws,
+            train_code=cand["full_code"],
+            seeds=rung1_seeds,
+            time_budget=rung1_budget,
+            eval_split="data/loopval.txt",
+            run_root=workdir / "runs" / "pareto_rung1" / cand["id"],
+            cpu_fallback=cpu_fallback,
+        )
+        loss = ev.get("mean_score")
+        val_bpb = round(float(loss) / _math.log(2.0), 6) if isinstance(loss, (int, float)) else None
+        tok_per_s = round((float(ev.get("mean_steps") or 0.0) * 64.0 * 256.0) / max(0.1, rung1_budget), 1)
+        vram_gb = float(ev.get("max_vram_gb") or 0.0)
+        sched.register(cand["id"], rung=1, score=val_bpb, cost_s=float(ev.get("gpu_seconds") or 0.0))
+        p_add = None
+        if val_bpb is not None:
+            p_add = pareto.add(
+                f"{cand['id']}@r1",
+                {"val_bpb": val_bpb, "tok_per_s": tok_per_s, "peak_vram_gb": vram_gb},
+                payload={"candidate": cand["id"], "rung": 1, "val_loss": loss},
+            )
+        rung1_results.append({
+            "candidate": cand["id"],
+            "title": cand["title"],
+            "crashed": bool(ev.get("crashed")),
+            "val_loss": loss,
+            "val_bpb": val_bpb,
+            "tok_per_s": tok_per_s,
+            "peak_vram_gb": vram_gb,
+            "gpu_seconds": ev.get("gpu_seconds", 0.0),
+            "pareto": p_add,
+        })
+
+    dec1 = sched.decide_rung(1)
+    promoted = list(dec1["promoted"])
+    pruned = list(dec1["pruned"])
+
+    rung2_results: List[Dict[str, Any]] = []
+    full_cand_costs: List[float] = []
+    print(f"[pareto-halving] Rung 2 ({rung2_budget}s, seeds={rung2_seeds}) on promoted Top-{len(promoted)}: {promoted} ...", flush=True)
+    for cid in promoted:
+        cand = next(c for c in selected if c["id"] == cid)
+        ev2 = _eval_charlm_candidate(
+            py_exe=py_exe,
+            ws=ws,
+            train_code=cand["full_code"],
+            seeds=rung2_seeds,
+            time_budget=rung2_budget,
+            eval_split="data/test.txt",
+            run_root=workdir / "runs" / "pareto_rung2" / cid,
+            cpu_fallback=cpu_fallback,
+        )
+        loss2 = ev2.get("mean_score")
+        val_bpb2 = round(float(loss2) / _math.log(2.0), 6) if isinstance(loss2, (int, float)) else None
+        tok_per_s2 = round((float(ev2.get("mean_steps") or 0.0) * 64.0 * 256.0) / max(0.1, rung2_budget), 1)
+        vram_gb2 = float(ev2.get("max_vram_gb") or 0.0)
+        g2 = float(ev2.get("gpu_seconds") or 0.0)
+        full_cand_costs.append(g2)
+        sched.register(cid, rung=2, score=val_bpb2, cost_s=g2)
+        p_add2 = None
+        if val_bpb2 is not None:
+            p_add2 = pareto.add(
+                f"{cid}@r2",
+                {"val_bpb": val_bpb2, "tok_per_s": tok_per_s2, "peak_vram_gb": vram_gb2},
+                payload={"candidate": cid, "rung": 2, "val_loss": loss2},
+            )
+        rung2_results.append({
+            "candidate": cid,
+            "crashed": bool(ev2.get("crashed")),
+            "val_loss": loss2,
+            "val_bpb": val_bpb2,
+            "tok_per_s": tok_per_s2,
+            "peak_vram_gb": vram_gb2,
+            "gpu_seconds": g2,
+            "pareto": p_add2,
+        })
+
+    dec2 = sched.decide_rung(2)
+    r1_mean = statistics.fmean(float(r["gpu_seconds"]) for r in rung1_results) if rung1_results else 0.0
+    full_cost_est = (statistics.fmean(full_cand_costs) + r1_mean) if full_cand_costs else (r1_mean * 3.0)
+    savings = sched.savings_summary(full_rung_cost_s=full_cost_est)
+    return {
+        "ok": all(not r["crashed"] for r in rung1_results + rung2_results),
+        "workload": "charlm",
+        "device": (hw.get("torch") or {}).get("cuda_device") or hw.get("gpu_label"),
+        "rung1_budget_s": rung1_budget,
+        "rung2_budget_s": rung2_budget,
+        "rung1_results": rung1_results,
+        "rung1_decision": dec1,
+        "rung2_results": rung2_results,
+        "rung2_decision": dec2,
+        "promoted": promoted,
+        "pruned": pruned,
+        "savings": savings,
+        "pareto_frontier_size": len(pareto.frontier()),
+        "pareto_hypervolume": round(pareto.hypervolume(), 6),
+        "pareto_frontier": pareto.frontier(),
+        "wall_seconds": round(time.perf_counter() - t0, 3),
+    }
 
 
 # ------------------------------------------------------------------ CLI
@@ -2018,7 +2183,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--verify-seeds", type=_parse_int_csv, default=[101, 102, 103],
                     help="Held-out verification seeds scored on test.txt (default: 101,102,103)")
     ap.add_argument("--min-margin", type=float, default=0.005, help="Minimum statistical keep margin (default: 0.005)")
-    ap.add_argument("--only", choices=("all", "topology", "recipes"), default="all")
+    ap.add_argument("--only", choices=("all", "topology", "recipes", "pareto-halving"), default="all")
+    ap.add_argument("--pareto-halving", dest="pareto_halving", action="store_true", default=True,
+                    help="run Section C multi-objective ParetoArchive + SafeHalvingScheduler(keep_top_k=2) benchmark (default: on)")
+    ap.add_argument("--skip-pareto-halving", dest="pareto_halving", action="store_false",
+                    help="skip Section C Pareto + SafeHalving benchmark")
     ap.add_argument("--workdir", default=None, help="Optional persistent working directory (default: clean temp dir)")
     ap.add_argument("--json-out", default=None, help="Write full machine-readable JSON report to this path")
     ap.add_argument("--md-out", default=None, help="Write Markdown summary tables to this path")
@@ -2060,6 +2229,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "provenance": hw,
         "topology_benchmark": None,
         "sota_recipes": None,
+        "pareto_halving": None,
     }
 
     tmp_ctx = None
@@ -2090,6 +2260,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 cpu_fallback=a.cpu_fallback,
                 hw=hw,
             )
+        if a.only == "pareto-halving" or (a.only == "all" and a.pareto_halving):
+            report["pareto_halving"] = run_pareto_halving_benchmark(
+                py_exe=a.python,
+                workdir=work,
+                seeds=a.seeds,
+                time_budget=a.time_budget,
+                cpu_fallback=a.cpu_fallback,
+                hw=hw,
+            )
     finally:
         if tmp_ctx is not None:
             tmp_ctx.cleanup()
@@ -2108,7 +2287,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     print(md)
     recipes_ok = True if report["sota_recipes"] is None else bool(report["sota_recipes"].get("all_ok"))
-    return 0 if recipes_ok else 1
+    ph_ok = True if report["pareto_halving"] is None else bool(report["pareto_halving"].get("ok"))
+    return 0 if (recipes_ok and ph_ok) else 1
 
 
 if __name__ == "__main__":

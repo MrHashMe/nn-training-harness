@@ -3,6 +3,27 @@
 All notable changes to `nn-training-harness` are documented here.
 Historical per-round upgrade diaries prior to v2.0.0 are frozen under `docs/upgrade/REPORT.md` and `docs/upgrade/PROGRESS.md`.
 
+## [5.0.0] — 2026-12-04 (`feat/v5-sota`)
+
+### Universal Grader Vaccine, Code-Enforced Occam Parsimony & CSPRNG Fencing
+- **6-Probe Ephemeral-Worktree Grader Vaccine (`nnharness.vaccine`, `nn grader-check`, `nnloop --require-vaccine`):** Validates any evaluator (ML, CUDA/Triton kernel, prompt, SQL, UI, perf) inside an isolated temporary clone/worktree before campaigns start—checking baseline determinism, empty/zeroed sabotage, inverted/corrupted sabotage, NaN/missing-output fail-closed behavior, revert snap-back (statefulness/leakage), and prompt-cache TTL wall-clock budget. Writes `.claude/state/grader-vaccine.json` anchored in `integrity.jsonl` (with optional Ed25519 signing).
+- **Code-Enforced Karpathy Occam / Parsimony Ratchet (`nnharness.parsimony`, `expctl decide --parsimony`, `nnloop --parsimony`):** Language-aware structural complexity scoring (Python AST nodes + cyclomatic branches + non-comment LOC; non-comment LOC + words for Markdown/HTML/C/CUDA/JS/SQL). Automatically keeps strictly simpler tied candidates (`keep_simpler`, including exact-tie `signed_gain == 0` when not statistically worse) and scales the required keep margin by complexity bloat (`reject_bloat`).
+- **128-Bit CSPRNG Nonce Prompt Fencing & Trojan-Source Sanitization (`nnharness.fencing`, `nnloop.py`):** Wraps all untrusted worker logs, tracebacks, diffs, and scratchpad excerpts in fresh `secrets.token_hex(16)` delimiters, strips bidirectional override/isolate/zero-width Unicode (`U+202A`–`U+202E`, `U+2066`–`U+2069`, `U+200B`–`U+200F`, `U+FEFF`), and neutralizes delimiter breakout & nonce-echo attempts. Guard golden master expanded to **228/228 cases** (`G-RO-MUTATE` on `grader-check`/`init`/`export-rl` + `--agent agy` cases); mutation gate expanded to **12/12 mutants** (`M11` fencing, `M12` `export-rl` tamper refusal).
+
+### 5-Minute Prompt-Cache TTL Pacing, Zero-Leakage Traces, Strict-Schema MCP & Visual Compare UI
+- **Cache-TTL Pacing & 15-Line Fresh-Context Handoffs (`nnharness.cache_pacing`, `nnloop --cache-ttl-s --handoff-every`, `alerts.py`, `webui.py`):** Tracks per-iteration evaluation wall times against the 5-minute (`300s`) Gemini/Anthropic prompt-cache window (95% hit discount vs 20x miss cliff), surfaces `CACHE_TTL_EXCEEDED` and `CONTEXT_ROT_ROTATE_RECOMMENDED` alerts + live `nn ui` gauges, and writes a hard-capped `<= 15`-line `HANDOFF.md` for clean session rotation.
+- **Zero-Leakage Searchable Traces & 9th Strict-Schema MCP Tool (`nnharness.traces`, `nnharness.mcp_server`):** Records secret-redacted, sealed-path-scrubbed per-iteration traces under `experiments/traces/`, exposed read-only via `nn_search_traces` (all 9 MCP tools enforce strict JSON Schemas with `additionalProperties: false` and explicit `type`/`required`).
+- **Visual Artifact Acceptance & Before/After Compare (`score.py --visual-artifact`, `webui.py`):** Attaches verified visual/HTML/SVG/PNG artifacts to `score.json` and serves them in `nn ui` via sandboxed `/api/artifact/` (`X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, strict path-traversal confinement) with interactive Before/After comparison.
+
+### Adaptive Meta-Evolution (`AdaEvolve`), 5-Gate Proposal Screening & Multi-Agent Routing
+- **Hierarchical `AdaEvolveController` + `MetaScratchpad` (`nnharness.search`, `nnloop --topology ada-evolve`):** Multi-island UCB1/UCB-Tuned adaptive controller computing rolling improvement-velocity signals, dynamic explore/exploit balance, stagnation-triggered island spawning/rebalancing, orthogonal-island inspiration sampling, and distilled `WIN_PATTERNS.md` transfer across iterations.
+- **5-Gate `ProposalScreener` (`nnharness.search`, `nnloop --proposal-batch K`):** Cheaply screens candidate batches before GPU execution across syntax/compile, scope/EVOLVE-BLOCK boundary, AST/diff novelty, complexity/parsimony delta, and dead-end failure memory.
+- **Google Antigravity (`agy`) First-Class Support, Multi-Agent Pool & Runaway Rate Limiter (`install.py --agents agy --mcp`, `nnloop.py`):** Adds `.agent/hooks.json`, `.agent/rules/nn-training.md`, `.agent/mcp.json`, and `.agents/skills/nn-training/SKILL.md` with symmetric `--uninstall`; wires `--agent agy|gemini` (rejecting deprecated Gemini 3 `thinking_budget` fail-closed and warning on `gemini-4-neon --effort xhigh`), `--agent-pool` bandit routing across mixed CLI families, and `--max-runs-per-hour` sliding-window runaway limiter.
+
+### Universal Autoresearch Templates (`nn init`) & Attested RLVR/SFT/DPO Exporter (`nn export-rl`)
+- **6 Turnkey Autoresearch Templates (`nnharness.templates`, `nn init`):** Zero-dependency scaffolds for `ml`, `kernel`, `prompt`, `sql`, `ui`, and `perf`, each shipping with deterministic train/dev/sealed-holdout splits, frozen evaluator, `.claude/nn-training.json`, and passing **6/6** live `nn grader-check` probes out of the box.
+- **Tamper-Gated Self-Improvement Trajectory Exporter (`nnharness.rl_export`, `nn export-rl`):** Exports verified `nnloop` trajectories + diffs + independent scores into `sft`, `dpo`, or `rlvr` JSONL datasets with secret/sealed scrubbing, strictly refusing export when `tamper.json` is active or `integrity.jsonl` verification fails.
+
 ## [4.0.1] — 2026-12-04 (`main`)
 
 ### CI & macOS Seatbelt Hotfixes

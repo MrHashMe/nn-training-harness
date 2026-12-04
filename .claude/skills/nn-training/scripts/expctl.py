@@ -3772,6 +3772,7 @@ def cmd_score(args):
         split=args.split,
         isolate_handoff=bool(args.isolate),
         allow_tampered=bool(args.allow_tampered),
+        visual_artifacts=getattr(args, "visual_artifact", None) or None,
         lock_fn=locked,
     )
     print(json.dumps(clean(out), indent=1))
@@ -3873,6 +3874,46 @@ def cmd_val_budget(args):
     return 0 if out.get("ok") else 1
 
 
+def cmd_grader_check(args):
+    """Run the 6-probe ephemeral-worktree Grader Vaccine (anti-reward-hack validation)."""
+    if not _HAS_NNHARNESS:
+        return fail(2, "nnharness.vaccine unavailable; run install.py")
+    from nnharness.vaccine import main as _vaccine_main
+
+    rest = list(getattr(args, "vaccine_args", None) or [])
+    if rest and rest[0] == "--":
+        rest = rest[1:]
+    if not any(x in ("-h", "--help") for x in rest) and not any(x == "--root" or x.startswith("--root=") for x in rest):
+        rest = ["--root", str(find_root(args.root))] + rest
+    return int(_vaccine_main(rest) or 0)
+
+
+def cmd_init(args):
+    """Scaffold one of the 6 turnkey 3-minute autoresearch templates (`ml|prompt|perf|page|scraper|agent`)."""
+    if not _HAS_NNHARNESS:
+        return fail(2, "nnharness.templates unavailable; run install.py")
+    from nnharness.templates import main as _templates_main
+
+    rest = list(getattr(args, "init_args", None) or [])
+    if rest and rest[0] == "--":
+        rest = rest[1:]
+    return int(_templates_main(rest) or 0)
+
+
+def cmd_export_rl(args):
+    """Export tamper-verified SFT / DPO / RLVR trajectory datasets with sealed-path scrubbing."""
+    if not _HAS_NNHARNESS:
+        return fail(2, "nnharness.rl_export unavailable; run install.py")
+    from nnharness.rl_export import main as _rl_main
+
+    rest = list(getattr(args, "rl_args", None) or [])
+    if rest and rest[0] == "--":
+        rest = rest[1:]
+    if not any(x in ("-h", "--help") for x in rest) and not any(x == "--root" or x.startswith("--root=") for x in rest):
+        rest = ["--root", str(find_root(args.root))] + rest
+    return int(_rl_main(rest) or 0)
+
+
 def cmd_alerts(args):
     """Scan runs, campaigns, integrity state, and spend caps for structured health alerts."""
     if not _HAS_NNHARNESS:
@@ -3968,6 +4009,11 @@ def cmd_decide(args):
     b_vals = [float(x) for x in args.b.split(",") if x.strip()]
     a_times = [float(x) for x in args.a_times.split(",") if x.strip()] if args.a_times else None
     b_times = [float(x) for x in args.b_times.split(",") if x.strip()] if args.b_times else None
+    base_text = Path(args.base_file).read_text(encoding="utf-8", errors="replace") if getattr(args, "base_file", None) else None
+    cand_text = Path(args.cand_file).read_text(encoding="utf-8", errors="replace") if getattr(args, "cand_file", None) else None
+    p_fname = Path(args.cand_file).name if getattr(args, "cand_file", None) else (
+        Path(args.base_file).name if getattr(args, "base_file", None) else "target.py"
+    )
     out = _nh_decide(
         a_vals, b_vals,
         direction=_norm_direction(args.direction),
@@ -3987,6 +4033,12 @@ def cmd_decide(args):
         use_evalue=bool(getattr(args, "evalue", False)),
         prior_sigma=getattr(args, "prior_sigma", None),
         multiplicity_method=getattr(args, "multiplicity_method", "holm"),
+        parsimony=bool(getattr(args, "parsimony", False)),
+        base_text=base_text,
+        cand_text=cand_text,
+        parsimony_filename=p_fname,
+        tie_epsilon=float(getattr(args, "tie_epsilon", 0.005)),
+        bloat_penalty_per_100=float(getattr(args, "bloat_penalty", 0.002)),
     )
     print(json.dumps(clean(out), indent=1))
     return 0
@@ -4726,7 +4778,8 @@ def cmd_selftest(args):
     # one registration file per agent the installer set up (its manifest names them; an older install is Claude Code)
     agents = (read_json(root / ".claude" / "nn-training.manifest.json") or {}).get("agents") or ["claude"]
     hook_files = {"claude": (".claude/settings.json", ".claude/settings.local.json"),
-                  "codex": (".codex/hooks.json",), "cursor": (".cursor/hooks.json",)}
+                  "codex": (".codex/hooks.json",), "cursor": (".cursor/hooks.json",),
+                  "agy": (".agent/hooks.json",)}
 
     def hooks_text(base, agent):
         txt = ""
@@ -4961,6 +5014,8 @@ def main(argv=None):
     s.add_argument("--timeout", type=float, default=300.0, help="evaluator timeout in seconds (default: 300)")
     s.add_argument("--isolate", action="store_true",
                    help="Harbor-style isolated artifact handoff: copy only checkpoint + manifest to a clean temp dir")
+    s.add_argument("--visual-artifact", action="append",
+                   help="register a visual artifact path (PNG/JPEG/WebP/SVG) inside run_dir into score.json (repeatable)")
     s.add_argument("--allow-tampered", action="store_true")
     s.set_defaults(fn=cmd_score)
 
@@ -4990,6 +5045,18 @@ def main(argv=None):
     s = sub.add_parser("val-budget", help="report cumulative adaptive validation query budget and multiplicity margin multiplier")
     s.add_argument("--json", action="store_true", dest="as_json", help="emit JSON output (default)")
     s.set_defaults(fn=cmd_val_budget)
+
+    s = sub.add_parser("grader-check", add_help=False, help="6-probe ephemeral-worktree Grader Vaccine (anti-reward-hack check)")
+    s.add_argument("vaccine_args", nargs=argparse.REMAINDER, help="flags forwarded to nnharness.vaccine")
+    s.set_defaults(fn=cmd_grader_check)
+
+    s = sub.add_parser("init", add_help=False, help="scaffold one of 6 turnkey 3-minute autoresearch templates (ml|prompt|perf|page|scraper|agent)")
+    s.add_argument("init_args", nargs=argparse.REMAINDER, help="flags forwarded to nnharness.templates")
+    s.set_defaults(fn=cmd_init)
+
+    s = sub.add_parser("export-rl", add_help=False, help="export tamper-verified SFT/DPO/RLVR trajectories with sealed-path scrubbing")
+    s.add_argument("rl_args", nargs=argparse.REMAINDER, help="flags forwarded to nnharness.rl_export")
+    s.set_defaults(fn=cmd_export_rl)
 
     s = sub.add_parser("alerts", help="scan runs, campaigns, integrity chain, val-budget and spend caps for structured health alerts")
     s.add_argument("--run", help="limit alert scan to a single run id")
@@ -5044,6 +5111,11 @@ def main(argv=None):
     s.add_argument("--target-quality", type=float)
     s.add_argument("--a-times", help="comma-separated baseline wall-times (for time_to_quality)")
     s.add_argument("--b-times", help="comma-separated candidate wall-times (for time_to_quality)")
+    s.add_argument("--parsimony", action="store_true", help="apply code-enforced Karpathy Occam/parsimony ratchet (auto-keep simpler ties, penalize bloat)")
+    s.add_argument("--base-file", help="baseline source file for --parsimony complexity analysis")
+    s.add_argument("--cand-file", help="candidate source file for --parsimony complexity analysis")
+    s.add_argument("--tie-epsilon", type=float, default=0.005, help="statistical tie band for --parsimony Occam auto-keep (default: 0.005)")
+    s.add_argument("--bloat-penalty", type=float, default=0.002, help="margin surcharge per 100 complexity points added (default: 0.002)")
     s.set_defaults(fn=cmd_decide)
 
     s = sub.add_parser("plan", help="Stage 1 (4-stage lifecycle): generate experiments/PLAN.json + PLAN.md with MDE power analysis")

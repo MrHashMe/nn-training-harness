@@ -29,7 +29,10 @@ from typing import List, Optional
 from ._entrypoints import (
     alerts_main,
     expctl_main,
+    export_rl_main,
     finalize_main,
+    grader_check_main,
+    init_main,
     mcp_main,
     nnloop_main,
     nnremote_main,
@@ -46,23 +49,27 @@ Usage:
 
 Core experiment control (expctl):
   status | launch | watch | stop | resume | curve | compare | ls
-  score | freeze | verify [--trajectory|--signature] | decide [--queries|--evalue]
-  val-budget | sign [keygen|sign|verify] | final-eval | audit-splits
-  plan | profile | export-check | wrap | report | doctor | demo
-  hash | env | selftest
+  score [--visual-artifact] | freeze | verify [--trajectory|--signature]
+  decide [--queries|--evalue|--parsimony] | val-budget | sign [keygen|sign|verify]
+  grader-check | init [--template ml|prompt|perf|page|scraper|agent] | export-rl
+  final-eval | audit-splits | plan | profile | export-check | wrap | report
+  doctor | demo | hash | env | selftest
 
-Control plane, delivery & live dashboard:
-  nn alerts [args...]    -> structured run/campaign health, val-budget & tamper alert scan
+Control plane, verification, delivery & live dashboard:
+  nn grader-check [args] -> 6-probe ephemeral-worktree Grader Vaccine (anti-reward-hack)
+  nn init [args...]      -> 6 turnkey 3-minute autoresearch starters (ml|prompt|perf|page|scraper|agent)
+  nn export-rl [args...] -> attested tamper-checked SFT / DPO / RLVR trajectory dataset exporter
+  nn alerts [args...]    -> structured run/campaign health, val-budget, cache-TTL & tamper alerts
   nn finalize [args...]  -> verified clean branch, signed attestation.json & draft PR
   nn sign [args...]      -> zero-dep OpenSSH Ed25519 keygen / sign / verify
   nn val-budget [args..] -> adaptive overfitting validation-query budget & margin report
-  nn mcp [--root PATH]   -> strictly read-only JSON-RPC 2.0 MCP stdio server
-  nn ui [args...]        -> zero-dep live SSE local dashboard (--interactive / --export)
+  nn mcp [--root PATH]   -> strictly read-only 9-tool JSON-RPC 2.0 MCP stdio server (incl. nn_search_traces)
+  nn ui [args...]        -> zero-dep live SSE local dashboard (cache gauges, visual diff, --interactive, --export)
 
 Controllers & setup:
-  nn loop <args...>      -> nnloop (linear|map-elites|tree|pareto, --safe-halving, --evalue-gate)
+  nn loop <args...>      -> nnloop (linear|map-elites|tree|pareto|ada-evolve, agy/gemini/--agent-pool)
   nn remote <args...>    -> nnremote (remote GPU & no-daemon Slurm controller)
-  nn install <args...>   -> install.py (install / upgrade / sandbox / --mcp / uninstall)
+  nn install <args...>   -> install.py (install / upgrade / sandbox / --agents agy,gemini / --mcp / uninstall)
   nn --version           -> print version and commit
 """
 
@@ -102,6 +109,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         return signing_main(rest)
     if cmd == "val-budget":
         return val_budget_main(rest)
+    if cmd == "grader-check":
+        return grader_check_main(rest)
+    if cmd == "init":
+        return init_main(rest)
+    if cmd == "export-rl":
+        return export_rl_main(rest)
     if cmd == "install":
         inst = _find_root_file("install.py")
         if not inst:

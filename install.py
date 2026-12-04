@@ -64,7 +64,7 @@ GITIGNORE_MARK = "# nn-training harness"
 COPY_TREES = [".claude/skills/nn-training", ".claude/agents", ".claude/hooks"]
 MANIFEST = ".claude/nn-training.manifest.json"
 AGENTS = ("claude", "codex", "cursor")
-OPTIONAL_AGENTS = ("gemini",)
+OPTIONAL_AGENTS = ("gemini", "agy")
 KNOWN_AGENTS = AGENTS + OPTIONAL_AGENTS
 KIT_HOOKS = ("nn_guard.py", "nn_session_status.py", "nn_posttool.py")
 LOCAL = ".claude/settings.local.json"
@@ -392,6 +392,20 @@ def cursor_hooks(py: str) -> dict:
                               "timeout": 30}]}
 
 
+def agy_hooks(py: str) -> dict:
+    """Antigravity (agy) project hooks invoking the vendored guard, PostToolUse tripwire, and session status."""
+    exe = exe_text(py)
+
+    def h(script, extra, timeout):
+        return {"type": "command", "timeout": timeout, "command": f"{exe} .claude/hooks/{script}{extra}"}
+
+    return {
+        "PreToolUse": [{"hooks": [h("nn_guard.py", " --agent agy", 20)]}],
+        "PostToolUse": [{"hooks": [h("nn_posttool.py", "", 10)]}],
+        "SessionStart": [{"hooks": [h("nn_session_status.py", "", 30)]}],
+    }
+
+
 def merge_cursor_hooks(existing: dict, fresh: dict):
     out = json.loads(json.dumps(existing))
     out.setdefault("version", 1)
@@ -704,15 +718,36 @@ def install(plan: Plan, a, agents, py: str, old: dict):
         deny += [r for r in ("Read(.env*)", "Write(.claude/hooks/**)", "Write(.claude/nn-training.json)",
                              "Write(.cursor/hooks.json)") if r not in deny]
         plan.put(cp, dump(cli), kind="merge")
-    if "gemini" in agents:
+    if "gemini" in agents or "agy" in agents:
         fm, _ = frontmatter((KIT / ".claude/skills/nn-training/SKILL.md").read_text(encoding="utf-8"))
         plan.put(target / ".agents/skills/nn-training/SKILL.md",
                  f"---\nname: {fm['name']}\ndescription: {fm['description']}\n---\n\n{POINTER}", owned=True)
+    if "agy" in agents:
+        hp = target / ".agent" / "hooks.json"
+        merged, notes = load_json(hp), []
+        with shape_of(hp):
+            merge_hooks(merged, agy_hooks(py), notes)
+        plan.put(hp, dump(merged), kind="merge")
+        for n in notes:
+            plan.note("note", hp, n)
+        agy_rule = (
+            "---\n"
+            "trigger: always_on\n"
+            "description: nn-training-harness integrity, verification & ML experiment rules for Antigravity (agy)\n"
+            "---\n\n"
+            + POINTER + "\n"
+            + localize((KIT / "instructions-block.md").read_text(encoding="utf-8"), py)
+        )
+        plan.put(target / ".agent" / "rules" / "nn-training.md", agy_rule, owned=True)
     port_agents(plan, agents, py)
 
     mcp = json.loads((KIT / "mcp.json").read_text(encoding="utf-8")).get("mcpServers", {})
     local_mcp = local_mcp_entry(py)
-    for name, mp in (("claude", target / ".mcp.json"), ("cursor", target / ".cursor" / "mcp.json")):
+    for name, mp in (
+        ("claude", target / ".mcp.json"),
+        ("cursor", target / ".cursor" / "mcp.json"),
+        ("agy", target / ".agent" / "mcp.json"),
+    ):
         cur = load_json(mp) if name in agents else {}
         have_ext = [k for k in mcp if k in cur.get("mcpServers", {})]
         if a.mcp and name in agents:
@@ -792,6 +827,7 @@ def uninstall(plan: Plan, old: dict):
                          "entry in that file would block every tool call there once the kit's files are gone. Make "
                          "the file writable and run --uninstall again.")
     for rel, strip in ((".claude/settings.json", strip_hooks), (".codex/hooks.json", strip_hooks),
+                       (".agent/hooks.json", strip_hooks),
                        (".cursor/hooks.json", lambda d: d.update(merge_cursor_hooks(d, {})))):
         p = target / rel
         if p.exists():
@@ -802,7 +838,10 @@ def uninstall(plan: Plan, old: dict):
             sb = data.get("sandbox")
             if isinstance(sb, dict) and any(m in json.dumps(sb) for m in (".claude/hooks/**", ".claude/nnharness/**")):
                 del data["sandbox"]
-            plan.put(p, dump(data), kind="strip")
+            if rel == ".agent/hooks.json" and (not data or data == {"hooks": {}}):
+                plan.remove(p, "held only the kit's hooks")
+            else:
+                plan.put(p, dump(data), kind="strip")
     for rel, digest in sorted((old.get("files") or {}).items()):
         p = target / rel
         if p.exists() and sha(p.read_bytes()) == digest:
@@ -811,13 +850,17 @@ def uninstall(plan: Plan, old: dict):
             plan.note("keep", p, "edited after install: left in place")
     for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
         strip_block(plan, target / name)
-    for mp in (target / ".mcp.json", target / ".cursor" / "mcp.json"):
+    for mp in (target / ".mcp.json", target / ".cursor" / "mcp.json", target / ".agent" / "mcp.json"):
         strip_json_mcp_entry(plan, mp)
     strip_codex_mcp_block(plan, target / ".codex" / "config.toml")
     plan.remove(target / MANIFEST)
     if not plan.dry:  # bytecode caches of the removed scripts, then the folders that are empty now
-        for d in sorted({(target / rel).parent for rel in old.get("files") or {}}, key=lambda p: -len(p.parts)):
-            shutil.rmtree(d / "__pycache__", ignore_errors=True)
+        cleanup_dirs = {(target / rel).parent for rel in old.get("files") or {}} | {
+            target / ".agent", target / ".agent" / "rules", target / ".agents" / "skills" / "nn-training"
+        }
+        for d in sorted(cleanup_dirs, key=lambda p: -len(p.parts)):
+            if d.is_dir():
+                shutil.rmtree(d / "__pycache__", ignore_errors=True)
             while d != target and d.is_dir() and not any(d.iterdir()):
                 d.rmdir()
                 d = d.parent
@@ -829,7 +872,7 @@ def main():
     ap = argparse.ArgumentParser(description="Install, upgrade or remove the nn-training harness.")
     ap.add_argument("--version", action="store_true", help="print harness version and kit commit, then exit")
     ap.add_argument("--target", help="project repository root")
-    ap.add_argument("--agents", help="claude, codex, cursor, gemini (comma separated) or all")
+    ap.add_argument("--agents", help="claude, codex, cursor, gemini, agy (comma separated) or all")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--uninstall", action="store_true")
     ap.add_argument("--statusline", action="store_true")

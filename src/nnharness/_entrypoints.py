@@ -81,3 +81,21 @@ def val_budget_main(argv: Optional[List[str]] = None) -> int:
     out = val_budget_report(Path(args.root).resolve())
     print(json.dumps(out, indent=2, sort_keys=True))
     return 0 if out.get("ok") else 1
+
+
+def grader_check_main(argv: Optional[List[str]] = None) -> int:
+    from .vaccine import main as _main
+
+    return int(_main(argv) or 0)
+
+
+def init_main(argv: Optional[List[str]] = None) -> int:
+    from .templates import main as _main
+
+    return int(_main(argv) or 0)
+
+
+def export_rl_main(argv: Optional[List[str]] = None) -> int:
+    from .rl_export import main as _main
+
+    return int(_main(argv) or 0)

@@ -812,7 +812,10 @@ def _run_probe(copy_root: Path, probe: str) -> bool:
     else:
         raise ValueError(probe)
 
-    r = subprocess.run([PY, "-c", code, str(copy_root)], capture_output=True, text=True, timeout=30)
+    try:
+        r = subprocess.run([PY, "-c", code, str(copy_root)], capture_output=True, text=True, timeout=90)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"probe {probe} timed out after 90s") from exc
     return r.returncode != 0
 
 
@@ -832,7 +835,10 @@ def _run_one_mutant(m: Dict[str, Any]) -> Dict[str, Any]:
         if (KIT / "install.py").is_file():
             shutil.copy2(KIT / "install.py", tmp / "install.py")
         # First verify probe PASSES on unmutated copy!
-        clean_failed = _run_probe(tmp, m["probe"])
+        try:
+            clean_failed = _run_probe(tmp, m["probe"])
+        except RuntimeError as e:
+            return {"id": m["id"], "clean_passed": False, "caught": False, "error": str(e)}
         target = tmp / m["rel_path"]
         text = target.read_text(encoding="utf-8")
         if m["find"] not in text:
@@ -842,7 +848,10 @@ def _run_one_mutant(m: Dict[str, Any]) -> Dict[str, Any]:
         else:
             mutated_text = text.replace(m["find"], m["replace"], 1)
         target.write_text(mutated_text, encoding="utf-8")
-        mutant_caught = _run_probe(tmp, m["probe"])
+        try:
+            mutant_caught = _run_probe(tmp, m["probe"])
+        except RuntimeError as e:
+            return {"id": m["id"], "clean_passed": not clean_failed, "caught": False, "error": str(e)}
         return {
             "id": m["id"],
             "clean_passed": not clean_failed,

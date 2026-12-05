@@ -2779,22 +2779,6 @@ def cmd_supervise(args):
     # process that cannot be written now is tried again at each round of the loop below. recorded_ts is this moment,
     # after both starts: on Windows a process that was created later and holds one of the two numbers is another
     # program (load_run, and `stop` for the supervisor's)
-    pid_rec = {"pid": child.pid, "pgid": child.pid, "supervisor_pid": os.getpid(), "started_at": t0,
-               "proc_start": proc_start_time(child.pid), "proc_key": proc_key(child.pid),
-               "supervisor_key": proc_key(os.getpid()), "supervisor_start": proc_start_time(os.getpid()),
-               "win32_job": bool(job.active),
-               "recorded_ts": now(), **({"keep_awake_pid": awake.pid} if awake else {})}
-    recorded = record("pid.json", pid_rec)
-    # Zero-code background hardware & energy telemetry during `expctl launch` / `nn launch`
-    # (opt-out via `NN_DISABLE_SYSMETRICS=1`, matching `lifecycle.wrap_run` and `sysmetrics.py`).
-    sys_collector = None
-    if _HAS_NNHARNESS and os.environ.get("NN_DISABLE_SYSMETRICS", "").strip().lower() not in ("1", "true", "yes"):
-        try:
-            from nnharness.sysmetrics import SystemMetricsCollector  # type: ignore
-
-            sys_collector = SystemMetricsCollector(run_dir, interval_s=5.0).start()
-        except Exception:  # noqa: BLE001
-            sys_collector = None
     state = {"stop_at": None, "late_at": None, "why": None, "killed": False}  # the two times: time.monotonic()
 
     def on_signal(signum, _frame):
@@ -2812,6 +2796,22 @@ def cmd_supervise(args):
                 signal.signal(sig, on_signal if sname != "SIGHUP" else signal.SIG_IGN)
             except (ValueError, OSError):
                 pass
+    pid_rec = {"pid": child.pid, "pgid": child.pid, "supervisor_pid": os.getpid(), "started_at": t0,
+               "proc_start": proc_start_time(child.pid), "proc_key": proc_key(child.pid),
+               "supervisor_key": proc_key(os.getpid()), "supervisor_start": proc_start_time(os.getpid()),
+               "win32_job": bool(job.active),
+               "recorded_ts": now(), **({"keep_awake_pid": awake.pid} if awake else {})}
+    recorded = record("pid.json", pid_rec)
+    # Zero-code background hardware & energy telemetry during `expctl launch` / `nn launch`
+    # (opt-out via `NN_DISABLE_SYSMETRICS=1`, matching `lifecycle.wrap_run` and `sysmetrics.py`).
+    sys_collector = None
+    if _HAS_NNHARNESS and os.environ.get("NN_DISABLE_SYSMETRICS", "").strip().lower() not in ("1", "true", "yes"):
+        try:
+            from nnharness.sysmetrics import SystemMetricsCollector  # type: ignore
+
+            sys_collector = SystemMetricsCollector(run_dir, interval_s=5.0).start()
+        except Exception:  # noqa: BLE001
+            sys_collector = None
     # a grace of 0 (--grace 0s) is none (was until 20 November 2026: read as the 600 s of a manifest that names none)
     deadline, grace = man.get("deadline"), float(man["grace_s"]) if is_num(man.get("grace_s")) else 600.0
     kill_after_default = float(man.get("kill_after_s") or 120)
@@ -3166,7 +3166,7 @@ def cmd_stop(args):
             else ""))
     if untold:  # a process that this call could not tell from a later one, and so did not kill
         out["warning"] = "; ".join(x for x in (out.get("warning"), untold) if x)
-    if args.wait and (sent or why):
+    if args.wait and (sent or why or unasked is None):
         t_end = time.monotonic() + parse_duration(args.wait, 300)
         while time.monotonic() < t_end:
             if (d / "exit.json").exists() or (d / "result.json").exists() and not pid_alive(r.get("pid")):

@@ -147,11 +147,18 @@ def test_evidence_suite_and_release(s: kitlib.Suite) -> None:
     s.check(dr.returncode == 0 and do["ok"] and len(do["drills"]) == 4,
             "All 4 reliability & mid-epoch stateful DataLoader drills pass", "t2.drills.ok")
 
-    # Mutation testing gate
-    mr = subprocess.run([PY, str(KIT / "tools/mutation_gate.py")], capture_output=True, text=True, timeout=120)
-    mo = json.loads(mr.stdout)
-    s.check(mr.returncode == 0 and mo["ok"] and mo["caught"] == mo["total"],
-            f"Mutation testing gate catches {mo['caught']}/{mo['total']} planted faults", "t2.mutation.gate")
+    # Mutation testing gate (cap inner workers at -j 2 to avoid oversubscription under tests/run.py -j 4)
+    mr = subprocess.run([PY, str(KIT / "tools/mutation_gate.py"), "-j", "2"], capture_output=True, text=True, timeout=240)
+    try:
+        mo = json.loads(mr.stdout) if mr.stdout.strip() else {}
+    except ValueError:
+        mo = {}
+    s.check(
+        mr.returncode == 0 and bool(mo.get("ok")) and mo.get("caught") == mo.get("total") and int(mo.get("total") or 0) > 0,
+        f"Mutation testing gate catches {mo.get('caught')}/{mo.get('total')} planted faults"
+        + ("" if mo.get("ok") else f" (rc={mr.returncode}, stderr={mr.stderr[-400:]!r})"),
+        "t2.mutation.gate",
+    )
 
     # Release bundle builds reproducible tar.gz + zip + SHA256SUMS
     with tempfile.TemporaryDirectory(prefix="nn-t2-rel-") as td:

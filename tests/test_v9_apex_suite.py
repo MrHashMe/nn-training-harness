@@ -163,7 +163,7 @@ def test_p0_wandb_quickstart_nnloop() -> None:
 
 def test_p1_scale_sweep_sdk_webui() -> None:
     print("== 2. P1: SQLite Read Engine, O(1) Integrity, Sweep condPED-ANOVA, Client SDK & WebUI ==")
-    from nnharness import Client, mirrors, models, query, sweep, sysmetrics, wandb_shim, webui
+    from nnharness import Client, mirrors, query, sweep, wandb_shim, webui
     from nnharness.integrity import append_integrity_event, check_offline_trust_root_age, query_integrity_as_of, verify_claim_attribution
 
     with tempfile.TemporaryDirectory(prefix="nn-v9-p1-") as td:

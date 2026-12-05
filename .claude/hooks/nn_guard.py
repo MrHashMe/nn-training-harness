@@ -1297,8 +1297,30 @@ def glob_re(pat: str, narrow=False, deep=False, classes=False):
     return re.compile("^" + out + "$", re.I if nocase else 0 if narrow else _CASE)
 
 
+def _safe_expanduser(s: str) -> str:
+    clean = str(s).replace("\x00", "")
+    try:
+        return os.path.expanduser(clean)
+    except (ValueError, OSError):
+        return clean
+
+
+def _safe_exists(p) -> bool:
+    try:
+        return os.path.exists(p)
+    except (ValueError, OSError):
+        return False
+
+
+def _safe_isdir(p) -> bool:
+    try:
+        return os.path.isdir(p)
+    except (ValueError, OSError):
+        return False
+
+
 def norm_pattern(p: str) -> str:
-    p2 = os.path.expanduser(str(p).strip()).replace("\\", "/")
+    p2 = _safe_expanduser(str(p).strip()).replace("\\", "/")
     return p2[2:] if p2.startswith("./") else p2
 
 
@@ -3106,7 +3128,7 @@ class Ctx:
         # again: a here-document that holds a script of 1,500 lines took 23 s on Windows (the timer's answer), now 8 s
         key = (str(self.cwd), str(p))
         if key not in self._real:
-            pp = Path(os.path.expanduser(winpath(p)))  # not Path.expanduser(): it raises for a user it does not know
+            pp = Path(_safe_expanduser(winpath(p)))  # not Path.expanduser(): it raises for a user it does not know
             if not pp.is_absolute():
                 pp = self.cwd / pp
             try:
@@ -3143,7 +3165,7 @@ class Ctx:
         for real, name in self.links():
             if under(pp, real):
                 return (Path(name) / pp.relative_to(real)).as_posix()
-        raw = Path(os.path.expanduser(winpath(p)))
+        raw = Path(_safe_expanduser(winpath(p)))
         # last: a path that some other link takes out of the project keeps the name it was given inside the project
         for q in (pp, Path(os.path.normpath(raw if raw.is_absolute() else self.cwd / raw))):
             for base in self.bases:
@@ -3584,7 +3606,7 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
 
     def on_disk(d, t):  # what the path t names on disk, seen from the folder d
         ctx.cwd = d
-        return ctx.expand(t) if any(ch in t for ch in "*?[") else [ctx.resolve_token(t)] * os.path.exists(ctx._abs(t))
+        return ctx.expand(t) if any(ch in t for ch in "*?[") else [ctx.resolve_token(t)] * _safe_exists(ctx._abs(t))
 
     # A folder that the line names where the guard reads no change of folder (sudo -D data, start /D data, a
     # program's own option): a path that leads nowhere from the folders above, and to something below that folder,
@@ -3595,7 +3617,7 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
     for d in dirs if lost else []:
         ctx.cwd = d
         also += [ctx._abs(t) for t in toks if not t.startswith("//")]
-    for d in [d for d in dict.fromkeys(also) if d not in dirs and os.path.isdir(d)]:
+    for d in [d for d in dict.fromkeys(also) if d not in dirs and _safe_isdir(d)]:
         resolved += [(t, rel) for t in lost for rel in on_disk(d, t)]
     is_final = False
     finals = [str(x).replace("\\", "/") for x in cfg.get("final_eval_commands") or [] if str(x).strip()]
@@ -3695,7 +3717,7 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
                                       default=ctx.root)
                             for rel in [""] if whole else [ctx.resolve_token(t)] + (
                                     ctx.expand(t) if any(ch in t for ch in "*?[") else []):
-                                if rel is not None and not any(ch in rel for ch in "*?[") and os.path.isdir(own / rel):
+                                if rel is not None and not any(ch in rel for ch in "*?[") and _safe_isdir(own / rel):
                                     taken = taken or searched(ctx, str(own / rel), [], None, False, None)
                 elif found or GIT_READS.search(sq):
                     names = [m.group(0).split()[0] for m in found]
@@ -3753,9 +3775,9 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
                             got = []
                             for rel in [ctx.resolve_token(t)] + (ctx.expand(t) if any(ch in t for ch in "*?[") else []):
                                 if rel and not any(ch in rel for ch in "*?["):
-                                    if os.path.isdir(own / rel):
+                                    if _safe_isdir(own / rel):
                                         got.append(str(own / rel))
-                                    named = named or sure and ("/" in t or os.path.exists(own / rel))
+                                    named = named or sure and ("/" in t or _safe_exists(own / rel))
                             if len(got) > 8:  # a wildcard over many folders:
                                 got = [os.path.commonpath(got)]  # the folder that holds them all
                             bases += got

@@ -574,6 +574,40 @@ def generate_seatbelt_profile(
         lines.append(")")
         lines.append("")
 
+    # Evaluator self-test scratch dir (`experiments/loop/<campaign>/selftest-*`) lies inside `experiments/loop`,
+    # which is write-denied above. Re-allow ONLY that single non-symlink scratch subdir (last-match-wins) when
+    # evaluating (worktree is None) so evaluators writing artifacts to `{run_dir}` pass selftest while all
+    # campaign state (`state.json`, `ledger.jsonl`, `human_hints.jsonl`, `stop.request`) remains strictly denied.
+    if run_dir is not None and worktree is None:
+        rd_p = Path(run_dir)
+        loop_base = (root_p / "experiments" / "loop").resolve()
+        try:
+            rd_is_link = rd_p.is_symlink()
+        except OSError:
+            rd_is_link = True
+        if not rd_is_link:
+            try:
+                rel_loop = rd_p.resolve().relative_to(loop_base)
+            except ValueError:
+                rel_loop = None
+            if (
+                rel_loop is not None
+                and len(rel_loop.parts) == 2
+                and rel_loop.parts[1].startswith("selftest-")
+                and not (loop_base / rel_loop.parts[0]).is_symlink()
+            ):
+                st_rules: List[str] = []
+                for v in _sb_path_variants(rd_p):
+                    r = f'    (subpath "{_sb_escape(v)}")'
+                    if r not in st_rules:
+                        st_rules.append(r)
+                if st_rules:
+                    lines.append(";; Allow evaluator selftest scratch subdir (last-match-wins over experiments/loop deny)")
+                    lines.append("(allow file-write*")
+                    lines.extend(st_rules)
+                    lines.append(")")
+                    lines.append("")
+
     # Deny file-read* on sealed_paths and .env* credentials
     read_denies: List[str] = []
     seen_rd = set()

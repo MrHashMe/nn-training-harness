@@ -95,6 +95,11 @@ def next_job_id():
     cnt_p.write_text(str(n), encoding="utf-8")
     return str(n)
 
+def _atomic_write_json(jp, rec):
+    tmp = jp.with_name(f".{jp.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(rec), encoding="utf-8")
+    os.replace(tmp, jp)
+
 def run_worker(job_id):
     jp = JOBS / f"{job_id}.json"
     rec = json.loads(jp.read_text(encoding="utf-8"))
@@ -107,7 +112,7 @@ def run_worker(job_id):
     if not run_line:
         rec["state"] = "FAILED"
         rec["exit_code"] = "2:0"
-        jp.write_text(json.dumps(rec), encoding="utf-8")
+        _atomic_write_json(jp, rec)
         return 2
     argv = shlex.split(run_line)
     t0 = time.monotonic()
@@ -115,7 +120,7 @@ def run_worker(job_id):
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     rec["pid"] = p.pid
     rec["state"] = "RUNNING"
-    jp.write_text(json.dumps(rec), encoding="utf-8")
+    _atomic_write_json(jp, rec)
     rc = p.wait()
     rec = json.loads(jp.read_text(encoding="utf-8"))
     elapsed = round(time.monotonic() - t0, 3)
@@ -124,7 +129,7 @@ def run_worker(job_id):
     rec["exit_code"] = f"{rc}:0"
     cfg = read_cfg()
     rec["elapsed_raw"] = cfg["elapsed_raw"] if cfg.get("elapsed_raw") is not None else max(1, int(round(elapsed)))
-    jp.write_text(json.dumps(rec), encoding="utf-8")
+    _atomic_write_json(jp, rec)
     return 0
 
 def main():
@@ -173,7 +178,7 @@ def main():
         "elapsed_raw": cfg.get("elapsed_raw", 0),
         "argv": args,
     }
-    (JOBS / f"{jid}.json").write_text(json.dumps(rec), encoding="utf-8")
+    _atomic_write_json(JOBS / f"{jid}.json", rec)
     if cfg.get("execute_script") and not dep:
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_worker", jid],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -306,7 +311,9 @@ def main():
                 rec["state"] = "CANCELLED"
                 rec["exit_code"] = "0:9"
                 kill_pid(rec.get("pid"))
-            jp.write_text(json.dumps(rec), encoding="utf-8")
+            tmp = jp.with_name(f".{jp.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(rec), encoding="utf-8")
+            os.replace(tmp, jp)
     return 0
 
 if __name__ == "__main__":

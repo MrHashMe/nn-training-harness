@@ -1034,7 +1034,7 @@ class Slurm:
         return {"job_id": job_ids[0], "job_ids": job_ids, "chain_segments": self.chain_segments,
                 "partition": self.partition, "work": self.work, "scripts": scripts}
 
-    def _query_jobs(self, job_ids):
+    def _query_jobs(self, job_ids, force_sacct=False):
         if not job_ids:
             return {"alive": False, "stage": "UNKNOWN", "jobs": {}, "exit_codes": {}, "slurm_elapsed_s": None}
         id_csv = ",".join(job_ids)
@@ -1058,7 +1058,7 @@ class Slurm:
         sacct_states, exit_codes = {}, {}
         total_elapsed, saw_elapsed = 0.0, False
         missing = [j for j in job_ids if j not in squeue_states]
-        if missing:
+        if missing or force_sacct:
             r_sa = None
             try:
                 r_sa = self._run_cmd(
@@ -1536,6 +1536,11 @@ def finish(root, cfg, st, drv, d, man, why, state, flag):
         quiet(drv.teardown, state)
     used_wall = used_s(rem, drv, t1)
     slurm_el = state.get("slurm_elapsed_s") if isinstance(state, dict) else None
+    if (rem.get("type") == "slurm" and ended and not (expctl.finite(slurm_el) and slurm_el > 0)
+            and hasattr(drv, "_query_jobs") and hasattr(drv, "_job_ids") and rem.get("handle")):
+        q_sa = quiet(drv._query_jobs, drv._job_ids(rem["handle"]), True)
+        if isinstance(q_sa, dict) and expctl.finite(q_sa.get("slurm_elapsed_s")) and q_sa["slurm_elapsed_s"] > 0:
+            slurm_el = q_sa["slurm_elapsed_s"]
     if rem.get("type") == "slurm" and expctl.finite(slurm_el) and slurm_el > 0:
         used = float(slurm_el) / 3600
     else:

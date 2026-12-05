@@ -1071,6 +1071,27 @@ def test_macos_seatbelt(s: kitlib.Suite) -> None:
             "t6.sb.apple_sbpl_regex_valid",
         )
 
+        # v6.0.3 regression: evaluator selftest-* subdir inside experiments/loop/<campaign>/ must be re-allowed AFTER
+        # the experiments/loop write-deny (Apple SBPL last-match-wins), while state.json & training profiles stay denied.
+        st_dir = root / "experiments" / "loop" / "camp1" / "selftest-notes"
+        st_dir.mkdir(parents=True)
+        prof_st = generate_seatbelt_profile(root, cfg, worktree=None, run_dir=st_dir, cache_dir=ephem_cache)
+        prof_st_train = generate_seatbelt_profile(root, cfg, worktree=wt, run_dir=st_dir, cache_dir=ephem_cache)
+        idx_loop_deny = prof_st.find('experiments/loop"')
+        idx_st_allow = prof_st.find("Allow evaluator selftest scratch subdir")
+        st_tail = prof_st[idx_st_allow:] if idx_st_allow >= 0 else ""
+        s.check(
+            _sb_parens_balanced(prof_st)
+            and idx_loop_deny >= 0
+            and idx_st_allow > idx_loop_deny
+            and st_dir.resolve().as_posix() in st_tail
+            and "state.json" not in st_tail
+            and "Allow evaluator selftest scratch subdir" not in prof_st_train
+            and "Allow evaluator selftest scratch subdir" not in prof_ephem,
+            "Seatbelt places selftest-* allow AFTER experiments/loop deny for evaluator probes only (campaign state & training stay denied)",
+            "t6.sb.selftest_precedence",
+        )
+
 
 def test_nnloop_v3_worktree_and_vet_integration(s: kitlib.Suite) -> None:
     print("== 6. nnloop v3: parallel --gpus isolated worktrees (zero race) & vet() EVOLVE-BLOCK ==")

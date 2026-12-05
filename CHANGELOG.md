@@ -3,6 +3,12 @@
 All notable changes to `nn-training-harness` are documented here.
 Historical per-round upgrade diaries prior to v2.0.0 are frozen under `docs/upgrade/REPORT.md` and `docs/upgrade/PROGRESS.md`.
 
+## [6.0.3] — 2026-12-05 (`main`)
+
+### macOS Seatbelt Selftest Precedence & Slurm `sacct` Settlement Race Fix
+- **`src/nnharness/protection.py` & `tests/test_tier6_v3_integrity.py` (`t6.sb.selftest_precedence`):** In `generate_seatbelt_profile()`, when evaluating (`worktree is None`) a verified non-symlink `experiments/loop/<campaign>/selftest-*` scratch directory, emit `(allow file-write* (subpath "..."))` (raw + `/private` realpath variants) strictly **after** the `(deny file-write* ... experiments/loop ...)` rule so Apple SBPL last-match-wins permits evaluators writing artifacts into `{run_dir}` during `nnloop` self-test while keeping all campaign state (`state.json`, `ledger.jsonl`, `human_hints.jsonl`, `stop.request`) and training runs 100% write-denied.
+- **`.claude/skills/nn-training/scripts/nnremote.py` & `tests/test_tier9_v3_scale.py`:** Query `sacct` (`force_sacct=True`) before final Slurm billing settlement when a confirmed-ended run still had `slurm_elapsed_s=None` from `squeue` lag, and use atomic temp-file + `os.replace()` writes in the Slurm test mocks (`MOCK_SBATCH`/`MOCK_SCANCEL`).
+
 ## [6.0.2] — 2026-12-05 (`main`)
 
 ### macOS Seatbelt Private Per-Campaign Cache Parity

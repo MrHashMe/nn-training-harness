@@ -415,11 +415,16 @@ def test_demo_and_templates_flags(s: kitlib.Suite) -> None:
             run_vaccine=True,
         )
         vac = res.get("vaccine") or {}
+        failed_probes = [
+            f"{p.get('name')}:{p.get('detail', '')}"
+            for p in (vac.get("probes") or [])
+            if not p.get("passed")
+        ]
         s.check(
             res.get("ok") is True
             and (tdir / ".claude" / "hooks" / "nn_guard.py").is_file()
             and vac.get("ok") is True,
-            f"templates.init_project(perf, install_kit=True, run_vaccine=True) OK (vaccine_ok={vac.get('ok')})",
+            f"templates.init_project(perf, install_kit=True, run_vaccine=True) OK (vaccine_ok={vac.get('ok')}, failed={failed_probes})",
             "v8.ux.templates_install_and_vaccine",
         )
 

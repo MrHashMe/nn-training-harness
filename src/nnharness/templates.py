@@ -550,9 +550,10 @@ def main(argv=None) -> int:
         return 2
     work_ops = max(1, op_counter[0])
 
-    # 2. Real wall-clock timing telemetry (min of 3 trials) combined with deterministic op-cost
+    # 2. Real wall-clock timing telemetry (min of 7 trials to stay immune to OS
+    # scheduler preemption under parallel CI load while preserving sleep/latency sensitivity)
     trials_ms: List[float] = []
-    for _ in range(3):
+    for _ in range(7):
         t0 = time.perf_counter()
         res = fn(bench_data)
         dt_ms = (time.perf_counter() - t0) * 1000.0

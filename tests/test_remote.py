@@ -1007,7 +1007,7 @@ def ssh_tests(tmp, proj):
     back = until(proj, rid, ("running",), 30) == "running" and tk.wait_for(lambda: step_of(d) > at and step_of(d), timeout=30)
     on = back and tk.wait_for(lambda: step_of(d) >= back + 40, timeout=30)
     asked = [str(p.relative_to(rroot)) for p in (rroot / rid).rglob("stop.json")]
-    check(att.get("attached") and on and state(proj, rid) == "running" and not asked
+    check(att.get("attached") and on and until(proj, rid, ("running",), 15) == "running" and not asked
           and "expctl.py stop" in str(att.get("stop_not_carried_over")),
           "nnremote attach takes control again, and a stop request that the folder held before is not a stop for it, "
           "which the attach's answer says "

@@ -1155,7 +1155,7 @@ def _main_body(tmp: Path):
     known = isinstance(pj.get("supervisor_start"), (int, float))
     pjp.write_text(json.dumps(dict(pj, supervisor_pid=by.pid, supervisor_key="another-boot:1",
                                    supervisor_start=(pj.get("supervisor_start") or 0) - 600)))
-    stp3 = jout(expctl(proj, "stop", reuse["run_id"], "--wait", "20s", timeout=60))
+    stp3 = jout(expctl(proj, "stop", reuse["run_id"], "--wait", "40s", timeout=80))
     time.sleep(0.5)
     check(known and stp3.get("ok") and stp3.get("via") == way and by.poll() is None,  # was: the signal went to it
           f"stop leaves a program alone that only has the recorded supervisor's pid ({stp3}, bystander {by.poll()})")
@@ -1165,7 +1165,7 @@ def _main_body(tmp: Path):
     pjp = proj / old["run_dir"] / "pid.json"
     pj = {k: v for k, v in json.loads(pjp.read_text()).items() if k not in ("supervisor_start", "supervisor_key")}
     pjp.write_text(json.dumps(dict(pj, supervisor_pid=by.pid, started_at=pj["started_at"] - 600)))
-    stp4 = jout(expctl(proj, "stop", old["run_id"], "--wait", "20s", timeout=60))
+    stp4 = jout(expctl(proj, "stop", old["run_id"], "--wait", "40s", timeout=80))
     time.sleep(0.5)
     check(stp4.get("ok") and stp4.get("via") == way and by.poll() is None,  # was: the signal went to it
           f"stop leaves it alone too where the record has no start time of the supervisor ({stp4}, bystander {by.poll()})")

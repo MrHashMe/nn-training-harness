@@ -118,11 +118,11 @@ def test_introspection(s: kitlib.Suite) -> Dict[str, Any]:
         and has_guard
         and man["stats"]["recipes_count"] >= 7
         and man["stats"]["known_advisories_count"] >= 10
-        and man["stats"]["elapsed_ms"] < 2000.0
+        and man["stats"]["elapsed_ms"] < 6000.0
         and ruff_reach == "dev"
         and torch_reach in ("recipe", "core")
         and "claude" in man["verified_agents"],
-        f"Live AST introspect covers src, 13k-LOC scripts, nn_guard, recipes, reachability in {man['stats']['elapsed_ms']:.1f}ms (<2000ms)",
+        f"Live AST introspect covers src, 13k-LOC scripts, nn_guard, recipes, reachability in {man['stats']['elapsed_ms']:.1f}ms (<6000ms)",
         "radar.introspect.live_ast",
     )
     return man

@@ -91,6 +91,21 @@
     iPill.textContent = "Chain: " + (ig.ok ? "PASS" : "FAIL") + " (" + tip + ")";
     iPill.className = "pill " + (ig.ok && !ig.tampered ? "ok" : "crit");
 
+    const ospo = st.ospo_audit || {};
+    const oPill = $("pill-ospo");
+    if (oPill) {
+      if (!ospo.available) {
+        oPill.textContent = "OSPO: not run";
+        oPill.className = "pill info";
+      } else if (ospo.ok) {
+        oPill.textContent = "OSPO: PASS [" + String(ospo.policy || "commercial") + "]";
+        oPill.className = "pill ok";
+      } else {
+        oPill.textContent = "OSPO: " + String(ospo.critical_count || 0) + " CRIT / " + String(ospo.high_count || 0) + " HIGH";
+        oPill.className = "pill " + ((ospo.critical_count || 0) > 0 ? "crit" : "warn");
+      }
+    }
+
     const al = (st.alerts && st.alerts.items) ? st.alerts.items : [];
     const banner = $("alert-banner");
     clearEl(banner);
@@ -162,6 +177,84 @@
       cBar.style.width = "0%";
       cBar.className = "";
       $("kpi-cache-sub").textContent = "No cache pacing telemetry yet";
+    }
+
+    const tel = st.telemetry || {};
+    const spikes = st.grad_norm_spikes || {};
+    const gBar = $("goodput-bar");
+    const gBadge = $("kpi-goodput-badge");
+    if ($("kpi-mfu")) {
+      const hasMfu = typeof tel.latest_mfu === "number" && Number.isFinite(tel.latest_mfu);
+      const hasHfu = typeof tel.latest_hfu === "number" && Number.isFinite(tel.latest_hfu);
+      const hasGp = typeof tel.goodput_ratio === "number" && Number.isFinite(tel.goodput_ratio);
+      const spikeCnt = Number(spikes.count || tel.grad_norm_spike_count || 0);
+      if (hasMfu) {
+        $("kpi-mfu").textContent = (tel.latest_mfu * 100).toFixed(1) + "% MFU";
+      } else if (hasGp) {
+        $("kpi-mfu").textContent = (tel.goodput_ratio * 100).toFixed(1) + "% GP";
+      } else {
+        $("kpi-mfu").textContent = "-";
+      }
+      if (hasGp) {
+        const gpPct = Math.min(100, Math.max(0, Math.round(tel.goodput_ratio * 1000) / 10));
+        gBar.style.width = Math.round(gpPct) + "%";
+        gBar.className = gpPct < 70 ? "crit" : (gpPct < 90 ? "warn" : "ok");
+        gBadge.textContent = "Goodput " + gpPct.toFixed(1) + "%";
+        gBadge.className = "badge " + (gpPct < 70 ? "crit" : (gpPct < 90 ? "warn" : "ok"));
+      } else {
+        gBar.style.width = "0%";
+        gBar.className = "";
+        gBadge.textContent = spikeCnt > 0 ? (spikeCnt + " spike(s)") : "idle";
+        gBadge.className = "badge " + (spikeCnt > 0 ? "crit" : "info");
+      }
+      const subParts = [];
+      if (hasHfu) subParts.push("HFU " + (tel.latest_hfu * 100).toFixed(1) + "%");
+      if (tel.bottleneck && tel.bottleneck.bottleneck) subParts.push("class: " + String(tel.bottleneck.bottleneck));
+      subParts.push("grad-norm spikes: " + spikeCnt);
+      $("kpi-telemetry-sub").textContent = subParts.join(" | ");
+    }
+
+    if ($("kpi-ospo")) {
+      const oTier = $("kpi-ospo-tier");
+      if (!ospo.available) {
+        $("kpi-ospo").textContent = "Not Run";
+        oTier.textContent = "offline-ready";
+        oTier.className = "badge info";
+        $("kpi-ospo-sub").textContent = "Run `nn audit-stack` to check CVEs, AGPL/BSL & waivers";
+      } else {
+        $("kpi-ospo").textContent = ospo.ok ? "PASS" : "BLOCKED";
+        oTier.textContent = String(ospo.verification_tier || "prod-verified");
+        oTier.className = "badge " + (ospo.ok ? "ok" : ((ospo.critical_count || 0) > 0 ? "crit" : "warn"));
+        const rulesTxt = (Array.isArray(ospo.top_rules) && ospo.top_rules.length) ? (" | " + ospo.top_rules.slice(0, 3).join(", ")) : "";
+        $("kpi-ospo-sub").textContent =
+          "policy=" + String(ospo.policy || "commercial")
+          + " | crit=" + String(ospo.critical_count || 0)
+          + " high=" + String(ospo.high_count || 0)
+          + " | waivers=" + String(ospo.active_waivers || 0)
+          + (ospo.expired_waivers ? (" (" + ospo.expired_waivers + " expired)") : "")
+          + rulesTxt;
+      }
+    }
+
+    const mir = st.mirror_sync || {};
+    if ($("kpi-mirror")) {
+      const mBadge = $("kpi-mirror-badge");
+      if (mir.has_drift) {
+        $("kpi-mirror").textContent = String(mir.drift_count || 0) + " DRIFT";
+        mBadge.textContent = "SPLIT_BRAIN";
+        mBadge.className = "badge crit";
+        $("kpi-mirror-sub").textContent = "Remote mirror contradicts local nn ledger (local truth preserved)";
+      } else if (mir.status === "synced") {
+        $("kpi-mirror").textContent = mir.sqlite_runs_synced != null ? (String(mir.sqlite_runs_synced) + " synced") : "Clean";
+        mBadge.textContent = mir.sqlite_journal_mode ? ("SQLite " + String(mir.sqlite_journal_mode).toUpperCase()) : "synced";
+        mBadge.className = "badge ok";
+        $("kpi-mirror-sub").textContent = "0 split-brain discrepancies (" + String(mir.remote_runs_checked || 0) + " remote audited)";
+      } else {
+        $("kpi-mirror").textContent = "-";
+        mBadge.textContent = "idle";
+        mBadge.className = "badge info";
+        $("kpi-mirror-sub").textContent = "Authoritative local ledger; run `nn sync` to populate WAL DB";
+      }
     }
     syncControlCampaignSelect(st.campaigns);
   }

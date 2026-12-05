@@ -17,6 +17,7 @@ __INLINE_CSS__
   <div class="pills">
     <span class="pill" id="pill-protection">Protection L?</span>
     <span class="pill" id="pill-integrity">Chain: ...</span>
+    <span class="pill" id="pill-ospo">OSPO: ...</span>
     <span class="pill info" id="pill-live">__MODE_LABEL__</span>
     <button class="btn" id="btn-theme" type="button" title="Toggle Dark/Light Theme (shortcut: t)">Theme</button>
   </div>
@@ -52,6 +53,22 @@ __INLINE_CSS__
       <div class="kpi" id="kpi-cache-hit">-</div>
       <div class="meter"><span id="cache-hit-bar" style="width:0%"></span></div>
       <div class="muted" id="kpi-cache-sub">No cache pacing telemetry yet</div>
+    </div>
+    <div class="card" id="card-telemetry">
+      <h2><span>MFU / HFU &amp; Goodput</span><span class="badge info" id="kpi-goodput-badge">idle</span></h2>
+      <div class="kpi" id="kpi-mfu">-</div>
+      <div class="meter"><span id="goodput-bar" style="width:0%"></span></div>
+      <div class="muted" id="kpi-telemetry-sub">No MFU/Goodput or grad-norm spike telemetry yet</div>
+    </div>
+    <div class="card" id="card-ospo-audit">
+      <h2><span>OSPO / CVE Firewall</span><span class="badge info" id="kpi-ospo-tier">not run</span></h2>
+      <div class="kpi" id="kpi-ospo">-</div>
+      <div class="muted" id="kpi-ospo-sub">Run `nn audit-stack` to populate CVE &amp; license status</div>
+    </div>
+    <div class="card" id="card-mirror-drift">
+      <h2><span>Mirror Sync &amp; Drift</span><span class="badge info" id="kpi-mirror-badge">idle</span></h2>
+      <div class="kpi" id="kpi-mirror">-</div>
+      <div class="muted" id="kpi-mirror-sub">Authoritative local ledger; no mirror drift detected</div>
     </div>
   </section>
 

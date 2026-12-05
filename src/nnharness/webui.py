@@ -29,6 +29,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import sys
 import threading
 import time
@@ -58,7 +59,11 @@ from .mcp_server import (
 )
 from .protection import detect_protection_level, protection_banner
 from .score import validate_visual_artifact
+from .telemetry import summarize_project_telemetry
 from .version import VERSION
+
+AUDIT_STACK_REL = ".claude/state/audit-stack.json"
+MIRROR_DRIFT_REL = ".claude/state/mirror-drift.json"
 
 
 def _safe_json_for_script(obj: Any) -> str:
@@ -260,6 +265,139 @@ def _cached_verify_integrity(
     return res, sig, False
 
 
+def _collect_ospo_audit_summary(root: Path) -> Dict[str, Any]:
+    """Read `.claude/state/audit-stack.json` strictly read-only into a sanitized dashboard summary."""
+    raw = read_json_safe(root / AUDIT_STACK_REL)
+    if not isinstance(raw, dict):
+        return {
+            "available": False,
+            "status": "not_run",
+            "ok": None,
+            "policy": None,
+            "verification_tier": None,
+            "critical_count": 0,
+            "high_count": 0,
+            "finding_count": 0,
+            "active_waivers": 0,
+            "expired_waivers": 0,
+            "top_rules": [],
+            "scanned_at": None,
+        }
+
+    findings = [f for f in (raw.get("findings") or []) if isinstance(f, dict)]
+    crit_c = sum(1 for f in findings if str(f.get("severity") or "").lower() == "critical" and not f.get("waived"))
+    high_c = sum(1 for f in findings if str(f.get("severity") or "").lower() == "high" and not f.get("waived"))
+    summary_obj = raw.get("summary") if isinstance(raw.get("summary"), dict) else {}
+    cbs = raw.get("counts_by_severity") if isinstance(raw.get("counts_by_severity"), dict) else {}
+    for src_counts in (summary_obj, cbs):
+        if isinstance(src_counts.get("critical"), int) and crit_c == 0:
+            crit_c = int(src_counts["critical"])
+        if isinstance(src_counts.get("high"), int) and high_c == 0:
+            high_c = int(src_counts["high"])
+
+    waivers_obj = raw.get("waivers") if isinstance(raw.get("waivers"), dict) else {}
+    expired_w = int(
+        raw.get("expired_waivers")
+        or summary_obj.get("expired_waivers_count")
+        or len(waivers_obj.get("expired") or [])
+        or 0
+    )
+    if not expired_w:
+        expired_w = sum(1 for f in findings if str(f.get("rule_id") or f.get("code") or "") == "EXPIRED_WAIVER")
+    active_w = int(
+        raw.get("active_waivers")
+        or waivers_obj.get("active_count")
+        or len(waivers_obj.get("applied") or [])
+        or len(raw.get("waivers_applied") or [])
+        or 0
+    )
+    ok_flag = bool(raw.get("ok")) if "ok" in raw else (crit_c == 0 and high_c == 0)
+    status = "pass" if ok_flag else ("fail" if crit_c > 0 else "warn")
+
+    top_rules: List[str] = []
+    for f in findings:
+        rid = str(f.get("rule_id") or f.get("code") or f.get("id") or "").strip()
+        if rid and rid not in top_rules and not f.get("waived"):
+            top_rules.append(rid[:64])
+        if len(top_rules) >= 6:
+            break
+
+    return {
+        "available": True,
+        "status": status,
+        "ok": ok_flag,
+        "policy": str(raw.get("policy") or "commercial"),
+        "verification_tier": str(raw.get("verification_tier") or raw.get("tier") or "prod-verified"),
+        "critical_count": crit_c,
+        "high_count": high_c,
+        "finding_count": len(findings),
+        "active_waivers": active_w,
+        "expired_waivers": expired_w,
+        "top_rules": top_rules,
+        "scanned_at": raw.get("audited_at") or raw.get("scanned_at") or raw.get("at"),
+    }
+
+
+def _collect_mirror_sync_summary(root: Path, cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Read `.claude/state/mirror-drift.json` and read-only WAL SQLite metadata without mutating disk."""
+    raw_drift = read_json_safe(root / MIRROR_DRIFT_REL)
+    drift_available = isinstance(raw_drift, dict)
+    resolved = bool(raw_drift.get("resolved")) if drift_available else False
+    raw_findings = [f for f in ((raw_drift or {}).get("findings") or []) if isinstance(f, dict)]
+    drift_count = 0 if resolved else (
+        len(raw_findings) if raw_findings else (
+            int((raw_drift or {}).get("drift_count") or 0) if (raw_drift or {}).get("has_drift") else 0
+        )
+    )
+    has_drift = drift_count > 0
+
+    safe_findings = [
+        {
+            "kind": str(f.get("kind") or "drift"),
+            "run_id": str(f.get("run_id") or ""),
+            "severity": str(f.get("severity") or "critical"),
+            "message": str(f.get("message") or "")[:240],
+        }
+        for f in raw_findings[:10]
+    ]
+
+    runs_dir = root / (cfg.get("runs_dir") or "runs")
+    db_path = runs_dir / "metrics.sqlite"
+    sqlite_present = db_path.is_file()
+    sqlite_meta: Dict[str, str] = {}
+    if sqlite_present:
+        try:
+            uri = f"{db_path.resolve().as_uri()}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=0.5)
+            try:
+                for k, v in conn.execute("SELECT key, value FROM sync_meta").fetchall():
+                    sqlite_meta[str(k)] = str(v)
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError):
+            pass
+
+    if has_drift:
+        status = "drift"
+    elif drift_available or sqlite_present:
+        status = "synced"
+    else:
+        status = "idle"
+
+    return {
+        "status": status,
+        "has_drift": has_drift,
+        "drift_count": drift_count,
+        "findings": safe_findings,
+        "checked_at": (raw_drift or {}).get("checked_at") if drift_available else None,
+        "remote_runs_checked": int((raw_drift or {}).get("remote_runs_checked") or 0) if drift_available else 0,
+        "sqlite_present": sqlite_present,
+        "sqlite_journal_mode": sqlite_meta.get("journal_mode"),
+        "sqlite_runs_synced": int(sqlite_meta["runs_synced"]) if sqlite_meta.get("runs_synced", "").isdigit() else None,
+        "last_sync_ts": sqlite_meta.get("last_sync_ts"),
+    }
+
+
 def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> Dict[str, Any]:
     """Collect the primary live state snapshot for `GET /api/state` and `GET /api/events`.
 
@@ -272,7 +410,10 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
     runs_rev = _compute_runs_rev(root, cfg)
     lineage_rev = _compute_lineage_rev(root)
     cfg_sig = _stat_sig(root / ".claude" / "nn-training.json")
-    full_sig = (runs_rev, lineage_rev, ig_sig, cfg_sig)
+    audit_sig = _stat_sig(root / AUDIT_STACK_REL)
+    drift_sig = _stat_sig(root / MIRROR_DRIFT_REL)
+    sqlite_sig = _stat_sig(root / (cfg.get("runs_dir") or "runs") / "metrics.sqlite")
+    full_sig = (runs_rev, lineage_rev, ig_sig, cfg_sig, audit_sig, drift_sig, sqlite_sig)
     skey = (str(root), bool(verify_checkpoints))
     now_mono = time.monotonic()
 
@@ -369,6 +510,30 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
         "gain_per_run": round(total_gain / float(len(runs)), 6) if runs and total_gain > 0 else None,
     }
 
+    telemetry_summary = summarize_project_telemetry(root, cfg)
+    ospo_audit = _collect_ospo_audit_summary(root)
+    mirror_sync = _collect_mirror_sync_summary(root, cfg)
+    spike_runs_map: Dict[str, Dict[str, Any]] = {
+        str(item["run_id"]): dict(item)
+        for item in (telemetry_summary.get("grad_norm_spike_runs") or [])
+        if isinstance(item, dict) and item.get("run_id")
+    }
+    for al in alerts_res.get("alerts") or []:
+        if isinstance(al, dict) and al.get("code") == "GRAD_NORM_SPIKE" and al.get("run_id"):
+            rid_k = str(al["run_id"])
+            if rid_k not in spike_runs_map:
+                det = al.get("details") if isinstance(al.get("details"), dict) else {}
+                spike_runs_map[rid_k] = {
+                    "run_id": rid_k,
+                    "spike_count": int(det.get("spike_count") or 1),
+                    "first_spike": det.get("first_spike"),
+                    "max_z": det.get("max_z"),
+                }
+    grad_norm_spikes = {
+        "count": len(spike_runs_map),
+        "runs": list(spike_runs_map.values())[:20],
+    }
+
     state_obj = {
         "ok": True,
         "harness_version": VERSION,
@@ -409,6 +574,10 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
         "roi": roi,
         "val_budget": alerts_res.get("val_budget"),
         "cache_pacing": alerts_res.get("cache_pacing"),
+        "telemetry": telemetry_summary,
+        "grad_norm_spikes": grad_norm_spikes,
+        "ospo_audit": ospo_audit,
+        "mirror_sync": mirror_sync,
         "campaigns": campaigns,
         "alerts": {
             "count": alerts_res["alert_count"],

@@ -46,10 +46,12 @@ lightning_callback(rl) for Lightning.
 from __future__ import annotations
 
 import atexit
+import hashlib
 import json
 import math
 import os
 import platform
+import shutil
 import signal
 import socket
 import sys
@@ -342,6 +344,8 @@ class RunLog:
         self.best = None
         self.best_seen = None
         self.last_ckpt = None
+        self.last_healthy_ckpt = None
+        self.last_timing_split = None
         self.nonfinite = []
         self.constraints = {}
         self.loader_state = None
@@ -441,8 +445,40 @@ class RunLog:
             rec["epoch"] = epoch if isinstance(epoch, int) else _to_float(epoch)
         is_eval = False
         for k, v in metrics.items():
+            if k in _RESERVED:
+                continue
+            if k == "batch_id":
+                if v is not None and not isinstance(v, bool):
+                    rec["batch_id"] = str(v)
+                continue
+            if k == "timing_split":
+                if isinstance(v, dict):
+                    clean_split = {}
+                    for tk, tv in v.items():
+                        ftv = _to_float(tv)
+                        if ftv is not None and math.isfinite(ftv):
+                            clean_split[str(tk)] = ftv
+                    if clean_split:
+                        rec["timing_split"] = clean_split
+                        self.last_timing_split = clean_split
+                continue
+            if k == "per_rank_step_ms":
+                if isinstance(v, (list, tuple)):
+                    clean_ranks = [_to_float(x) for x in v]
+                    clean_ranks = [x for x in clean_ranks if x is not None and math.isfinite(x)]
+                    if clean_ranks:
+                        rec["per_rank_step_ms"] = clean_ranks
+                elif isinstance(v, dict):
+                    clean_rmap = {}
+                    for rk, rv in v.items():
+                        frv = _to_float(rv)
+                        if frv is not None and math.isfinite(frv):
+                            clean_rmap[str(rk)] = frv
+                    if clean_rmap:
+                        rec["per_rank_step_ms"] = clean_rmap
+                continue
             fv = _to_float(v)
-            if fv is None or k in _RESERVED:
+            if fv is None:
                 continue
             rec[k] = fv
             self.latest[k] = fv
@@ -484,6 +520,73 @@ class RunLog:
         if is_best:
             self.best = {"metric": metric or self.metric, "value": _to_float(value), "step": step, "ckpt": str(path)}
         self.heartbeat(phase="checkpoint")
+
+    def record_healthy_checkpoint(self, path, *, step=None, sha256=None, grad_norm=None):
+        """Append a verified-healthy pre-spike checkpoint entry to `healthy_checkpoints.jsonl` (fsynced)."""
+        if not self.enabled:
+            return None
+        p = Path(path)
+        digest = str(sha256).strip() if sha256 else None
+        if not digest and p.is_file():
+            h = hashlib.sha256()
+            with open(p, "rb") as f:
+                while True:
+                    chunk = f.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+            digest = h.hexdigest()
+        t = time.time()
+        st = self.step if step is None else int(step)
+        gn = _to_float(grad_norm)
+        rec = {
+            "schema": "nnharness.healthy_checkpoint/v1",
+            "run_id": self.run_id,
+            "path": str(path),
+            "step": st,
+            "sha256": digest,
+            "grad_norm": gn if (gn is not None and math.isfinite(gn)) else None,
+            "ts": round(t, 3),
+            "at": _iso(t),
+        }
+        hc_path = self.dir / "healthy_checkpoints.jsonl"
+        line = (json.dumps(rec, sort_keys=True) + "\n").encode("utf-8")
+        with self._lock:
+            with open(hc_path, "ab") as f:
+                f.write(line)
+                f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except OSError:
+                    pass
+        self.last_healthy_ckpt = rec
+        return rec
+
+    def quarantine_batch(self, batch_id, *, step=None, reason="grad_norm_spike"):
+        """Append a toxic `batch_id` to `quarantined_batches.jsonl` for poison-aware rollback replay."""
+        if not self.enabled:
+            return None
+        t = time.time()
+        rec = {
+            "schema": "nnharness.quarantined_batch/v1",
+            "run_id": self.run_id,
+            "batch_id": str(batch_id),
+            "step": self.step if step is None else int(step),
+            "reason": str(reason or "grad_norm_spike"),
+            "ts": round(t, 3),
+            "at": _iso(t),
+        }
+        q_path = self.dir / "quarantined_batches.jsonl"
+        line = (json.dumps(rec, sort_keys=True) + "\n").encode("utf-8")
+        with self._lock:
+            with open(q_path, "ab") as f:
+                f.write(line)
+                f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except OSError:
+                    pass
+        return rec
 
     def set_best(self, value, *, step=None, ckpt=None, metric=None):
         if not self.enabled:
@@ -797,17 +900,131 @@ def lightning_callback(rl, every_n_steps=50):
 
 # ---------------------------------------------------------------------- preflight & stateful resume checks (2026 SOTA)
 
+def _flatten_int_values(obj):
+    """Best-effort pure-stdlib extraction of flat integer label values from lists, tuples, or tensors."""
+    if obj is None:
+        return []
+    val = obj
+    detach = getattr(val, "detach", None)
+    if callable(detach):
+        try:
+            val = detach()
+        except Exception:  # noqa: BLE001
+            pass
+    cpu = getattr(val, "cpu", None)
+    if callable(cpu):
+        try:
+            val = cpu()
+        except Exception:  # noqa: BLE001
+            pass
+    tolist = getattr(val, "tolist", None)
+    if callable(tolist):
+        try:
+            val = tolist()
+        except Exception:  # noqa: BLE001
+            pass
+    out = []
+
+    def _walk(x):
+        if isinstance(x, bool) or x is None:
+            return
+        if isinstance(x, int):
+            out.append(int(x))
+            return
+        if isinstance(x, float) and math.isfinite(x):
+            out.append(int(x))
+            return
+        if isinstance(x, (list, tuple)):
+            for el in x:
+                _walk(el)
+
+    _walk(val)
+    return out
+
+
+def _probe_ckpt_dir_and_disk(ckpt_dir, min_free_disk_gb):
+    """Verify checkpoint directory writeability and optional free disk headroom."""
+    writable = True
+    ckpt_err = None
+    probe_dir = None
+    if ckpt_dir is not None:
+        p = Path(ckpt_dir)
+        probe_dir = p
+        if p.exists() and not p.is_dir():
+            writable = False
+            ckpt_err = f"ckpt_dir is not a directory: {p}"
+        else:
+            try:
+                p.mkdir(parents=True, exist_ok=True)
+                probe = p / f".preflight_write_probe.{os.getpid()}.{os.urandom(3).hex()}.tmp"
+                with open(probe, "wb") as f:
+                    f.write(b"ok")
+                    f.flush()
+                try:
+                    probe.unlink()
+                except OSError:
+                    pass
+            except OSError as e:
+                writable = False
+                ckpt_err = f"ckpt_dir not writable ({p}): {e}"
+
+    free_gb = None
+    disk_ok = True
+    min_gb = float(min_free_disk_gb or 0.0)
+    if min_gb > 0.0:
+        du_target = probe_dir if (probe_dir is not None and probe_dir.exists()) else Path.cwd()
+        try:
+            usage = shutil.disk_usage(str(du_target))
+            free_gb = round(usage.free / float(1024 ** 3), 4)
+            disk_ok = free_gb >= min_gb
+        except OSError:
+            disk_ok = False
+    return writable, ckpt_err, free_gb, disk_ok
+
+
 def preflight_check(model, optimizer, loss_fn, sample_batch, *, unigram_floor=None,
-                    allow_unused_prefixes=(), strict=True):
-    """Pre-flight weight-mutation and entropy-floor assertion (2026 SOTA Paper Section 3.3 / FLoRa Stage 2).
+                    allow_unused_prefixes=(), strict=True, vocab_size=None,
+                    check_overfit_steps=0, ckpt_dir=None, min_free_disk_gb=0.0,
+                    labels=None, pad_id=None, eos_id=None):
+    """Pre-flight weight-mutation, numerical, label-mask, overfit, and storage gate (v7.0.0).
 
     Runs 1 forward + backward + optimizer step on `sample_batch` and verifies:
       1. Loss is finite (no NaN/Inf on step 0).
       2. 100% of `requires_grad` parameters (excluding `allow_unused_prefixes`) are wired to the
          optimizer and ACTUALLY MUTATE after step 1 (catches silently frozen or detached layers!).
-      3. Optional LM `unigram_floor`: verifies loss is not absurdly above unigram entropy after warmup.
+      3. Optional LM `unigram_floor` and step-0 cross-entropy vs `-ln(1/V)` (`vocab_size`).
+      4. Optional all-`-100` label mask detection (`labels` or `sample_batch['labels']`).
+      5. Optional `pad_id == eos_id` tokenizer collision warning.
+      6. Optional single-tiny-batch overfit check (`check_overfit_steps > 0`: loss must drop strictly).
+      7. Optional checkpoint directory writeability (`ckpt_dir`) + free disk headroom (`min_free_disk_gb`).
     Works with PyTorch models (or any object exposing `.named_parameters()` and `.detach().clone()`).
     """
+    warnings_list = []
+
+    # Pre-step label & tokenizer hygiene checks
+    eff_labels = labels
+    if eff_labels is None and isinstance(sample_batch, dict) and "labels" in sample_batch:
+        eff_labels = sample_batch["labels"]
+    labels_ok = True
+    labels_reason = None
+    if eff_labels is not None:
+        flat_labels = _flatten_int_values(eff_labels)
+        if flat_labels and all(v == -100 for v in flat_labels):
+            labels_ok = False
+            labels_reason = "all labels are masked (-100); zero supervised tokens in batch"
+
+    pad_eos_equal = None
+    pad_eos_ok = True
+    if pad_id is not None and eos_id is not None:
+        pad_eos_equal = int(pad_id) == int(eos_id)
+        if pad_eos_equal:
+            pad_eos_ok = False
+            warnings_list.append(
+                f"pad_id ({pad_id}) == eos_id ({eos_id}): ensure loss mask preserves true EOS token while masking padding"
+            )
+
+    ckpt_dir_writable, ckpt_dir_error, free_disk_gb, disk_ok = _probe_ckpt_dir_and_disk(ckpt_dir, min_free_disk_gb)
+
     before = {}
     total_params = 0
     trainable_params = 0
@@ -819,14 +1036,33 @@ def preflight_check(model, optimizer, loss_fn, sample_batch, *, unigram_floor=No
             if not any(name.startswith(pref) for pref in allow_unused_prefixes):
                 before[name] = p.detach().clone()
 
+    def _forward_loss():
+        out = model(sample_batch) if not isinstance(sample_batch, tuple) else model(*sample_batch)
+        return loss_fn(out, sample_batch) if callable(loss_fn) else out
+
     optimizer.zero_grad()
-    out = model(sample_batch) if not isinstance(sample_batch, tuple) else model(*sample_batch)
-    loss = loss_fn(out, sample_batch) if callable(loss_fn) else out
+    loss = _forward_loss()
     loss_val = _to_float(loss)
     finite_ok = loss_val is not None and math.isfinite(loss_val)
     if not finite_ok:
-        report = {"ok": False, "reason": f"non-finite initial loss: {loss_val}", "loss": loss_val,
-                  "total_params": total_params, "trainable_params": trainable_params, "frozen_names": []}
+        report = {
+            "ok": False,
+            "reason": f"non-finite initial loss: {loss_val}",
+            "loss": loss_val,
+            "finite_ok": False,
+            "total_params": total_params,
+            "trainable_params": trainable_params,
+            "frozen_names": [],
+            "labels_ok": labels_ok,
+            "labels_reason": labels_reason,
+            "pad_eos_equal": pad_eos_equal,
+            "pad_eos_ok": pad_eos_ok,
+            "ckpt_dir_writable": ckpt_dir_writable,
+            "ckpt_dir_error": ckpt_dir_error,
+            "free_disk_gb": free_disk_gb,
+            "disk_ok": disk_ok,
+            "warnings": warnings_list,
+        }
         if strict:
             raise AssertionError(report["reason"])
         return report
@@ -846,7 +1082,49 @@ def preflight_check(model, optimizer, loss_fn, sample_batch, *, unigram_floor=No
     if unigram_floor is not None and loss_val is not None:
         floor_ok = loss_val <= float(unigram_floor)
 
-    ok = finite_ok and (len(unchanged) == 0) and floor_ok
+    expected_step0_ce = None
+    vocab_ce_ok = True
+    vocab_ce_ratio = None
+    if vocab_size is not None and int(vocab_size) > 1 and loss_val is not None:
+        expected_step0_ce = round(math.log(float(vocab_size)), 6)
+        vocab_ce_ratio = round(loss_val / expected_step0_ce, 4) if expected_step0_ce > 0 else None
+        # Healthy random-init step-0 CE should lie near -ln(1/V) = ln(V) (0.5x..2.5x band)
+        vocab_ce_ok = (0.5 * expected_step0_ce) <= loss_val <= (2.5 * expected_step0_ce)
+
+    overfit_steps = max(0, int(check_overfit_steps or 0))
+    overfit_ok = True
+    overfit_final_loss = None
+    if overfit_steps > 0:
+        cur_loss_val = loss_val
+        for _ in range(overfit_steps):
+            optimizer.zero_grad()
+            ov_loss = _forward_loss()
+            cur_loss_val = _to_float(ov_loss)
+            if cur_loss_val is None or not math.isfinite(cur_loss_val):
+                overfit_ok = False
+                overfit_final_loss = cur_loss_val
+                break
+            ov_loss.backward()
+            optimizer.step()
+        if overfit_ok:
+            post_loss = _forward_loss()
+            overfit_final_loss = _to_float(post_loss)
+            overfit_ok = (
+                overfit_final_loss is not None
+                and math.isfinite(overfit_final_loss)
+                and overfit_final_loss < loss_val
+            )
+
+    ok = (
+        finite_ok
+        and (len(unchanged) == 0)
+        and floor_ok
+        and labels_ok
+        and vocab_ce_ok
+        and overfit_ok
+        and ckpt_dir_writable
+        and disk_ok
+    )
     report = {
         "ok": ok,
         "loss": loss_val,
@@ -858,10 +1136,30 @@ def preflight_check(model, optimizer, loss_fn, sample_batch, *, unigram_floor=No
         "unchanged_names": unchanged,
         "unigram_floor": unigram_floor,
         "unigram_floor_ok": floor_ok,
+        "vocab_size": int(vocab_size) if vocab_size is not None else None,
+        "expected_step0_ce": expected_step0_ce,
+        "vocab_ce_ratio": vocab_ce_ratio,
+        "vocab_ce_ok": vocab_ce_ok,
+        "labels_ok": labels_ok,
+        "labels_reason": labels_reason,
+        "pad_eos_equal": pad_eos_equal,
+        "pad_eos_ok": pad_eos_ok,
+        "overfit_steps": overfit_steps,
+        "overfit_ok": overfit_ok,
+        "overfit_initial_loss": loss_val if overfit_steps > 0 else None,
+        "overfit_final_loss": overfit_final_loss,
+        "ckpt_dir_writable": ckpt_dir_writable,
+        "ckpt_dir_error": ckpt_dir_error,
+        "free_disk_gb": free_disk_gb,
+        "min_free_disk_gb": float(min_free_disk_gb or 0.0),
+        "disk_ok": disk_ok,
+        "warnings": warnings_list,
     }
     if strict and not ok:
         raise AssertionError(
-            f"preflight_check failed: unchanged_tensors={unchanged[:5]}, loss={loss_val}, floor_ok={floor_ok}"
+            f"preflight_check failed: unchanged_tensors={unchanged[:5]}, loss={loss_val}, "
+            f"floor_ok={floor_ok}, vocab_ce_ok={vocab_ce_ok}, labels_ok={labels_ok}, "
+            f"overfit_ok={overfit_ok}, ckpt_dir_writable={ckpt_dir_writable}, disk_ok={disk_ok}"
         )
     return report
 

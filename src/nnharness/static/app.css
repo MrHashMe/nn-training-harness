@@ -62,6 +62,7 @@ main { max-width: 1440px; margin: 0 auto; padding: 16px 20px 40px; display: grid
 .muted { color: var(--muted); font-size: 0.82rem; }
 .meter { height: 8px; background: var(--surface2); border-radius: 999px; overflow: hidden; margin-top: 8px; border: 1px solid var(--border); }
 .meter > span { display: block; height: 100%; background: var(--accent); transition: width 0.25s ease; }
+.meter > span.ok { background: var(--ok); }
 .meter > span.warn { background: var(--warn); }
 .meter > span.crit { background: var(--crit); }
 table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }

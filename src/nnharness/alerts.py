@@ -8,6 +8,10 @@ to emit structured JSON alerts without mutating any project state:
   - THROUGHPUT_DROP  : throughput (`tok/s`, `samples/s`, etc.) drops > 35% below baseline
   - STAGNATION       : N consecutive non-keeps in campaign/runs or flat metric plateau
   - BUDGET_WARNING   : remote spending cap or campaign budget utilization > 80%
+  - GRAD_NORM_SPIKE  : rolling robust MAD pre-divergence grad_norm spike in `metrics.jsonl`
+  - GOODPUT_COLLAPSE : run or campaign effective Goodput drops below 0.70
+  - GREY_FAILURE_HANG: active GPU (>=80%) with collapsed tensor activity (<=15%), straggler rank (>2x), or stalled step
+  - SPLIT_BRAIN_DRIFT: remote mirror state contradicts authoritative local `nn` ledger (`.claude/state/mirror-drift.json`)
 
 Python 3.8+, pure standard library only. Strictly read-only.
 """
@@ -35,6 +39,9 @@ from ._common import (
     unescape_git_path,  # noqa: F401
 )
 from .integrity import FREEZE_REL, INTEGRITY_REL, read_tamper, tripwire_check, verify_integrity
+from .telemetry import GRAD_NORM_KEY_RE, classify_bottleneck, detect_grad_norm_spike
+
+MIRROR_DRIFT_REL = ".claude/state/mirror-drift.json"
 
 SEVERITIES = ("info", "warning", "critical")
 
@@ -353,6 +360,186 @@ def _run_stat_sig(rdir: Path) -> Tuple[Any, ...]:
     )
 
 
+def _check_run_grad_norm_spike(
+    rows: Sequence[Dict[str, Any]],
+    *,
+    window: int = 20,
+    z_thresh: float = 5.0,
+) -> Optional[Dict[str, Any]]:
+    """Run rolling MAD grad-norm spike detection across `grad_norm` / `grad/norm` series in `rows`."""
+    by_key: Dict[str, List[Dict[str, Any]]] = {}
+    for idx, row in enumerate(rows):
+        step = row.get("step", idx)
+        bid = row.get("batch_id")
+        for k, v in row.items():
+            ks = str(k)
+            if GRAD_NORM_KEY_RE.search(ks):
+                by_key.setdefault(ks, []).append({"step": step, "grad_norm": v, "batch_id": bid})
+    for key in sorted(by_key):
+        det = detect_grad_norm_spike(by_key[key], window=window, z_thresh=z_thresh)
+        if det.get("spiked") and det.get("first_spike"):
+            first = det["first_spike"]
+            sev = "critical" if (first.get("non_finite") or float(det.get("max_z") or 0.0) >= 12.0) else "warning"
+            return {
+                "metric": key,
+                "severity": sev,
+                "spike_count": det["spike_count"],
+                "max_z": det["max_z"],
+                "first_spike": first,
+                "latest_spike": det["latest_spike"],
+                "recommended_action": "Run `nn rollback <run> --k-steps 100` to restore pre-spike checkpoint and quarantine toxic batch",
+            }
+    return None
+
+
+def _extract_run_goodput(
+    rows: Sequence[Dict[str, Any]],
+    res_obj: Dict[str, Any],
+    hb_obj: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """Extract effective Goodput ratio from run records if reported."""
+    containers: List[Tuple[str, Dict[str, Any]]] = [
+        ("result.json", res_obj),
+        ("result.json:extra", res_obj.get("extra") if isinstance(res_obj.get("extra"), dict) else {}),
+        ("result.json:metrics", res_obj.get("metrics") if isinstance(res_obj.get("metrics"), dict) else {}),
+        ("heartbeat.json", hb_obj),
+        ("heartbeat.json:extra", hb_obj.get("extra") if isinstance(hb_obj.get("extra"), dict) else {}),
+        ("heartbeat.json:latest", hb_obj.get("latest") if isinstance(hb_obj.get("latest"), dict) else {}),
+    ]
+    for src, c in containers:
+        if not c:
+            continue
+        for k in ("goodput_ratio", "goodput"):
+            if _is_finite_num(c.get(k)):
+                val = float(c[k])
+                if 0.0 <= val <= 1.0:
+                    return {"ratio": round(val, 6), "source": f"{src}:{k}"}
+        for vk, tk in (("valid_gpu_hours", "total_gpu_hours"), ("valid_gpu_s", "gpu_s"), ("valid_steps", "total_steps")):
+            if _is_finite_num(c.get(vk)) and _is_finite_num(c.get(tk)) and float(c[tk]) > 0.0:
+                val = max(0.0, min(1.0, float(c[vk]) / float(c[tk])))
+                return {
+                    "ratio": round(val, 6),
+                    "valid": float(c[vk]),
+                    "total": float(c[tk]),
+                    "source": f"{src}:{vk}/{tk}",
+                }
+    for row in reversed(rows):
+        for k in ("goodput_ratio", "goodput"):
+            if _is_finite_num(row.get(k)):
+                val = float(row[k])
+                if 0.0 <= val <= 1.0:
+                    return {"ratio": round(val, 6), "step": row.get("step"), "source": f"metrics.jsonl:{k}"}
+    return None
+
+
+def _check_grey_failure_hang(
+    rows: Sequence[Dict[str, Any]],
+    res_obj: Dict[str, Any],
+    hb_obj: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """Detect grey-failure hangs: active GPU (>=80%) with collapsed tensor activity (<=15%),
+    straggler rank (>2x median step), or stalled step progress with active GPU."""
+    # 1. Per-rank straggler detection (>2x median rank step ms)
+    for src, obj in (("heartbeat.json", hb_obj), ("result.json", res_obj)):
+        extra = obj.get("extra") if isinstance(obj.get("extra"), dict) else {}
+        ranks = obj.get("per_rank_step_ms") if obj.get("per_rank_step_ms") is not None else extra.get("per_rank_step_ms")
+        if ranks is not None:
+            bn = classify_bottleneck(obj.get("timing_split") or extra.get("timing_split"), per_rank_step_ms=ranks)
+            if bn.get("straggler_ratio") is not None and float(bn["straggler_ratio"]) > 2.0:
+                return {
+                    "mode": "straggler_rank",
+                    "source": src,
+                    "straggler_rank": bn["straggler_rank"],
+                    "straggler_ratio": bn["straggler_ratio"],
+                    "median_rank_step_ms": bn["median_rank_step_ms"],
+                    "max_rank_step_ms": bn["max_rank_step_ms"],
+                    "recommendations": bn["recommendations"],
+                }
+    for row in reversed(rows[-64:]):
+        if row.get("per_rank_step_ms") is not None:
+            bn = classify_bottleneck(row.get("timing_split"), per_rank_step_ms=row.get("per_rank_step_ms"))
+            if bn.get("straggler_ratio") is not None and float(bn["straggler_ratio"]) > 2.0:
+                return {
+                    "mode": "straggler_rank",
+                    "source": "metrics.jsonl",
+                    "step": row.get("step"),
+                    "straggler_rank": bn["straggler_rank"],
+                    "straggler_ratio": bn["straggler_ratio"],
+                    "median_rank_step_ms": bn["median_rank_step_ms"],
+                    "max_rank_step_ms": bn["max_rank_step_ms"],
+                    "recommendations": bn["recommendations"],
+                }
+
+    # 2. Active GPU (>=80%) + collapsed Tensor Core activity (<=15%)
+    low_tensor_hits: List[Dict[str, Any]] = []
+    for row in rows[-64:]:
+        gu = row.get("gpu_util_pct")
+        ta = row.get("tensor_active_pct")
+        if _is_finite_num(gu) and _is_finite_num(ta) and float(gu) >= 80.0 and float(ta) <= 15.0:
+            low_tensor_hits.append({"step": row.get("step"), "gpu_util_pct": float(gu), "tensor_active_pct": float(ta)})
+    if len(low_tensor_hits) >= 2:
+        last = low_tensor_hits[-1]
+        return {
+            "mode": "active_gpu_idle_tensor",
+            "source": "metrics.jsonl",
+            "hits": len(low_tensor_hits),
+            "gpu_util_pct": last["gpu_util_pct"],
+            "tensor_active_pct": last["tensor_active_pct"],
+            "step": last["step"],
+        }
+    for src, obj in (("heartbeat.json", hb_obj), ("result.json", res_obj)):
+        extra = obj.get("extra") if isinstance(obj.get("extra"), dict) else {}
+        latest = obj.get("latest") if isinstance(obj.get("latest"), dict) else (obj.get("metrics") if isinstance(obj.get("metrics"), dict) else {})
+        gu = obj.get("gpu_util_pct") if obj.get("gpu_util_pct") is not None else (extra.get("gpu_util_pct") if extra.get("gpu_util_pct") is not None else latest.get("gpu_util_pct"))
+        ta = obj.get("tensor_active_pct") if obj.get("tensor_active_pct") is not None else (extra.get("tensor_active_pct") if extra.get("tensor_active_pct") is not None else latest.get("tensor_active_pct"))
+        if _is_finite_num(gu) and _is_finite_num(ta) and float(gu) >= 80.0 and float(ta) <= 15.0:
+            return {
+                "mode": "active_gpu_idle_tensor",
+                "source": src,
+                "gpu_util_pct": float(gu),
+                "tensor_active_pct": float(ta),
+                "step": obj.get("step") or obj.get("final_step"),
+            }
+        # Heartbeat reporting active GPU during train with zero step throughput
+        if (
+            src == "heartbeat.json"
+            and str(obj.get("phase") or "") == "train"
+            and _is_finite_num(gu)
+            and float(gu) >= 80.0
+            and _is_finite_num(obj.get("throughput_steps_per_s"))
+            and float(obj["throughput_steps_per_s"]) == 0.0
+        ):
+            return {
+                "mode": "stalled_step_active_gpu",
+                "source": "heartbeat.json",
+                "gpu_util_pct": float(gu),
+                "throughput_steps_per_s": 0.0,
+                "step": obj.get("step"),
+            }
+
+    # 3. Stalled step progress across >= 4 consecutive metric rows with active GPU (>=80%) and >= 60s elapsed
+    if len(rows) >= 4:
+        tail = rows[-4:]
+        steps = [r.get("step") for r in tail]
+        gpus = [r.get("gpu_util_pct") for r in tail]
+        ts_list = [r.get("t") if r.get("t") is not None else r.get("ts") for r in tail]
+        if (
+            all(_is_finite_num(st) for st in steps)
+            and len({int(st) for st in steps}) == 1
+            and all(_is_finite_num(g) and float(g) >= 80.0 for g in gpus)
+            and all(_is_finite_num(tv) for tv in ts_list)
+            and (float(ts_list[-1]) - float(ts_list[0])) >= 60.0
+        ):
+            return {
+                "mode": "stalled_step_active_gpu",
+                "source": "metrics.jsonl",
+                "stalled_step": int(steps[-1]),
+                "elapsed_s": round(float(ts_list[-1]) - float(ts_list[0]), 2),
+                "gpu_util_pct": float(gpus[-1]),
+            }
+    return None
+
+
 def _analyze_single_run(
     rdir: Path,
     cfg: Dict[str, Any],
@@ -364,6 +551,9 @@ def _analyze_single_run(
     rise_window: int,
     tp_drop_frac: float,
     stag_min_pts: int,
+    grad_norm_window: int = 20,
+    grad_norm_z_thresh: float = 5.0,
+    goodput_min_ratio: float = 0.70,
 ) -> Dict[str, Any]:
     """Compute per-run alerts, median throughput, and score with `(ino, size, mtime_ns)` caching."""
     cache_key = (
@@ -375,6 +565,9 @@ def _analyze_single_run(
         rise_window,
         tp_drop_frac,
         stag_min_pts,
+        grad_norm_window,
+        grad_norm_z_thresh,
+        goodput_min_ratio,
     )
     sig = _run_stat_sig(rdir)
     with _RUN_ALERT_CACHE_LOCK:
@@ -479,6 +672,47 @@ def _analyze_single_run(
             f"Run {rid} metric '{stag['metric']}' stagnated ({stag['mode']}: stale for {stag.get('stale_points')} points)",
             stag,
         ))
+
+    gn_spike = _check_run_grad_norm_spike(rows, window=grad_norm_window, z_thresh=grad_norm_z_thresh)
+    if gn_spike is not None:
+        fsp = gn_spike["first_spike"]
+        run_alerts.append(_make_alert(
+            "GRAD_NORM_SPIKE",
+            gn_spike["severity"],
+            rid,
+            f"Run {rid} grad norm '{gn_spike['metric']}' spiked to {fsp.get('grad_norm')} at step {fsp.get('step')} "
+            f"(z={fsp.get('robust_z')}, baseline median={fsp.get('baseline_median')})",
+            gn_spike,
+        ))
+
+    gp_info = _extract_run_goodput(rows, res_obj, hb_obj)
+    if gp_info is not None and float(gp_info["ratio"]) < goodput_min_ratio:
+        gp_ratio = float(gp_info["ratio"])
+        gp_sev = "critical" if gp_ratio < 0.50 else "warning"
+        run_alerts.append(_make_alert(
+            "GOODPUT_COLLAPSE",
+            gp_sev,
+            rid,
+            f"Run {rid} effective Goodput collapsed to {round(gp_ratio * 100.0, 1)}% "
+            f"(threshold {round(goodput_min_ratio * 100.0, 1)}%)",
+            {**gp_info, "threshold_ratio": goodput_min_ratio},
+        ))
+
+    grey = _check_grey_failure_hang(rows, res_obj, hb_obj)
+    if grey is not None:
+        if grey["mode"] == "straggler_rank":
+            gmsg = (
+                f"Run {rid} grey-failure straggler detected on rank {grey['straggler_rank']} "
+                f"({grey['straggler_ratio']}x median step {grey['median_rank_step_ms']} ms)"
+            )
+        elif grey["mode"] == "active_gpu_idle_tensor":
+            gmsg = (
+                f"Run {rid} grey-failure hang: GPU util {grey['gpu_util_pct']}% (>=80%) "
+                f"with Tensor Core active {grey['tensor_active_pct']}% (<=15%)"
+            )
+        else:
+            gmsg = f"Run {rid} grey-failure hang: step progress stalled with active GPU ({grey['gpu_util_pct']}%)"
+        run_alerts.append(_make_alert("GREY_FAILURE_HANG", "critical", rid, gmsg, grey))
 
     score_val: Optional[float] = None
     if _is_finite_num(sc_obj.get("value")):
@@ -818,6 +1052,9 @@ def scan_alerts(
     stag_iters = max(2, int(acfg.get("stagnation_iters", 5)))
     stag_min_pts = max(4, int(acfg.get("stagnation_min_points", 10)))
     budget_warn_ratio = float(acfg.get("budget_warn_ratio", 0.80))
+    grad_norm_window = max(5, int(acfg.get("grad_norm_window", 20)))
+    grad_norm_z_thresh = float(acfg.get("grad_norm_z_thresh", 5.0))
+    goodput_min_ratio = float(acfg.get("goodput_min_ratio", 0.70))
 
     alerts: List[Dict[str, Any]] = []
 
@@ -885,6 +1122,9 @@ def scan_alerts(
             rise_window=rise_window,
             tp_drop_frac=tp_drop_frac,
             stag_min_pts=stag_min_pts,
+            grad_norm_window=grad_norm_window,
+            grad_norm_z_thresh=grad_norm_z_thresh,
+            goodput_min_ratio=goodput_min_ratio,
         )
         if rs["alerts"]:
             alerts.extend(dict(a) for a in rs["alerts"])
@@ -999,6 +1239,22 @@ def scan_alerts(
                             "ratio": round(ratio, 4),
                         },
                     ))
+
+            # Campaign-level GOODPUT_COLLAPSE (< 0.70)
+            camp_gp: Optional[float] = None
+            if _is_finite_num(st.get("goodput_ratio")):
+                camp_gp = float(st["goodput_ratio"])
+            elif _is_finite_num(counters.get("valid_gpu_s")) and _is_finite_num(counters.get("gpu_s")) and float(counters["gpu_s"]) > 0:
+                camp_gp = max(0.0, min(1.0, float(counters["valid_gpu_s"]) / float(counters["gpu_s"])))
+            if camp_gp is not None and camp_gp < goodput_min_ratio:
+                alerts.append(_make_alert(
+                    "GOODPUT_COLLAPSE",
+                    "critical" if camp_gp < 0.50 else "warning",
+                    None,
+                    f"Campaign '{cname}' effective Goodput collapsed to {round(camp_gp * 100.0, 1)}% "
+                    f"(threshold {round(goodput_min_ratio * 100.0, 1)}%)",
+                    {"source": "campaign", "campaign": cname, "ratio": round(camp_gp, 6), "threshold_ratio": goodput_min_ratio},
+                ))
 
     # Cross-run STAGNATION (when scanning project without campaign stagnation and >= stag_iters+1 scored runs)
     if run_id is None and not saw_campaign_stagnation and len(run_scores_chronological) >= stag_iters + 1:
@@ -1116,6 +1372,33 @@ def scan_alerts(
                 {
                     "campaigns": comp_camps,
                     "recommended_action": "rotate session with staged <=15-line HANDOFF.md",
+                },
+            ))
+
+    # 7. Unresolved Mirror Split-Brain Drift (`SPLIT_BRAIN_DRIFT`)
+    mirror_drift = read_json_safe(root / MIRROR_DRIFT_REL)
+    if isinstance(mirror_drift, dict) and not mirror_drift.get("resolved"):
+        raw_findings = list(mirror_drift.get("findings") or [])
+        if run_id is not None:
+            matched_findings = [f for f in raw_findings if isinstance(f, dict) and f.get("run_id") == run_id]
+        else:
+            matched_findings = [f for f in raw_findings if isinstance(f, dict)]
+        d_count = len(matched_findings) if matched_findings else (
+            int(mirror_drift.get("drift_count") or 0) if (run_id is None and mirror_drift.get("has_drift")) else 0
+        )
+        if d_count > 0:
+            affected = sorted({str(f.get("run_id")) for f in matched_findings if f.get("run_id")})
+            alerts.append(_make_alert(
+                "SPLIT_BRAIN_DRIFT",
+                "critical",
+                run_id if run_id is not None else (affected[0] if len(affected) == 1 else None),
+                f"Mirror split-brain drift detected: {d_count} remote discrepancy(s) contradicting authoritative local ledger"
+                + (f" (runs: {', '.join(affected[:5])})" if affected else ""),
+                {
+                    "drift_count": d_count,
+                    "affected_runs": affected[:20],
+                    "findings": matched_findings[:10],
+                    "checked_at": mirror_drift.get("checked_at"),
                 },
             ))
 

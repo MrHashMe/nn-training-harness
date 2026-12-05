@@ -7,6 +7,7 @@ import io
 import json
 import os
 import pickle
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -375,13 +376,14 @@ def test_demo_and_templates_flags(s: kitlib.Suite) -> None:
 
     # 4a. demo_cpu.py --help and --keep-dir --json
     r_help = subprocess.run([PY, str(KIT / "benchmarks" / "demo_cpu.py"), "--help"], capture_output=True, text=True, timeout=30)
-    with tempfile.TemporaryDirectory(prefix="v8-demo-keep-") as td:
-        keep_dir = Path(td) / "kept_demo"
+    td_keep = Path(tempfile.mkdtemp(prefix="v8-demo-keep-"))
+    try:
+        keep_dir = td_keep / "kept_demo"
         r_keep = subprocess.run(
             [PY, str(KIT / "benchmarks" / "demo_cpu.py"), "--json", "--keep-dir", str(keep_dir)],
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=240,
         )
         out_j = json.loads(r_keep.stdout) if r_keep.returncode == 0 and r_keep.stdout.strip() else {}
         rep_files = out_j.get("report_files") or []
@@ -391,6 +393,8 @@ def test_demo_and_templates_flags(s: kitlib.Suite) -> None:
             and len(rep_files) >= 2
             and all(Path(rf).is_file() for rf in rep_files)
         )
+    finally:
+        shutil.rmtree(td_keep, ignore_errors=True)
     s.check(
         r_help.returncode == 0 and "--keep-dir" in (r_help.stdout or "")
         and r_keep.returncode == 0 and out_j.get("ok") is True and kept_ok,

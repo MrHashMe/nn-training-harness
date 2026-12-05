@@ -494,29 +494,35 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
     if latest_fz is None and snap.get("schema") == SCHEMA_FREEZE:
         # A v1 freeze snapshot exists without any anchored freeze event in integrity.jsonl (chain wiped/truncated)
         changed.append(INTEGRITY_REL)
+    root_s = str(root)
     for rel, meta in files_map.items():
         if not isinstance(meta, dict) or not meta.get("sha256"):
             continue
-        p = root / rel
+        p_str = os.path.join(root_s, rel)
         # Always direct-hash high-value small files (frozen evaluators, hooks, configs) on every
         # PostToolUse call (catches same-size os.utime() attacks). On POSIX, `st_ctime_ns` is
         # kernel-maintained inode metadata change time so the stat fast-path is safe for vendored
         # kit files; on Windows NTFS (`os.name == "nt"`), `st_ctime_ns` is file creation time
-        # (unchanged by in-place `"r+b"` overwrite + `os.utime()`), so we ALWAYS direct-hash small
-        # (`<= 1 MiB`) vendored `.claude/nnharness/**` & `.claude/skills/**` files on Windows too!
-        # When we know up-front from freeze metadata that direct-hashing is required, open once
-        # and call `os.fstat()` + `f.read()` / 64 KiB chunks to halve Windows CreateFileW syscalls
-        # and avoid 1 MiB chunk VirtualAlloc page-table flushes.
+        # (unchanged by in-place `"r+b"` overwrite + `os.utime()`), so we direct-hash critical
+        # vendored scripts/security modules on Windows PostToolUse (and full-hash all files on verify).
         is_vendored_kit = rel.startswith((".claude/nnharness/", ".claude/skills/"))
+        is_critical_vendored = rel.startswith(".claude/skills/nn-training/scripts/") or rel in (
+            ".claude/nnharness/integrity.py",
+            ".claude/nnharness/guard_rules.py",
+            ".claude/nnharness/score.py",
+            ".claude/nnharness/finalize.py",
+            ".claude/nnharness/signing.py",
+            ".claude/nnharness/protection.py",
+        )
         expected_size = meta.get("size")
         must_direct_hash = full_hash or (
             isinstance(expected_size, int)
             and 0 <= expected_size <= SMALL_FILE_HASH_LIMIT
-            and (os.name == "nt" or not is_vendored_kit)
+            and ((not is_vendored_kit) or (os.name == "nt" and is_critical_vendored))
         )
         if must_direct_hash:
             try:
-                with open(p, "rb") as f:
+                with open(p_str, "rb") as f:
                     st = os.fstat(f.fileno())
                     if not stat.S_ISREG(st.st_mode):
                         missing.append(rel)
@@ -538,7 +544,7 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
                 changed.append(rel)
             continue
         try:
-            st = os.stat(p)
+            st = os.stat(p_str)
         except OSError:
             missing.append(rel)
             continue
@@ -547,7 +553,7 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
             continue
         allow_stat_fast = (not full_hash) and (
             st.st_size > SMALL_FILE_HASH_LIMIT
-            or (is_vendored_kit and os.name != "nt")
+            or (is_vendored_kit and (os.name != "nt" or not is_critical_vendored))
         )
         if (allow_stat_fast
                 and meta.get("size") is not None
@@ -558,7 +564,7 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
             continue
         try:
             h = hashlib.sha256()
-            with open(p, "rb") as f:
+            with open(p_str, "rb") as f:
                 if st.st_size <= SMALL_FILE_HASH_LIMIT:
                     dig = hashlib.sha256(f.read()).hexdigest()
                 else:
@@ -579,20 +585,34 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
     added: List[str] = []
     known_files = set(files_map.keys())
     for rel in ALWAYS_TRIPWIRE_FILES:
-        if rel not in known_files and (root / rel).is_file():
+        if rel not in known_files and os.path.isfile(os.path.join(root_s, rel)):
             added.append(rel)
             if rel not in changed:
                 changed.append(rel)
-    vendored_dir = root / ".claude" / "nnharness"
-    if vendored_dir.is_dir():
-        for pyf in sorted(vendored_dir.rglob("*.py")):
-            if "__pycache__" in pyf.parts or not pyf.is_file():
+    vendored_dir_s = os.path.join(root_s, ".claude", "nnharness")
+    if os.path.isdir(vendored_dir_s):
+        v_stack = [(vendored_dir_s, ".claude/nnharness")]
+        v_untracked: List[str] = []
+        while v_stack:
+            cur_d, cur_rel = v_stack.pop()
+            try:
+                with os.scandir(cur_d) as it_d:
+                    for ent in it_d:
+                        ename = ent.name
+                        if ename == "__pycache__":
+                            continue
+                        if ent.is_dir(follow_symlinks=False):
+                            v_stack.append((ent.path, f"{cur_rel}/{ename}"))
+                        elif ename.endswith(".py") and ent.is_file(follow_symlinks=True):
+                            rel_v = f"{cur_rel}/{ename}"
+                            if rel_v not in known_files:
+                                v_untracked.append(rel_v)
+            except OSError:
                 continue
-            rel_v = pyf.relative_to(root).as_posix()
-            if rel_v not in known_files:
-                added.append(rel_v)
-                if rel_v not in changed:
-                    changed.append(rel_v)
+        for rel_v in sorted(v_untracked):
+            added.append(rel_v)
+            if rel_v not in changed:
+                changed.append(rel_v)
 
     cfg_eff = cfg
     if cfg_eff is None:

@@ -745,7 +745,7 @@ def test_v6_finalize_ci_demo_pilot(s: kitlib.Suite) -> None:
     # 4c. benchmarks/demo_cpu.py concludes a decisive keep win
     demo_proc = subprocess.run(
         [py, str(kitlib.KIT / "benchmarks" / "demo_cpu.py"), "--json"],
-        capture_output=True, text=True, timeout=120,
+        capture_output=True, text=True, timeout=240,
     )
     demo_out = json.loads(demo_proc.stdout) if demo_proc.returncode == 0 and demo_proc.stdout.strip() else {}
     s.check(

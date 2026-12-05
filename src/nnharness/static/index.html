@@ -28,6 +28,7 @@ __INLINE_CSS__
   <button class="tab-btn" role="tab" id="tab-btn-overview" data-tab="overview" aria-selected="true" aria-controls="tab-overview" type="button">Overview &amp; Curves</button>
   <button class="tab-btn" role="tab" id="tab-btn-lineage" data-tab="lineage" aria-selected="false" aria-controls="tab-lineage" type="button">Lineage &amp; Traces</button>
   <button class="tab-btn" role="tab" id="tab-btn-compare" data-tab="compare" aria-selected="false" aria-controls="tab-compare" type="button">Compare &amp; Visuals</button>
+  <button class="tab-btn" role="tab" id="tab-btn-models" data-tab="models" aria-selected="false" aria-controls="tab-models" type="button">Logged Models</button>
   <button class="tab-btn" role="tab" id="tab-btn-compliance" data-tab="compliance" aria-selected="false" aria-controls="tab-compliance" type="button">Security &amp; Compliance</button>
   <button class="tab-btn" role="tab" id="tab-btn-radar" data-tab="radar" aria-selected="false" aria-controls="tab-radar" type="button">Ecosystem Radar</button>
 </nav>
@@ -96,6 +97,7 @@ __INLINE_CSS__
           <button class="btn" id="curve-xaxis-toggle" type="button" aria-pressed="false" title="Toggle Step vs. Wall-Time X-Axis">Wall-Time</button>
           <button class="btn" id="curve-log-toggle" type="button" aria-pressed="false" title="Toggle Log-Y scale">Log-Y</button>
           <button class="btn" id="curve-mode-toggle" type="button" aria-pressed="false" title="Switch Curves / Pareto Scatter">Pareto</button>
+          <button class="btn" id="curve-mode-pcoords" type="button" aria-pressed="false" title="Switch to Hyperparameter Parallel-Coordinates Plot">Parallel Coords</button>
         </span>
       </h2>
       <div class="svg-box" id="curve-box">
@@ -110,6 +112,12 @@ __INLINE_CSS__
         <span>Ranked Runs &amp; Pareto Frontier</span>
         <span class="muted" id="runs-meta"></span>
       </h2>
+      <div class="controls query-bar">
+        <input id="runs-query-input" type="text" placeholder="SQL-like query DSL, e.g. state == 'completed' and metric < 2.0 order by metric asc" aria-label="SQL-like run query filter" style="flex:1 1 320px;min-width:240px;font-family:var(--mono)">
+        <button class="btn" id="btn-runs-query" type="button">Run Query</button>
+        <button class="btn" id="btn-runs-query-clear" type="button">Clear</button>
+        <span class="muted" id="runs-query-status"></span>
+      </div>
       <div class="controls">
         <input id="runs-search" type="text" placeholder="Filter runs by ID or name (shortcut: /)" aria-label="Filter runs" style="min-width:220px">
         <select id="runs-state-filter" aria-label="Filter by state">
@@ -225,7 +233,40 @@ __INLINE_CSS__
     </section>
   </div>
 
-  <!-- TAB 4: Security & Compliance -->
+  <!-- TAB 4: Logged Models (Multi-Checkpoint Ontology) -->
+  <div class="tab-panel" id="tab-models" role="tabpanel" aria-labelledby="tab-btn-models" hidden>
+    <section class="card">
+      <h2>
+        <span>Logged Models &amp; Verified Checkpoints</span>
+        <span class="controls-inline">
+          <label class="ema-ctl" for="models-verified-only">
+            <input id="models-verified-only" type="checkbox">
+            <span>Verified only</span>
+          </label>
+          <span class="muted" id="models-meta">0 model(s)</span>
+        </span>
+      </h2>
+      <div style="overflow-x:auto">
+        <table>
+          <thead>
+            <tr>
+              <th>Model ID</th>
+              <th>Run ID</th>
+              <th>Step</th>
+              <th>Metric</th>
+              <th>Format</th>
+              <th>SHA-256</th>
+              <th>Verification Badges</th>
+              <th>Size</th>
+            </tr>
+          </thead>
+          <tbody id="models-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- TAB 5: Security & Compliance -->
   <div class="tab-panel" id="tab-compliance" role="tabpanel" aria-labelledby="tab-btn-compliance" hidden>
     <section class="grid-2">
       <div class="card">

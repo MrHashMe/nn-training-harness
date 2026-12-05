@@ -699,6 +699,56 @@ TOOLS: List[Dict[str, Any]] = [
         },
         "annotations": dict(_READ_ONLY_ANNOTATIONS),
     },
+    {
+        "name": "nn_query_runs",
+        "description": "Filter, sort, and slice experiment runs using the safe pure-stdlib SQL-like query DSL (zero eval, strictly read-only).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "expr": {"type": "string", "maxLength": 4096, "description": "Filter expression, e.g. \"metrics.val_loss < 1.8 and state == 'completed' order by metric asc limit 10\""},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Optional max matching runs to return"},
+            },
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "schema": {"type": "string"},
+                "ok": {"type": "boolean"},
+                "expr": {"type": "string"},
+                "total_scanned": {"type": "integer"},
+                "matched": {"type": "integer"},
+                "runs": {"type": "array"},
+            },
+            "required": ["ok", "total_scanned", "matched", "runs"],
+        },
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
+    },
+    {
+        "name": "nn_logged_models",
+        "description": "List first-class LoggedModel multi-checkpoint lineage records unifying checkpoint SHAs, independent scores, export parity, ckpt safety, data Merkle roots, and signatures.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string", "maxLength": 200, "description": "Optional run_id filter"},
+                "verified_only": {"type": "boolean", "description": "Return only independently scored models passing constraints"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Max model checkpoints to return (default 100)"},
+            },
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "schema": {"type": "string"},
+                "ok": {"type": "boolean"},
+                "runs_scanned": {"type": "integer"},
+                "count": {"type": "integer"},
+                "models": {"type": "array"},
+            },
+            "required": ["ok", "runs_scanned", "count", "models"],
+        },
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
+    },
 ]
 
 TOOL_NAMES = frozenset(t["name"] for t in TOOLS)
@@ -731,6 +781,8 @@ RESOURCES: List[Dict[str, Any]] = [
      "description": "Scrubbed experiments/PLAN.json active 4-stage plan."},
     {"uri": "nn://radar/digest", "name": "Quarantined Radar Digest", "mimeType": "application/json",
      "description": "Quarantined read-only radar research brief (.claude/state/radar_brief.json or experiments/radar/radar_brief.json)."},
+    {"uri": "nn://models", "name": "Logged Models", "mimeType": "application/json",
+     "description": "First-class LoggedModel multi-checkpoint lineage registry across runs."},
 ]
 
 RESOURCE_TEMPLATES: List[Dict[str, Any]] = [
@@ -2647,6 +2699,32 @@ def _tool_nn_radar_digest(root: Path, cfg: Dict[str, Any], args: Dict[str, Any])
     }
 
 
+def _tool_nn_query_runs(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    from .query import QuerySyntaxError, query_runs
+
+    expr = str(args.get("expr") or "")
+    limit = int(args["limit"]) if args.get("limit") is not None else None
+    try:
+        res = query_runs(root, expr, cfg=cfg, limit=limit)
+    except QuerySyntaxError as exc:
+        raise _ToolDomainError(
+            f"Invalid query expression: {exc}",
+            suggestion="Check syntax, e.g. \"state == 'completed' and metric < 2.0 order by metric asc limit 10\".",
+            error_code="invalid_query_syntax",
+        )
+    return _redact_obj(res, cfg)
+
+
+def _tool_nn_logged_models(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    from .models import collect_logged_models
+
+    run_id = _validate_run_id(args["run_id"], cfg) if args.get("run_id") else None
+    verified_only = bool(args.get("verified_only", False))
+    limit = int(args.get("limit", 100))
+    res = collect_logged_models(root, cfg=cfg, run_id=run_id, only_verified=verified_only, limit=limit)
+    return _redact_obj(res, cfg)
+
+
 def _validate_value(key: str, val: Any, spec: Dict[str, Any]) -> None:
     if "oneOf" in spec and isinstance(spec["oneOf"], list):
         last_err: Optional[RpcError] = None
@@ -2741,6 +2819,8 @@ _DISPATCH = {
     "nn_audit_ckpt": _tool_nn_audit_ckpt,
     "nn_plan_journal": _tool_nn_plan_journal,
     "nn_radar_digest": _tool_nn_radar_digest,
+    "nn_query_runs": _tool_nn_query_runs,
+    "nn_logged_models": _tool_nn_logged_models,
 }
 
 
@@ -2863,6 +2943,7 @@ def _read_resource(root: Path, cfg: Dict[str, Any], uri: Any) -> Dict[str, Any]:
         "nn://audit-stack": lambda: _tool_nn_audit_stack(root, cfg, {}),
         "nn://mfu-report": lambda: _tool_nn_mfu_report(root, cfg, {}),
         "nn://capsule-status": lambda: _tool_nn_capsule_status(root, cfg, {}),
+        "nn://models": lambda: _tool_nn_logged_models(root, cfg, {}),
         "nn://radar/digest": lambda: _tool_nn_radar_digest(root, cfg, {}),
     }
 

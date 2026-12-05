@@ -493,6 +493,7 @@ def wrap_run(
     timeout_s: Optional[float] = None,
     max_stdout_bytes: int = DEFAULT_WRAP_MAX_STDOUT_BYTES,
     heartbeat_interval_s: float = 5.0,
+    wandb_shim: bool = False,
 ) -> Dict[str, Any]:
     """Run an unmodified training script with timeout, bounded stdout cap, live heartbeat, and metric ingestion."""
     root = Path(root).resolve()
@@ -527,6 +528,18 @@ def wrap_run(
     env = dict(os.environ, EXP_RUN_DIR=str(rdir), EXP_RUN_ID=rid)
     if seed is not None:
         env["EXP_SEED"] = str(seed)
+    shim_tmp_dir: Optional[Path] = None
+    if wandb_shim or fmt == "wandb":
+        import tempfile as _tf
+
+        shim_tmp_dir = Path(_tf.mkdtemp(prefix="nn-wandb-shim-"))
+        (shim_tmp_dir / "wandb.py").write_text("from nnharness.wandb_shim import *  # noqa: F401,F403\n", encoding="utf-8")
+        pkg_parent = str(Path(__file__).resolve().parent.parent)
+        old_pp = env.get("PYTHONPATH", "")
+        parts_pp = [str(shim_tmp_dir), pkg_parent] + ([old_pp] if old_pp else [])
+        env["PYTHONPATH"] = os.pathsep.join(parts_pp)
+        env["NN_WANDB_SHIM_RUN_DIR"] = str(rdir)
+        env["WANDB_MODE"] = "offline"
 
     timed_out = False
     stdout_truncated = False
@@ -622,6 +635,9 @@ def wrap_run(
         lines_seen = 0
         total_bytes = 0
         combined = f"could not start wrapped command: {e}\n"
+    finally:
+        if shim_tmp_dir is not None:
+            shutil.rmtree(shim_tmp_dir, ignore_errors=True)
     t1 = time.time()
     (rdir / "stdout.log").write_text(combined, encoding="utf-8")
 
@@ -639,22 +655,45 @@ def wrap_run(
         if not pattern:
             raise ValueError("--pattern is required for --format regex")
         rows = parse_stdout_regex(combined, pattern)
+    elif fmt == "wandb":
+        rows = []
+        mp_existing = rdir / "metrics.jsonl"
+        if mp_existing.is_file():
+            for raw_ln in mp_existing.read_text(encoding="utf-8", errors="replace").splitlines():
+                s_ln = raw_ln.strip()
+                if not s_ln:
+                    continue
+                try:
+                    obj = json.loads(s_ln)
+                    if isinstance(obj, dict):
+                        rows.append(obj)
+                except ValueError:
+                    pass
     else:
         raise ValueError(f"Unsupported wrap format: {fmt}")
 
     # Write RunLog contract files without requiring the training script to import runlog.py
     latest: Dict[str, float] = {}
     best = None
-    with open(rdir / "metrics.jsonl", "w", encoding="utf-8") as mf:
+    if fmt == "wandb":
         for row in rows:
-            rec = dict(row, t=round(t1, 3))
-            mf.write(json.dumps(rec) + "\n")
             for k, v in row.items():
                 if k not in ("step", "epoch", "t") and is_finite_real(v):
                     latest[k] = float(v)
                     if mname and k == mname:
                         if best is None or (v > best["value"] if mdir == "maximize" else v < best["value"]):
                             best = {"metric": mname, "value": float(v), "step": row.get("step"), "ckpt": None}
+    else:
+        with open(rdir / "metrics.jsonl", "w", encoding="utf-8") as mf:
+            for row in rows:
+                rec = dict(row, t=round(t1, 3))
+                mf.write(json.dumps(rec) + "\n")
+                for k, v in row.items():
+                    if k not in ("step", "epoch", "t") and is_finite_real(v):
+                        latest[k] = float(v)
+                        if mname and k == mname:
+                            if best is None or (v > best["value"] if mdir == "maximize" else v < best["value"]):
+                                best = {"metric": mname, "value": float(v), "step": row.get("step"), "ckpt": None}
 
     freeze_p = root / ".claude" / "state" / "frozen-hashes.json"
     frozen_bh = None
@@ -719,6 +758,7 @@ def list_runs_filtered(
     state: Optional[str] = None,
     metric_min: Optional[float] = None,
     metric_max: Optional[float] = None,
+    where: Optional[str] = None,
     sort_by: str = "created",
     limit: int = 50,
 ) -> Dict[str, Any]:
@@ -789,6 +829,22 @@ def list_runs_filtered(
         out = [r for r in out if isinstance((r.get("metric") or {}).get("value"), (int, float)) and r["metric"]["value"] >= metric_min]
     if metric_max is not None:
         out = [r for r in out if isinstance((r.get("metric") or {}).get("value"), (int, float)) and r["metric"]["value"] <= metric_max]
+    if where and str(where).strip():
+        from .query import eval_ast, parse_query
+
+        parsed_w = parse_query(str(where).strip())
+        if parsed_w.get("filter") is not None:
+            def _to_qrow(r: Dict[str, Any]) -> Dict[str, Any]:
+                m_obj = r.get("metric") if isinstance(r.get("metric"), dict) else {}
+                mv = m_obj.get("value")
+                mn = m_obj.get("name") or (cfg.get("metric") or {}).get("name")
+                qrow = dict(r)
+                qrow["metric_value"] = mv
+                qrow["metric_name"] = mn
+                qrow["metric_source"] = m_obj.get("source")
+                qrow["metrics"] = {str(mn): mv} if (mn and isinstance(mv, (int, float))) else {}
+                return qrow
+            out = [r for r in out if eval_ast(parsed_w["filter"], _to_qrow(r))]
 
     if sort_by == "metric":
         rev = (cfg.get("metric") or {}).get("direction") == "maximize"

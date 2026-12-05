@@ -172,7 +172,7 @@ if _HAS_NNHARNESS:
     from nnharness.version import VERSION as HARNESS_VERSION  # noqa: E402
     from nnharness.winjob import JobObject as _WinJobObject  # noqa: E402
 else:
-    HARNESS_VERSION = "8.0.1"
+    HARNESS_VERSION = "8.1.0"
 
     def _nh_missing(*_a, **_kw):
         raise RuntimeError("nnharness package not found in .claude/nnharness or src/nnharness; run install.py")
@@ -4182,16 +4182,20 @@ def cmd_wrap(args):
         cmd = cmd[1:]
     if not cmd:
         return fail(2, "wrap requires a command after --")
+    fmt = args.format or ("wandb" if getattr(args, "wandb_shim", False) else None)
+    if not fmt:
+        return fail(2, "wrap requires --format {hf,lightning,regex,wandb} or --wandb-shim")
     out = _nh_wrap(
         root, cfg,
         name=args.name,
         cmd=cmd,
-        fmt=args.format,
+        fmt=fmt,
         log_path=args.log_path,
         pattern=args.pattern,
         metric=args.metric,
         direction=_norm_direction(args.direction),
         seed=args.seed,
+        wandb_shim=bool(getattr(args, "wandb_shim", False) or fmt == "wandb"),
     )
     print(json.dumps(clean(out), indent=1))
     return 0 if out.get("ok") else 1
@@ -4207,6 +4211,7 @@ def cmd_ls(args):
         state=args.state,
         metric_min=args.metric_min,
         metric_max=args.metric_max,
+        where=getattr(args, "where", None),
         sort_by=args.sort,
         limit=args.limit,
     )
@@ -5228,22 +5233,24 @@ def main(argv=None):
     s.add_argument("--timeout", type=float, default=180.0)
     s.set_defaults(fn=cmd_export_check)
 
-    s = sub.add_parser("wrap", help="zero-edit metric adapter for HF Trainer, Lightning CSV, or stdout regex")
+    s = sub.add_parser("wrap", help="zero-edit metric adapter for HF Trainer, Lightning CSV, wandb shim, or stdout regex")
     s.add_argument("--name", required=True)
-    s.add_argument("--format", choices=("hf", "lightning", "regex"), required=True)
+    s.add_argument("--format", choices=("hf", "lightning", "regex", "wandb"), default=None)
     s.add_argument("--log-path", help="path to trainer_state.json or metrics.csv")
     s.add_argument("--pattern", help="named-group regex for --format regex")
     s.add_argument("--metric")
     s.add_argument("--direction", choices=("maximize", "minimize", "max", "min"))
     s.add_argument("--seed", type=int)
+    s.add_argument("--wandb-shim", action="store_true", help="inject zero-dep nnharness.wandb_shim as `wandb` via PYTHONPATH")
     s.add_argument("cmd", nargs=argparse.REMAINDER)
     s.set_defaults(fn=cmd_wrap)
 
-    s = sub.add_parser("ls", help="fast indexed listing of runs filtered by tag, state, and metric")
+    s = sub.add_parser("ls", help="fast indexed listing of runs filtered by tag, state, metric, or --where query DSL")
     s.add_argument("--tag", help="key=value or key")
     s.add_argument("--state")
     s.add_argument("--metric-min", type=float)
     s.add_argument("--metric-max", type=float)
+    s.add_argument("--where", help="safe SQL-like filter expression, e.g. \"state == 'completed' and metric < 2.0\"")
     s.add_argument("--sort", choices=("created", "metric"), default="created")
     s.add_argument("--limit", type=int, default=50)
     s.set_defaults(fn=cmd_ls)

@@ -427,17 +427,19 @@ def test_traces_and_mcp_v5(s: kitlib.Suite) -> None:
         search_out = resps[2]["result"]["structuredContent"]
         search_blob = json.dumps(search_out)
         s.check(
-            len(tools) == 19
+            len(tools) == 21
             and "nn_search_traces" in tool_names
             and "nn_audit_stack" in tool_names
             and "nn_mfu_report" in tool_names
             and "nn_capsule_status" in tool_names
+            and "nn_query_runs" in tool_names
+            and "nn_logged_models" in tool_names
             and all_strict
             and search_out["total_matched"] == 1
             and search_out["matches"][0]["iteration"] == 1
             and "CANARY_SECRET_V5_TOKEN" not in search_blob
             and resps[3]["result"]["contents"][0]["uri"] == "nn://traces",
-            "MCP server exposes 19 strictly read-only tools (all additionalProperties:false) + working nn_search_traces & nn://traces",
+            "MCP server exposes 21 strictly read-only tools (all additionalProperties:false) + working nn_search_traces & nn://traces",
             "t12.mcp.9tools_strict_schema",
         )
         s.check(

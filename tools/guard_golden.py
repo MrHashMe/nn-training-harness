@@ -383,6 +383,17 @@ def build_corpus() -> List[Dict[str, Any]]:
          "input": {"command": "nn radar status --json"}},
         {"id": "v8_radar_digest_ro_ok", "agent": "claude", "ro": True, "tool": "Bash",
          "input": {"command": "nn radar digest --format json"}},
+        # v8.1.0 Competitive Leap Guard Cases: RO read-only query/models/audit-figure vs RO mutating quickstart/setup (+5 -> 303 total)
+        {"id": "v8_1_ro_nn_query_ok", "agent": "claude", "ro": True, "tool": "Bash",
+         "input": {"command": "nn query \"state == 'completed'\""}},
+        {"id": "v8_1_ro_nn_models_ok", "agent": "claude", "ro": True, "tool": "Bash",
+         "input": {"command": "nn models --json"}},
+        {"id": "v8_1_ro_nn_audit_figure_ok", "agent": "claude", "ro": True, "tool": "Bash",
+         "input": {"command": "nn audit-figure plot.svg --json"}},
+        {"id": "v8_1_ro_nn_quickstart_deny", "agent": "claude", "ro": True, "tool": "Bash",
+         "input": {"command": "nn quickstart --template perf --dir /tmp/qs"}},
+        {"id": "v8_1_ro_nn_setup_deny", "agent": "claude", "ro": True, "tool": "Bash",
+         "input": {"command": "nn setup --non-interactive"}},
     ]
 
     # Deterministic generated shell variations (100 cases, fixed seed 20261204)

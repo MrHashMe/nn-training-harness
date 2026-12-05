@@ -443,3 +443,21 @@ def kickoff_main(argv: Optional[List[str]] = None) -> int:
     if text and not text.endswith("\n"):
         sys.stdout.write("\n")
     return 0
+
+
+def query_main(argv: Optional[List[str]] = None) -> int:
+    from .query import main as _main
+
+    return int(_main(argv) or 0)
+
+
+def models_main(argv: Optional[List[str]] = None) -> int:
+    from .models import main as _main
+
+    return int(_main(argv) or 0)
+
+
+def audit_figure_main(argv: Optional[List[str]] = None) -> int:
+    from .figure_audit import main as _main
+
+    return int(_main(argv) or 0)

@@ -1025,6 +1025,9 @@ class Campaign:
         self.critique_before_eval = False
         self.review_before_confirm = False
         self.search_strategy = "lhs"
+        self.evolve_strategy_enabled = False
+        self.semantic_novelty_enabled = False
+        self.strategy_evolver = None
         self.alpha_ledger = None
         self._last_prompt_prefix = None
 
@@ -1083,6 +1086,10 @@ class Campaign:
         self.review_before_confirm = bool(self.st.get("review_before_confirm") or self.L.get("review_before_confirm"))
         raw_ss = str(self.st.get("search_strategy") or self.L.get("search_strategy") or "lhs").strip().lower()
         self.search_strategy = raw_ss if raw_ss in ("lhs", "tpe", "bo") else "lhs"
+        self.evolve_strategy_enabled = bool(self.st.get("evolve_strategy") or self.L.get("evolve_strategy"))
+        self.semantic_novelty_enabled = bool(self.st.get("semantic_novelty") or self.L.get("semantic_novelty"))
+        if self.semantic_novelty_enabled and self.novelty_threshold is None:
+            self.novelty_threshold = 0.85
         if not expctl._HAS_NNHARNESS:
             return
         from nnharness.cache_pacing import PROVIDER_CACHE_PROFILES, CachePacingTracker
@@ -1095,10 +1102,12 @@ class Campaign:
             LessonStore,
             MapElitesArchive,
             MetaScratchpad,
+            MetaStrategyEvolver,
             NoveltyFilter,
             ParetoArchive,
             PostStallBrancher,
             SafeHalvingScheduler,
+            SemanticNoveltyFilter,
             UctTreeSearch,
         )
         self.alpha_ledger = CampaignAlphaLedger.load(
@@ -1197,10 +1206,22 @@ class Campaign:
         if self.novelty_threshold is not None:
             np_path = self.dir / "novelty.json"
             saved_n = expctl.read_json(np_path) if np_path.is_file() else None
-            if isinstance(saved_n, dict) and "entries" in saved_n:
-                self.novelty = NoveltyFilter.from_dict(saved_n)
+            if self.semantic_novelty_enabled:
+                if isinstance(saved_n, dict) and "entries" in saved_n:
+                    self.novelty = SemanticNoveltyFilter.from_dict(saved_n)
+                else:
+                    self.novelty = SemanticNoveltyFilter(threshold=self.novelty_threshold)
             else:
-                self.novelty = NoveltyFilter(threshold=self.novelty_threshold)
+                if isinstance(saved_n, dict) and "entries" in saved_n:
+                    self.novelty = NoveltyFilter.from_dict(saved_n)
+                else:
+                    self.novelty = NoveltyFilter(threshold=self.novelty_threshold)
+        if self.evolve_strategy_enabled:
+            sb_path = self.dir / "strategy_bandit.json"
+            if sb_path.is_file():
+                self.strategy_evolver = MetaStrategyEvolver.load(sb_path)
+            else:
+                self.strategy_evolver = MetaStrategyEvolver.load(self.root / ".nnharness" / "strategy_bandit.json")
         if len(self.model_pool) >= 2:
             bp = self.dir / "bandit_router.json"
             saved_b = expctl.read_json(bp) if bp.is_file() else None
@@ -1268,6 +1289,10 @@ class Campaign:
         if self.meta_scratchpad is not None:
             expctl.write_json_atomic(self.dir / "meta_scratchpad.json", self.meta_scratchpad.to_dict())
             write_text(self.dir / "WIN_PATTERNS.md", self.meta_scratchpad.render_win_patterns_md())
+        if self.strategy_evolver is not None:
+            self.strategy_evolver.save(self.dir / "strategy_bandit.json")
+            self.strategy_evolver.save(self.root / ".nnharness" / "strategy_bandit.json")
+            self.st["meta_strategy"] = self.strategy_evolver.summary()
         if self.agent_router is not None:
             expctl.write_json_atomic(self.dir / "agent_router.json", self.agent_router.to_dict())
             self.st["agent_router"] = self.agent_router.summary()
@@ -2996,6 +3021,7 @@ class Campaign:
         human_hints=None,
         val_budget_note="",
         ada_ctx=None,
+        strategy_ctx=None,
     ):
         """Build `(immutable_prefix, volatile_suffix)` for KV-cache prefix stability (Opp #6)
         with CSPRNG nonce fencing on ALL untrusted external sections (RT-P2-22)."""
@@ -3096,6 +3122,12 @@ class Campaign:
             )
         if val_budget_note:
             hist_txt += f"\n\nValidation budget alert: {val_budget_note}"
+        if isinstance(strategy_ctx, dict) and strategy_ctx.get("guidance"):
+            hist_txt += (
+                f"\n\nMetaStrategyEvolver guidance (arm={strategy_ctx.get('arm')}, "
+                f"reason={strategy_ctx.get('reason')}, temp={strategy_ctx.get('temperature_hint')}):\n"
+                f"{strategy_ctx['guidance']}"
+            )
 
         # 1) IMMUTABLE PREFIX: static scouting notes fenced with campaign-scoped CSPRNG fixed_nonce (KV-cache stable!)
         fenced_static_notes = "(none: the scouting step was skipped or wrote no notes)"
@@ -3188,6 +3220,7 @@ class Campaign:
         human_hints=None,
         val_budget_note="",
         ada_ctx=None,
+        strategy_ctx=None,
     ):
         """k: the versions a search would train in this iteration; 0 offers none."""
         prefix, suffix = self._build_worker_prompt_parts(
@@ -3200,6 +3233,7 @@ class Campaign:
             human_hints=human_hints,
             val_budget_note=val_budget_note,
             ada_ctx=ada_ctx,
+            strategy_ctx=strategy_ctx,
         )
         return prefix + suffix
 
@@ -3768,6 +3802,7 @@ class Campaign:
         tree_ctx = None
         pareto_ctx = None
         ada_ctx = None
+        strategy_ctx = None
         routed_model = None
         routed_agent_spec = None
         routed_agent = None
@@ -3841,6 +3876,8 @@ class Campaign:
             routed_agent, routed_model = parse_agent_spec(routed_agent_spec, default_agent=st["agent"])
         elif self.model_router is not None:
             routed_model = self.model_router.select(role=router_role)
+        if self.strategy_evolver is not None:
+            strategy_ctx = self.strategy_evolver.select(stall_streak=st.get("stall", 0))
         self.fresh_worktree(parent_commit)
         k = self.trials()
         res = self.session(
@@ -3855,6 +3892,7 @@ class Campaign:
                 human_hints=human_hints,
                 val_budget_note=val_budget_note,
                 ada_ctx=ada_ctx,
+                strategy_ctx=strategy_ctx,
             ),
             idir,
             model_override=routed_model,
@@ -3883,6 +3921,8 @@ class Campaign:
             entry["routed_agent"] = routed_agent_spec
         if ada_ctx is not None:
             entry["ada_strategy"] = ada_ctx.get("strategy")
+        if strategy_ctx is not None:
+            entry["meta_strategy"] = strategy_ctx.get("arm")
         prop = expctl.read_json(self.wt / "PROPOSAL.json")
         if isinstance(prop, dict):
             entry.update({k: str(prop.get(k) or "")[:400] for k in ("title", "hypothesis", "source")})
@@ -4385,6 +4425,15 @@ class Campaign:
                 diff_excerpt=diff_ex,
                 island=island_ctx if island_ctx is not None else 0,
                 tags=win_tags,
+            )
+            self._save_v3_search_state()
+        if self.strategy_evolver is not None and strategy_ctx is not None:
+            self.strategy_evolver.observe(
+                str(strategy_ctx.get("arm") or "minimal_diff"),
+                kept=(status == "keep"),
+                gain=max(0.0, float(entry.get("delta") or 0.0)) if status == "keep" else 0.0,
+                usd=float(entry.get("usd") or 0.0),
+                crashed=(status in FAILED),
             )
             self._save_v3_search_state()
         st["last_eval_s"] = round(max(0.0, time.monotonic() - iter_t0), 2)
@@ -5033,6 +5082,8 @@ def cmd_run(args, resume):
     cli_critique = bool(getattr(args, "critique_before_eval", False))
     cli_review_confirm = bool(getattr(args, "review_before_confirm", False))
     cli_search_strategy = getattr(args, "search_strategy", None)
+    cli_evolve_strategy = bool(getattr(args, "evolve_strategy", False))
+    cli_semantic_novelty = bool(getattr(args, "semantic_novelty", False))
     preflight(C, agent, limits, args)
     if args.detach:
         C.dir.mkdir(parents=True, exist_ok=True)
@@ -5114,6 +5165,10 @@ def cmd_run(args, resume):
             C.st["review_before_confirm"] = True
         if cli_search_strategy:
             C.st["search_strategy"] = cli_search_strategy
+        if cli_evolve_strategy:
+            C.st["evolve_strategy"] = True
+        if cli_semantic_novelty:
+            C.st["semantic_novelty"] = True
     else:
         branch = f"nnloop/{name}"
         if git(root, "rev-parse", "--verify", "-q", f"refs/heads/{branch}", check=False).strip():
@@ -5147,6 +5202,8 @@ def cmd_run(args, resume):
         crit_on = bool(cli_critique or C.L.get("critique_before_eval"))
         rev_conf = bool(cli_review_confirm or C.L.get("review_before_confirm"))
         sstrat = cli_search_strategy or C.L.get("search_strategy") or "lhs"
+        ev_strat = bool(cli_evolve_strategy or C.L.get("evolve_strategy"))
+        sem_nov = bool(cli_semantic_novelty or C.L.get("semantic_novelty"))
         C.st = {"campaign": name, "agent": agent, "model": args.model, "effort": args.effort, "created": expctl.iso(time.time()),
                 "no_scout": bool(args.no_scout),
                 "topology": topo,
@@ -5168,6 +5225,8 @@ def cmd_run(args, resume):
                 **({"session_mode": smode} if smode != "ephemeral" else {}),
                 **({"critique_before_eval": True} if crit_on else {}),
                 **({"review_before_confirm": True} if rev_conf else {}),
+                **({"evolve_strategy": True} if ev_strat else {}),
+                **({"semantic_novelty": True} if sem_nov else {}),
                 **({"search_strategy": sstrat} if sstrat != "lhs" else {}),
                 "branch": branch, "base_commit": head, "kept_commit": head, "iteration": 0, "failures": 0, "tried": [],
                 "limits": limits, "conditions": conditions,
@@ -5269,6 +5328,10 @@ def main(argv=None):
                            help="max debug retries per crashed promising node in --topology tree (default: 2)")
         g_sea.add_argument("--novelty-threshold", type=float, default=None,
                            help="AST/diff Jaccard similarity threshold for NoveltyFilter duplicate rejection (default: 0.88 in tree/ada-evolve)")
+        g_sea.add_argument("--semantic-novelty", action="store_true", default=False,
+                           help="use SemanticNoveltyFilter (AST + TF-IDF + Winnowing hybrid clone detection before GPU runs)")
+        g_sea.add_argument("--evolve-strategy", action="store_true", default=False,
+                           help="opt-in EvoX/AIDE2 outer-loop MetaStrategyEvolver (discounted Thompson Sampling over proposal strategies)")
         g_sea.add_argument("--proposal-batch", type=int, default=None,
                            help="generate & screen K proposals via 5-gate zero-GPU ProposalScreener before GPU runs (K >= 2)")
         g_sea.add_argument("--safe-halving", action="store_true", default=False,

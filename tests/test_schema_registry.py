@@ -109,7 +109,7 @@ def test_schema_registry_ast_invariant(s: kitlib.Suite) -> None:
 def test_mcp_and_vaccine_doc_parity(s: kitlib.Suite) -> None:
     from nnharness import mcp_server, vaccine
 
-    # 2a. MCP tool count == 19 and strict read-only annotations + outputSchema
+    # 2a. MCP tool count == 21 and strict read-only annotations + outputSchema
     tools = list(mcp_server.TOOLS)
     names = [str(t.get("name") or "") for t in tools]
     all_strict = all(
@@ -122,9 +122,9 @@ def test_mcp_and_vaccine_doc_parity(s: kitlib.Suite) -> None:
         for t in tools
     )
     s.check(
-        len(tools) == 19 and len(set(names)) == 19 and all_strict,
-        f"MCP exposes exactly 19 unique strictly read-only tools with additionalProperties:false + outputSchema (got {len(tools)})",
-        "schema.parity.mcp_19_tools",
+        len(tools) == 21 and len(set(names)) == 21 and all_strict,
+        f"MCP exposes exactly 21 unique strictly read-only tools with additionalProperties:false + outputSchema (got {len(tools)})",
+        "schema.parity.mcp_21_tools",
     )
 
     # 2b. Grader vaccine runs 7 probes & zero stale "6-probe" references in core files

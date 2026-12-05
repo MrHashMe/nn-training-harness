@@ -4999,3 +4999,607 @@ class TpeSurrogate:
             if isinstance(t, dict) and isinstance(t.get("params"), dict) and _finite_float(t.get("score")) is not None:
                 obj.observe(t["params"], float(t["score"]))
         return obj
+
+
+# ------------------------------------------------------------------ 13. SemanticNoveltyFilter (ShinkaEvolve pattern)
+class SemanticNoveltyFilter(NoveltyFilter):
+    """Pure-stdlib hybrid semantic clone detector catching renames, comment padding & loop/comprehension rewrites.
+
+    Combines four signals before GPU evaluation:
+      1. Identifier-blind canonical AST k-shingle Jaccard (`ast_jaccard`, inherited from `NoveltyFilter`).
+      2. Structural AST-operator + char-3gram TF-IDF cosine similarity (`tfidf_cosine`).
+      3. Winnowing structural fingerprint overlap (`winnow_overlap`).
+      4. Optional caller-provided dense embedding callback `embed_fn(text) -> Sequence[float]`.
+    """
+
+    SCHEMA = "nnharness.semantic_novelty_filter/v1"
+
+    def __init__(
+        self,
+        threshold: float = 0.85,
+        *,
+        k: int = 4,
+        winnow_window: int = 4,
+        embed_fn: Optional[Any] = None,
+    ):
+        super().__init__(threshold=threshold, k=k)
+        self.winnow_window = max(2, int(winnow_window))
+        self._embed_fn = embed_fn
+
+    @staticmethod
+    def _ast_structural_bag(text: str) -> Dict[str, float]:
+        """Extract identifier-blind structural features resilient to loop vs comprehension & statement reordering."""
+        raw = str(text or "")
+        bag: Dict[str, float] = {}
+        try:
+            tree = ast.parse(raw)
+        except (SyntaxError, ValueError, TypeError, RecursionError):
+            tree = None
+
+        if tree is not None:
+            for node in ast.walk(tree):
+                tname = type(node).__name__
+                # Collapse semantically equivalent iteration, collection & conditional idioms
+                if tname in ("For", "ListComp", "SetComp", "DictComp", "GeneratorExp"):
+                    key = "SEM:ITER"
+                    if tname in ("ListComp", "SetComp", "DictComp"):
+                        bag["SEM:COLLECT"] = bag.get("SEM:COLLECT", 0.0) + 1.0
+                elif tname == "comprehension":
+                    if getattr(node, "ifs", None):
+                        bag["SEM:BRANCH"] = bag.get("SEM:BRANCH", 0.0) + float(len(node.ifs))
+                    continue
+                elif tname in ("AugAssign", "AnnAssign"):
+                    key = "SEM:ASSIGN"
+                elif tname == "Assign":
+                    # Ignore empty-list/set/dict accumulator init (`out = []`) so loop-vs-comp matches cleanly
+                    val_n = getattr(node, "value", None)
+                    if isinstance(val_n, (ast.List, ast.Set, ast.Dict)) and not (
+                        getattr(val_n, "elts", None) or getattr(val_n, "keys", None)
+                    ):
+                        continue
+                    key = "SEM:ASSIGN"
+                elif tname in ("FunctionDef", "AsyncFunctionDef", "Lambda"):
+                    key = "SEM:FUNC"
+                elif tname in ("If", "IfExp"):
+                    key = "SEM:BRANCH"
+                elif tname == "Call":
+                    attr = getattr(node.func, "attr", None)
+                    fname = getattr(node.func, "id", None)
+                    if attr in ("append", "add", "extend"):
+                        key = "SEM:COLLECT"
+                    elif attr:
+                        key = f"CALL_ATTR:{attr}"
+                    elif fname in _BUILTIN_NAMES:
+                        key = f"CALL_BI:{fname}"
+                    else:
+                        key = "CALL_LOCAL"
+                elif tname == "Constant":
+                    v = getattr(node, "value", None)
+                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                        key = f"NUM:{round(float(v), 4)}"
+                    elif isinstance(v, bool):
+                        key = f"BOOL:{v}"
+                    else:
+                        continue
+                elif tname in (
+                    "Add", "Sub", "Mult", "Div", "FloorDiv", "Mod", "Pow", "MatMult",
+                    "Eq", "NotEq", "Lt", "LtE", "Gt", "GtE", "And", "Or", "Not",
+                    "Return", "Yield", "Subscript", "BinOp", "Compare", "BoolOp", "UnaryOp",
+                ):
+                    key = f"OP:{tname}"
+                else:
+                    continue
+                bag[key] = bag.get(key, 0.0) + 1.0
+            if bag:
+                return bag
+
+        # Fallback: normalized char 3-grams over comment-stripped lowercase text
+        cleaned = re.sub(r"(?m)#.*$", "", raw)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip().lower()
+        if len(cleaned) < 3:
+            if cleaned:
+                bag[f"G:{cleaned}"] = 1.0
+            return bag
+        for i in range(len(cleaned) - 2):
+            g = f"G:{cleaned[i:i + 3]}"
+            bag[g] = bag.get(g, 0.0) + 1.0
+        return bag
+
+    def _winnow(self, tokens: Sequence[str]) -> List[str]:
+        if not tokens:
+            return []
+        k = self.k
+        hashes: List[str] = []
+        if len(tokens) < k:
+            hashes.append(hashlib.blake2b("\x1f".join(tokens).encode("utf-8"), digest_size=8).hexdigest())
+        else:
+            for i in range(len(tokens) - k + 1):
+                hashes.append(hashlib.blake2b("\x1f".join(tokens[i:i + k]).encode("utf-8"), digest_size=8).hexdigest())
+        w = min(self.winnow_window, len(hashes))
+        selected: Set[str] = set()
+        for i in range(len(hashes) - w + 1):
+            selected.add(min(hashes[i:i + w]))
+        return sorted(selected)
+
+    @staticmethod
+    def _cosine_dict(a: Dict[str, float], b: Dict[str, float], idf: Optional[Dict[str, float]] = None) -> float:
+        if not a and not b:
+            return 1.0
+        if not a or not b:
+            return 0.0
+        dot = 0.0
+        na = 0.0
+        nb = 0.0
+        for k, va in a.items():
+            w = idf.get(k, 1.0) if idf else 1.0
+            wa = va * w
+            na += wa * wa
+            vb = b.get(k)
+            if vb is not None:
+                dot += wa * (vb * w)
+        for k, vb in b.items():
+            w = idf.get(k, 1.0) if idf else 1.0
+            wb = vb * w
+            nb += wb * wb
+        denom = math.sqrt(na) * math.sqrt(nb)
+        return float(dot / denom) if denom > 0.0 else 0.0
+
+    @staticmethod
+    def _cosine_vec(a: Sequence[float], b: Sequence[float]) -> float:
+        if not a or not b or len(a) != len(b):
+            return 0.0
+        dot = sum(float(x) * float(y) for x, y in zip(a, b))
+        na = math.sqrt(sum(float(x) * float(x) for x in a))
+        nb = math.sqrt(sum(float(y) * float(y) for y in b))
+        denom = na * nb
+        return max(0.0, min(1.0, float(dot / denom))) if denom > 0.0 else 0.0
+
+    def _compute_idf(self, query_bag: Dict[str, float]) -> Dict[str, float]:
+        n_docs = len(self.entries) + 1
+        df: Dict[str, int] = {}
+        for k in query_bag:
+            df[k] = df.get(k, 0) + 1
+        for entry in self.entries:
+            ebag = entry.get("bag") or {}
+            if isinstance(ebag, dict):
+                for k in ebag:
+                    df[k] = df.get(k, 0) + 1
+        return {k: 1.0 + math.log((n_docs + 1.0) / (cnt + 1.0)) for k, cnt in df.items()}
+
+    @staticmethod
+    def _numeric_constants(text: str) -> List[str]:
+        """Extract sorted numeric & non-docstring string literals so hyperparameter/prompt edits stay novel."""
+        try:
+            tree = ast.parse(str(text or ""))
+        except (SyntaxError, ValueError, TypeError, RecursionError):
+            return []
+        doc_nodes: Set[int] = set()
+        for node in ast.walk(tree):
+            body = getattr(node, "body", None)
+            if (
+                isinstance(body, list)
+                and body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)
+            ):
+                doc_nodes.add(id(body[0].value))
+        lits: List[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant):
+                v = node.value
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    fv = float(v)
+                    if math.isfinite(fv):
+                        lits.append(f"N:{fv:.8g}")
+                elif isinstance(v, str) and id(node) not in doc_nodes and v.strip():
+                    lits.append("S:" + hashlib.blake2b(v.encode("utf-8"), digest_size=4).hexdigest())
+        lits.sort()
+        return lits
+
+    def _extract_profile(self, text: str) -> Dict[str, Any]:
+        tokens = self._tokenize(text)
+        shingles = self.fingerprint(text)
+        bag = self._ast_structural_bag(text)
+        winnow = self._winnow(tokens)
+        num_consts = self._numeric_constants(text)
+        emb: Optional[List[float]] = None
+        if callable(self._embed_fn):
+            try:
+                vec = self._embed_fn(text)
+                if vec is not None:
+                    emb = [float(x) for x in vec]
+            except Exception:  # noqa: BLE001
+                emb = None
+        return {"shingles": shingles, "bag": bag, "winnow": winnow, "num_consts": num_consts, "embedding": emb}
+
+    def _pair_similarity(self, pa: Dict[str, Any], pb: Dict[str, Any], idf: Optional[Dict[str, float]] = None) -> Tuple[float, Dict[str, Any]]:
+        ast_j = self._jaccard(set(pa.get("shingles") or ()), set(pb.get("shingles") or ()))
+        tfidf_c = self._cosine_dict(pa.get("bag") or {}, pb.get("bag") or {}, idf=idf)
+        win_j = self._jaccard(set(pa.get("winnow") or ()), set(pb.get("winnow") or ()))
+        emb_c: Optional[float] = None
+        if pa.get("embedding") and pb.get("embedding"):
+            emb_c = self._cosine_vec(pa["embedding"], pb["embedding"])
+            combined = max(ast_j, 0.45 * tfidf_c + 0.35 * emb_c + 0.20 * win_j, emb_c)
+        else:
+            # Structural semantic match (e.g. loop vs list-comp rewrite) lifts similarity cleanly
+            combined = max(ast_j, 0.72 * tfidf_c + 0.28 * win_j, 0.94 * tfidf_c)
+        na = pa.get("num_consts")
+        nb = pb.get("num_consts")
+        if isinstance(na, list) and isinstance(nb, list) and (na or nb) and na != nb:
+            # Numeric constants changed (e.g. lr / epochs / batch_size sweep) -> never a trivial semantic clone!
+            sa, sb = set(na), set(nb)
+            cj = self._jaccard(sa, sb)
+            combined = min(combined * (0.65 + 0.30 * cj), 0.78)
+        return min(1.0, max(0.0, combined)), {
+            "ast_jaccard": round(ast_j, 6),
+            "tfidf_cosine": round(tfidf_c, 6),
+            "winnow_overlap": round(win_j, 6),
+            "embed_cosine": round(emb_c, 6) if emb_c is not None else None,
+        }
+
+    def similarity(self, a: str, b: str) -> float:
+        pa = self._extract_profile(a)
+        pb = self._extract_profile(b)
+        sim, _ = self._pair_similarity(pa, pb, idf=None)
+        return sim
+
+    def check(self, text: str) -> Dict[str, Any]:
+        if not self.entries:
+            return {
+                "novel": True,
+                "max_similarity": 0.0,
+                "most_similar": None,
+                "signals": {"ast_jaccard": 0.0, "tfidf_cosine": 0.0, "winnow_overlap": 0.0, "embed_cosine": None},
+            }
+        prof = self._extract_profile(text)
+        idf = self._compute_idf(prof["bag"])
+        max_sim = 0.0
+        most_sim: Optional[str] = None
+        best_sig: Dict[str, Any] = {"ast_jaccard": 0.0, "tfidf_cosine": 0.0, "winnow_overlap": 0.0, "embed_cosine": None}
+        for entry in self.entries:
+            sim, sig = self._pair_similarity(prof, entry, idf=idf)
+            if sim > max_sim or (sim == max_sim and most_sim is None):
+                max_sim = sim
+                most_sim = str(entry.get("label") or "")
+                best_sig = sig
+        novel = max_sim < self.threshold
+        return {
+            "novel": bool(novel),
+            "max_similarity": round(max_sim, 6),
+            "most_similar": most_sim,
+            "signals": best_sig,
+        }
+
+    def register(self, text: str, label: str) -> List[str]:
+        prof = self._extract_profile(text)
+        entry: Dict[str, Any] = {
+            "label": str(label),
+            "shingles": prof["shingles"],
+            "bag": prof["bag"],
+            "winnow": prof["winnow"],
+            "num_consts": prof["num_consts"],
+        }
+        if prof["embedding"] is not None:
+            entry["embedding"] = prof["embedding"]
+        self.entries.append(entry)
+        return prof["shingles"]
+
+    def to_dict(self) -> Dict[str, Any]:
+        out_entries: List[Dict[str, Any]] = []
+        for e in self.entries:
+            rec: Dict[str, Any] = {
+                "label": str(e.get("label") or ""),
+                "shingles": list(e.get("shingles") or ()),
+                "bag": dict(e.get("bag") or {}),
+                "winnow": list(e.get("winnow") or ()),
+                "num_consts": list(e.get("num_consts") or ()),
+            }
+            if isinstance(e.get("embedding"), list):
+                rec["embedding"] = list(e["embedding"])
+            out_entries.append(rec)
+        return {
+            "schema": self.SCHEMA,
+            "threshold": self.threshold,
+            "k": self.k,
+            "winnow_window": self.winnow_window,
+            "entries": out_entries,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any], *, embed_fn: Optional[Any] = None) -> "SemanticNoveltyFilter":
+        obj = cls(
+            threshold=float(data.get("threshold", 0.85)),
+            k=int(data.get("k", 4)),
+            winnow_window=int(data.get("winnow_window", 4)),
+            embed_fn=embed_fn,
+        )
+        for e in data.get("entries") or []:
+            if isinstance(e, dict):
+                rec: Dict[str, Any] = {
+                    "label": str(e.get("label") or ""),
+                    "shingles": [str(s) for s in (e.get("shingles") or [])],
+                    "bag": {str(k): float(v) for k, v in (e.get("bag") or {}).items() if _finite_float(v) is not None},
+                    "winnow": [str(s) for s in (e.get("winnow") or [])],
+                    "num_consts": [str(s) for s in (e.get("num_consts") or [])],
+                }
+                if isinstance(e.get("embedding"), list):
+                    rec["embedding"] = [float(x) for x in e["embedding"] if _finite_float(x) is not None]
+                obj.entries.append(rec)
+        return obj
+
+
+# ------------------------------------------------------------------ 14. MetaStrategyEvolver (EvoX / AIDE^2 outer-loop)
+SCHEMA_META_STRATEGY = "nnharness.meta_strategy/v1"
+
+DEFAULT_STRATEGY_ARMS: Dict[str, Dict[str, Any]] = {
+    "minimal_diff": {
+        "topology_hint": "linear",
+        "temperature_hint": "low",
+        "guidance": (
+            "STRATEGY=minimal_diff: Make one surgical, low-risk edit (<=20 LOC) targeting the tightest measured "
+            "bottleneck. Avoid sweeping rewrites; optimize signal-per-line."
+        ),
+    },
+    "structural_refactor": {
+        "topology_hint": "tree",
+        "temperature_hint": "high",
+        "guidance": (
+            "STRATEGY=structural_refactor: Propose an algorithmic or architectural shift (new data structure, "
+            "better model block, fused kernel, or fundamentally different feature/loss) rather than tiny tweaks."
+        ),
+    },
+    "hyperparam_sweep": {
+        "topology_hint": "pareto",
+        "temperature_hint": "medium",
+        "guidance": (
+            "STRATEGY=hyperparam_sweep: Focus on quantitative hyperparameters (learning rate, warmup/decay schedule, "
+            "batch size, regularization, or numeric thresholds) grounded in prior curve trajectories."
+        ),
+    },
+    "ablation_simplify": {
+        "topology_hint": "ada-evolve",
+        "temperature_hint": "low",
+        "guidance": (
+            "STRATEGY=ablation_simplify: Remove speculative complexity, dead branches, or redundant overhead "
+            "(Karpathy Occam ratchet). A simpler, cleaner implementation that matches or beats baseline wins."
+        ),
+    },
+}
+
+
+class MetaStrategyEvolver:
+    """Outer-loop discounted Thompson Sampling meta-strategy controller (SkyDiscover/EvoX & AIDE^2 pattern).
+
+    Selects which proposal strategy arm (`minimal_diff`, `structural_refactor`, `hyperparam_sweep`,
+    `ablation_simplify`) to inject into the volatile worker prompt suffix, updates arm posteriors from
+    verified `gain_per_usd` / keep outcomes, and automatically shifts away from stagnating arms on stall.
+    """
+
+    def __init__(
+        self,
+        arms: Optional[Sequence[str]] = None,
+        *,
+        gamma: float = 0.90,
+        stall_shift_after: int = 3,
+        seed: int = 20261205,
+        min_usd: float = 0.01,
+    ):
+        arm_names = list(arms) if arms else list(DEFAULT_STRATEGY_ARMS.keys())
+        clean: List[str] = []
+        for a in arm_names:
+            s = str(a).strip()
+            if s and s not in clean:
+                clean.append(s)
+        if not clean:
+            raise ValueError("MetaStrategyEvolver requires at least one strategy arm")
+        self.arms: List[str] = clean
+        g = float(gamma)
+        self.gamma = min(1.0, max(0.5, g if math.isfinite(g) else 0.90))
+        self.stall_shift_after = max(1, int(stall_shift_after))
+        self.seed = int(seed)
+        self.min_usd = max(1e-6, float(min_usd))
+        self._draw_counter: int = 0
+        self._last_arm: Optional[str] = None
+        self._stats: Dict[str, Dict[str, Any]] = {a: self._empty_arm() for a in self.arms}
+        self._history: List[Dict[str, Any]] = []
+
+    @staticmethod
+    def _empty_arm() -> Dict[str, Any]:
+        return {
+            "pulls": 0,
+            "keeps": 0,
+            "crashes": 0,
+            "total_gain": 0.0,
+            "total_usd": 0.0,
+            "disc_alpha": 1.0,
+            "disc_beta": 1.0,
+            "last_reward": 0.0,
+        }
+
+    def select(self, *, stall_streak: int = 0) -> Dict[str, Any]:
+        """Select next meta-strategy arm via discounted Beta-Thompson Sampling with stagnation auto-shift."""
+        rng = random.Random(self.seed + self._draw_counter * 7919 + int(stall_streak) * 101)
+        self._draw_counter += 1
+
+        stalled = int(stall_streak) >= self.stall_shift_after
+        # Explore unpulled arms first (round-robin cold start) unless stalled on a specific arm
+        unpulled = [a for a in self.arms if self._stats[a]["pulls"] == 0]
+        if unpulled and not stalled:
+            chosen = unpulled[0]
+            reason = "cold_start_exploration"
+        else:
+            best_arm = self.arms[0]
+            best_draw = -1.0
+            for arm in self.arms:
+                st = self._stats[arm]
+                alpha = max(0.25, float(st["disc_alpha"]))
+                beta = max(0.25, float(st["disc_beta"]))
+                sample = rng.betavariate(alpha, beta)
+                if stalled:
+                    if arm == self._last_arm:
+                        sample *= 0.35  # push away from stagnating tactic
+                    elif arm in ("structural_refactor", "ablation_simplify"):
+                        sample = min(1.0, sample * 1.25 + 0.10)
+                if sample > best_draw:
+                    best_draw = sample
+                    best_arm = arm
+            chosen = best_arm
+            reason = "stagnation_auto_shift" if stalled else "discounted_thompson"
+
+        self._last_arm = chosen
+        meta = DEFAULT_STRATEGY_ARMS.get(chosen, {
+            "topology_hint": "linear",
+            "temperature_hint": "medium",
+            "guidance": f"STRATEGY={chosen}: Focus proposals along the '{chosen}' search axis.",
+        })
+        return {
+            "arm": chosen,
+            "reason": reason,
+            "stall_streak": int(stall_streak),
+            "topology_hint": meta["topology_hint"],
+            "temperature_hint": meta["temperature_hint"],
+            "guidance": meta["guidance"],
+        }
+
+    def observe(
+        self,
+        arm: str,
+        *,
+        kept: bool,
+        gain: float = 0.0,
+        usd: float = 0.0,
+        crashed: bool = False,
+    ) -> Dict[str, Any]:
+        """Update discounted Beta posterior for `arm` from a verified iteration outcome."""
+        a = str(arm).strip()
+        if a not in self._stats:
+            self.arms.append(a)
+            self._stats[a] = self._empty_arm()
+
+        # Exponential discount across all arms for non-stationarity
+        for st in self._stats.values():
+            st["disc_alpha"] = max(1.0, 1.0 + (st["disc_alpha"] - 1.0) * self.gamma)
+            st["disc_beta"] = max(1.0, 1.0 + (st["disc_beta"] - 1.0) * self.gamma)
+
+        st = self._stats[a]
+        g = max(0.0, float(gain)) if (isinstance(gain, (int, float)) and math.isfinite(float(gain))) else 0.0
+        cost = max(self.min_usd, float(usd)) if (isinstance(usd, (int, float)) and math.isfinite(float(usd)) and float(usd) > 0) else self.min_usd
+
+        # Bounded reward in [0, 1]: verified keep + smooth log-gain-per-usd lift
+        if kept:
+            g_per_usd = g / cost
+            reward = min(1.0, 0.55 + 0.45 * (1.0 - math.exp(-g_per_usd)))
+        elif crashed:
+            reward = 0.0
+        else:
+            reward = 0.12 if g > 0.0 else 0.05
+
+        st["pulls"] += 1
+        if kept:
+            st["keeps"] += 1
+        if crashed:
+            st["crashes"] += 1
+        st["total_gain"] = round(st["total_gain"] + (g if kept else 0.0), 8)
+        st["total_usd"] = round(st["total_usd"] + (float(usd) if (isinstance(usd, (int, float)) and float(usd) > 0) else 0.0), 6)
+        st["disc_alpha"] = round(st["disc_alpha"] + reward, 6)
+        st["disc_beta"] = round(st["disc_beta"] + (1.0 - reward), 6)
+        st["last_reward"] = round(reward, 6)
+
+        ev = {
+            "arm": a,
+            "kept": bool(kept),
+            "crashed": bool(crashed),
+            "gain": round(g, 8),
+            "usd": round(float(usd) if isinstance(usd, (int, float)) else 0.0, 6),
+            "reward": round(reward, 6),
+        }
+        self._history.append(ev)
+        if len(self._history) > 200:
+            self._history = self._history[-200:]
+        return ev
+
+    def summary(self) -> Dict[str, Any]:
+        arms_out: Dict[str, Dict[str, Any]] = {}
+        best_arm = None
+        best_mean = -1.0
+        for a in self.arms:
+            st = self._stats[a]
+            mean_p = st["disc_alpha"] / max(1e-9, st["disc_alpha"] + st["disc_beta"])
+            arms_out[a] = {
+                "pulls": st["pulls"],
+                "keeps": st["keeps"],
+                "crashes": st["crashes"],
+                "total_gain": st["total_gain"],
+                "total_usd": st["total_usd"],
+                "posterior_mean": round(mean_p, 4),
+            }
+            if mean_p > best_mean:
+                best_mean = mean_p
+                best_arm = a
+        return {
+            "schema": SCHEMA_META_STRATEGY,
+            "total_observations": len(self._history),
+            "last_arm": self._last_arm,
+            "leading_arm": best_arm,
+            "arms": arms_out,
+        }
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "schema": SCHEMA_META_STRATEGY,
+            "arms": list(self.arms),
+            "gamma": self.gamma,
+            "stall_shift_after": self.stall_shift_after,
+            "seed": self.seed,
+            "min_usd": self.min_usd,
+            "draw_counter": self._draw_counter,
+            "last_arm": self._last_arm,
+            "stats": {k: dict(v) for k, v in self._stats.items()},
+            "history": list(self._history),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "MetaStrategyEvolver":
+        if not isinstance(data, dict):
+            raise ValueError("MetaStrategyEvolver.from_dict expects a dict")
+        obj = cls(
+            arms=data.get("arms") or None,
+            gamma=_safe_float(data.get("gamma"), 0.90),
+            stall_shift_after=_safe_int(data.get("stall_shift_after"), 3),
+            seed=_safe_int(data.get("seed"), 20261205),
+            min_usd=_safe_float(data.get("min_usd"), 0.01),
+        )
+        obj._draw_counter = max(0, _safe_int(data.get("draw_counter"), 0))
+        obj._last_arm = str(data["last_arm"]) if data.get("last_arm") else None
+        raw_stats = data.get("stats") if isinstance(data.get("stats"), dict) else {}
+        for a in obj.arms:
+            if isinstance(raw_stats.get(a), dict):
+                base = obj._empty_arm()
+                for k in base:
+                    if k in raw_stats[a]:
+                        base[k] = raw_stats[a][k]
+                obj._stats[a] = base
+        hist = data.get("history")
+        if isinstance(hist, list):
+            obj._history = [dict(x) for x in hist[-200:] if isinstance(x, dict)]
+        return obj
+
+    def save(self, path: Path) -> Path:
+        from ._common import atomic_write_json
+
+        p = Path(path)
+        atomic_write_json(p, self.to_dict())
+        return p
+
+    @classmethod
+    def load(cls, path: Path, **kwargs: Any) -> "MetaStrategyEvolver":
+        p = Path(path)
+        if p.is_file():
+            try:
+                loaded = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+                if isinstance(loaded, dict) and "arms" in loaded:
+                    return cls.from_dict(loaded)
+            except (OSError, ValueError):
+                pass
+        return cls(**kwargs)

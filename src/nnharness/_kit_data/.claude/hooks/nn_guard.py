@@ -450,7 +450,7 @@ _MUT_EXPCTL_SUBS = (
 )
 _MUT_NN_SUBS = (
     r"(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|"
-    r"grader-check|export-rl|init|loop|remote|gc-checkpoints|rollback|data-manifest|sync|capsule|"
+    r"grader-check|export-rl|init|quickstart|setup|loop|remote|gc-checkpoints|rollback|data-manifest|sync|capsule|"
     r"eval-import|rescore|audit-ckpt|radar)\b"
 )
 MUTATING = _LazyRegex(lambda: re.compile(
@@ -461,12 +461,12 @@ MUTATING = _LazyRegex(lambda: re.compile(
     r"\bexpctl(?:\.py)?\b[^;&|\n]{0,300}?\bcompare\b[^;&|\n]{0,300}?--claim\b|"
     + _NN_CMD + r"\s+" + _nn_flag_prefix(_MUT_NN_SUBS)
     + r"(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|"
-    r"grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync|eval-import|rescore|"
+    r"grader-check|export-rl|init|quickstart|setup|gc-checkpoints|rollback|data-manifest|sync|eval-import|rescore|"
     r"audit-ckpt\s+gc\b|radar\s+(?:check|decide|snooze|ignore|regret|stage-advisory)\b|"
     r"capsule\s+export\b|(?:loop|remote)\s+(?!status\b)\w)\b|"
     + _NN_CMD + r"\b[^;&|\n]{0,300}?\bcompare\b[^;&|\n]{0,300}?--claim\b|"
     r"\bnnharness\.cli\b[^;&|\n]{0,120}?\b(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|"
-    r"install|demo|finalize|ui|grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync|"
+    r"install|demo|finalize|ui|grader-check|export-rl|init|quickstart|setup|gc-checkpoints|rollback|data-manifest|sync|"
     r"eval-import|rescore|audit-ckpt\s+gc|radar\s+(?:check|decide|snooze|ignore|regret|stage-advisory))\b|"
     r"\bnnharness\.(?:finalize|webui|vaccine|rl_export|templates|ckpt_guard|telemetry|mirrors|eval_bridge|compliance|audit_stack|radar)\b|"
     r"\b(?:finalize|webui|vaccine|rl_export|templates|ckpt_guard|telemetry|mirrors|eval_bridge|compliance|audit_stack|radar)\.py\b|"

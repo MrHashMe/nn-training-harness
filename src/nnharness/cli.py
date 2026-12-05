@@ -35,6 +35,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tup
 from ._entrypoints import (
     ablate_main,
     alerts_main,
+    audit_figure_main,
     audit_stack_main,
     capsule_main,
     cards_main,
@@ -53,10 +54,12 @@ from ._entrypoints import (
     lineage_main,
     mcp_main,
     mfu_main,
+    models_main,
     nnloop_main,
     nnremote_main,
     plugins_main,
     prompt_eval_main,
+    query_main,
     radar_main,
     rescore_main,
     rollback_main,
@@ -109,6 +112,8 @@ COMMAND_REGISTRY: Dict[str, Dict[str, Any]] = {
     "curve": _cmd_entry("core", "Print metric progression curve for one or more runs", "expctl", True),
     "compare": _cmd_entry("core", "Compare baseline vs candidate runs with stats & receipts", "expctl", True),
     "ls": _cmd_entry("core", "List experiment runs filtered by state, tag, or name", "expctl", True),
+    "query": _cmd_entry("core", "Filter, sort, and query runs with safe SQL-like DSL", "entrypoint", True),
+    "models": _cmd_entry("core", "List LoggedModel multi-checkpoint ontology with verification badges", "entrypoint", True),
     "plan": _cmd_entry("core", "Generate a structured experiment plan and budget spec", "expctl", True),
     "profile": _cmd_entry("core", "Profile step latency, throughput, and memory footprint", "expctl", True),
     "wrap": _cmd_entry("core", "Wrap external trainers (HF/Lightning/CSV) into metrics.jsonl", "expctl", True),
@@ -136,6 +141,12 @@ COMMAND_REGISTRY: Dict[str, Dict[str, Any]] = {
     "determinism-check": _cmd_entry(
         "verify",
         "Elastic cross-world-size & RLVR rollout batch-invariance checks",
+        "entrypoint",
+        False,
+    ),
+    "audit-figure": _cmd_entry(
+        "verify",
+        "Deterministic SVG/PNG plot quality & XSS auditor (AI-Scientist-v2 pattern)",
         "entrypoint",
         False,
     ),
@@ -242,6 +253,7 @@ COMMAND_REGISTRY: Dict[str, Dict[str, Any]] = {
     "export-rl": _cmd_entry("workflows", "Attested tamper-checked SFT / DPO / RLVR trajectory dataset exporter", "entrypoint", True),
     "mcp": _cmd_entry("workflows", "Strictly read-only JSON-RPC 2.0 MCP stdio server", "entrypoint", True),
     # --- Setup, scaffolding, completions & diagnostics
+    "quickstart": _cmd_entry("setup", "One-command Karpathy-simple autoresearch folder + guard + vaccine + freeze", "builtin", True),
     "setup": _cmd_entry("setup", "Guided/auto-detecting repo setup wizard (templates + install + doctor)", "builtin", True),
     "init": _cmd_entry("setup", "Scaffold turnkey 3-minute autoresearch starters (ml|prompt|perf|page|scraper|agent)", "entrypoint", True),
     "install": _cmd_entry("setup", "Install, upgrade, sandbox, or uninstall the nn-training harness", "script", True),
@@ -271,7 +283,7 @@ _VALUE_TAKING_FLAGS: FrozenSet[str] = frozenset((
     "--campaign", "--cand", "--candidate", "--checkpoint", "--ckpt", "--cluster-key", "--cmd", "--command",
     "--config", "--copy-to",
     "--dataset", "--dir", "--direction",
-    "--embargo", "--eval-cmd", "--expires", "--export-cmd",
+    "--embargo", "--eval-cmd", "--expires", "--export-cmd", "--export-hf-space", "--export-pages",
     "--file", "--filter", "--format",
     "--group", "--group-col",
     "--host", "--hours",
@@ -292,14 +304,39 @@ _VALUE_TAKING_FLAGS: FrozenSet[str] = frozenset((
     "--traces", "--tracking-uri",
     "--until", "--url",
     "--verdict", "--verifier",
-    "--width", "--worktree",
+    "--where", "--width", "--worktree",
 ))
 
 
-def render_help(topic: Optional[str] = None) -> str:
-    """Auto-generate grouped CLI overview or detailed per-command/category help from `COMMAND_REGISTRY`."""
+CORE_8_COMMANDS: Tuple[str, ...] = (
+    "quickstart",
+    "init",
+    "status",
+    "launch",
+    "compare",
+    "ui",
+    "top",
+    "finalize",
+)
+
+KEY_COMPANION_COMMANDS: Tuple[str, ...] = (
+    "query",
+    "models",
+    "radar",
+    "doctor",
+    "audit-stack",
+    "grader-check",
+    "audit-figure",
+    "mcp",
+)
+
+
+def render_help(topic: Optional[str] = None, *, show_all: bool = False) -> str:
+    """Auto-generate concise Core-8 CLI overview, full `--all` catalog, or detailed topic help."""
     if topic is not None:
         t = topic.strip()
+        if t in ("all", "--all"):
+            return render_help(None, show_all=True)
         if t in COMMAND_REGISTRY:
             meta = COMMAND_REGISTRY[t]
             cat_id = str(meta["category"])
@@ -342,16 +379,34 @@ def render_help(topic: Optional[str] = None) -> str:
             return "\n".join(lines) + "\n"
         return ""
 
-    # Full grouped overview auto-generated from COMMAND_REGISTRY (zero duplicated commands)
     pad = max((len(c) for c in COMMAND_REGISTRY), default=16) + 2
     lines = [
-        f"nn (nn-training-harness v{VERSION}) — frontier ML control plane, integrity & verification CLI.",
+        f"nn (nn-training-harness v{VERSION}) — zero-dep ML control plane, integrity & verification CLI.",
         "",
         "Usage:",
         "  nn [--root PATH] <command> [args...]   (--root works before OR after commands that accept it)",
-        "  nn help [<command>|<category>]         (detailed command or category help)",
+        "  nn help [<command>|<category>|--all]   (detailed command, category, or full catalog help)",
         "  nn --version                           (print harness version and git commit)",
     ]
+
+    if not show_all:
+        lines.append("")
+        lines.append("Core 8 Workflow (start here):")
+        for cname in CORE_8_COMMANDS:
+            if cname in COMMAND_REGISTRY:
+                lines.append(f"  {cname:<{pad}}{COMMAND_REGISTRY[cname]['summary']}")
+        lines.append("")
+        lines.append("Key Verification, Query & Ecosystem Companions:")
+        for cname in KEY_COMPANION_COMMANDS:
+            if cname in COMMAND_REGISTRY:
+                lines.append(f"  {cname:<{pad}}{COMMAND_REGISTRY[cname]['summary']}")
+        cat_list = ", ".join(cid for cid, _ in CATEGORY_ORDER)
+        lines.append("")
+        lines.append(f"Categories: {cat_list}")
+        lines.append(f"Run `nn help --all` for all {len(COMMAND_REGISTRY)} commands, or `nn help <category>`.")
+        return "\n".join(lines) + "\n"
+
+    # Full grouped catalog auto-generated from COMMAND_REGISTRY
     for cat_id, cat_title in CATEGORY_ORDER:
         cmds = [name for name, m in COMMAND_REGISTRY.items() if m["category"] == cat_id]
         if not cmds:
@@ -912,6 +967,90 @@ def setup_main(argv: Optional[List[str]] = None) -> int:
     return 0 if overall_ok else 1
 
 
+def quickstart_main(argv: Optional[List[str]] = None) -> int:
+    """One-command Karpathy-simple autoresearch folder + guard + 7-probe vaccine + hash-lock freeze."""
+    from .templates import TEMPLATES, init_project
+
+    ap = argparse.ArgumentParser(
+        prog=os.environ.get("NN_PROG") or "nn quickstart",
+        description="Create a ready-to-run 3-file autoresearch workspace (target.py, eval.py, program.md) with guard, vaccine & freeze.",
+    )
+    ap.add_argument(
+        "--template", "-t",
+        choices=TEMPLATES,
+        default="perf",
+        help="Starter domain template (default: perf)",
+    )
+    ap.add_argument(
+        "--dir", "-d", "--root", "--target",
+        dest="target",
+        default="./nn-quickstart",
+        help="Target workspace directory (default: ./nn-quickstart)",
+    )
+    ap.add_argument("--agents", default="auto", help="Agent integrations to install (default: auto)")
+    ap.add_argument("--sandbox", choices=("auto", "native", "container", "none"), default="auto", help="OS sandbox profile")
+    ap.add_argument("--python-cmd", default=None, help="Override Python command")
+    ap.add_argument("--no-vaccine", action="store_true", help="Skip 7-probe Grader Vaccine check")
+    ap.add_argument("--force", action="store_true", help="Allow scaffolding into a non-empty directory")
+    ap.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON summary")
+    args = ap.parse_args(argv)
+
+    target = Path(args.target).resolve()
+    res = init_project(
+        args.template,
+        target,
+        init_git=not (target / ".git").exists(),
+        force=bool(args.force or not target.exists()),
+        python_cmd=args.python_cmd,
+        install_kit=True,
+        agents=args.agents,
+        sandbox=args.sandbox,
+        run_vaccine=not args.no_vaccine,
+    )
+
+    freeze_ok = False
+    freeze_rc = 0
+    if res.get("ok"):
+        out_b, err_b = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_b), contextlib.redirect_stderr(err_b):
+            freeze_rc = _with_nn_prog("nn", expctl_main, ["--root", str(target), "freeze"])
+        freeze_ok = freeze_rc == 0
+
+    overall_ok = bool(res.get("ok") and freeze_ok)
+    summary = {
+        "ok": overall_ok,
+        "harness_version": VERSION,
+        "template": args.template,
+        "target_dir": str(target),
+        "metric": res.get("metric"),
+        "direction": res.get("direction"),
+        "core_files": [res.get("target_file", "target.py"), res.get("eval_file", "eval.py"), "program.md"],
+        "git_initialized": bool(res.get("git_initialized")),
+        "kit_installed": bool(res.get("kit_installed")),
+        "vaccine_ok": bool(res.get("vaccine_ok", True)) if not args.no_vaccine else None,
+        "frozen": freeze_ok,
+        "next_commands": [
+            f"nn --root {target} status --brief",
+            f"nn --root {target} loop start --campaign quick --max-iters 5",
+            f"nn --root {target} ui",
+            f"nn --root {target} top --once",
+        ],
+    }
+
+    if args.as_json:
+        print(json.dumps(summary, indent=2, sort_keys=True))
+    else:
+        badge = "READY" if overall_ok else "FAILED"
+        print(f"nn quickstart [{badge}] -> {target} (template={args.template}, metric={res.get('metric')} [{res.get('direction')}])")
+        print("  3-file autoresearch layout: target.py (editable) | eval.py (hash-locked) | program.md (charter)")
+        vac_s = "skipped" if args.no_vaccine else ("7/7 PASS" if summary["vaccine_ok"] else "FAIL")
+        print(f"  Guard installed: {summary['kit_installed']} | Grader Vaccine: {vac_s} | Frozen: {freeze_ok}")
+        print("  Next:")
+        for cmd_s in summary["next_commands"]:
+            print(f"    {cmd_s}")
+    return 0 if overall_ok else 1
+
+
 # ------------------------------------------------------------------ Main Dispatcher
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -930,7 +1069,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             args = args[1:]
 
     if not args or args[0] in ("-h", "--help"):
-        print(render_help().rstrip())
+        show_all = any(tok in ("--all", "all") for tok in args[1:])
+        print(render_help(show_all=show_all).rstrip())
         return 0
 
     if args[0] == "help":
@@ -938,6 +1078,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(render_help().rstrip())
             return 0
         topic = args[1]
+        if topic in ("--all", "all"):
+            print(render_help(show_all=True).rstrip())
+            return 0
         detail = render_help(topic)
         if detail:
             print(detail.rstrip())
@@ -993,6 +1136,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _with_nn_prog("nn completion", completion_main, rest)
     if cmd == "setup":
         return _with_nn_prog("nn setup", setup_main, _with_root_front(rest))
+    if cmd == "quickstart":
+        return _with_nn_prog("nn quickstart", quickstart_main, _with_root_front(rest))
 
     # --- Controllers & standalone scripts
     if cmd == "loop":
@@ -1061,6 +1206,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _with_nn_prog("nn kickoff", kickoff_main, _with_root_front(rest))
     if cmd == "plugins":
         return _with_nn_prog("nn plugins", plugins_main, _with_root_front(rest))
+    if cmd == "query":
+        return _with_nn_prog("nn query", query_main, _with_root_front(rest))
+    if cmd == "models":
+        return _with_nn_prog("nn models", models_main, _with_root_front(rest))
 
     # --- Entrypoints with subcommand-scoped `--root` or custom root flags
     if cmd == "init":
@@ -1138,6 +1287,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         if leading_root is not None:
             _warn_ignored_root("scaling")
         return _with_nn_prog("nn scaling", scaling_main, rest)
+    if cmd == "audit-figure":
+        if leading_root is not None:
+            _warn_ignored_root("audit-figure")
+        return _with_nn_prog("nn audit-figure", audit_figure_main, rest)
 
     # --- Registered `expctl` subcommands (+ internal `_supervise`)
     trail_root, cleaned = _extract_root_flag(rest, stop_at_ddash=True)

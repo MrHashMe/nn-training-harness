@@ -19,6 +19,8 @@ Endpoints:
   GET /api/traces?q=..              Read-only scrubbed trace search (`traces.search_traces`)
   GET /api/compliance               Full OSPO audit findings, grader-vaccine status & capsule scorecard
   GET /api/radar                    Quarantined Ecosystem Radar digest (or clean empty state)
+  GET /api/query?q=..               Safe SQL-like run query & filter DSL (`nnharness.query`)
+  GET /api/models                   LoggedModel multi-checkpoint ontology (`nnharness.models`)
   GET /api/roots                    Allowlisted `--roots` projects for Mission Control switching
   GET /api/artifact/<run>/<file>    Sandboxed allowlisted visual artifact (PNG/JPEG/WebP/sanitized SVG)
   GET /api/events                   Server-Sent Events (`text/event-stream`) emitting `event: state`
@@ -787,6 +789,21 @@ def collect_runs_payload(root: Path, *, max_curves: int = 12, curve_points: int 
     maximize = m_dir == "maximize"
 
     runs = collect_runs(root, cfg)
+    runs_dir = (root / (cfg.get("runs_dir") or "runs")).resolve()
+    for r in runs:
+        rid = str(r.get("run_id") or "")
+        if not rid:
+            continue
+        rdir = _safe_resolve_under(runs_dir, Path(rid), allow_missing=False)
+        if rdir is not None and rdir.is_dir():
+            cfg_obj = _safe_read_json_under(rdir, rdir / "config.json", root, cfg)
+            if isinstance(cfg_obj, dict):
+                r["config"] = _scrub_obj(cfg_obj, cfg, redact_paths=False)
+            res_obj = _safe_read_json_under(rdir, rdir / "result.json", root, cfg)
+            if isinstance(res_obj, dict):
+                extra_m = res_obj.get("metrics") or res_obj.get("extra") or {}
+                if isinstance(extra_m, dict) and _is_finite_num(extra_m.get("mfu")) and "mfu" not in r:
+                    r["mfu"] = float(extra_m["mfu"])
 
     def _sort_key(r: Dict[str, Any]) -> Tuple[int, int, float]:
         has_v = 0 if _is_finite_num(r.get("metric_value")) else 1
@@ -1182,6 +1199,42 @@ def collect_traces_payload(
     return HTTPStatus.OK, _scrub_obj(res, cfg, redact_paths=False)
 
 
+def collect_query_payload(
+    root: Path,
+    expr: str = "",
+    *,
+    limit: Optional[int] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Run strictly read-only SQL-like query DSL (`GET /api/query?q=...`)."""
+    root_res = Path(root).resolve()
+    cfg = load_config(root_res)
+    from .query import QuerySyntaxError, query_runs
+
+    eff_limit: Optional[int] = None
+    if limit is not None:
+        eff_limit = max(1, min(500, int(limit)))
+    try:
+        res = query_runs(root_res, str(expr or ""), cfg=cfg, limit=eff_limit)
+    except QuerySyntaxError as exc:
+        return HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Query syntax error: {exc}"}
+    return HTTPStatus.OK, _scrub_obj(res, cfg, redact_paths=False)
+
+
+def collect_models_payload(
+    root: Path,
+    *,
+    run_id: Optional[str] = None,
+    verified_only: bool = False,
+) -> Dict[str, Any]:
+    """Collect read-only LoggedModel multi-checkpoint ontology (`GET /api/models`)."""
+    root_res = Path(root).resolve()
+    cfg = load_config(root_res)
+    from .models import collect_logged_models
+
+    res = collect_logged_models(root_res, cfg=cfg, run_id=run_id or None, verified_only=bool(verified_only))
+    return _scrub_obj(res, cfg, redact_paths=False)
+
+
 def collect_compliance_payload(root: Path) -> Dict[str, Any]:
     """Aggregate scrubbed OSPO audit findings, grader-vaccine status, and capsule scorecard."""
     root_res = Path(root).resolve()
@@ -1458,6 +1511,7 @@ def export_static_html(root: Path, out_path: Path) -> Dict[str, Any]:
         "lineage": _scrub_obj(collect_lineage_payload(root), cfg, redact_paths=False),
         "compliance": _scrub_obj(collect_compliance_payload(root), cfg, redact_paths=False),
         "radar": _scrub_obj(collect_radar_payload(root), cfg, redact_paths=False),
+        "models": _scrub_obj(collect_models_payload(root), cfg, redact_paths=False),
         "static_artifacts": static_artifacts,
     }
     html_doc = render_dashboard_html(root, static_snapshot=snapshot)
@@ -1468,7 +1522,88 @@ def export_static_html(root: Path, out_path: Path) -> Dict[str, Any]:
         "output": str(out_p),
         "bytes": len(html_doc.encode("utf-8")),
         "runs": snapshot["runs"]["total_runs"],
+        "models": snapshot["models"]["total_models"],
         "alerts": snapshot["state"]["alerts"]["count"],
+        "embedded_artifacts": len(static_artifacts),
+    }
+
+
+def export_static_site(
+    root: Path,
+    out_dir: Path,
+    *,
+    hf_space: bool = False,
+    title: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Export a zero-cost shareable static site bundle for GitHub Pages or Hugging Face Static Spaces.
+
+    Writes strictly scrubbed, air-gapped files:
+      - `index.html`: full self-contained interactive dashboard (inline SVG + embedded snapshot)
+      - `snapshot.json`: scrubbed machine-readable dashboard snapshot
+      - `.nojekyll`: disables Jekyll processing on GitHub Pages
+      - `README.md` (when `hf_space=True`): valid Hugging Face Static Space YAML frontmatter
+    """
+    root = Path(root).resolve()
+    cfg = load_config(root)
+    out_d = Path(out_dir)
+    if not out_d.is_absolute():
+        out_d = (root / out_d).resolve()
+    out_d.mkdir(parents=True, exist_ok=True)
+
+    runs_payload = collect_runs_payload(root)
+    static_artifacts = _collect_static_visual_artifacts(root, cfg, runs_payload.get("runs") or [])
+    snapshot = {
+        "state": _scrub_obj(collect_dashboard_state(root), cfg, redact_paths=False),
+        "runs": _scrub_obj(runs_payload, cfg, redact_paths=False),
+        "lineage": _scrub_obj(collect_lineage_payload(root), cfg, redact_paths=False),
+        "compliance": _scrub_obj(collect_compliance_payload(root), cfg, redact_paths=False),
+        "radar": _scrub_obj(collect_radar_payload(root), cfg, redact_paths=False),
+        "models": _scrub_obj(collect_models_payload(root), cfg, redact_paths=False),
+        "static_artifacts": static_artifacts,
+    }
+    html_doc = render_dashboard_html(root, static_snapshot=snapshot)
+    index_p = out_d / "index.html"
+    index_p.write_text(html_doc, encoding="utf-8")
+
+    snap_json = json.dumps(snapshot, indent=2, sort_keys=True, default=str) + "\n"
+    snap_p = out_d / "snapshot.json"
+    snap_p.write_text(snap_json, encoding="utf-8")
+
+    nojekyll_p = out_d / ".nojekyll"
+    nojekyll_p.write_text("", encoding="utf-8")
+
+    files_written = ["index.html", "snapshot.json", ".nojekyll"]
+    if hf_space:
+        proj = str(title or snapshot["state"].get("project_name") or root.name or "nn-training-harness")
+        safe_title = re.sub(r"[\r\n\"'\\:]+", " ", proj).strip()[:60] or "nn-training-harness"
+        readme_text = (
+            "---\n"
+            f"title: {safe_title}\n"
+            "emoji: 🔬\n"
+            "colorFrom: blue\n"
+            "colorTo: green\n"
+            "sdk: static\n"
+            "pinned: false\n"
+            "---\n\n"
+            f"# {safe_title} — Verified Experiment Report\n\n"
+            f"Static offline dashboard generated by `nn-training-harness v{VERSION}`.\n\n"
+            f"- Runs tracked: **{snapshot['runs']['total_runs']}** "
+            f"({snapshot['state']['summary']['independently_scored']} independently scored)\n"
+            f"- Logged models: **{snapshot['models']['total_models']}**\n"
+            f"- Integrity chain: **{'PASS' if snapshot['state']['integrity']['ok'] else 'FAIL'}**\n"
+            "- Zero external CDN dependencies, zero backend servers, 100% secret-scrubbed.\n"
+        )
+        (out_d / "README.md").write_text(readme_text, encoding="utf-8")
+        files_written.append("README.md")
+
+    return {
+        "ok": True,
+        "mode": "hf_space" if hf_space else "github_pages",
+        "output_dir": str(out_d),
+        "files": files_written,
+        "index_bytes": len(html_doc.encode("utf-8")),
+        "runs": snapshot["runs"]["total_runs"],
+        "models": snapshot["models"]["total_models"],
         "embedded_artifacts": len(static_artifacts),
     }
 
@@ -2011,6 +2146,26 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, collect_radar_payload(root))
             return
 
+        if route == "/api/query":
+            q_val = (qs.get("q") or [""])[0]
+            lim_raw = (qs.get("limit") or [None])[0]
+            lim_i: Optional[int] = None
+            if lim_raw is not None:
+                try:
+                    lim_i = int(lim_raw)
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid integer 'limit'"})
+                    return
+            status_code, resp_obj = collect_query_payload(root, q_val, limit=lim_i)
+            self._send_json(status_code, resp_obj)
+            return
+
+        if route == "/api/models":
+            rid_val = (qs.get("run") or qs.get("run_id") or [None])[0]
+            ver_val = (qs.get("verified_only") or ["0"])[0].lower() in ("1", "true", "yes")
+            self._send_json(HTTPStatus.OK, collect_models_payload(root, run_id=rid_val, verified_only=ver_val))
+            return
+
         if route == "/api/events":
             self._handle_sse(root, qs)
             return
@@ -2208,6 +2363,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
     ap.add_argument("--port", type=int, default=8765, help="Port to bind (0 selects a free ephemeral port; default: 8765)")
     ap.add_argument("--export", dest="export_path", default=None, help="Export a frozen standalone offline HTML report and exit")
+    ap.add_argument(
+        "--export-pages",
+        dest="export_pages",
+        default=None,
+        help="Export a zero-cost GitHub Pages static bundle directory (index.html + snapshot.json + .nojekyll) and exit",
+    )
+    ap.add_argument(
+        "--export-hf-space",
+        dest="export_hf_space",
+        default=None,
+        help="Export a zero-cost Hugging Face Static Space directory (with README.md YAML frontmatter) and exit",
+    )
     ap.add_argument("--open", action="store_true", dest="open_browser", help="Open the local dashboard in the default browser")
     ap.add_argument(
         "--interactive",
@@ -2228,6 +2395,16 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.export_path:
         res = export_static_html(root, Path(args.export_path))
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+
+    if args.export_pages:
+        res = export_static_site(root, Path(args.export_pages), hf_space=False)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+
+    if args.export_hf_space:
+        res = export_static_site(root, Path(args.export_hf_space), hf_space=True)
         print(json.dumps(res, indent=2))
         return 0 if res.get("ok") else 1
 

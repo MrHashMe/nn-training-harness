@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-VERSION = "8.0.1"
+VERSION = "8.1.0"
 SCHEMA_VERSION = 7
 MIN_PYTHON: Tuple[int, int] = (3, 8)
 
@@ -108,6 +108,14 @@ KNOWN_SCHEMAS: Dict[str, int] = {
     "nnharness.mlx_train": 1,
     "nnharness.mlx_train_summary": 1,
     "nnharness.redteam_stress_report": 1,
+    "nnharness.wandb_artifact": 1,
+    "nnharness.query_result": 1,
+    "nnharness.logged_model": 1,
+    "nnharness.logged_models": 1,
+    "nnharness.meta_strategy": 1,
+    "nnharness.semantic_novelty_filter": 1,
+    "nnharness.figure_audit": 1,
+    "nnharness.multitask_bench": 1,
 }
 
 

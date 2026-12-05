@@ -131,4 +131,8 @@ select, input[type="text"], input[type="password"] { background: var(--surface2)
 .drawer-body { padding: 14px 16px; overflow-y: auto; display: grid; gap: 12px; align-content: start; }
 .drawer-pre { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px; max-height: 240px; overflow: auto; font-family: var(--mono); font-size: 0.76rem; white-space: pre-wrap; word-break: break-word; margin: 0; }
 .compare-box { background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 0.84rem; display: grid; gap: 6px; margin-bottom: 10px; }
+.query-bar { padding: 6px 8px; border-radius: 8px; background: var(--surface2); border: 1px solid var(--border); }
+.pcoord-line { fill: none; stroke-opacity: 0.62; stroke-width: 2; cursor: pointer; transition: stroke-opacity 0.12s ease, stroke-width 0.12s ease; }
+.pcoord-line:hover { stroke-opacity: 1.0; stroke-width: 3.4; }
+.pcoord-axis { stroke: var(--svg-axis); stroke-width: 1.4; }
 footer#readonly-hint { text-align: center; padding: 6px 0; }

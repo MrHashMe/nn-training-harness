@@ -192,6 +192,21 @@ MUTANTS = [
         "replace_all": True,
         "probe": "test_compliance_tar_byte_cap",
     },
+    {
+        "id": "M25_query_skips_depth_bound",
+        "rel_path": "src/nnharness/query.py",
+        "find": "if depth > _MAX_DEPTH:",
+        "replace": "if False:  # MUTANT: disable query DSL recursion depth ceiling",
+        "replace_all": True,
+        "probe": "test_query_depth_bound",
+    },
+    {
+        "id": "M26_figure_audit_skips_svg_xss",
+        "rel_path": "src/nnharness/figure_audit.py",
+        "find": "if unsafe_hits:",
+        "replace": "if False:  # MUTANT: disable SVG script/XSS detection in figure_audit",
+        "probe": "test_figure_audit_svg_xss",
+    },
 ]
 
 
@@ -520,6 +535,29 @@ def _run_probe(copy_root: Path, probe: str) -> bool:
             "    ok, issues = compliance._safe_extract_tar(tgz, dst)\n"
             "    assert (not ok) and any('tar_bomb_total_size' in i for i in issues), f'LEAKED: ok={ok} issues={issues}'\n"
         )
+    elif probe == "test_query_depth_bound":
+        code = (
+            "import sys; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.query import QuerySyntaxError, parse_query\n"
+            "deep = '(' * 45 + 'state == \"completed\"' + ')' * 45\n"
+            "try:\n"
+            "    parse_query(deep)\n"
+            "    raise AssertionError('LEAKED: deeply nested query was accepted!')\n"
+            "except QuerySyntaxError:\n"
+            "    pass\n"
+        )
+    elif probe == "test_figure_audit_svg_xss":
+        code = (
+            "import sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.figure_audit import audit_figure\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    svg = Path(td) / 'xss.svg'\n"
+            "    svg.write_text('<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\"><script>alert(1)</script><line x1=\"0\" y1=\"0\" x2=\"100\" y2=\"100\"/></svg>')\n"
+            "    res = audit_figure(svg)\n"
+            "    assert (not res['ok']) and any(i.get('code') == 'SVG_UNSAFE_ACTIVE_CONTENT' for i in res.get('issues', [])), f'LEAKED: {res}'\n"
+        )
     else:
         raise ValueError(probe)
 
@@ -582,7 +620,7 @@ def run_mutation_gate(
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Run the 24-mutant security & integrity mutation gate.")
+    ap = argparse.ArgumentParser(description="Run the 26-mutant security & integrity mutation gate.")
     ap.add_argument("--json", action="store_true", help="Emit JSON report (default behavior, accepted for CI compatibility)")
     ap.add_argument("--only", action="append", default=None, help="Run only mutants matching ID or prefix (repeatable)")
     ap.add_argument("-j", "--jobs", type=int, default=4, help="Parallel worker threads (default: 4)")

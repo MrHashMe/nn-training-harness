@@ -9,6 +9,9 @@
   let curLineage = STATIC_SNAPSHOT ? STATIC_SNAPSHOT.lineage : null;
   let curCompliance = STATIC_SNAPSHOT ? (STATIC_SNAPSHOT.compliance || null) : null;
   let curRadar = STATIC_SNAPSHOT ? (STATIC_SNAPSHOT.radar || null) : null;
+  let curModels = STATIC_SNAPSHOT ? (STATIC_SNAPSHOT.models || null) : null;
+  let activeQueryRuns = null;
+  let activeQueryExpr = "";
   let activeProject = "";
   let activeTab = "overview";
   let lastRunsRev = null;
@@ -74,6 +77,8 @@
       refreshCompliance();
     } else if (tabName === "radar" && !STATIC_SNAPSHOT) {
       refreshRadar();
+    } else if (tabName === "models" && !STATIC_SNAPSHOT) {
+      refreshModels();
     }
   }
 
@@ -460,9 +465,138 @@
     }));
   }
 
+  function renderParallelCoords(runsPayload) {
+    const svg = $("curve-svg");
+    const legend = $("curve-legend");
+    const tip = $("curve-tip");
+    clearEl(svg);
+    clearEl(legend);
+    $("chart-title").textContent = "Parallel Coordinates Sweep Plot (Hyperparams & Verified Metrics)";
+    const baseRuns = activeQueryRuns != null ? activeQueryRuns : ((runsPayload && runsPayload.runs) ? runsPayload.runs : []);
+    if (!Array.isArray(baseRuns) || baseRuns.length === 0) {
+      const txt = svgEl("text", {x: 320, y: 145, "text-anchor": "middle", "font-size": 13, class: "svg-muted"});
+      txt.textContent = "No runs available for parallel-coordinates visualization";
+      svg.appendChild(txt);
+      return;
+    }
+
+    // Discover numeric config keys + core metric/cost axes
+    const cfgCounts = {};
+    const cfgVals = {};
+    for (const r of baseRuns) {
+      const c = r && typeof r.config === "object" && r.config ? r.config : {};
+      for (const [k, v] of Object.entries(c)) {
+        if (typeof v === "number" && Number.isFinite(v)) {
+          cfgCounts[k] = (cfgCounts[k] || 0) + 1;
+          if (!cfgVals[k]) cfgVals[k] = new Set();
+          cfgVals[k].add(v);
+        }
+      }
+    }
+    const cfgAxes = Object.keys(cfgCounts)
+      .filter((k) => cfgCounts[k] >= 1)
+      .sort((a, b) => ((cfgVals[b] && cfgVals[b].size > 1 ? 1 : 0) - (cfgVals[a] && cfgVals[a].size > 1 ? 1 : 0)) || (cfgCounts[b] - cfgCounts[a]) || a.localeCompare(b))
+      .slice(0, 4)
+      .map((k) => ({key: "config." + k, label: k.slice(0, 14), get: (r) => (r.config && typeof r.config[k] === "number" && Number.isFinite(r.config[k])) ? r.config[k] : null}));
+
+    const stdCandidates = [
+      {key: "duration_s", label: "duration_s", get: (r) => (typeof r.duration_s === "number" && Number.isFinite(r.duration_s)) ? r.duration_s : null},
+      {key: "vram_gb", label: "vram_gb", get: (r) => (typeof r.vram_gb === "number" && Number.isFinite(r.vram_gb)) ? r.vram_gb : null},
+      {key: "mfu", label: "mfu", get: (r) => (typeof r.mfu === "number" && Number.isFinite(r.mfu)) ? r.mfu : null},
+      {key: "seed", label: "seed", get: (r) => (typeof r.seed === "number" && Number.isFinite(r.seed)) ? r.seed : null},
+      {key: "metric_value", label: ((curState && curState.metric && curState.metric.name) || "metric").slice(0, 14), get: (r) => (typeof r.metric_value === "number" && Number.isFinite(r.metric_value)) ? r.metric_value : null},
+    ];
+    const axes = cfgAxes.concat(stdCandidates.filter((ax) => baseRuns.some((r) => ax.get(r) !== null)));
+    if (axes.length < 2) {
+      const txt = svgEl("text", {x: 320, y: 145, "text-anchor": "middle", "font-size": 13, class: "svg-muted"});
+      txt.textContent = "Need at least 2 numeric dimensions (hyperparams/duration/metric) for parallel coordinates";
+      svg.appendChild(txt);
+      return;
+    }
+
+    const padL = 44, padR = 44, padT = 30, padB = 28, W = 640, H = 290;
+    const xStep = (W - padL - padR) / Math.max(1, axes.length - 1);
+    const bounds = axes.map((ax) => {
+      let lo = Infinity, hi = -Infinity;
+      for (const r of baseRuns) {
+        const v = ax.get(r);
+        if (v !== null) {
+          if (v < lo) lo = v;
+          if (v > hi) hi = v;
+        }
+      }
+      if (!Number.isFinite(lo)) { lo = 0; hi = 1; }
+      if (lo === hi) { lo -= 0.5; hi += 0.5; }
+      return {lo, hi};
+    });
+
+    // Draw vertical axes
+    axes.forEach((ax, i) => {
+      const x = padL + i * xStep;
+      svg.appendChild(svgEl("line", {x1: x.toFixed(1), y1: padT, x2: x.toFixed(1), y2: H - padB, class: "pcoord-axis"}));
+      const hdr = svgEl("text", {x: x.toFixed(1), y: 16, "text-anchor": "middle", "font-size": 10, class: "svg-label"});
+      hdr.textContent = ax.label;
+      svg.appendChild(hdr);
+      const hiLbl = svgEl("text", {x: x.toFixed(1), y: padT - 4, "text-anchor": "middle", "font-size": 9, class: "svg-muted"});
+      hiLbl.textContent = fmtNum(bounds[i].hi, 3);
+      svg.appendChild(hiLbl);
+      const loLbl = svgEl("text", {x: x.toFixed(1), y: H - 10, "text-anchor": "middle", "font-size": 9, class: "svg-muted"});
+      loLbl.textContent = fmtNum(bounds[i].lo, 3);
+      svg.appendChild(loLbl);
+    });
+
+    const maximize = (curState && curState.metric && curState.metric.direction === "maximize");
+    const metricVals = baseRuns.map((r) => r.metric_value).filter((v) => typeof v === "number" && Number.isFinite(v));
+    const mMin = metricVals.length ? Math.min.apply(null, metricVals) : 0;
+    const mMax = metricVals.length ? Math.max.apply(null, metricVals) : 1;
+
+    let drawn = 0;
+    baseRuns.slice(0, 80).forEach((r, idx) => {
+      const segs = [];
+      const tipParts = [String(r.run_id || ("run-" + idx)) + (r.pareto ? " [PARETO]" : "")];
+      axes.forEach((ax, i) => {
+        const v = ax.get(r);
+        if (v !== null) {
+          const x = padL + i * xStep;
+          const frac = (v - bounds[i].lo) / (bounds[i].hi - bounds[i].lo);
+          const y = H - padB - frac * (H - padT - padB);
+          segs.push(x.toFixed(1) + "," + y.toFixed(1));
+          tipParts.push(ax.label + "=" + fmtNum(v, 5));
+        }
+      });
+      if (segs.length < 2) return;
+      drawn++;
+      let stroke = COLORS[idx % COLORS.length];
+      if (typeof r.metric_value === "number" && Number.isFinite(r.metric_value) && mMax > mMin) {
+        const norm = (r.metric_value - mMin) / (mMax - mMin);
+        const good = maximize ? norm : (1 - norm);
+        stroke = good >= 0.7 ? "#22c55e" : (good >= 0.35 ? "#38bdf8" : "#f59e0b");
+      }
+      const line = svgEl("polyline", {points: segs.join(" "), stroke: stroke, class: "pcoord-line"});
+      line.addEventListener("mouseenter", (ev) => {
+        tip.textContent = tipParts.join("\n");
+        tip.style.display = "block";
+        const rect = svg.getBoundingClientRect();
+        tip.style.left = Math.min(rect.width - 210, Math.max(8, ev.clientX - rect.left + 12)) + "px";
+        tip.style.top = "14px";
+      });
+      line.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+      line.addEventListener("click", () => openRunDrawer(r.run_id));
+      svg.appendChild(line);
+    });
+
+    const note = document.createElement("span");
+    note.textContent = drawn + " run(s) across " + axes.length + " axes (Green = top metric, Blue = mid, Amber = lower; click any line to inspect)";
+    legend.appendChild(note);
+  }
+
   function renderCurves(runsPayload) {
     if (chartMode === "pareto") {
       renderParetoChart(runsPayload);
+      return;
+    }
+    if (chartMode === "pcoords") {
+      renderParallelCoords(runsPayload);
       return;
     }
     $("chart-title").textContent = "Live Training Curves (" + (xAxisMode === "time" ? "Wall-Time s" : "Step") + (emaWeight > 0 ? ", EMA=" + emaWeight.toFixed(2) : "") + ")";
@@ -632,17 +766,31 @@
     $("curve-log-toggle").setAttribute("aria-pressed", logScaleY ? "true" : "false");
     renderCurves(curRuns);
   });
-  $("curve-mode-toggle").addEventListener("click", () => {
-    chartMode = chartMode === "curves" ? "pareto" : "curves";
+  function syncChartModeControls() {
     $("curve-mode-toggle").setAttribute("aria-pressed", chartMode === "pareto" ? "true" : "false");
+    if ($("curve-mode-pcoords")) {
+      $("curve-mode-pcoords").setAttribute("aria-pressed", chartMode === "pcoords" ? "true" : "false");
+    }
     const showCurveCtls = chartMode === "curves" ? "inline-flex" : "none";
     $("curve-log-toggle").style.display = chartMode === "curves" ? "inline-block" : "none";
     $("curve-xaxis-toggle").style.display = chartMode === "curves" ? "inline-block" : "none";
     $("curve-metric-select").style.display = chartMode === "curves" ? "inline-block" : "none";
     const emaWrap = $("curve-ema-slider") && $("curve-ema-slider").parentElement;
     if (emaWrap) emaWrap.style.display = showCurveCtls;
+  }
+
+  $("curve-mode-toggle").addEventListener("click", () => {
+    chartMode = chartMode === "pareto" ? "curves" : "pareto";
+    syncChartModeControls();
     renderCurves(curRuns);
   });
+  if ($("curve-mode-pcoords")) {
+    $("curve-mode-pcoords").addEventListener("click", () => {
+      chartMode = chartMode === "pcoords" ? "curves" : "pcoords";
+      syncChartModeControls();
+      renderCurves(curRuns);
+    });
+  }
 
   function updateSortIndicators() {
     document.querySelectorAll("th.sortable").forEach((th) => {
@@ -664,7 +812,7 @@
   function renderRunsTable(runsPayload) {
     if (!runsPayload) return;
     curRuns = runsPayload;
-    const allRuns = runsPayload.runs || [];
+    const allRuns = activeQueryRuns != null ? activeQueryRuns : (runsPayload.runs || []);
 
     const selA = $("diff-a"), selB = $("diff-b");
     const prevA = selA.value, prevB = selB.value;
@@ -774,6 +922,54 @@
   $("runs-state-filter").addEventListener("change", () => { runsPage = 1; renderRunsTable(curRuns); });
   $("runs-prev").addEventListener("click", () => { if (runsPage > 1) { runsPage--; renderRunsTable(curRuns); } });
   $("runs-next").addEventListener("click", () => { runsPage++; renderRunsTable(curRuns); });
+
+  async function applyRunQueryDsl() {
+    const inp = $("runs-query-input");
+    const stat = $("runs-query-status");
+    const expr = (inp ? inp.value : "").trim();
+    activeQueryExpr = expr;
+    if (!expr) {
+      activeQueryRuns = null;
+      if (stat) stat.textContent = "";
+      runsPage = 1;
+      renderRunsTable(curRuns);
+      return;
+    }
+    if (STATIC_SNAPSHOT) {
+      if (stat) stat.textContent = "SQL query DSL requires live `nn ui`; use the search box in static export.";
+      return;
+    }
+    try {
+      const resp = await fetch(apiUrl("/api/query?q=" + encodeURIComponent(expr) + "&limit=200"));
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        if (stat) stat.textContent = "Query error: " + String(data.error || resp.statusText);
+        return;
+      }
+      activeQueryRuns = Array.isArray(data.runs) ? data.runs : [];
+      if (stat) stat.textContent = "Matched " + activeQueryRuns.length + " / " + String(data.total_scanned || 0) + " run(s)";
+      runsPage = 1;
+      renderRunsTable(curRuns);
+    } catch (err) {
+      if (stat) stat.textContent = "Query request failed: " + String(err);
+    }
+  }
+  if ($("btn-runs-query")) $("btn-runs-query").addEventListener("click", applyRunQueryDsl);
+  if ($("btn-runs-query-clear")) {
+    $("btn-runs-query-clear").addEventListener("click", () => {
+      if ($("runs-query-input")) $("runs-query-input").value = "";
+      activeQueryExpr = "";
+      activeQueryRuns = null;
+      if ($("runs-query-status")) $("runs-query-status").textContent = "";
+      runsPage = 1;
+      renderRunsTable(curRuns);
+    });
+  }
+  if ($("runs-query-input")) {
+    $("runs-query-input").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") applyRunQueryDsl();
+    });
+  }
 
   function triggerSort(th) {
     const col = th.getAttribute("data-sort");
@@ -1397,6 +1593,88 @@
     } catch (_) {}
   }
 
+  function renderModels(modPayload) {
+    if (!modPayload) return;
+    curModels = modPayload;
+    const tbody = $("models-tbody");
+    const meta = $("models-meta");
+    if (!tbody) return;
+    clearEl(tbody);
+    const verifiedOnly = !!($("models-verified-only") && $("models-verified-only").checked);
+    const list = (Array.isArray(modPayload.models) ? modPayload.models : []).filter((m) => !verifiedOnly || !!m.verified);
+    if (meta) meta.textContent = list.length + " / " + String(modPayload.total_models || list.length) + " model(s) | " + String(modPayload.verified_models || 0) + " verified";
+    if (list.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 8;
+      td.className = "muted";
+      td.textContent = "No logged model checkpoints discovered yet.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+    for (const m of list) {
+      const tr = document.createElement("tr");
+      tr.className = "run-row";
+      tr.addEventListener("click", () => { if (m.run_id) openRunDrawer(m.run_id); });
+      const vals = [
+        String(m.model_id || "-"),
+        String(m.run_id || "-"),
+        m.step != null ? String(m.step) : "-",
+        m.metric_value != null ? (fmtNum(m.metric_value, 6) + (m.metric_name ? (" " + m.metric_name) : "")) : "-",
+        String(m.format || "-"),
+        m.sha256 ? String(m.sha256).slice(0, 12) : "-",
+      ];
+      vals.forEach((v, i) => {
+        const td = document.createElement("td");
+        if (i === 0 || i === 1 || i === 5) {
+          const c = document.createElement("code");
+          c.textContent = v;
+          td.appendChild(c);
+        } else {
+          td.textContent = v;
+        }
+        tr.appendChild(td);
+      });
+      const tdB = document.createElement("td");
+      const badges = [
+        [m.independently_scored, "SCORED"],
+        [m.export_parity_ok === true, "EXPORT"],
+        [m.ckpt_audit_ok === true, "CKPT-SAFE"],
+        [m.signed === true, "SIGNED"],
+      ];
+      for (const [flag, lbl] of badges) {
+        if (!flag) continue;
+        const sp = document.createElement("span");
+        sp.className = "badge ok";
+        sp.style.marginRight = "4px";
+        sp.textContent = lbl;
+        tdB.appendChild(sp);
+      }
+      if (!tdB.firstChild) {
+        const sp = document.createElement("span");
+        sp.className = "badge info";
+        sp.textContent = "UNVERIFIED";
+        tdB.appendChild(sp);
+      }
+      tr.appendChild(tdB);
+      const tdS = document.createElement("td");
+      tdS.textContent = m.size_bytes != null ? (String(m.size_bytes) + " B") : "-";
+      tr.appendChild(tdS);
+      tbody.appendChild(tr);
+    }
+  }
+  if ($("models-verified-only")) {
+    $("models-verified-only").addEventListener("change", () => renderModels(curModels));
+  }
+
+  async function refreshModels() {
+    try {
+      const mR = await fetch(apiUrl("/api/models"));
+      if (mR.ok) renderModels(await mR.json());
+    } catch (_) {}
+  }
+
   async function refreshRadar() {
     try {
       const rR = await fetch(apiUrl("/api/radar"));
@@ -1421,6 +1699,7 @@
       if (lR.ok) renderLineage(await lR.json());
       if (activeTab === "compliance") refreshCompliance();
       if (activeTab === "radar") refreshRadar();
+      if (activeTab === "models") refreshModels();
     } catch (_) {}
   }
 
@@ -1496,6 +1775,7 @@
     renderLineage(STATIC_SNAPSHOT.lineage);
     if (curCompliance) renderCompliance(curCompliance);
     if (curRadar) renderRadar(curRadar);
+    if (curModels) renderModels(curModels);
     $("readonly-hint").textContent = "Static offline snapshot — 100% air-gapped HTML export.";
   } else {
     initProjectRoots();

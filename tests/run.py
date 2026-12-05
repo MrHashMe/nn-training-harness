@@ -50,6 +50,7 @@ SUITES = [
     ("radar", "test_radar.py", ("quick", "full"), 240),
     ("v8_science_diagnostics", "test_v8_science_diagnostics.py", ("quick", "full"), 240),
     ("v8_ux_mcp_cli", "test_v8_ux_mcp_cli.py", ("quick", "full"), 240),
+    ("v8_1_competitive_leap", "test_v8_1_competitive_leap.py", ("quick", "full"), 240),
     ("review_fixes", "test_review_fixes.py", ("quick", "full"), 240),
     ("ports", "test_ports.py", ("quick", "full"), 300),
     ("guard_live", "test_guard_live.py", ("full",), 360),

@@ -766,6 +766,26 @@ def score_run(
         register_visual_artifacts(run_dir, root, raw_vis, cfg=cfg, update_score_json=False)
         if raw_vis else []
     )
+    figure_audits: List[Dict[str, Any]] = []
+    if reg_visuals:
+        from .figure_audit import audit_figure
+
+        for vitem in reg_visuals:
+            vfname = str(vitem.get("filename") or "")
+            if not vfname:
+                continue
+            vpath = safe_resolve_under(run_dir, Path(vfname), allow_missing=False)
+            if vpath is not None and vpath.is_file():
+                fres = audit_figure(vpath)
+                figure_audits.append({
+                    "filename": vfname,
+                    "ok": bool(fres.get("ok")),
+                    "format": fres.get("format"),
+                    "quality_score": fres.get("quality_score"),
+                    "issue_count": len(fres.get("issues") or []),
+                    "critical_count": sum(1 for x in (fres.get("issues") or []) if isinstance(x, dict) and x.get("severity") == "critical"),
+                    "issues": list(fres.get("issues") or [])[:10],
+                })
 
     score_rec: Dict[str, Any] = {
         "schema": SCHEMA_SCORE,
@@ -793,6 +813,7 @@ def score_run(
         "constraints_ok": constraints_ok,
         "constraints": constraint_verdicts,
         "visual_artifacts": reg_visuals,
+        "figure_audits": figure_audits,
         "extra": extra_metrics or None,
         "error": err,
         "scored_at": _iso(),

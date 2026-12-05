@@ -1,5 +1,5 @@
 {
-  "case_count": 298,
+  "case_count": 303,
   "decisions": {
     "bash_cat_env": "ask:0",
     "bash_cat_ssh": "ask:0",
@@ -275,6 +275,11 @@
     "v7_write_mirror_drift_ask": "ask:0",
     "v7_write_waivers_ask": "ask:0",
     "v7_write_waivers_sig_ask": "ask:0",
+    "v8_1_ro_nn_audit_figure_ok": "allow:0",
+    "v8_1_ro_nn_models_ok": "allow:0",
+    "v8_1_ro_nn_query_ok": "allow:0",
+    "v8_1_ro_nn_quickstart_deny": "deny:0",
+    "v8_1_ro_nn_setup_deny": "deny:0",
     "v8_py_audit_stack_import_alias_waive_deny": "deny:0",
     "v8_py_audit_stack_runpy_waive_deny": "deny:0",
     "v8_py_signing_import_alias_deny": "deny:0",
@@ -300,6 +305,6 @@
     "v8_write_env_unattended_deny": "deny:0",
     "write_ended_run": "ask:0"
   },
-  "in_process_p50_ms": 6.25,
-  "in_process_p95_ms": 10.79
+  "in_process_p50_ms": 6.22,
+  "in_process_p95_ms": 10.49
 }

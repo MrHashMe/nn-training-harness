@@ -431,6 +431,17 @@ def collect_card_evidence(root: Path, *, campaign: Optional[str] = None) -> Dict
     dead_ends = _collect_failure_memory(root_p, camp_dir)
     eval_imports = _collect_eval_bridge_imports(root_p)
     plug_manifest = plugin_closure_manifest(root_p)
+    figure_audits: List[Dict[str, Any]] = []
+    runs_dir = root_p / (cfg.get("runs_dir") or "runs")
+    if runs_dir.is_dir():
+        for rdir in sorted(runs_dir.iterdir()):
+            if not rdir.is_dir() or rdir.name.startswith((".", "_")):
+                continue
+            sdoc = read_json_dict(rdir / "score.json")
+            if isinstance(sdoc, dict) and isinstance(sdoc.get("figure_audits"), list):
+                for fa in sdoc["figure_audits"]:
+                    if isinstance(fa, dict):
+                        figure_audits.append({"run_id": rdir.name, **fa})
 
     disclosure = {
         "total_candidates_tried_Q": total_q,
@@ -484,6 +495,7 @@ def collect_card_evidence(root: Path, *, campaign: Optional[str] = None) -> Dict
         "ablation": ablation,
         "eval_imports": eval_imports,
         "dead_ends": dead_ends,
+        "figure_audits": figure_audits,
         "plugins": plug_manifest,
         "cfg": cfg,
     }
@@ -572,6 +584,22 @@ def _render_md_card(ev: Dict[str, Any]) -> str:
                         f"| `{_md_cell(h.get('symbol') or h.get('id') or 'hunk')}` | {_fmt_num(h.get('delta'), signed=True)} "
                         f"| `{_md_cell(h.get('classification') or h.get('verdict') or 'UNKNOWN')}` |"
                     )
+        lines.append("")
+
+    fa_rows = ev.get("figure_audits") or []
+    if fa_rows:
+        lines += [
+            "## Figure & Plot Quality Audits (`figure_audit`)",
+            "",
+            "| Run ID | Artifact | Format | Quality Score | Issues | Verdict |",
+            "|---|---|---|---:|---:|---|",
+        ]
+        for fa in fa_rows[:25]:
+            lines.append(
+                f"| `{_md_cell(fa.get('run_id'))}` | `{_md_cell(fa.get('filename'))}` | `{_md_cell(fa.get('format'))}` "
+                f"| {_fmt_num(fa.get('quality_score'))} | {int(fa.get('issue_count') or 0)} "
+                f"| `{'PASS' if fa.get('ok') else 'WARN'}` |"
+            )
         lines.append("")
 
     lines += [f"## Negative Results & Dead Ends ({len(ev['dead_ends'])})", ""]

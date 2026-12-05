@@ -1,4 +1,4 @@
-# nn-training harness (`v8.0.0`)
+# nn-training harness (`v8.1.0`)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
@@ -19,13 +19,15 @@
 uvx nnharness demo --keep-dir ./nn-demo-out
 # (Or from a git clone, zero dependencies: python benchmarks/demo_cpu.py --keep-dir ./nn-demo-out)
 
-# Option B: Install bare `nn` once, then run one-command guided setup or scaffold + install + vaccinate
+# Option B: Install bare `nn` once, then run one-command Karpathy-simple quickstart (3 files + guard + 7/7 vaccine + freeze)
 uv tool install nnharness                     # or: pip install nnharness
-nn setup --target ./my-experiment --template ml --agents auto --mcp
-# Equivalent explicit scaffold + install + 7-probe vaccine:
-nn init --template ml --target ./my-experiment --install --agents auto --mcp --vaccine
-nn top --root ./my-experiment --once          # Pure-stdlib SSH terminal cockpit (MFU, curves, alerts, radar)
-nn ui --root ./my-experiment                  # Live 127.0.0.1 SSE dashboard (search, Log-Y, Pareto, Before/After)
+nn quickstart --template perf --dir ./my-exp  # Ready in <5s: target.py, eval.py (frozen), program.md
+# Or wrap an existing `import wandb` script with ZERO code edits:
+nn wrap --wandb-shim --name baseline -- python train.py
+nn query "state == 'completed' order by metric asc limit 10"
+nn models --verified-only                     # Multi-checkpoint LoggedModel lineage & badges
+nn top --root ./my-exp --once                 # Pure-stdlib SSH terminal cockpit (MFU, curves, alerts, radar)
+nn ui --root ./my-exp                         # Live 127.0.0.1 SSE cockpit (Query DSL, Parallel Coords, Models, Pages/HF export)
 ```
 
 **Using Claude Code?** Install directly as a validated plugin (0 errors, 0 warnings):
@@ -52,6 +54,14 @@ nn ui --root ./my-experiment                  # Live 127.0.0.1 SSE dashboard (se
 | **5. Out-of-Reach Verifier** | `.claude/sandbox/Dockerfile.verifier` | Evaluates artifacts with `--network=none --read-only --cap-drop=ALL` while sealed labels stay out of the training workspace |
 
 See [SECURITY.md](SECURITY.md) (disclosure policy) and [docs/SECURITY.md](docs/SECURITY.md) (1-page threat model, including the honest native-Windows caveat).
+
+## What's New in `v8.1.0` (Competitive Leap: W&B Shim, Query DSL, Models, Parallel-Coords, Core-8 CLI, MetaStrategy & Figure Audit)
+
+- **1-Line `wandb` Drop-In Shim (`nnharness.wandb_shim` & `nn wrap --wandb-shim`):** Switch any PyTorch/HF/Lightning script via `import nnharness.wandb_shim as wandb` or wrap unmodified `import wandb` scripts with `nn wrap --wandb-shim` — zero network calls, zero dependencies, native `metrics.jsonl` + `artifacts_manifest.jsonl`.
+- **Safe SQL-Like Query DSL (`nn query`, `nn ls --where`), `LoggedModel` Registry (`nn models`) & 21 Read-Only MCP Tools:** Zero-`eval` bounded parser (`metrics.val/loss < 1.8 and state == 'completed' order by metric asc limit 10`) + multi-checkpoint `LoggedModel` lineage (SHA-256, independent score, export parity, ckpt safety, data Merkle root, signature) exposed via MCP tools #20–21 (`nn_query_runs`, `nn_logged_models`) and `nn://models`.
+- **WebUI Parallel-Coordinates, Live Query Bar, Logged Models Tab & Shareable Static Site Exports (`nn ui --export-pages|--export-hf-space`):** Interactive inline-SVG hyperparameter Parallel-Coordinates plot, live `/api/query` filter bar, `/api/models` tab, and one-command air-gapped GitHub Pages / Hugging Face Static Space bundles.
+- **Karpathy-Simple Core-8 Default CLI + `nn quickstart`:** Crisp 29-line Core-8 `nn --help` (`nn help --all` for full 64-command catalog) + one-command `nn quickstart` creating a 3-file autoresearch workspace (`target.py`, `eval.py`, `program.md`) with guard, 7/7 Grader Vaccine, and hash-locked `freeze`.
+- **EvoX/AIDE² `MetaStrategyEvolver`, ShinkaEvolve `SemanticNoveltyFilter` & AI-Scientist-v2 `nn audit-figure`:** Opt-in `--evolve-strategy` discounted Thompson Sampling over proposal strategies (strictly in volatile worker suffix, preserving `prefix_stable_ratio = 1.0`), `--semantic-novelty` hybrid AST/TF-IDF/Winnowing clone screening (preserving hyperparameter & prompt edits as novel), deterministic + optional VLM SVG/PNG plot auditor wired into `score.py` & `cards.py`, and **6-domain RTX 5090 empirical benchmark** (`benchmarks/multitask_agent_bench.py`: 6/6 verified gains, `0.0%` FER vs `100%` bare, `31.6%` clone eval savings).
 
 ## What's New in `v8.0.0` (Frontier Diagnostics, Watchtower, Causal Rigor & OpenSSF Hardening)
 

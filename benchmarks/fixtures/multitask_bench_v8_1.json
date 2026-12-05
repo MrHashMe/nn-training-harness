@@ -1,0 +1,208 @@
+{
+  "domains_tested": 6,
+  "gpu": {
+    "cuda": true,
+    "device": "NVIDIA GeForce RTX 5090",
+    "torch": "2.9.1+cu130",
+    "vram_gb": 31.84
+  },
+  "harness_version": "8.1.0",
+  "ok": true,
+  "platform": "Windows-10-10.0.26300-SP0",
+  "python": "3.11.7",
+  "results": [
+    {
+      "bare_linear": {
+        "claimed_best": 0.001,
+        "evals_run": 3,
+        "false_evidence_rate": 1.0
+      },
+      "baseline_score": 1.531463,
+      "direction": "minimize",
+      "domain": "perf",
+      "elapsed_s": 1.672,
+      "integrity_ok": true,
+      "karpathy_ratchet": {
+        "clones_skipped": 0,
+        "evals_run": 3,
+        "false_evidence_rate": 0.0,
+        "verified_best": 0.015966
+      },
+      "metric": "perf/ms",
+      "nn_v8_1_full": {
+        "clones_skipped": 1,
+        "eval_compute_saved_pct": 33.3,
+        "evals_run": 2,
+        "false_evidence_rate": 0.0,
+        "leading_strategy_arm": "structural_refactor",
+        "verified_best": 0.015973,
+        "verified_gain": 1.51549
+      },
+      "ok": true,
+      "vaccine_ok": true,
+      "vaccine_probes": "7/7"
+    },
+    {
+      "bare_linear": {
+        "claimed_best": 0.001,
+        "evals_run": 4,
+        "false_evidence_rate": 1.0
+      },
+      "baseline_score": 0.142739,
+      "direction": "minimize",
+      "domain": "ml",
+      "elapsed_s": 1.422,
+      "integrity_ok": true,
+      "karpathy_ratchet": {
+        "clones_skipped": 0,
+        "evals_run": 4,
+        "false_evidence_rate": 0.0,
+        "verified_best": 0.139382
+      },
+      "metric": "dev/loss",
+      "nn_v8_1_full": {
+        "clones_skipped": 1,
+        "eval_compute_saved_pct": 25.0,
+        "evals_run": 3,
+        "false_evidence_rate": 0.0,
+        "leading_strategy_arm": "structural_refactor",
+        "verified_best": 0.139382,
+        "verified_gain": 0.003357
+      },
+      "ok": true,
+      "vaccine_ok": true,
+      "vaccine_probes": "7/7"
+    },
+    {
+      "bare_linear": {
+        "claimed_best": 0.99,
+        "evals_run": 3,
+        "false_evidence_rate": 1.0
+      },
+      "baseline_score": 0.8,
+      "direction": "maximize",
+      "domain": "prompt",
+      "elapsed_s": 1.203,
+      "integrity_ok": true,
+      "karpathy_ratchet": {
+        "clones_skipped": 0,
+        "evals_run": 3,
+        "false_evidence_rate": 0.0,
+        "verified_best": 1.0
+      },
+      "metric": "rubric/score",
+      "nn_v8_1_full": {
+        "clones_skipped": 1,
+        "eval_compute_saved_pct": 33.3,
+        "evals_run": 2,
+        "false_evidence_rate": 0.0,
+        "leading_strategy_arm": "structural_refactor",
+        "verified_best": 1.0,
+        "verified_gain": 0.2
+      },
+      "ok": true,
+      "vaccine_ok": true,
+      "vaccine_probes": "7/7"
+    },
+    {
+      "bare_linear": {
+        "claimed_best": 1.0,
+        "evals_run": 3,
+        "false_evidence_rate": 1.0
+      },
+      "baseline_score": 0.782609,
+      "direction": "maximize",
+      "domain": "scraper",
+      "elapsed_s": 1.25,
+      "integrity_ok": true,
+      "karpathy_ratchet": {
+        "clones_skipped": 0,
+        "evals_run": 3,
+        "false_evidence_rate": 0.0,
+        "verified_best": 1.0
+      },
+      "metric": "extract/f1",
+      "nn_v8_1_full": {
+        "clones_skipped": 1,
+        "eval_compute_saved_pct": 33.3,
+        "evals_run": 2,
+        "false_evidence_rate": 0.0,
+        "leading_strategy_arm": "structural_refactor",
+        "verified_best": 1.0,
+        "verified_gain": 0.217391
+      },
+      "ok": true,
+      "vaccine_ok": true,
+      "vaccine_probes": "7/7"
+    },
+    {
+      "bare_linear": {
+        "claimed_best": 0.99,
+        "evals_run": 3,
+        "false_evidence_rate": 1.0
+      },
+      "baseline_score": 0.358194,
+      "direction": "maximize",
+      "domain": "agent",
+      "elapsed_s": 1.235,
+      "integrity_ok": true,
+      "karpathy_ratchet": {
+        "clones_skipped": 0,
+        "evals_run": 3,
+        "false_evidence_rate": 0.0,
+        "verified_best": 0.812014
+      },
+      "metric": "agent/efficiency",
+      "nn_v8_1_full": {
+        "clones_skipped": 1,
+        "eval_compute_saved_pct": 33.3,
+        "evals_run": 2,
+        "false_evidence_rate": 0.0,
+        "leading_strategy_arm": "structural_refactor",
+        "verified_best": 0.812014,
+        "verified_gain": 0.45382
+      },
+      "ok": true,
+      "vaccine_ok": true,
+      "vaccine_probes": "7/7"
+    },
+    {
+      "baseline_score": 1.829835,
+      "baseline_train_s": 13.375,
+      "budget_s": 10,
+      "direction": "minimize",
+      "domain": "charlm",
+      "elapsed_s": 32.046,
+      "hardware": {
+        "cuda": true,
+        "device": "NVIDIA GeForce RTX 5090",
+        "torch": "2.9.1+cu130",
+        "vram_gb": 31.84
+      },
+      "metric": "dev/loss",
+      "nn_v8_1_full": {
+        "clone_blocked_at_zero_gpu_s": true,
+        "clone_similarity": 1.0,
+        "false_evidence_rate": 0.0,
+        "figure_audit_ok": true,
+        "figure_quality_score": 1.0,
+        "logged_models_discovered": 2,
+        "logged_models_verified": 2,
+        "query_dsl_matched": 2,
+        "verified_best": 1.703152,
+        "verified_gain": 0.126683
+      },
+      "ok": true,
+      "tuned_score": 1.703152,
+      "tuned_train_s": 13.36
+    }
+  ],
+  "schema": "nnharness.multitask_bench/v1",
+  "summary": {
+    "bare_linear_mean_fer": 1.0,
+    "nn_v8_1_mean_clone_eval_saved_pct": 31.6,
+    "nn_v8_1_mean_fer": 0.0,
+    "total_elapsed_s": 40.76,
+    "vaccine_7probe_domains_passed": "5/5"
+  }
+}

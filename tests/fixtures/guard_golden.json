@@ -1,5 +1,5 @@
 {
-  "case_count": 268,
+  "case_count": 275,
   "decisions": {
     "bash_cat_env": "ask:0",
     "bash_cat_ssh": "ask:0",
@@ -258,9 +258,16 @@
     "v7_nnharness_waive_deny": "deny:0",
     "v7_py_add_waiver_deny": "deny:0",
     "v7_py_alias_audit_stack_main_waive_deny": "deny:0",
+    "v7_py_entrypoints_capsule_sign_key_deny": "deny:0",
+    "v7_py_entrypoints_sign_deny": "deny:0",
+    "v7_py_entrypoints_waive_deny": "deny:0",
     "v7_py_from_audit_stack_main_waive_deny": "deny:0",
+    "v7_py_from_cli_main_sign_deny": "deny:0",
+    "v7_py_from_cli_main_waive_deny": "deny:0",
     "v7_py_from_compliance_main_capsule_sign_key_deny": "deny:0",
     "v7_py_import_audit_stack_main_waive_deny": "deny:0",
+    "v7_py_import_cli_alias_sign_deny": "deny:0",
+    "v7_py_import_cli_alias_waive_deny": "deny:0",
     "v7_py_module_waive_deny": "deny:0",
     "v7_ro_waive_deny": "deny:0",
     "v7_write_audit_stack_ask": "ask:0",
@@ -270,6 +277,6 @@
     "v7_write_waivers_sig_ask": "ask:0",
     "write_ended_run": "ask:0"
   },
-  "in_process_p50_ms": 4.77,
-  "in_process_p95_ms": 7.4
+  "in_process_p50_ms": 4.83,
+  "in_process_p95_ms": 8.49
 }

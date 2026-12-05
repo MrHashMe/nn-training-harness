@@ -79,7 +79,7 @@ jobs:
               assert (td_p / 'ui.html').is_file()
               print('Standalone wheel-layout cold-start smoke PASS')
           "
-      - name: Guard golden master & latency budget (268 cases)
+      - name: Guard golden master & latency budget (275 cases)
         run: python tools/guard_golden.py --verify
       - name: Protection benchmark (15 scenarios)
         run: python benchmarks/protection_bench.py

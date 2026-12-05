@@ -1,14 +1,14 @@
 """Immutable Git-Like Prompt Registry, Trace-to-Dataset Promotion & Declarative Eval Matrix (`nnharness.prompts`).
 
 Pure Python 3.8+ standard library (`dependencies = []`).
-  - Immutable content-addressed prompt versions (`experiments/prompts/<name>/v<N>.json`) with SHA-256 hashes.
+  - Immutable content-addressed prompt versions (`experiments/prompts/<name>/v<N>.json`) with SHA-256 verification on read.
   - Mutable environment aliases (`@champion`, `@challenger`, `@production`, `@staging`) resolved without mutating
     historical version digests linked to `LoggedModel`.
   - Side-by-side unified diff between any two versions or aliases (`nn prompts diff`).
   - 1-command Trace-to-Regression-Dataset promotion (`promote_trace_to_dataset` / `nn traces promote`),
-    turning any failed GenAI or loop trace into a permanent regression case.
-  - Declarative Eval Matrix runner (`run_eval_matrix`) supporting deterministic assertions (`exact`, `contains`,
-    `regex`, `json_schema`, `not_contains`) + multi-turn conversation session scoring + pluggable model hook.
+    scrubbing BOTH configured secrets/sealed paths and raw PII before persisting.
+  - Declarative Eval Matrix runner (`run_eval_matrix`) supporting ReDoS-guarded `regex`, `json_schema`, `json_keys`,
+    `exact`, `contains`, `not_contains` assertions + multi-turn conversation session scoring.
 """
 from __future__ import annotations
 
@@ -17,45 +17,98 @@ import difflib
 import hashlib
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from ._common import atomic_write_json, iso_now
-from ._scrub import scrub_obj, scrub_text
+from . import _scrub, compliance
+from ._common import atomic_write_json, is_reparse_or_symlink, iso_now, load_config_fast, safe_resolve_under
 
 SCHEMA_PROMPT_VERSION = "nnharness.prompt_version/v1"
 SCHEMA_REGRESSION_CASE = "nnharness.regression_case/v1"
 SCHEMA_EVAL_MATRIX = "nnharness.eval_matrix/v1"
 
+MAX_REGEX_PATTERN_LEN = 256
 _SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_ADJACENT_QUANT_RE = re.compile(r"(?:[+*?}]|\{\d+,?\d*\})\s*[+*?]")
+_BACKREF_RE = re.compile(r"\\[1-9]")
 
 
 def _prompts_dir(root: Path) -> Path:
-    d = Path(root).resolve() / "experiments" / "prompts"
+    root_p = Path(root).resolve()
+    exp_dir = root_p / "experiments"
+    if exp_dir.exists() and is_reparse_or_symlink(exp_dir):
+        raise ValueError(f"refusing symlinked experiments directory: {exp_dir}")
+    d = exp_dir / "prompts"
+    if d.exists() and is_reparse_or_symlink(d):
+        raise ValueError(f"refusing symlinked prompts directory: {d}")
     d.mkdir(parents=True, exist_ok=True)
-    return d
+    resolved = safe_resolve_under(root_p, d, allow_missing=False)
+    if resolved is None:
+        raise ValueError(f"prompts directory escapes root: {d}")
+    return resolved
 
 
 def _slug(name: str) -> str:
-    s = _SAFE_SLUG_RE.sub("-", str(name or "").strip()).strip("-")
+    raw = str(name or "").strip()
+    if (
+        not raw
+        or raw in (".", "..")
+        or ".." in raw
+        or "/" in raw
+        or "\\" in raw
+        or "\x00" in raw
+        or raw.startswith(".")
+    ):
+        raise ValueError(f"invalid prompt or dataset name: {name!r}")
+    s = _SAFE_SLUG_RE.sub("-", raw).strip("-.")
+    if not s or s in (".", "..") or ".." in s or s.startswith("."):
+        raise ValueError(f"invalid prompt or dataset name: {name!r}")
+    if len(s) > 80:
+        s = s[:80].rstrip("-.")
     if not s:
         raise ValueError("prompt name must be non-empty")
     return s
 
 
+def _safe_prompt_dir(root: Path, slug: str, *, allow_missing: bool) -> Path:
+    base = _prompts_dir(root)
+    pdir = safe_resolve_under(base, Path(slug), allow_missing=allow_missing)
+    if pdir is None or is_reparse_or_symlink(pdir) or pdir == base:
+        raise ValueError(f"unsafe prompt directory path for slug {slug!r}")
+    return pdir
+
+
 def _aliases_path(root: Path, slug: str) -> Path:
-    return _prompts_dir(root) / slug / "aliases.json"
+    pdir = _safe_prompt_dir(root, slug, allow_missing=True)
+    ap = safe_resolve_under(pdir, Path("aliases.json"), allow_missing=True)
+    if ap is None or is_reparse_or_symlink(ap):
+        raise ValueError(f"unsafe aliases.json path for slug {slug!r}")
+    return ap
 
 
 def _load_aliases(root: Path, slug: str) -> Dict[str, int]:
     p = _aliases_path(root, slug)
-    if not p.is_file():
+    if not p.is_file() or is_reparse_or_symlink(p):
         return {}
     try:
         raw = json.loads(p.read_text(encoding="utf-8"))
         return {str(k): int(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def _verify_prompt_record_integrity(rec: Any) -> Dict[str, Any]:
+    if not isinstance(rec, dict):
+        raise ValueError("prompt_integrity_mismatch: record is not a JSON object")
+    tpl = str(rec.get("template") or "")
+    expected = str(rec.get("sha256") or "").strip().lower()
+    actual = hashlib.sha256(tpl.encode("utf-8")).hexdigest()
+    if not expected or expected != actual:
+        raise ValueError(
+            f"prompt_integrity_mismatch: stored sha256 {expected!r} does not match template digest {actual!r}"
+        )
+    return rec
 
 
 def commit_prompt(
@@ -69,24 +122,34 @@ def commit_prompt(
     aliases: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Commit an immutable SHA-256 content-addressed prompt version under `experiments/prompts/<slug>/`."""
+    root_p = Path(root).resolve()
+    cfg = load_config_fast(root_p)
     slug = _slug(name)
-    pdir = _prompts_dir(root) / slug
+    pdir = _safe_prompt_dir(root_p, slug, allow_missing=True)
     pdir.mkdir(parents=True, exist_ok=True)
-    existing = sorted(pdir.glob("v*.json"), key=lambda x: int(x.stem[1:]) if x.stem[1:].isdigit() else 0)
-    next_v = (int(existing[-1].stem[1:]) + 1) if (existing and existing[-1].stem[1:].isdigit()) else 1
-    clean_tpl = scrub_text(str(template), cfg={}, redact_paths=False)
+    pdir = _safe_prompt_dir(root_p, slug, allow_missing=False)
+
+    existing = sorted(
+        (p for p in pdir.glob("v*.json") if not is_reparse_or_symlink(p) and p.stem[1:].isdigit()),
+        key=lambda x: int(x.stem[1:]),
+    )
+    next_v = (int(existing[-1].stem[1:]) + 1) if existing else 1
+    clean_tpl = compliance.scrub_pii_and_secrets_text(str(template), cfg=cfg, redact_paths=True)
     sha = hashlib.sha256(clean_tpl.encode("utf-8")).hexdigest()
-    # Deduplicate identical latest version while still allowing alias updates
+
+    # Deduplicate identical verified latest version while still allowing alias updates
     if existing:
         try:
-            prev = json.loads(existing[-1].read_text(encoding="utf-8"))
-            if isinstance(prev, dict) and prev.get("sha256") == sha:
+            prev_raw = json.loads(existing[-1].read_text(encoding="utf-8"))
+            prev = _verify_prompt_record_integrity(prev_raw)
+            if prev.get("sha256") == sha:
                 if aliases:
                     for al in aliases:
-                        tag_prompt_alias(root, slug, al, int(prev["version"]))
-                return {"ok": True, "deduplicated": True, **prev, "aliases": _load_aliases(root, slug)}
+                        tag_prompt_alias(root_p, slug, al, int(prev["version"]))
+                return {"ok": True, "deduplicated": True, **prev, "aliases": _load_aliases(root_p, slug)}
         except (OSError, ValueError):
             pass
+
     rec: Dict[str, Any] = {
         "schema": SCHEMA_PROMPT_VERSION,
         "name": slug,
@@ -94,25 +157,29 @@ def commit_prompt(
         "sha256": sha,
         "template": clean_tpl,
         "variables": sorted(set(re.findall(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}", clean_tpl))),
-        "author": str(author or "local"),
-        "message": scrub_text(str(message or ""), cfg={}, redact_paths=False)[:300],
-        "metadata": scrub_obj(dict(metadata or {}), cfg={}, redact_paths=False),
+        "author": compliance.scrub_pii_and_secrets_text(str(author or "local"), cfg=cfg, redact_paths=True)[:120],
+        "message": compliance.scrub_pii_and_secrets_text(str(message or ""), cfg=cfg, redact_paths=True)[:300],
+        "metadata": compliance.scrub_pii_and_secrets_obj(dict(metadata or {}), cfg=cfg, redact_paths=True),
         "created_at": iso_now(),
     }
-    atomic_write_json(pdir / f"v{next_v}.json", rec)
+    vp = safe_resolve_under(pdir, Path(f"v{next_v}.json"), allow_missing=True)
+    if vp is None or is_reparse_or_symlink(vp):
+        raise ValueError(f"unsafe prompt version destination: v{next_v}.json")
+    atomic_write_json(vp, rec)
     for al in (aliases or ()):
-        tag_prompt_alias(root, slug, al, next_v)
-    return {"ok": True, "deduplicated": False, **rec, "aliases": _load_aliases(root, slug)}
+        tag_prompt_alias(root_p, slug, al, next_v)
+    return {"ok": True, "deduplicated": False, **rec, "aliases": _load_aliases(root_p, slug)}
 
 
 def tag_prompt_alias(root: Path, name: str, alias: str, version: int) -> Dict[str, Any]:
     """Point mutable environment alias (e.g. `champion`, `production`) to an existing immutable version."""
     slug = _slug(name)
     al = str(alias or "").strip().lstrip("@")
-    if not al or not re.fullmatch(r"[A-Za-z0-9._-]{1,40}", al):
+    if not al or al in (".", "..") or ".." in al or not re.fullmatch(r"[A-Za-z0-9._-]{1,40}", al):
         raise ValueError(f"invalid prompt alias: {alias!r}")
-    vp = _prompts_dir(root) / slug / f"v{int(version)}.json"
-    if not vp.is_file():
+    pdir = _safe_prompt_dir(root, slug, allow_missing=False)
+    vp = safe_resolve_under(pdir, Path(f"v{int(version)}.json"), allow_missing=False)
+    if vp is None or not vp.is_file() or is_reparse_or_symlink(vp):
         raise FileNotFoundError(f"prompt {slug}@v{int(version)} does not exist")
     aliases = _load_aliases(root, slug)
     aliases[al] = int(version)
@@ -121,20 +188,24 @@ def tag_prompt_alias(root: Path, name: str, alias: str, version: int) -> Dict[st
 
 
 def resolve_prompt(root: Path, ref: str) -> Dict[str, Any]:
-    """Resolve `name@production`, `name@v3`, `name@latest`, or `name` to its exact immutable record."""
+    """Resolve `name@production`, `name@v3`, `name@latest`, or `name` and verify SHA-256 immutability."""
     raw = str(ref or "").strip()
     if "@" in raw:
         name_part, target = raw.rsplit("@", 1)
     else:
         name_part, target = raw, "latest"
     slug = _slug(name_part)
-    pdir = _prompts_dir(root) / slug
-    if not pdir.is_dir():
+    pdir = _safe_prompt_dir(root, slug, allow_missing=True)
+    if not pdir.is_dir() or is_reparse_or_symlink(pdir):
         raise FileNotFoundError(f"unknown prompt: {slug}")
     aliases = _load_aliases(root, slug)
     ver: Optional[int] = None
     if target == "latest":
-        vers = sorted(int(p.stem[1:]) for p in pdir.glob("v*.json") if p.stem[1:].isdigit())
+        vers = sorted(
+            int(p.stem[1:])
+            for p in pdir.glob("v*.json")
+            if not is_reparse_or_symlink(p) and p.stem[1:].isdigit()
+        )
         if not vers:
             raise FileNotFoundError(f"no versions committed for prompt {slug}")
         ver = vers[-1]
@@ -146,17 +217,19 @@ def resolve_prompt(root: Path, ref: str) -> Dict[str, Any]:
         ver = int(aliases[target])
     else:
         raise KeyError(f"unknown prompt alias or version {target!r} for {slug}")
-    vp = pdir / f"v{ver}.json"
-    if not vp.is_file():
-        raise FileNotFoundError(f"prompt version file missing: {vp}")
-    rec = json.loads(vp.read_text(encoding="utf-8"))
+    vp = safe_resolve_under(pdir, Path(f"v{ver}.json"), allow_missing=False)
+    if vp is None or not vp.is_file() or is_reparse_or_symlink(vp):
+        raise FileNotFoundError(f"prompt version file missing: v{ver}.json")
+    rec_raw = json.loads(vp.read_text(encoding="utf-8"))
+    rec = _verify_prompt_record_integrity(rec_raw)
+    rec["ok"] = True
     rec["resolved_ref"] = f"{slug}@v{ver}"
     rec["aliases"] = [k for k, v in sorted(aliases.items()) if v == ver]
     return rec
 
 
 def diff_prompts(root: Path, ref_a: str, ref_b: str) -> Dict[str, Any]:
-    """Produce unified diff and SHA comparison between two prompt versions/aliases."""
+    """Produce unified diff and SHA comparison between two verified prompt versions/aliases."""
     a = resolve_prompt(root, ref_a)
     b = resolve_prompt(root, ref_b)
     diff_lines = list(
@@ -182,17 +255,32 @@ def list_prompts(root: Path) -> List[Dict[str, Any]]:
     base = _prompts_dir(root)
     out: List[Dict[str, Any]] = []
     for pdir in sorted(base.iterdir()):
-        if not pdir.is_dir():
+        if not pdir.is_dir() or is_reparse_or_symlink(pdir):
             continue
-        vers = sorted(int(p.stem[1:]) for p in pdir.glob("v*.json") if p.stem[1:].isdigit())
+        if safe_resolve_under(base, pdir, allow_missing=False) is None:
+            continue
+        vers = sorted(
+            int(p.stem[1:])
+            for p in pdir.glob("v*.json")
+            if not is_reparse_or_symlink(p) and p.stem[1:].isdigit()
+        )
         if not vers:
             continue
-        latest = json.loads((pdir / f"v{vers[-1]}.json").read_text(encoding="utf-8"))
+        vp = pdir / f"v{vers[-1]}.json"
+        if is_reparse_or_symlink(vp):
+            continue
+        try:
+            latest = _verify_prompt_record_integrity(json.loads(vp.read_text(encoding="utf-8")))
+            integrity_ok = True
+        except (OSError, ValueError):
+            latest = {}
+            integrity_ok = False
         out.append({
             "name": pdir.name,
             "versions": len(vers),
             "latest_version": vers[-1],
             "latest_sha256": latest.get("sha256"),
+            "integrity_ok": integrity_ok,
             "aliases": _load_aliases(root, pdir.name),
         })
     return out
@@ -208,10 +296,12 @@ def promote_trace_to_dataset(
     assertions: Optional[Sequence[Dict[str, Any]]] = None,
     tags: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    """Promote a failed GenAI trace (or loop trace) into a permanent regression dataset JSONL case."""
+    """Promote a failed GenAI trace into a scrubbed permanent regression dataset JSONL case."""
     from .genai_traces import load_trace
 
-    tr = load_trace(root, trace_id)
+    root_p = Path(root).resolve()
+    cfg = load_config_fast(root_p)
+    tr = load_trace(root_p, trace_id)
     target_span = None
     if tr["spans"]:
         if span_id:
@@ -221,12 +311,20 @@ def promote_trace_to_dataset(
     if target_span is None:
         raise FileNotFoundError(f"trace {trace_id!r} not found or has no spans")
     ds_slug = _slug(dataset_name)
-    ddir = Path(root).resolve() / "experiments" / "eval_datasets"
+    exp_dir = root_p / "experiments"
+    if exp_dir.exists() and is_reparse_or_symlink(exp_dir):
+        raise ValueError(f"refusing symlinked experiments directory: {exp_dir}")
+    ddir = exp_dir / "eval_datasets"
+    if ddir.exists() and is_reparse_or_symlink(ddir):
+        raise ValueError(f"refusing symlinked eval_datasets directory: {ddir}")
     ddir.mkdir(parents=True, exist_ok=True)
-    ds_path = ddir / f"{ds_slug}.jsonl"
+    ds_path = safe_resolve_under(ddir, Path(f"{ds_slug}.jsonl"), allow_missing=True)
+    if ds_path is None or is_reparse_or_symlink(ds_path):
+        raise ValueError(f"unsafe dataset path: {ds_slug!r}")
+
     tsid = str(target_span.get("span_id") or "")
     case_id = f"reg-{hashlib.sha256(f'{trace_id}:{tsid}'.encode('utf-8')).hexdigest()[:12]}"
-    case: Dict[str, Any] = {
+    raw_case: Dict[str, Any] = {
         "schema": SCHEMA_REGRESSION_CASE,
         "case_id": case_id,
         "source_trace_id": trace_id,
@@ -235,14 +333,148 @@ def promote_trace_to_dataset(
         "source_error": target_span.get("error"),
         "inputs": target_span.get("inputs"),
         "observed_output": target_span.get("outputs"),
-        "expected": scrub_obj(expected, cfg={}, redact_paths=False) if expected is not None else None,
+        "expected": expected if expected is not None else None,
         "assertions": list(assertions or []),
         "tags": [str(t) for t in (tags or ("promoted_from_trace",))],
         "promoted_at": iso_now(),
     }
+    case = compliance.scrub_pii_and_secrets_obj(raw_case, cfg=cfg, redact_paths=True)
     with open(ds_path, "a", encoding="utf-8", newline="\n") as fh:
         fh.write(json.dumps(case, sort_keys=True) + "\n")
     return {"ok": True, "dataset": ds_slug, "path": str(ds_path), "case": case}
+
+
+def _is_safe_regex(pattern: str) -> Tuple[bool, str]:
+    """Static O(N) ReDoS guard: caps length <= 256 and rejects nested quantifiers inside groups & backreferences."""
+    if len(pattern) > MAX_REGEX_PATTERN_LEN:
+        return False, f"regex_too_long({len(pattern)}>{MAX_REGEX_PATTERN_LEN})"
+    if _BACKREF_RE.search(pattern):
+        return False, "regex_backreference_rejected"
+    if _ADJACENT_QUANT_RE.search(pattern):
+        return False, "regex_nested_quantifier_rejected"
+
+    # Linear paren-stack scan: reject any quantified parenthesized group that itself contains a quantifier
+    in_char_class = False
+    escaped = False
+    group_has_quant: List[bool] = []
+    n = len(pattern)
+    i = 0
+    while i < n:
+        ch = pattern[i]
+        if escaped:
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\":
+            escaped = True
+            i += 1
+            continue
+        if in_char_class:
+            if ch == "]":
+                in_char_class = False
+            i += 1
+            continue
+        if ch == "[":
+            in_char_class = True
+            i += 1
+            continue
+        if ch == "(":
+            group_has_quant.append(False)
+            i += 1
+            continue
+        if ch == ")":
+            inner_q = group_has_quant.pop() if group_has_quant else False
+            j = i + 1
+            while j < n and pattern[j].isspace():
+                j += 1
+            followed_by_quant = j < n and pattern[j] in ("+", "*", "?", "{")
+            if followed_by_quant and inner_q:
+                return False, "regex_nested_quantifier_in_group_rejected"
+            if (inner_q or followed_by_quant) and group_has_quant:
+                group_has_quant[-1] = True
+            i += 1
+            continue
+        if ch in ("+", "*", "?"):
+            if group_has_quant:
+                group_has_quant[-1] = True
+        elif ch == "{":
+            m_q = re.match(r"\{\d+,?\d*\}", pattern[i:])
+            if m_q and group_has_quant:
+                group_has_quant[-1] = True
+        i += 1
+    return True, "ok"
+
+
+def _validate_json_schema_value(val: Any, schema: Dict[str, Any], path: str = "$") -> Tuple[bool, str]:
+    """Minimal pure-stdlib JSON Schema validator (`type`, `required`, `properties`, `items`, `enum`, bounds)."""
+    if not isinstance(schema, dict):
+        return False, f"{path}: schema must be a dict"
+    if "enum" in schema and isinstance(schema["enum"], list):
+        if val not in schema["enum"]:
+            return False, f"{path}: value {val!r} not in enum"
+    exp_type = schema.get("type")
+    if exp_type is not None:
+        types = exp_type if isinstance(exp_type, list) else [exp_type]
+        type_ok = False
+        for t in types:
+            if t == "object" and isinstance(val, dict):
+                type_ok = True
+            elif t == "array" and isinstance(val, list):
+                type_ok = True
+            elif t == "string" and isinstance(val, str):
+                type_ok = True
+            elif t == "integer" and isinstance(val, int) and not isinstance(val, bool):
+                type_ok = True
+            elif t == "number" and isinstance(val, (int, float)) and not isinstance(val, bool):
+                type_ok = True
+            elif t == "boolean" and isinstance(val, bool):
+                type_ok = True
+            elif t == "null" and val is None:
+                type_ok = True
+        if not type_ok:
+            return False, f"{path}: expected type {exp_type!r}, got {type(val).__name__}"
+
+    if isinstance(val, str):
+        if "minLength" in schema and len(val) < int(schema["minLength"]):
+            return False, f"{path}: string shorter than minLength {schema['minLength']}"
+        if "maxLength" in schema and len(val) > int(schema["maxLength"]):
+            return False, f"{path}: string longer than maxLength {schema['maxLength']}"
+
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        if "minimum" in schema and float(val) < float(schema["minimum"]):
+            return False, f"{path}: {val} < minimum {schema['minimum']}"
+        if "maximum" in schema and float(val) > float(schema["maximum"]):
+            return False, f"{path}: {val} > maximum {schema['maximum']}"
+
+    if isinstance(val, list):
+        if "minItems" in schema and len(val) < int(schema["minItems"]):
+            return False, f"{path}: array shorter than minItems {schema['minItems']}"
+        if "maxItems" in schema and len(val) > int(schema["maxItems"]):
+            return False, f"{path}: array longer than maxItems {schema['maxItems']}"
+        if isinstance(schema.get("items"), dict):
+            for idx, item in enumerate(val):
+                ok_i, err_i = _validate_json_schema_value(item, schema["items"], f"{path}[{idx}]")
+                if not ok_i:
+                    return False, err_i
+
+    if isinstance(val, dict):
+        req = schema.get("required")
+        if isinstance(req, list):
+            for rk in req:
+                if str(rk) not in val:
+                    return False, f"{path}: missing required key {rk!r}"
+        props = schema.get("properties")
+        if isinstance(props, dict):
+            for pk, pschema in props.items():
+                if pk in val and isinstance(pschema, dict):
+                    ok_p, err_p = _validate_json_schema_value(val[pk], pschema, f"{path}.{pk}")
+                    if not ok_p:
+                        return False, err_p
+            if schema.get("additionalProperties") is False:
+                extra = [k for k in val.keys() if k not in props]
+                if extra:
+                    return False, f"{path}: unexpected additionalProperties {extra!r}"
+    return True, "ok"
 
 
 def _check_assertion(output_text: str, rule: Dict[str, Any]) -> Tuple[bool, str]:
@@ -258,8 +490,15 @@ def _check_assertion(output_text: str, rule: Dict[str, Any]) -> Tuple[bool, str]
         ok = str(val or "") not in output_text
         return ok, f"not_contains({val!r})"
     if kind == "regex":
-        ok = bool(re.search(str(val or ""), output_text))
-        return ok, f"regex({val!r})"
+        pat = str(val or "")
+        safe_ok, safe_reason = _is_safe_regex(pat)
+        if not safe_ok:
+            return False, safe_reason
+        try:
+            ok = bool(re.search(pat, output_text))
+        except re.error as exc:
+            return False, f"invalid_regex({exc})"
+        return ok, f"regex({pat!r})"
     if kind == "json_keys":
         try:
             parsed = json.loads(output_text)
@@ -268,6 +507,16 @@ def _check_assertion(output_text: str, rule: Dict[str, Any]) -> Tuple[bool, str]
             return ok, f"json_keys({req})"
         except ValueError:
             return False, "invalid_json"
+    if kind == "json_schema":
+        schema = val if isinstance(val, dict) else rule.get("schema")
+        if not isinstance(schema, dict):
+            return False, "invalid_json_schema_spec"
+        try:
+            parsed = json.loads(output_text)
+        except ValueError:
+            return False, "invalid_json"
+        ok, detail = _validate_json_schema_value(parsed, schema)
+        return ok, "json_schema_ok" if ok else f"json_schema({detail})"
     return False, f"unknown_assertion({kind})"
 
 
@@ -280,7 +529,9 @@ def run_eval_matrix(
     models: Sequence[str] = ("default",),
 ) -> Dict[str, Any]:
     """Run declarative Promptfoo-style matrix (`prompts x models x cases`) with full denominator accounting."""
-    resolved_prompts = [resolve_prompt(root, r) for r in prompt_refs]
+    root_p = Path(root).resolve()
+    cfg = load_config_fast(root_p)
+    resolved_prompts = [resolve_prompt(root_p, r) for r in prompt_refs]
     rows: List[Dict[str, Any]] = []
     dispositions: Dict[str, int] = {"scored": 0, "error": 0}
     for pr in resolved_prompts:
@@ -309,10 +560,13 @@ def run_eval_matrix(
                         "disposition": "scored",
                         "passed": passed,
                         "checks": [{"passed": ok, "rule": desc} for ok, desc in checks],
-                        "output": scrub_text(out_text, cfg={}, redact_paths=False)[:600],
+                        "output": compliance.scrub_pii_and_secrets_text(out_text, cfg=cfg, redact_paths=True)[:600],
                     })
                 except Exception as exc:  # noqa: BLE001
                     dispositions["error"] += 1
+                    err_clean = compliance.scrub_pii_and_secrets_text(
+                        f"{type(exc).__name__}: {exc}", cfg=cfg, redact_paths=True
+                    )[:500]
                     rows.append({
                         "prompt_ref": pr["resolved_ref"],
                         "prompt_sha256": pr["sha256"],
@@ -320,12 +574,13 @@ def run_eval_matrix(
                         "case_id": cid,
                         "disposition": "error",
                         "passed": False,
-                        "error": f"{type(exc).__name__}: {exc}",
+                        "error": err_clean,
                         "output": "",
                     })
     assigned_total = len(resolved_prompts) * len(models) * len(cases)
     passed_total = sum(1 for r in rows if r["passed"])
     return {
+        "ok": True,
         "schema": SCHEMA_EVAL_MATRIX,
         "assigned_total": assigned_total,
         "dispositions": dispositions,
@@ -361,6 +616,25 @@ def score_conversation_session(
         "goal_passed": goal_ok,
         "checks": checks,
     }
+
+
+def _read_safe_cli_prompt_file(root: Path, file_arg: str) -> str:
+    raw_p = Path(file_arg)
+    if is_reparse_or_symlink(raw_p):
+        raise ValueError(f"refusing symlinked --file input: {file_arg!r}")
+    cfg = load_config_fast(root)
+    if raw_p.is_absolute():
+        resolved = raw_p.resolve()
+        if is_reparse_or_symlink(resolved) or not resolved.is_file():
+            raise FileNotFoundError(f"prompt file not found or unsafe: {file_arg!r}")
+    else:
+        resolved_opt = safe_resolve_under(root, raw_p, allow_missing=False)
+        if resolved_opt is None or not resolved_opt.is_file() or is_reparse_or_symlink(resolved_opt):
+            raise ValueError(f"unsafe or escaping --file path: {file_arg!r}")
+        resolved = resolved_opt
+    if _scrub.path_or_suffix_sensitive(str(resolved), cfg):
+        raise ValueError(f"refusing to read sensitive/sealed --file input: {file_arg!r}")
+    return resolved.read_text(encoding="utf-8")
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -402,31 +676,60 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_p.add_argument("--json", action="store_true", dest="as_json")
 
     args = ap.parse_args(argv)
-    root = Path(args.root).resolve()
-    if args.subcmd == "commit":
-        tpl = Path(args.file).read_text(encoding="utf-8") if args.file else str(args.text or "")
-        out = commit_prompt(root, args.name, tpl, message=args.message, aliases=args.alias)
-    elif args.subcmd == "tag":
-        out = tag_prompt_alias(root, args.name, args.alias, args.version)
-    elif args.subcmd == "resolve":
-        out = resolve_prompt(root, args.ref)
-    elif args.subcmd == "diff":
-        out = diff_prompts(root, args.ref_a, args.ref_b)
-    elif args.subcmd == "list":
-        out = {"prompts": list_prompts(root)}
-    elif args.subcmd == "promote-trace":
-        out = promote_trace_to_dataset(root, trace_id=args.trace_id, dataset_name=args.dataset, span_id=args.span_id, expected=args.expected)
-    else:
+    if not args.subcmd:
         ap.print_help()
         return 2
-    print(json.dumps(out, indent=2, sort_keys=True))
-    return 0
+
+    root = Path(args.root).resolve()
+    as_json = bool(getattr(args, "as_json", False))
+    try:
+        if args.subcmd == "commit":
+            tpl = _read_safe_cli_prompt_file(root, args.file) if args.file else str(args.text or "")
+            out: Dict[str, Any] = commit_prompt(root, args.name, tpl, message=args.message, aliases=args.alias)
+        elif args.subcmd == "tag":
+            out = tag_prompt_alias(root, args.name, args.alias, args.version)
+        elif args.subcmd == "resolve":
+            out = resolve_prompt(root, args.ref)
+        elif args.subcmd == "diff":
+            out = diff_prompts(root, args.ref_a, args.ref_b)
+        elif args.subcmd == "list":
+            out = {"ok": True, "prompts": list_prompts(root)}
+        elif args.subcmd == "promote-trace":
+            out = promote_trace_to_dataset(
+                root,
+                trace_id=args.trace_id,
+                dataset_name=args.dataset,
+                span_id=args.span_id,
+                expected=args.expected,
+            )
+        else:
+            ap.print_help()
+            return 2
+    except (ValueError, FileNotFoundError, KeyError, OSError) as exc:
+        out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    if as_json:
+        print(json.dumps(out, indent=2, sort_keys=True))
+    else:
+        if not out.get("ok"):
+            print(f"ERROR: {out.get('error')}", file=sys.stderr)
+        elif args.subcmd == "diff":
+            print(out.get("diff") or f"(identical: {out.get('from')} == {out.get('to')})")
+        elif args.subcmd == "resolve":
+            print(f"{out.get('resolved_ref')} ({str(out.get('sha256') or '')[:12]})\n{out.get('template', '')}")
+        elif args.subcmd == "list":
+            for item in out.get("prompts") or []:
+                print(f"{item['name']} v{item['latest_version']} sha={str(item.get('latest_sha256') or '')[:10]} aliases={item.get('aliases')}")
+        else:
+            print(json.dumps(out, sort_keys=True))
+    return 0 if out.get("ok") else 1
 
 
 __all__ = [
     "SCHEMA_PROMPT_VERSION",
     "SCHEMA_REGRESSION_CASE",
     "SCHEMA_EVAL_MATRIX",
+    "MAX_REGEX_PATTERN_LEN",
     "commit_prompt",
     "tag_prompt_alias",
     "resolve_prompt",
@@ -437,3 +740,6 @@ __all__ = [
     "score_conversation_session",
     "main",
 ]
+
+if __name__ == "__main__":
+    raise SystemExit(main())

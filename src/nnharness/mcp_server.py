@@ -9,7 +9,7 @@ Hard security invariants:
 - Auto-detects both `Content-Length` framed JSON-RPC (with arbitrary preceding headers such as
   `Content-Type`) and newline-delimited JSON-RPC over stdio with strict DoS/depth/header caps.
 
-Exposes 19 strictly read-only tools, 4 workflow prompts, 6 RFC 6570 resource templates,
+Exposes 21 strictly read-only tools, 4 workflow prompts, 6 RFC 6570 resource templates,
 13 static resources, and bounded `completion/complete` argument autocompletion.
 
 Python 3.8+, pure standard library only.
@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import fnmatch
+import hmac
 import http.server
 import io
 import ipaddress
@@ -27,9 +28,11 @@ import math
 import os
 import platform
 import re
+import secrets
 import shutil
 import socket
 import sys
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -3445,6 +3448,12 @@ def handle_request(
                     ERR_METHOD_NOT_FOUND,
                     f"Tool {tname!r} is not enabled by --tools filter (enabled: {sorted(filt_tuple)})",
                 )
+            if filt_tuple is None and eff_profile == "core" and tname not in active_tool_names:
+                raise RpcError(
+                    ERR_METHOD_NOT_FOUND,
+                    f"Tool {tname!r} is not enabled under --profile core "
+                    f"(active: {sorted(active_tool_names)}; call nn_tool_catalog or restart with --profile full)",
+                )
             _validate_tool_args(tname, targs)
             try:
                 if tname == "nn_tool_catalog":
@@ -3742,13 +3751,63 @@ def parse_http_bind(spec: Optional[str]) -> Tuple[str, int]:
     return host, port
 
 
-def _origin_is_loopback(origin_header: str) -> bool:
+_LOOPBACK_HOST_NAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+_SAFE_MCP_HEADER_VAL_RE = re.compile(r"^[A-Za-z0-9_./-]{1,64}$")
+_MAX_MCP_HTTP_CONCURRENCY = 32
+
+
+def _is_allowed_host_header(host_header: Optional[str], bound_host: str = DEFAULT_HTTP_HOST) -> bool:
+    """Reject non-loopback HTTP `Host` headers to prevent DNS-rebinding attacks."""
+    if not isinstance(host_header, str):
+        return False
+    raw = host_header.strip()
+    if not raw or any(ch in raw for ch in (" ", "\t", "\r", "\n", "/", "@", "\\")):
+        return False
+    if raw.startswith("["):
+        end = raw.find("]")
+        if end < 0:
+            return False
+        hostname = raw[1:end].lower()
+        rest = raw[end + 1:]
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return False
+    elif ":" in raw:
+        hostname, port_s = raw.split(":", 1)
+        hostname = hostname.lower()
+        if not port_s.isdigit():
+            return False
+    else:
+        hostname = raw.lower()
+    allowed = set(_LOOPBACK_HOST_NAMES)
+    bh = str(bound_host or "").strip().lower().strip("[]")
+    if bh and bh not in ("0.0.0.0", "::"):  # noqa: S104  # exclusion check, not binding
+        allowed.add(bh)
+    if hostname in allowed:
+        return True
     try:
-        parsed = urllib.parse.urlparse(str(origin_header).strip())
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
+
+
+def _origin_is_loopback(origin_header: str, bound_port: Optional[int] = None) -> bool:
+    """Validate loopback `Origin` header, pinning exact server port when `bound_port` is provided."""
+    try:
+        raw = str(origin_header).strip()
+        if not raw or raw.lower() == "null":
+            return False
+        parsed = urllib.parse.urlparse(raw)
         if parsed.scheme not in ("http", "https"):
             return False
         host = parsed.hostname
-        return host is not None and bool(host) and is_loopback_host(host)
+        if not host or not is_loopback_host(host):
+            return False
+        if bound_port is not None:
+            origin_port = parsed.port
+            eff_port = origin_port if origin_port is not None else (443 if parsed.scheme == "https" else 80)
+            if int(eff_port) != int(bound_port):
+                return False
+        return True
     except ValueError:
         return False
 
@@ -3761,6 +3820,7 @@ def create_http_server(
     profile: str = "full",
     tools_filter: Optional[Sequence[str]] = None,
     allow_non_loopback: bool = False,
+    auth_token: Optional[str] = None,
 ) -> http.server.ThreadingHTTPServer:
     """Create a loopback-enforced, strictly read-only MCP Streamable HTTP (`POST /mcp`) server."""
     if not is_loopback_host(host) and not allow_non_loopback:
@@ -3773,9 +3833,15 @@ def create_http_server(
     active_tools = select_tools(profile=profile, tools_filter=filt_tuple)
     eff_profile = "custom" if filt_tuple is not None else str(profile or "full").strip().lower()
     enforce_loopback_origin = is_loopback_host(host)
+    req_sem = threading.BoundedSemaphore(_MAX_MCP_HTTP_CONCURRENCY)
+
+    eff_token: Optional[str] = str(auth_token).strip() if isinstance(auth_token, str) and auth_token.strip() else None
+    if not enforce_loopback_origin and not eff_token:
+        eff_token = secrets.token_urlsafe(32)
 
     class _MCPHttpHandler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 15.0  # Slowloris defense
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
@@ -3787,7 +3853,10 @@ def create_http_server(
             *,
             extra_headers: Optional[Dict[str, str]] = None,
             proto_version: Optional[str] = None,
+            close_conn: bool = False,
         ) -> None:
+            if close_conn or status in (400, 411, 413):
+                self.close_connection = True
             body = b"" if obj is None else json.dumps(obj, separators=(",", ":"), default=str).encode("utf-8")
             self.send_response(status)
             if obj is not None:
@@ -3795,26 +3864,83 @@ def create_http_server(
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-NN-Read-Only", "true")
-            self.send_header("MCP-Protocol-Version", proto_version or PROTOCOL_VERSION)
-            for hk, hv in (extra_headers or {}).items():
-                if hv:
-                    self.send_header(hk, hv)
+            safe_proto = (
+                proto_version
+                if (isinstance(proto_version, str) and _SAFE_MCP_HEADER_VAL_RE.match(proto_version))
+                else PROTOCOL_VERSION
+            )
+            self.send_header("MCP-Protocol-Version", safe_proto)
+            hdrs_out = dict(extra_headers or {})
+            if self.close_connection and "Connection" not in hdrs_out:
+                hdrs_out["Connection"] = "close"
+            for hk, hv in hdrs_out.items():
+                if not hv:
+                    continue
+                if any(ch in hk or ch in hv for ch in ("\r", "\n", "\x00")):
+                    raise ValueError(f"CRLF/NUL injection rejected in HTTP header {hk!r}")
+                self.send_header(hk, hv)
             self.end_headers()
             if body:
                 self.wfile.write(body)
 
-        def _check_origin(self) -> bool:
-            origin = self.headers.get("Origin")
-            if enforce_loopback_origin and origin and not _origin_is_loopback(origin):
+        def _run_bounded(self, fn: Callable[[], None]) -> None:
+            if not req_sem.acquire(blocking=False):
+                self._send_json(
+                    503,
+                    _rpc_err(None, ERR_INTERNAL, f"Server busy (max {_MAX_MCP_HTTP_CONCURRENCY} concurrent requests)"),
+                    extra_headers={"Retry-After": "2"},
+                    close_conn=True,
+                )
+                return
+            try:
+                fn()
+            finally:
+                req_sem.release()
+
+        def _check_host_header(self) -> bool:
+            if enforce_loopback_origin and not _is_allowed_host_header(self.headers.get("Host"), bound_host=host):
                 self._send_json(
                     403,
-                    _rpc_err(None, ERR_INVALID_REQUEST, "Forbidden cross-origin request to loopback MCP server"),
+                    _rpc_err(None, ERR_INVALID_REQUEST, "Forbidden Host header (loopback access only; DNS rebinding blocked)"),
+                    close_conn=True,
+                )
+                return False
+            return True
+
+        def _check_origin(self) -> bool:
+            origin = self.headers.get("Origin")
+            if enforce_loopback_origin and origin is not None:
+                srv_addr = self.server.server_address
+                bound_port: Optional[int] = int(srv_addr[1]) if isinstance(srv_addr, tuple) and len(srv_addr) >= 2 else None
+                if not _origin_is_loopback(origin, bound_port=bound_port):
+                    self._send_json(
+                        403,
+                        _rpc_err(None, ERR_INVALID_REQUEST, "Forbidden cross-origin or unpinned-port Origin header"),
+                        close_conn=True,
+                    )
+                    return False
+            return True
+
+        def _check_auth(self) -> bool:
+            if not eff_token:
+                return True
+            auth_hdr = self.headers.get("Authorization") or ""
+            provided = auth_hdr[7:].strip() if auth_hdr.startswith("Bearer ") else ""
+            if not provided or not hmac.compare_digest(provided.encode("utf-8"), eff_token.encode("utf-8")):
+                self._send_json(
+                    401,
+                    _rpc_err(None, ERR_INVALID_REQUEST, "Missing or invalid Authorization: Bearer <token>"),
+                    extra_headers={"WWW-Authenticate": 'Bearer realm="nn-mcp"'},
+                    close_conn=True,
                 )
                 return False
             return True
 
         def do_GET(self) -> None:  # noqa: N802
-            if not self._check_origin():
+            self._run_bounded(self._do_get_impl)
+
+        def _do_get_impl(self) -> None:
+            if not self._check_host_header() or not self._check_origin() or not self._check_auth():
                 return
             path = urllib.parse.urlsplit(self.path).path
             if path == "/health":
@@ -3841,7 +3967,10 @@ def create_http_server(
             self._send_json(404, _rpc_err(None, ERR_METHOD_NOT_FOUND, f"Not found: {path}"))
 
         def do_POST(self) -> None:  # noqa: N802
-            if not self._check_origin():
+            self._run_bounded(self._do_post_impl)
+
+        def _do_post_impl(self) -> None:
+            if not self._check_host_header() or not self._check_origin() or not self._check_auth():
                 return
             path = urllib.parse.urlsplit(self.path).path
             if path not in ("/mcp", "/mcp/"):
@@ -3857,16 +3986,25 @@ def create_http_server(
                         ERR_INVALID_REQUEST,
                         f"Unsupported MCP-Protocol-Version header {hdr_proto!r}; supported: {list(SUPPORTED_PROTOCOL_VERSIONS)}",
                     ),
+                    close_conn=True,
                 )
                 return
 
             cl_raw = (self.headers.get("Content-Length") or "").strip()
             if not cl_raw.isdigit():
-                self._send_json(411, _rpc_err(None, ERR_INVALID_REQUEST, "Valid Content-Length header required"))
+                self._send_json(
+                    411,
+                    _rpc_err(None, ERR_INVALID_REQUEST, "Valid Content-Length header required"),
+                    close_conn=True,
+                )
                 return
             cl = int(cl_raw)
             if cl > MAX_MESSAGE_BYTES:
-                self._send_json(413, _rpc_err(None, ERR_INVALID_REQUEST, f"Request body exceeds {MAX_MESSAGE_BYTES} bytes"))
+                self._send_json(
+                    413,
+                    _rpc_err(None, ERR_INVALID_REQUEST, f"Request body exceeds {MAX_MESSAGE_BYTES} bytes"),
+                    close_conn=True,
+                )
                 return
 
             body = self.rfile.read(cl)
@@ -3875,11 +4013,15 @@ def create_http_server(
                     raise ValueError(f"JSON nesting depth exceeds safety cap ({MAX_JSON_DEPTH})")
                 req = safe_json_loads(body, max_bytes=MAX_MESSAGE_BYTES)
             except (UnicodeDecodeError, ValueError, RecursionError) as exc:
-                self._send_json(400, _rpc_err(None, ERR_PARSE, f"Parse error: {exc}"))
+                self._send_json(400, _rpc_err(None, ERR_PARSE, f"Parse error: {exc}"), close_conn=True)
                 return
 
             if not isinstance(req, dict):
-                self._send_json(400, _rpc_err(None, ERR_INVALID_REQUEST, "JSON-RPC request must be a JSON object"))
+                self._send_json(
+                    400,
+                    _rpc_err(None, ERR_INVALID_REQUEST, "JSON-RPC request must be a JSON object"),
+                    close_conn=True,
+                )
                 return
 
             req_method = req.get("method")
@@ -3896,6 +4038,7 @@ def create_http_server(
                         ERR_INVALID_REQUEST,
                         f"Mcp-Method header ({hdr_method!r}) does not match JSON-RPC method ({req_method!r})",
                     ),
+                    close_conn=True,
                 )
                 return
 
@@ -3908,6 +4051,7 @@ def create_http_server(
                         ERR_INVALID_REQUEST,
                         f"Mcp-Name header ({hdr_name!r}) does not match request name ({req_name!r})",
                     ),
+                    close_conn=True,
                 )
                 return
 
@@ -3919,9 +4063,9 @@ def create_http_server(
                 transport="streamable-http",
             )
             out_headers: Dict[str, str] = {}
-            if isinstance(req_method, str) and req_method:
+            if isinstance(req_method, str) and _SAFE_MCP_HEADER_VAL_RE.match(req_method):
                 out_headers["Mcp-Method"] = req_method
-            if req_name:
+            if isinstance(req_name, str) and _SAFE_MCP_HEADER_VAL_RE.match(req_name):
                 out_headers["Mcp-Name"] = req_name
             resp_proto = hdr_proto or PROTOCOL_VERSION
             if isinstance(resp, dict) and isinstance(resp.get("result"), dict):
@@ -3934,6 +4078,11 @@ def create_http_server(
             self._send_json(200, resp, extra_headers=out_headers, proto_version=resp_proto)
 
         def _reject_mutation_verb(self) -> None:
+            self._run_bounded(self._reject_mutation_verb_impl)
+
+        def _reject_mutation_verb_impl(self) -> None:
+            if not self._check_host_header() or not self._check_origin() or not self._check_auth():
+                return
             self._send_json(
                 405,
                 _rpc_err(None, ERR_METHOD_NOT_FOUND, f"HTTP {self.command} forbidden: nn mcp is strictly read-only"),
@@ -3955,8 +4104,11 @@ def create_http_server(
         allow_reuse_address = True
         daemon_threads = True
         address_family = socket.AF_INET6 if is_ipv6 else socket.AF_INET
+        auth_token: Optional[str] = eff_token
 
-    return _ReusableThreadingHTTPServer((bind_host, int(port)), _MCPHttpHandler)
+    srv = _ReusableThreadingHTTPServer((bind_host, int(port)), _MCPHttpHandler)
+    srv.auth_token = eff_token
+    return srv
 
 
 def serve_http(
@@ -3967,6 +4119,7 @@ def serve_http(
     profile: str = "full",
     tools_filter: Optional[Sequence[str]] = None,
     allow_non_loopback: bool = False,
+    auth_token: Optional[str] = None,
 ) -> int:
     """Run the loopback-only MCP Streamable HTTP server until interrupted."""
     srv = create_http_server(
@@ -3976,7 +4129,12 @@ def serve_http(
         profile=profile,
         tools_filter=tools_filter,
         allow_non_loopback=allow_non_loopback,
+        auth_token=auth_token,
     )
+    tok = getattr(srv, "auth_token", None)
+    if tok and not auth_token:
+        sys.stderr.write(f"nn mcp --http bearer token (memory-only, required for non-loopback): {tok}\n")
+        sys.stderr.flush()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
@@ -4014,7 +4172,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument(
         "--allow-non-loopback",
         action="store_true",
-        help="Explicitly allow binding --http to a non-loopback address (refused by default).",
+        help="Explicitly allow binding --http to a non-loopback address (refused by default; enforces Bearer token).",
+    )
+    ap.add_argument(
+        "--token",
+        default=None,
+        help="Optional Bearer token required via Authorization header on --http (auto-generated when --allow-non-loopback).",
     )
     args = ap.parse_args(argv)
 
@@ -4035,6 +4198,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 profile=args.profile,
                 tools_filter=filt,
                 allow_non_loopback=bool(args.allow_non_loopback),
+                auth_token=args.token,
             )
         except ValueError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)

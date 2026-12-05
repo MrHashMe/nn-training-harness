@@ -31,6 +31,7 @@ import http.client
 import json
 import os
 import random
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -601,16 +602,50 @@ def test_p3_frontier_cluster_handbook_thin_recipes() -> None:
         )
 
         # 4d. Harness Handbook + Thin Install Mode + External Adapters (PostTrainBench v1.2, MLE-bench, TorchFT)
+        from nnharness.version import VERSION
+
         hb = handbook.generate_handbook(REPO)
         thin_dir = root / "thin_proj"
         thin_dir.mkdir()
         _init_git(thin_dir)
-        r_thin = subprocess.run(
-            [sys.executable, str(REPO / "install.py"), "--target", str(thin_dir), "--mode", "thin", "--agents", "claude"],
+        # Negative check when `nnharness` is NOT installed in the base interpreter without PYTHONPATH
+        env_no_pp = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        probe_no_pp = subprocess.run(
+            [sys.executable, "-c", "import nnharness"],
             capture_output=True,
             text=True,
+            env=env_no_pp,
+            timeout=15,
+        )
+        thin_neg_ok = True
+        if probe_no_pp.returncode != 0:
+            thin_neg_dir = root / "thin_neg_proj"
+            thin_neg_dir.mkdir()
+            _init_git(thin_neg_dir)
+            r_thin_neg = subprocess.run(
+                [sys.executable, str(REPO / "install.py"), "--target", str(thin_neg_dir), "--mode", "thin", "--agents", "claude", "--python-cmd", sys.executable],
+                capture_output=True,
+                text=True,
+                env=env_no_pp,
+                timeout=60,
+            )
+            thin_neg_ok = (r_thin_neg.returncode != 0) and (not (thin_neg_dir / ".claude" / "nnharness_thin_pin.json").exists())
+
+        thin_env = dict(os.environ, PYTHONPATH=str(REPO / "src"))
+        r_thin = subprocess.run(
+            [sys.executable, str(REPO / "install.py"), "--target", str(thin_dir), "--mode", "thin", "--agents", "claude", "--mcp", "--python-cmd", sys.executable],
+            capture_output=True,
+            text=True,
+            env=thin_env,
             timeout=60,
         )
+        thin_pin_p = thin_dir / ".claude" / "nnharness_thin_pin.json"
+        thin_pin = json.loads(thin_pin_p.read_text(encoding="utf-8")) if thin_pin_p.is_file() else {}
+        thin_mcp_p = thin_dir / ".mcp.json"
+        thin_mcp = json.loads(thin_mcp_p.read_text(encoding="utf-8")) if thin_mcp_p.is_file() else {}
+        thin_mcp_args = ((thin_mcp.get("mcpServers") or {}).get("nn-training") or {}).get("args") or []
+        thin_skill_p = thin_dir / ".claude" / "skills" / "nn-training" / "SKILL.md"
+        thin_skill_txt = thin_skill_p.read_text(encoding="utf-8") if thin_skill_p.is_file() else ""
         sys.path.insert(0, str(REPO / "recipes" / "posttrainbench"))
         sys.path.insert(0, str(REPO / "recipes" / "mlebench"))
         sys.path.insert(0, str(REPO / "recipes" / "cluster"))
@@ -654,13 +689,313 @@ def test_p3_frontier_cluster_handbook_thin_recipes() -> None:
         check(
             "v9.p3.handbook_thin_adapters",
             hb["counts"]["cli_commands"] >= 70
+            and thin_neg_ok
             and r_thin.returncode == 0
-            and (thin_dir / ".claude" / "nnharness_thin_pin.json").is_file()
+            and thin_pin_p.is_file()
+            and thin_pin.get("nnharness_version") == VERSION
+            and "-m" in thin_mcp_args and "nnharness.mcp_server" in thin_mcp_args
+            and "nn " in thin_skill_txt and "expctl.py" not in thin_skill_txt
             and not (thin_dir / ".claude" / "nnharness").exists()
             and (not ptb_bad["eligible"]) and ptb_ok["eligible"] and ptb_ok["verified_score"] == 0.8
             and mle_res["medal"] == "silver"
             and tb.summary()["peer_recoveries"] == 1,
-            f"cli={hb['counts']['cli_commands']} thin_ok={r_thin.returncode == 0} medal={mle_res['medal']}",
+            f"cli={hb['counts']['cli_commands']} thin_ok={r_thin.returncode == 0} thin_neg_ok={thin_neg_ok} medal={mle_res['medal']}",
+        )
+
+
+def test_v91_fortress_cli_and_fixes() -> None:
+    print("== 5. v9.1 Fortress CLI Parity, SQLite/Query, SLSA/Salted, Protection, Cards, SDC & MCGS ==")
+    from nnharness import cards, compliance, mcgs, mirrors, protection, query, telemetry
+    from nnharness.version import VERSION
+
+    with tempfile.TemporaryDirectory(prefix="nn-v91-fortress-") as td:
+        root = Path(td)
+        (root / ".claude" / "state").mkdir(parents=True)
+        (root / ".claude" / "nn-training.json").write_text(json.dumps({"runs_dir": "runs"}), encoding="utf-8")
+
+        # 5.1 Real CLI subprocess smoke for ALL 9 v9 CLI commands + expctl.py delegation
+        cli_env = dict(os.environ, PYTHONPATH=str(REPO / "src"))
+        runs_json = root / "budget_runs.json"
+        runs_json.write_text(
+            json.dumps([{"duration_s": 120, "tokens": 500, "usd": 0.12}, {"duration_s": 60, "state": "failed", "is_retry": True}]),
+            encoding="utf-8",
+        )
+        outcomes_json = root / "denom_outcomes.json"
+        outcomes_json.write_text(
+            json.dumps({"a": {"passed": True}, "b": {"passed": True}, "c": {"disposition": "timeout"}}),
+            encoding="utf-8",
+        )
+        hb_tmp = root / "hb_repo"
+        hb_tmp.mkdir()
+
+        cli_cmds = [
+            ["sweep", "--help"],
+            ["cache", "--help"],
+            ["prompts", "--help"],
+            ["team-sync", "--help"],
+            ["bisect", "--help"],
+            ["reliability", "budget", "--input", str(runs_json), "--json"],
+            ["evolve-harness", "--help"],
+            ["handbook", "--root", str(hb_tmp)],
+            ["eval-audit", "--help"],
+            ["eval-audit", "denominator", "--assigned", "a,b,c", "--outcomes", str(outcomes_json), "--json"],
+        ]
+        cli_results: List[subprocess.CompletedProcess[str]] = []
+        for args_list in cli_cmds:
+            cli_results.append(
+                subprocess.run(
+                    [sys.executable, "-m", "nnharness.cli"] + args_list,
+                    capture_output=True,
+                    text=True,
+                    env=cli_env,
+                    timeout=30,
+                )
+            )
+        bud_doc = json.loads(cli_results[5].stdout) if cli_results[5].returncode == 0 else {}
+        hb_doc = json.loads(cli_results[7].stdout) if cli_results[7].returncode == 0 else {}
+        den_doc = json.loads(cli_results[9].stdout) if cli_results[9].returncode == 0 else {}
+
+        expctl_py = str(REPO / ".claude" / "skills" / "nn-training" / "scripts" / "expctl.py")
+        expctl_cmds = [
+            ["sweep", "--help"],
+            ["cache", "--help"],
+            ["handbook", "--root", str(hb_tmp)],
+            ["eval-audit", "--help"],
+        ]
+        exp_results = [
+            subprocess.run(
+                [sys.executable, expctl_py] + args_list,
+                capture_output=True,
+                text=True,
+                env=cli_env,
+                timeout=30,
+            )
+            for args_list in expctl_cmds
+        ]
+        check(
+            "v91.cli_and_expctl_9_commands",
+            all(r.returncode == 0 for r in cli_results)
+            and bud_doc.get("ok") is True and bud_doc.get("total_runs") == 2
+            and hb_doc.get("ok") is True
+            and abs(float(den_doc.get("pass_rate_assigned") or 0.0) - (2.0 / 3.0)) < 1e-5
+            and den_doc.get("pass_rate_scored_only") == 1.0
+            and all(r.returncode == 0 for r in exp_results),
+            f"cli_ok={sum(1 for r in cli_results if r.returncode == 0)}/{len(cli_results)} expctl_ok={sum(1 for r in exp_results if r.returncode == 0)}/{len(exp_results)}",
+        )
+
+        # 5.2 mirrors.init_db(conn) preserves DELETE journal mode when db_path=None
+        db_del = root / "delete_mode.sqlite"
+        conn = sqlite3.connect(str(db_del))
+        try:
+            conn.execute("PRAGMA journal_mode = DELETE")
+            mirrors.init_db(conn)
+            jm_after = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+        finally:
+            conn.close()
+        check("v91.mirrors_init_db_preserves_delete", jm_after == "delete", f"journal_mode={jm_after}")
+
+        # 5.3 query.query_runs returns true total_matched > limit (6 runs with LIMIT 2 -> len==2, total_matched==6)
+        for i in range(6):
+            rid = f"r{i}"
+            rdir = root / "runs" / rid
+            rdir.mkdir(parents=True)
+            val = 0.20 + 0.05 * i
+            (rdir / "manifest.json").write_text(json.dumps({"run_id": rid, "name": rid, "created_ts": 2000.0 + i}), encoding="utf-8")
+            (rdir / "result.json").write_text(json.dumps({"state": "completed", "latest": {"val/loss": val}, "best": {"metric": "val/loss", "value": val}}), encoding="utf-8")
+            (rdir / "score.json").write_text(json.dumps({"status": "ok", "value": val, "metric": "val/loss", "direction": "minimize", "constraints_ok": True}), encoding="utf-8")
+        mirrors.sync_project(root, root / "runs" / "metrics.sqlite")
+        q_lim = query.query_runs(root, "state == 'completed' ORDER BY metric_value ASC LIMIT 2")
+        check(
+            "v91.query_true_total_matched",
+            len(q_lim.get("runs") or []) == 2 and q_lim.get("total_matched") == 6,
+            f"returned={len(q_lim.get('runs') or [])} total_matched={q_lim.get('total_matched')}",
+        )
+
+        # 5.4 compliance.make_salted_commitment / verify_salted_commitment & export_in_toto_slsa_v12_bundle
+        payload = {"subject": "record-42", "label": "positive"}
+        comm = compliance.make_salted_commitment(payload)
+        ok_comm = compliance.verify_salted_commitment(payload, comm["salt_hex"], comm["commitment_sha256"])
+        bad_comm = compliance.verify_salted_commitment({"subject": "record-99"}, comm["salt_hex"], comm["commitment_sha256"])
+        slsa = compliance.export_in_toto_slsa_v12_bundle(
+            root,
+            run_id="r0",
+            environment_attestation={"tee_type": "nvidia-blackwell-cc", "measurement": "deadbeef"},
+        )
+        stmt = slsa.get("statement") or {}
+        pred = stmt.get("predicate") or {}
+        dsse = slsa.get("dsse") or {}
+        env_att = pred.get("environment_attestation") or {}
+        check(
+            "v91.compliance_salted_and_slsa_v12",
+            ok_comm and (not bad_comm)
+            and slsa.get("ok") is True
+            and dsse.get("payloadType") == "application/vnd.in-toto+json"
+            and bool(dsse.get("payload"))
+            and str(stmt.get("predicateType") or "").startswith("https://slsa.dev/provenance/v1")
+            and env_att.get("provided") is True
+            and env_att.get("tee_type") == "nvidia-blackwell-cc"
+            and ((pred.get("buildDefinition") or {}).get("internalParameters") or {}).get("harness_version") == VERSION,
+            f"predicate={stmt.get('predicateType')} tee={env_att.get('tee_type')}",
+        )
+
+        # 5.5 protection.detect_protection_level honest Windows level==2 for windows-acl + recover_orphaned_windows_acls
+        wproj = root / "win_acl_proj"
+        (wproj / ".claude" / "hooks").mkdir(parents=True)
+        (wproj / ".claude" / "state").mkdir(parents=True)
+        (wproj / ".claude" / "hooks" / "nn_guard.py").write_text("# stub\n", encoding="utf-8")
+        (wproj / ".claude" / "hooks" / "nn_posttool.py").write_text("# stub\n", encoding="utf-8")
+        (wproj / ".claude" / "settings.json").write_text(
+            json.dumps({"hooks": {"PreToolUse": [{"command": "nn_guard.py"}], "PostToolUse": [{"command": "nn_posttool.py"}]}}),
+            encoding="utf-8",
+        )
+        (wproj / ".claude" / "state" / "frozen-hashes.json").write_text(json.dumps({"bundle_hash": "a" * 64, "files": {}}), encoding="utf-8")
+        wcfg = {"runs_dir": "runs", "frozen_paths": ["eval.py"], "sandbox": {"mode": "windows-acl"}}
+        (wproj / ".claude" / "nn-training.json").write_text(json.dumps(wcfg), encoding="utf-8")
+        pinfo = protection.detect_protection_level(wproj, wcfg)
+        rec_clean = protection.recover_orphaned_windows_acls(wproj, apply=False)
+        (wproj / ".claude" / "state" / "windows-acl-journal.json").write_text(
+            json.dumps([{"pid": 99999999, "path": str(wproj / "sealed.csv"), "principal": "tester"}]),
+            encoding="utf-8",
+        )
+        rec = protection.recover_orphaned_windows_acls(wproj, apply=False)
+        lvl_ok = (pinfo["level"] == 2) if os.name == "nt" else (pinfo["level"] <= 2)
+        check(
+            "v91.protection_windows_acl_level2_and_recovery",
+            lvl_ok
+            and rec_clean.get("ok") is True
+            and rec_clean.get("orphaned") == []
+            and rec.get("ok") is False
+            and rec.get("journal_exists") is True
+            and rec.get("applied") is False
+            and len(rec.get("orphaned") or []) == 1
+            and rec.get("restored") == []
+            and rec.get("errors") == [],
+            f"level={pinfo['level']} orphaned={len(rec.get('orphaned') or [])}",
+        )
+
+        # 5.6 cards.generate_card includes 3-Axis Assurance Vector
+        card_res = cards.generate_card(root, fmt="md")
+        card_md = str(card_res.get("content") or "")
+        check(
+            "v91.cards_3_axis_assurance_vector",
+            card_res.get("ok") is True
+            and "3-Axis Assurance Vector" in card_md
+            and "Procedural Integrity" in card_md
+            and "Statistical / Epistemic Health" in card_md
+            and "Unfrozen Surface" in card_md
+            and isinstance(card_res.get("assurance_vector"), dict),
+            f"axes={list((card_res.get('assurance_vector') or {}).keys())}",
+        )
+
+        # 5.7 telemetry.classify_spike_batch_vs_sdc
+        c_toxic = telemetry.classify_spike_batch_vs_sdc(500, {"spike_reproduced": True, "batch_id": "b-42", "precision": "nvfp4"})
+        c_sdc = telemetry.classify_spike_batch_vs_sdc(500, {"spike_reproduced": False, "node": "gpu-node-09", "precision": "fp8"})
+        check(
+            "v91.telemetry_spike_batch_vs_sdc",
+            c_toxic.get("ok") is True
+            and c_toxic.get("classification") == "toxic_data_batch"
+            and c_toxic.get("quarantine_batch") is True
+            and c_sdc.get("ok") is True
+            and c_sdc.get("classification") == "hardware_sdc_suspect"
+            and c_sdc.get("quarantine_node") is True
+            and c_sdc.get("slurm_exclude_hint") == "--exclude=gpu-node-09",
+            f"reproduced={c_toxic.get('classification')} non_repro={c_sdc.get('classification')}",
+        )
+
+        # 5.8 nnloop --topology mcgs --self-challenge --max-disk-gb 50 + McgsGraphSearch.from_dict() + ThinkAgain prefix stability
+        import nnloop  # type: ignore[import-not-found]
+
+        captured_args: List[Any] = []
+        orig_cmd_run = nnloop.cmd_run
+
+        def _capture_cmd_run(a: Any, is_resume: bool) -> int:
+            captured_args.append((a, is_resume))
+            return 0
+
+        nnloop.cmd_run = _capture_cmd_run
+        try:
+            rc_loop = nnloop.main(["start", "--campaign", "c1", "--topology", "mcgs", "--self-challenge", "--max-disk-gb", "50"])
+        finally:
+            nnloop.cmd_run = orig_cmd_run
+
+        parsed_ok = (
+            rc_loop == 0
+            and len(captured_args) == 1
+            and captured_args[0][0].topology == "mcgs"
+            and captured_args[0][0].self_challenge is True
+            and captured_args[0][0].max_disk_gb == 50.0
+        )
+
+        g1 = mcgs.McgsGraphSearch(direction="minimize", exploration_c=1.5)
+        g1.add_node("root", score=1.0, commit="aaaa111", tags=["base"], changed_files=["train.py"])
+        g1.add_node("n_opt", parent_ids=["root"], score=0.82, commit="bbbb222", tags=["opt"], changed_files=["opt.py"])
+        g1.add_node("n_arch", parent_ids=["root"], score=0.80, commit="cccc333", tags=["arch"], changed_files=["attn.py"])
+        g2 = mcgs.McgsGraphSearch.from_dict(g1.to_dict())
+        pair2 = g2.select_crossover_pair()
+        mcgs_rt_ok = (
+            g2.direction == g1.direction
+            and g2.total_visits == g1.total_visits
+            and set(g2.nodes.keys()) == {"root", "n_opt", "n_arch"}
+            and pair2 is not None
+            and {pair2[0]["id"], pair2[1]["id"]} == {"n_opt", "n_arch"}
+        )
+
+        ch = mcgs.ThinkAgainChallenger(stall_window=3)
+        keep_eval = ch.evaluate_intervention(
+            [{"status": "keep", "files": ["train.py"]}, {"status": "keep", "files": ["train.py"]}, {"status": "keep", "files": ["train.py"]}],
+            best_score=0.75,
+        )
+        stall_eval = ch.evaluate_intervention(
+            [{"status": "discard", "files": ["train.py"], "title": "a"}, {"status": "crash", "files": ["train.py"], "title": "b"}, {"status": "discard", "files": ["train.py"], "title": "c"}],
+            best_score=0.75,
+        )
+        # Verify ThinkAgain intervention lives strictly in volatile suffix (KV-cache prefix stability!)
+        lp_dir = root / "experiments" / "loop" / "c1"
+        lp_dir.mkdir(parents=True)
+        (lp_dir / "ledger.jsonl").write_text("", encoding="utf-8")
+        stub_loop = object.__new__(nnloop.Campaign)
+        stub_loop.root = root
+        stub_loop.dir = lp_dir
+        stub_loop.lesson_store = None
+        stub_loop.meta_scratchpad = None
+        stub_loop.topology = "mcgs"
+        stub_loop.mcgs = None
+        stub_loop.self_challenge_enabled = True
+        stub_loop._last_prompt_prefix = None
+        stub_loop.st = {
+            "base_commit": "aaaa111",
+            "baseline": {"mean": 0.75},
+            "start_mean": 1.0,
+            "margin": 0.01,
+            "hypotheses": [],
+            "notes": "",
+            "env_note": "test-env",
+            "self_challenge": True,
+        }
+        stub_loop.L = {
+            "task": "minimize val loss",
+            "train_command": ["python", "train.py"],
+            "editable_paths": ["train.py"],
+            "run_budget_s": 60,
+            "direction": "minimize",
+            "seeds": [0, 1],
+        }
+        stub_loop.curve = lambda: ""  # type: ignore[method-assign]
+        stub_loop.lineage = lambda: {"aaaa111"}  # type: ignore[method-assign]
+        pref_no_ch, suf_no_ch = stub_loop._build_worker_prompt_parts(self_challenge_ctx=keep_eval)
+        pref_ch, suf_ch = stub_loop._build_worker_prompt_parts(self_challenge_ctx=stall_eval)
+        prefix_stable_ok = (
+            (not keep_eval["trigger"])
+            and stall_eval["trigger"] is True
+            and pref_no_ch == pref_ch
+            and "self_challenge_intervention" not in pref_ch
+            and "self_challenge_intervention" not in suf_no_ch
+            and "self_challenge_intervention" in suf_ch
+        )
+        check(
+            "v91.nnloop_mcgs_roundtrip_and_prefix_stability",
+            parsed_ok and mcgs_rt_ok and prefix_stable_ok,
+            f"parsed={parsed_ok} mcgs_rt={mcgs_rt_ok} prefix_stable={prefix_stable_ok}",
         )
 
 
@@ -669,6 +1004,7 @@ def main() -> int:
     test_p1_scale_sweep_sdk_webui()
     test_p2_eval_reliability_prompts_sync_cas_bisect_gov()
     test_p3_frontier_cluster_handbook_thin_recipes()
+    test_v91_fortress_cli_and_fixes()
     print(f"\nRESULT (v9_apex_suite): {'ALL PASS' if not FAIL else f'{len(FAIL)} FAILURES'} ({PASS} passed, {len(FAIL)} failed)")
     for f in FAIL:
         print(f"  - {f}")

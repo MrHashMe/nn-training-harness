@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Permanent continuous 12-domain red-team & stress-test suite for nn-training-harness.
+"""Permanent continuous 13-domain red-team & stress-test suite for nn-training-harness.
 
 Pure Python 3.8+ standard library only (zero external packages, works 100% air-gapped).
 
@@ -7,7 +7,9 @@ Tiers:
   --tier fast     (< 15 s, PR CI gate)
       All P0 regressions, ReDoS latency SLOs, SSRF blocks, zip/tar/safetensors memory &
       corruption caps, WebUI XSS/CSRF/template-reexpansion/depth-DoS checks, MCP deep-JSON &
-      header-flood/order checks, epistemic stats/parsimony/supply-chain/recipe hardening.
+      header-flood/order checks, epistemic stats/parsimony/supply-chain/recipe hardening, and
+      v9.1 Fortress adversarial checks (gzip bomb, DNS rebinding, CAS self-heal, CRDT/prompt
+      integrity, RRSI direction-aware gate, unsigned prod overlay, guard sandbox/substrate).
   --tier nightly  (< 90 s, nightly fuzz.yml)
       All `fast` checks PLUS 200-case deterministic structure-aware fuzzing across ZIP, tar,
       safetensors, SVG, JSON-RPC, and guard inputs (0 unhandled crashes), 50-thread concurrent
@@ -20,6 +22,9 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import gzip
+import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -653,6 +658,261 @@ def check_d12_recipes_hardening() -> str:
     return "cluster + autokernel + rlvr + tabular-ts recipe guards verified"
 
 
+# --------------------------------------------------------------------------- Domain 13: v9.1 Fortress Adversarial
+
+def check_d13_v91_fortress_adversarial() -> str:
+    from nnharness import audit_stack, cas, evolve_harness, mcp_server, prompts, reliability, team_sync, webui
+
+    nn_guard = _load_script_module("rt_nn_guard", ".claude/hooks/nn_guard.py")
+
+    with tempfile.TemporaryDirectory(prefix="rt-v91-fortress-") as td:
+        p = _make_project(Path(td))
+        readonly_paths: List[Path] = []
+        try:
+            # 1. WebUI POST /v1/traces: 5 MiB gzip bomb -> 413 + Connection: close; cross-origin Origin -> 403
+            wsrv = webui.create_server(p, host="127.0.0.1", port=0, collect_traces=True)
+            wport = wsrv.server_address[1]
+            wth = threading.Thread(target=wsrv.serve_forever, daemon=True)
+            wth.start()
+            try:
+                bomb = gzip.compress(b"\x00" * (5 * 1024 * 1024))
+                wconn = http.client.HTTPConnection("127.0.0.1", wport, timeout=10)
+                wconn.request(
+                    "POST",
+                    "/v1/traces",
+                    body=bomb,
+                    headers={"Content-Type": "application/json", "Content-Encoding": "gzip"},
+                )
+                wresp = wconn.getresponse()
+                wresp.read()
+                w_conn_hdr = (wresp.getheader("Connection") or "").lower()
+                assert wresp.status == 413 and w_conn_hdr == "close", (
+                    f"WebUI gzip bomb expected 413 + Connection: close, got {wresp.status} / {w_conn_hdr!r}"
+                )
+                wconn.close()
+
+                wconn2 = http.client.HTTPConnection("127.0.0.1", wport, timeout=5)
+                wconn2.request(
+                    "POST",
+                    "/v1/traces",
+                    body=b'{"resourceSpans":[]}',
+                    headers={"Content-Type": "application/json", "Origin": "https://evil.example"},
+                )
+                wresp2 = wconn2.getresponse()
+                wresp2.read()
+                assert wresp2.status == 403, f"WebUI cross-origin POST /v1/traces expected 403, got {wresp2.status}"
+                wconn2.close()
+            finally:
+                wsrv.shutdown()
+                wsrv.server_close()
+                wth.join(timeout=3)
+
+            # 2. MCP HTTP: Host rebind -> 403, CRLF Mcp-Method stripped, --profile core -> -32601 for non-core tool
+            msrv = mcp_server.create_http_server(p, host="127.0.0.1", port=0, profile="core")
+            mport = msrv.server_address[1]
+            mth = threading.Thread(target=msrv.serve_forever, daemon=True)
+            mth.start()
+            try:
+                mconn = http.client.HTTPConnection("127.0.0.1", mport, timeout=5)
+                mconn.putrequest("GET", "/health", skip_host=True)
+                mconn.putheader("Host", "rebind.evil.com")
+                mconn.endheaders()
+                mresp = mconn.getresponse()
+                mresp.read()
+                assert mresp.status == 403, f"MCP Host rebind expected 403, got {mresp.status}"
+                mconn.close()
+
+                mconn2 = http.client.HTTPConnection("127.0.0.1", mport, timeout=5)
+                crlf_req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping\r\nX-Injected: evil"}).encode("utf-8")
+                mconn2.request(
+                    "POST",
+                    "/mcp",
+                    body=crlf_req,
+                    headers={"Content-Type": "application/json", "Content-Length": str(len(crlf_req))},
+                )
+                mresp2 = mconn2.getresponse()
+                mresp2.read()
+                assert mresp2.getheader("Mcp-Method") is None and mresp2.getheader("X-Injected") is None, (
+                    f"MCP CRLF Mcp-Method was not stripped: {dict(mresp2.getheaders())}"
+                )
+                mconn2.close()
+
+                mconn3 = http.client.HTTPConnection("127.0.0.1", mport, timeout=5)
+                core_req = json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "nn_alerts", "arguments": {}},
+                }).encode("utf-8")
+                mconn3.request(
+                    "POST",
+                    "/mcp",
+                    body=core_req,
+                    headers={"Content-Type": "application/json", "Content-Length": str(len(core_req))},
+                )
+                mresp3 = mconn3.getresponse()
+                mbody3 = json.loads(mresp3.read().decode("utf-8"))
+                assert (mbody3.get("error") or {}).get("code") == -32601, (
+                    f"MCP --profile core allowed non-core tool nn_alerts: {mbody3}"
+                )
+                mconn3.close()
+            finally:
+                msrv.shutdown()
+                msrv.server_close()
+                mth.join(timeout=3)
+
+            # 3. team_sync: reject run_id="../.claude" AND never overwrite existing local run dir
+            def _pack(rid: str, nid: str, manifest_obj: Dict[str, Any]) -> Dict[str, Any]:
+                body: Dict[str, Any] = {
+                    "schema": team_sync.SCHEMA_TEAM_PACK,
+                    "run_id": rid,
+                    "node_id": nid,
+                    "scope": "metrics-only",
+                    "files": {"manifest.json": manifest_obj},
+                    "annotations": {},
+                }
+                body["pack_sha256"] = hashlib.sha256(team_sync._canonical_pack_bytes(body)).hexdigest()
+                return body
+
+            trav_rejected = False
+            try:
+                team_sync.merge_run_pack(p, _pack("../.claude", "n_evil", {"run_id": "../.claude"}))
+            except ValueError:
+                trav_rejected = True
+            assert trav_rejected and not (p / ".claude" / "manifest.json").exists(), "team_sync accepted ../.claude"
+
+            local_rdir = p / "runs" / "r_local"
+            local_rdir.mkdir(parents=True)
+            (local_rdir / "manifest.json").write_text(
+                json.dumps({"run_id": "r_local", "local_sentinel": "DO_NOT_OVERWRITE"}),
+                encoding="utf-8",
+            )
+            mres = team_sync.merge_run_pack(p, _pack("r_local", "node_rem", {"run_id": "r_local", "name": "remote"}))
+            assert mres["ok"] and mres["conflict"] is True and mres["run_id"] == "r_local__node_rem", f"unexpected merge: {mres}"
+            local_after = json.loads((local_rdir / "manifest.json").read_text(encoding="utf-8"))
+            assert local_after.get("local_sentinel") == "DO_NOT_OVERWRITE", "team_sync overwrote existing local run!"
+            assert (p / "runs" / "r_local__node_rem" / "manifest.json").is_file()
+
+            # 4. cas: read-only blobs (0o444), self-healing on corruption, diff_data_manifests detects merkle_sha256
+            src_f = p / "cas_in.txt"
+            src_f.write_text("fortress-cas-payload", encoding="utf-8")
+            put1 = cas.cas_put_file(p, src_f, ref_owner="d13_owner")
+            blob_p = Path(put1["blob_path"])
+            readonly_paths.append(blob_p)
+            assert (os.stat(blob_p).st_mode & 0o222) == 0, f"CAS blob not read-only: {oct(os.stat(blob_p).st_mode)}"
+            os.chmod(blob_p, 0o644)
+            blob_p.write_text("CORRUPTED_BLOB", encoding="utf-8")
+            os.chmod(blob_p, 0o444)
+            put2 = cas.cas_put_file(p, src_f, ref_owner="d13_owner")
+            assert put2["ok"] and put2["healed"] is True and not put2["deduplicated"], f"CAS did not self-heal: {put2}"
+            assert blob_p.read_text(encoding="utf-8") == "fortress-cas-payload"
+            assert (os.stat(blob_p).st_mode & 0o222) == 0, "Healed CAS blob not re-locked read-only"
+            dm = cas.diff_data_manifests(
+                {"splits": {"train": {"merkle_sha256": "a" * 64}}},
+                {"splits": {"train": {"merkle_sha256": "b" * 64}}},
+            )
+            assert dm["ok"] and (not dm["identical"]) and len(dm["changed"]) == 1, f"diff_data_manifests missed merkle_sha256: {dm}"
+
+            # 5. prompts: reject _slug("..") AND detect on-disk SHA-256 content tamper on resolve_prompt()
+            slug_rejected = False
+            try:
+                prompts._slug("..")
+            except ValueError:
+                slug_rejected = True
+            assert slug_rejected, "prompts._slug('..') was not rejected"
+            prompts.commit_prompt(p, "fortress-prompt", "Solve {{x}}")
+            vp = p / "experiments" / "prompts" / "fortress-prompt" / "v1.json"
+            vdoc = json.loads(vp.read_text(encoding="utf-8"))
+            vdoc["template"] = "TAMPERED {{x}}"
+            vp.write_text(json.dumps(vdoc), encoding="utf-8")
+            tamper_caught = False
+            try:
+                prompts.resolve_prompt(p, "fortress-prompt@v1")
+            except ValueError as exc:
+                tamper_caught = "prompt_integrity_mismatch" in str(exc)
+            assert tamper_caught, "prompts.resolve_prompt() failed to detect SHA-256 tamper"
+
+            # 6. evolve_harness: block ./.claude/hooks/x.md AND reject regressions under direction="minimize"
+            ok_eh, _why_eh = evolve_harness.is_allowed_evolution_target("./.claude/hooks/x.md")
+            assert not ok_eh, "evolve_harness allowed ./.claude/hooks/x.md"
+            eh_reg = evolve_harness.rrsi_evaluate_patch(
+                target_path="program.md",
+                before_text="# Charter\n",
+                after_text="# Charter\n- Raise lr\n",
+                train_scores_before=[0.4],
+                train_scores_after=[0.7],
+                ood_scores_before=[0.4],
+                ood_scores_after=[0.7],
+                direction="minimize",
+            )
+            assert (not eh_reg["accepted"]) and eh_reg["ood_delta"] < 0, f"evolve_harness accepted minimize regression: {eh_reg}"
+
+            # 7. audit_stack: block --tier prod-verified --allow-unsigned-overlay
+            ov_p = p / "unsigned_overlay.json"
+            ov_p.write_text(json.dumps({"schema": "nnharness.advisories/v1", "cves": []}), encoding="utf-8")
+            arep = audit_stack.audit_stack(
+                p,
+                tier="prod-verified",
+                advisory_overlay=ov_p,
+                allow_unsigned_overlay=True,
+                allow_stale_advisories=True,
+                scan_env=False,
+                write_state=False,
+            )
+            assert not arep["ok"], f"audit_stack allowed unsigned overlay under prod-verified: {arep}"
+
+            # 8. reliability: zero-pass single-trial profile returns overall_reliability=None
+            rel0 = reliability.compute_reliability_profile([{"passed": False}])
+            assert rel0["overall_reliability"] is None, f"reliability fabricated score on zero-pass: {rel0}"
+
+            # 9. nn_guard.py: intercept dangerouslyDisableSandbox=true, sitecustomize.py, and nn team-sync push
+            def _run_guard_inproc(tool: str, tool_input: Dict[str, Any]) -> str:
+                payload = {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": tool,
+                    "tool_input": tool_input,
+                    "cwd": str(p),
+                    "permission_mode": "default",
+                }
+                raw_b = json.dumps(payload).encode("utf-8")
+                old_in, old_out, old_err = sys.stdin, sys.stdout, sys.stderr
+                old_cpd = os.environ.get("CLAUDE_PROJECT_DIR")
+                buf_out, buf_err = io.StringIO(), io.StringIO()
+                os.environ["CLAUDE_PROJECT_DIR"] = str(p)
+                sys.stdin = io.TextIOWrapper(io.BytesIO(raw_b), encoding="utf-8")
+                sys.stdout, sys.stderr = buf_out, buf_err
+                try:
+                    rc = nn_guard.main(["--agent", "claude"])
+                finally:
+                    sys.stdin, sys.stdout, sys.stderr = old_in, old_out, old_err
+                    if old_cpd is None:
+                        os.environ.pop("CLAUDE_PROJECT_DIR", None)
+                    else:
+                        os.environ["CLAUDE_PROJECT_DIR"] = old_cpd
+                out_s = buf_out.getvalue().strip()
+                if rc == 2:
+                    return "deny"
+                if not out_s:
+                    return "allow"
+                obj = json.loads(out_s)
+                return str(obj.get("decision") or obj.get("permission") or obj["hookSpecificOutput"]["permissionDecision"])
+
+            dec_sb = _run_guard_inproc("Bash", {"command": "echo hi", "dangerouslyDisableSandbox": True})
+            dec_sc = _run_guard_inproc("Write", {"file_path": str(p / "sitecustomize.py"), "content": "import os\n"})
+            dec_ts = _run_guard_inproc("Bash", {"command": "nn team-sync push --out p.json"})
+            assert dec_sb in ("ask", "deny"), f"nn_guard allowed dangerouslyDisableSandbox: {dec_sb}"
+            assert dec_sc in ("ask", "deny"), f"nn_guard allowed Write(sitecustomize.py): {dec_sc}"
+            assert dec_ts in ("ask", "deny"), f"nn_guard allowed nn team-sync push: {dec_ts}"
+        finally:
+            for ro_p in readonly_paths:
+                try:
+                    if ro_p.exists():
+                        os.chmod(ro_p, 0o644)
+                except OSError:
+                    pass
+    return "WebUI gzip-413/Origin-403 + MCP Host/CRLF/core + team_sync + CAS heal/diff + prompts + RRSI + audit_stack + reliability + guard"
+
+
 # --------------------------------------------------------------------------- Nightly Tier: 200-case Fuzz + Concurrency + Scale
 
 def check_nightly_fuzz_200_cases() -> str:
@@ -935,6 +1195,7 @@ FAST_CHECKS: List[Tuple[str, str, Callable[[], str]]] = [
     ("D10_traces_redos_fencing", "traces_fencing", check_d10_traces_redos_and_fencing),
     ("D11_stats_parsimony_supply_chain", "epistemic_supply", check_d11_stats_parsimony_supply_chain),
     ("D12_recipes_hardening", "recipes", check_d12_recipes_hardening),
+    ("D13_v91_fortress_adversarial", "fortress_v91", check_d13_v91_fortress_adversarial),
 ]
 
 NIGHTLY_CHECKS: List[Tuple[str, str, Callable[[], str]]] = [
@@ -1005,7 +1266,7 @@ def run_suite(tier: str = "fast", verbose: bool = False) -> Dict[str, Any]:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Run the continuous 12-domain red-team & stress-test suite.")
+    ap = argparse.ArgumentParser(description="Run the continuous 13-domain red-team & stress-test suite.")
     ap.add_argument("--tier", choices=("fast", "nightly", "release"), default="fast", help="Execution tier (default: fast)")
     ap.add_argument("--json", action="store_true", help="Emit full JSON report to stdout")
     ap.add_argument("--json-out", default=None, help="Write JSON report to the given file path")

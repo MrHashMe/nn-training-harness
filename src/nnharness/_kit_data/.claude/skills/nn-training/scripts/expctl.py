@@ -172,7 +172,7 @@ if _HAS_NNHARNESS:
     from nnharness.version import VERSION as HARNESS_VERSION  # noqa: E402
     from nnharness.winjob import JobObject as _WinJobObject  # noqa: E402
 else:
-    HARNESS_VERSION = "9.0.0"
+    HARNESS_VERSION = "9.1.0"
 
     def _nh_missing(*_a, **_kw):
         raise RuntimeError("nnharness package not found in .claude/nnharness or src/nnharness; run install.py")
@@ -982,9 +982,9 @@ def disk_free(path):
 
 
 # A repository's settings can make git start a program by itself (core.fsmonitor on every status, a hook on every
-# change of the index). The kit's own git calls run with the user's rights, outside the agent's session and its
-# guard, so they switch both off. Checked with git 2.43 and 2.52: the empty value turns the monitor off
-GIT = ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=" + os.devnull]
+# change of the index, or ext:: remote transport). The kit's own git calls run with the user's rights, outside
+# the agent's session and its guard, so they switch all three off. Checked with git 2.43 and 2.52.
+GIT = ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never"]
 
 
 def run_git(root, *args, timeout=30, text=False):
@@ -2785,6 +2785,16 @@ def cmd_supervise(args):
                "win32_job": bool(job.active),
                "recorded_ts": now(), **({"keep_awake_pid": awake.pid} if awake else {})}
     recorded = record("pid.json", pid_rec)
+    # Zero-code background hardware & energy telemetry during `expctl launch` / `nn launch`
+    # (opt-out via `NN_DISABLE_SYSMETRICS=1`, matching `lifecycle.wrap_run` and `sysmetrics.py`).
+    sys_collector = None
+    if _HAS_NNHARNESS and os.environ.get("NN_DISABLE_SYSMETRICS", "").strip().lower() not in ("1", "true", "yes"):
+        try:
+            from nnharness.sysmetrics import SystemMetricsCollector  # type: ignore
+
+            sys_collector = SystemMetricsCollector(run_dir, interval_s=5.0).start()
+        except Exception:  # noqa: BLE001
+            sys_collector = None
     state = {"stop_at": None, "late_at": None, "why": None, "killed": False}  # the two times: time.monotonic()
 
     def on_signal(signum, _frame):
@@ -2812,39 +2822,46 @@ def cmd_supervise(args):
     # ended by itself was scored like any other). The seconds that a run has to end in after its stop count on the
     # clock that is never set alone: one that is set forward does not cut them short while the run saves
     due = man["deadline_s"] if is_num(man.get("deadline_s")) else deadline - t0 if is_num(deadline) else None
-    while True:
-        try:
-            rc = child.wait(timeout=2)
-            break
-        except subprocess.TimeoutExpired:
-            pass
-        recorded = recorded or record("pid.json", pid_rec)
-        m = time.monotonic()
-        if due is not None and state["late_at"] is None and max(now() - t0, m - m0) > due + grace:
-            state["late_at"] = m
-            if state["stop_at"] is None:
-                state["stop_at"], state["why"] = m, "deadline + grace exceeded"
-                signal_leader(child.pid, signal.SIGTERM)
-        kill_after = kill_after_default
-        req = read_json(run_dir / "stop.json")
-        if isinstance(req, dict):
-            if finite(req.get("kill_after_s")):
-                kill_after = float(req["kill_after_s"])
-            # The file is the request on every system. `expctl stop` also signals this process where it can tell which
-            # one it is; it cannot from records that the run rewrote, and Windows has no such signal. The folder is
-            # this launch's own, so the request's time is not compared with the launch's (was: after a clock that was
-            # set back in between, a request that came by the file alone was never taken)
-            if state["stop_at"] is None:
-                state["stop_at"], state["why"] = m, "stop requested"
-                signal_leader(child.pid, signal.SIGTERM)
-        # The run can write the request file, so the time that file names does not move the end its deadline sets
-        if state["stop_at"] is not None and not state["killed"] and (
-                m > state["stop_at"] + kill_after
-                or state["late_at"] is not None and m > state["late_at"] + kill_after_default):
-            state["killed"] = True
-            if job.active:
-                job.terminate(1)
-            signal_group(child.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+    try:
+        while True:
+            try:
+                rc = child.wait(timeout=2)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            recorded = recorded or record("pid.json", pid_rec)
+            m = time.monotonic()
+            if due is not None and state["late_at"] is None and max(now() - t0, m - m0) > due + grace:
+                state["late_at"] = m
+                if state["stop_at"] is None:
+                    state["stop_at"], state["why"] = m, "deadline + grace exceeded"
+                    signal_leader(child.pid, signal.SIGTERM)
+            kill_after = kill_after_default
+            req = read_json(run_dir / "stop.json")
+            if isinstance(req, dict):
+                if finite(req.get("kill_after_s")):
+                    kill_after = float(req["kill_after_s"])
+                # The file is the request on every system. `expctl stop` also signals this process where it can tell which
+                # one it is; it cannot from records that the run rewrote, and Windows has no such signal. The folder is
+                # this launch's own, so the request's time is not compared with the launch's (was: after a clock that was
+                # set back in between, a request that came by the file alone was never taken)
+                if state["stop_at"] is None:
+                    state["stop_at"], state["why"] = m, "stop requested"
+                    signal_leader(child.pid, signal.SIGTERM)
+            # The run can write the request file, so the time that file names does not move the end its deadline sets
+            if state["stop_at"] is not None and not state["killed"] and (
+                    m > state["stop_at"] + kill_after
+                    or state["late_at"] is not None and m > state["late_at"] + kill_after_default):
+                state["killed"] = True
+                if job.active:
+                    job.terminate(1)
+                signal_group(child.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+    finally:
+        if sys_collector is not None:
+            try:
+                sys_collector.stop(timeout_s=1.0)
+            except Exception:  # noqa: BLE001
+                pass
     if job.active:
         job.terminate(0)
         job.close()
@@ -4230,10 +4247,22 @@ def cmd_report(args):
 
 
 def cmd_doctor(args):
-    """Comprehensive environment, protection level, multi-silicon & lock diagnostic with fix commands."""
+    """Comprehensive environment, protection level, multi-silicon, ACL, telemetry & thin-pin diagnostic with fix commands."""
     root = find_root(args.root)
     cfg = load_config(root)
-    out = _nh_doctor(root, cfg, lock_fn=locked)
+    fix_acls = bool(getattr(args, "fix_acls", False))
+    doctor_fn = _nh_doctor
+    if _HAS_NNHARNESS:
+        try:
+            import nnharness.lifecycle as _lc_mod  # type: ignore
+
+            doctor_fn = getattr(_lc_mod, "run_doctor", _nh_doctor)
+        except ImportError:
+            pass
+    try:
+        out = doctor_fn(root, cfg, lock_fn=locked, fix_acls=fix_acls)
+    except TypeError:
+        out = doctor_fn(root, cfg, lock_fn=locked)
     print(json.dumps(clean(out), indent=1))
     return 0 if out.get("ok") else 1
 
@@ -5003,7 +5032,8 @@ def main(argv=None):
         "grader-check,init,export-rl,alerts,finalize,mcp,ui,decide,plan,profile,export-check,"
         "wrap,ls,report,doctor,final-eval,audit-splits,hash,selftest,env,"
         "audit-stack,audit-ckpt,gc-checkpoints,mfu,rollback,closure,determinism-check,"
-        "eval-import,rescore,scaling,data-manifest,capsule,sync,card,ablate,eval-compare,radar"
+        "eval-import,rescore,scaling,data-manifest,capsule,sync,card,ablate,eval-compare,radar,"
+        "sweep,cache,prompts,team-sync,bisect,reliability,evolve-harness,handbook,eval-audit"
     )
     sub = ap.add_subparsers(dest="command", metavar="{" + _PUBLIC_CMDS + "}")
 
@@ -5258,7 +5288,8 @@ def main(argv=None):
     s = sub.add_parser("report", help="generate standalone experiments/REPORT.md and self-contained REPORT.html")
     s.set_defaults(fn=cmd_report)
 
-    s = sub.add_parser("doctor", help="diagnose Python, hooks, protection level, accelerators, git, disk & file locks")
+    s = sub.add_parser("doctor", help="diagnose Python, hooks, protection level, accelerators, git, disk, ACLs & file locks")
+    s.add_argument("--fix-acls", action="store_true", help="restore any orphaned Windows NTFS ACL deny rules")
     s.set_defaults(fn=cmd_doctor)
 
     s = sub.add_parser("final-eval", help="run the configured final evaluation once, with a receipt (requires user approval)")
@@ -5330,6 +5361,25 @@ def main(argv=None):
          "compare per-item evaluation outcomes with exact McNemar test"),
         ("radar", "radar_main", "nnharness.radar.engine", "main", (), False, True,
          "frontier ecosystem & security advisory radar"),
+        # v9 CLI parity passthroughs mirroring `nn`
+        ("sweep", "sweep_main", "nnharness.sweep", "main", (), True, False,
+         "standalone WAL-SQLite HPO sweep runner with condPED-ANOVA & constrained MOTPE"),
+        ("cache", "cas_main", "nnharness.cas", "main", (), True, False,
+         "content-addressed evaluation/stage action cache, CAS GC & data manifest diff"),
+        ("prompts", "prompts_main", "nnharness.prompts", "main", (), True, False,
+         "immutable Git-like Prompt Registry (@champion/@production aliases & trace promotion)"),
+        ("team-sync", "team_sync_main", "nnharness.team_sync", "main", (), True, False,
+         "serverless 2-20 dev Team Run Pack sync with CRDT merge & trace-scoped redaction"),
+        ("bisect", "bisect_main", "nnharness.bisect_eval", "main", (), True, False,
+         "flaky eval-item quarantine & SPRT-gated statistical regression bisect"),
+        ("reliability", "reliability_main", "nnharness.reliability", "main", (), False, False,
+         "Princeton 4-dimension / 12-metric Agent Reliability Profile & study budget"),
+        ("evolve-harness", "evolve_harness_main", "nnharness.evolve_harness", "main", (), True, False,
+         "opt-in RRSI/AutoSaddler offline trace-driven charter optimization (security guards hard-locked)"),
+        ("handbook", "handbook_main", "nnharness.handbook", "main", (), True, False,
+         "generate behavior-guided HARNESS_HANDBOOK.json & CI doc-drift audit"),
+        ("eval-audit", "eval_audit_main", "nnharness.eval_audits", "main", (), False, False,
+         "frontier evaluation audits (denominator, rendered-date, quant-slice, judge calibration, ATIF v1.8)"),
     )
     for cname, ep_attr, fb_mod, fb_fn, f_pref, inj_root, sc_root, chelp in _PARITY_SPECS:
         ps = sub.add_parser(cname, add_help=False, help=chelp)

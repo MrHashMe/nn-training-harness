@@ -25,7 +25,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 DEFAULT_NAMESPACE = "nnharness.attestation/v1"
 VACCINE_NAMESPACE = "nnharness.vaccine/v1"
@@ -50,6 +50,43 @@ def _find_ssh_keygen() -> Optional[str]:
             if cand.is_file():
                 return str(cand)
     return None
+
+
+def _find_ssh() -> Optional[str]:
+    """Locate the `ssh` binary on PATH or standard Windows OpenSSH location."""
+    found = shutil.which("ssh")
+    if found:
+        return found
+    if os.name == "nt":
+        for cand in (
+            Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "OpenSSH" / "ssh.exe",
+            Path(r"C:\Program Files\Git\usr\bin\ssh.exe"),
+        ):
+            if cand.is_file():
+                return str(cand)
+    return None
+
+
+def detect_openssh_version() -> Optional[Tuple[int, int]]:
+    """Detect installed OpenSSH `(major, minor)` version via `ssh -V`, or None if unavailable."""
+    exe = _find_ssh()
+    if not exe:
+        return None
+    try:
+        proc = subprocess.run(
+            [exe, "-V"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+            **_subprocess_flags(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = ((proc.stderr or b"") + b"\n" + (proc.stdout or b"")).decode("utf-8", "replace")
+    m = re.search(r"OpenSSH(?:_for_Windows)?_(\d+)\.(\d+)", text, re.I)
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2))
 
 
 def ssh_keygen_available() -> bool:
@@ -344,23 +381,31 @@ def sign_file(
     }
 
 
-def verify_signature(
-    path: Path,
+_VERIFY_TIME_RE = re.compile(r"^\d{8}(?:\d{4}(?:\d{2})?)?$")
+
+
+def verify_bytes(
+    payload: bytes,
     sig_path: Path,
     allowed_signers: Path,
     *,
     identity: str = DEFAULT_IDENTITY,
     namespace: str = DEFAULT_NAMESPACE,
+    krl_path: Optional[Path] = None,
+    verify_time: Optional[str] = None,
+    anchored_timestamp: bool = False,
 ) -> Dict[str, Any]:
-    """Verify `<sig_path>` over raw bytes of `<path>` against `<allowed_signers>` via `ssh-keygen -Y verify`.
+    """Verify `<sig_path>` over raw `payload` bytes against `<allowed_signers>` via `ssh-keygen -Y verify`.
 
-    Fails closed on tampered content, wrong signer identity, wrong namespace, missing files, or missing `ssh-keygen`.
+    Optional `krl_path` enforces OpenSSH Key Revocation List checking (`-r <krl_path>`, failing closed if missing).
+    Optional `verify_time` (`YYYYMMDD[HHMM[SS]]`) requires BOTH `anchored_timestamp=True` (prevents clock-forgery
+    attacks) AND OpenSSH >= 8.8 (`detect_openssh_version()`).
     """
-    target = Path(path).resolve()
     sig = Path(sig_path).resolve()
     allowed = Path(allowed_signers).resolve()
+    file_sha = hashlib.sha256(payload).hexdigest()
 
-    def _fail(msg: str, file_sha: Optional[str] = None) -> Dict[str, Any]:
+    def _fail(msg: str) -> Dict[str, Any]:
         return {
             "ok": False,
             "verified": False,
@@ -377,36 +422,50 @@ def verify_signature(
         return _fail(f"invalid signer identity: {identity!r}")
     if not _valid_namespace(namespace):
         return _fail(f"invalid signing namespace: {namespace!r}")
-    if not target.is_file():
-        return _fail(f"signed file not found: {target}")
-
-    try:
-        payload = target.read_bytes()
-    except OSError as e:
-        return _fail(f"could not read file {target}: {e}")
-    file_sha = hashlib.sha256(payload).hexdigest()
-
     if not sig.is_file():
-        return _fail(f"signature file not found: {sig}", file_sha)
+        return _fail(f"signature file not found: {sig}")
     if not allowed.is_file():
-        return _fail(f"allowed_signers file not found: {allowed}", file_sha)
+        return _fail(f"allowed_signers file not found: {allowed}")
+
+    cmd = [exe, "-Y", "verify", "-f", str(allowed), "-I", identity, "-n", namespace, "-s", str(sig)]
+    if krl_path is not None:
+        krl = Path(krl_path).resolve()
+        if not krl.is_file():
+            return _fail(f"KRL revocation list not found: {krl}")
+        cmd.extend(["-r", str(krl)])
+
+    if verify_time is not None:
+        vt = str(verify_time).strip()
+        if not _VERIFY_TIME_RE.match(vt):
+            return _fail(f"invalid verify_time format (expected YYYYMMDD[HHMM[SS]]): {verify_time!r}")
+        if not anchored_timestamp:
+            return _fail(
+                "refusing -O verify-time with unanchored timestamp: pass anchored_timestamp=True "
+                "only when verify_time is backed by a cryptographically anchored time source"
+            )
+        ssh_ver = detect_openssh_version()
+        if ssh_ver is None or ssh_ver < (8, 8):
+            return _fail(
+                f"refusing -O verify-time: OpenSSH >= 8.8 is required (detected: {ssh_ver})"
+            )
+        cmd.extend(["-O", f"verify-time={vt}"])
 
     try:
         proc = subprocess.run(
-            [exe, "-Y", "verify", "-f", str(allowed), "-I", identity, "-n", namespace, "-s", str(sig)],
+            cmd,
             input=payload,
             capture_output=True,
             timeout=30,
             **_subprocess_flags(),
         )
     except (OSError, subprocess.SubprocessError) as e:
-        return _fail(f"failed to invoke ssh-keygen -Y verify: {e}", file_sha)
+        return _fail(f"failed to invoke ssh-keygen -Y verify: {e}")
 
     out_s = (proc.stdout or b"").decode("utf-8", "replace").strip()
     err_s = (proc.stderr or b"").decode("utf-8", "replace").strip()
     verified = proc.returncode == 0 and "good " in out_s.lower()
     if not verified:
-        return _fail(err_s or out_s or f"signature verification failed (exit {proc.returncode})", file_sha)
+        return _fail(err_s or out_s or f"signature verification failed (exit {proc.returncode})")
 
     return {
         "ok": True,
@@ -416,6 +475,84 @@ def verify_signature(
         "file_sha256": file_sha,
         "error": None,
     }
+
+
+def verify_signature(
+    path: Path,
+    sig_path: Path,
+    allowed_signers: Path,
+    *,
+    identity: str = DEFAULT_IDENTITY,
+    namespace: str = DEFAULT_NAMESPACE,
+    krl_path: Optional[Path] = None,
+    verify_time: Optional[str] = None,
+    anchored_timestamp: bool = False,
+) -> Dict[str, Any]:
+    """Verify `<sig_path>` over raw bytes of `<path>` against `<allowed_signers>` via `ssh-keygen -Y verify`.
+
+    Fails closed on tampered content, wrong signer identity, wrong namespace, revoked key (when `krl_path`
+    is supplied), missing files, or missing `ssh-keygen`.
+    """
+    target = Path(path).resolve()
+
+    def _fail(msg: str, file_sha: Optional[str] = None) -> Dict[str, Any]:
+        return {
+            "ok": False,
+            "verified": False,
+            "identity": identity,
+            "namespace": namespace,
+            "file_sha256": file_sha,
+            "error": msg,
+        }
+
+    if not _find_ssh_keygen():
+        return _fail("ssh-keygen executable not found in PATH")
+    if not _valid_identity(identity):
+        return _fail(f"invalid signer identity: {identity!r}")
+    if not _valid_namespace(namespace):
+        return _fail(f"invalid signing namespace: {namespace!r}")
+    if not target.is_file():
+        return _fail(f"signed file not found: {target}")
+
+    try:
+        payload = target.read_bytes()
+    except OSError as e:
+        return _fail(f"could not read file {target}: {e}")
+
+    return verify_bytes(
+        payload,
+        sig_path,
+        allowed_signers,
+        identity=identity,
+        namespace=namespace,
+        krl_path=krl_path,
+        verify_time=verify_time,
+        anchored_timestamp=anchored_timestamp,
+    )
+
+
+def verify_file(
+    path: Path,
+    sig_path: Path,
+    allowed_signers: Path,
+    *,
+    identity: str = DEFAULT_IDENTITY,
+    namespace: str = DEFAULT_NAMESPACE,
+    krl_path: Optional[Path] = None,
+    verify_time: Optional[str] = None,
+    anchored_timestamp: bool = False,
+) -> Dict[str, Any]:
+    """Alias for `verify_signature()` with KRL (`krl_path`) and anchored `verify_time` support."""
+    return verify_signature(
+        path,
+        sig_path,
+        allowed_signers,
+        identity=identity,
+        namespace=namespace,
+        krl_path=krl_path,
+        verify_time=verify_time,
+        anchored_timestamp=anchored_timestamp,
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -445,6 +582,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_v.add_argument("--allowed-signers", required=True, help="Path to the allowed_signers file.")
     p_v.add_argument("--identity", default=DEFAULT_IDENTITY, help="Expected signer principal identity.")
     p_v.add_argument("--namespace", default=DEFAULT_NAMESPACE, help="Expected OpenSSH signing namespace.")
+    p_v.add_argument("--krl", default=None, help="Optional OpenSSH KRL revocation list path (`ssh-keygen -r`).")
     p_v.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
     return ap
 
@@ -473,6 +611,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             Path(args.allowed_signers),
             identity=args.identity,
             namespace=args.namespace,
+            krl_path=Path(args.krl) if args.krl else None,
         )
     else:
         ap.error(f"unknown subcommand: {args.cmd}")

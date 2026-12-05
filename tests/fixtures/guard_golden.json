@@ -1,5 +1,5 @@
 {
-  "case_count": 303,
+  "case_count": 326,
   "decisions": {
     "bash_cat_env": "ask:0",
     "bash_cat_ssh": "ask:0",
@@ -303,8 +303,31 @@
     "v8_ro_nn_rescore_deny": "deny:0",
     "v8_write_env_main_ask": "ask:0",
     "v8_write_env_unattended_deny": "deny:0",
+    "v9_1_main_bash_disable_sandbox_ask": "ask:0",
+    "v9_1_main_nn_audit_stack_advisory_db_ask": "ask:0",
+    "v9_1_main_nn_audit_stack_unsigned_overlay_ask": "ask:0",
+    "v9_1_main_nn_cache_gc_apply_ask": "ask:0",
+    "v9_1_main_nn_evolve_harness_ask": "ask:0",
+    "v9_1_main_nn_sweep_run_ask": "ask:0",
+    "v9_1_main_nn_team_sync_pull_ask": "ask:0",
+    "v9_1_main_nn_team_sync_push_ask": "ask:0",
+    "v9_1_read_sealed_ntfs_ads_deny": "deny:0",
+    "v9_1_read_sealed_trailing_dot_deny": "deny:0",
+    "v9_1_ro_bash_disable_sandbox_deny": "deny:0",
+    "v9_1_ro_nn_audit_stack_unsigned_overlay_deny": "deny:0",
+    "v9_1_ro_nn_bisect_run_deny": "deny:0",
+    "v9_1_ro_nn_cache_run_deny": "deny:0",
+    "v9_1_ro_nn_evolve_harness_deny": "deny:0",
+    "v9_1_ro_nn_handbook_out_deny": "deny:0",
+    "v9_1_ro_nn_prompts_commit_deny": "deny:0",
+    "v9_1_ro_nn_sweep_ask_deny": "deny:0",
+    "v9_1_ro_nn_sweep_init_deny": "deny:0",
+    "v9_1_ro_nn_team_sync_push_deny": "deny:0",
+    "v9_1_write_sitecustomize_deny": "deny:0",
+    "v9_1_write_venv_pth_deny": "deny:0",
+    "v9_1_write_vscode_tasks_deny": "deny:0",
     "write_ended_run": "ask:0"
   },
-  "in_process_p50_ms": 6.22,
-  "in_process_p95_ms": 10.49
+  "in_process_p50_ms": 5.74,
+  "in_process_p95_ms": 9.23
 }

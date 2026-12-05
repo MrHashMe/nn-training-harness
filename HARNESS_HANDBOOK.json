@@ -136,13 +136,19 @@
       "category": "setup",
       "handler_kind": "expctl",
       "subcommands": [],
-      "summary": "Diagnose environment, hooks, permissions, and harness configuration"
+      "summary": "Diagnose environment, hooks, permissions, telemetry, thin-pin & Windows ACLs (--fix-acls)"
     },
     "env": {
       "category": "setup",
       "handler_kind": "expctl",
       "subcommands": [],
       "summary": "Capture hardware, Python, git, and ML stack environment snapshot"
+    },
+    "eval-audit": {
+      "category": "verify",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Frontier evaluation audits (denominator, rendered-date, quant-slice, judge calibration, ATIF v1.8)"
     },
     "eval-compare": {
       "category": "verify",
@@ -253,8 +259,7 @@
         "start",
         "resume",
         "status",
-        "stop",
-        "report"
+        "stop"
       ],
       "summary": "Autonomous experiment loop (linear, MAP-Elites, tree, Pareto, AdaEvolve, MCGS)"
     },
@@ -510,12 +515,13 @@
     }
   },
   "counts": {
-    "cli_commands": 72,
+    "cli_commands": 73,
     "mcp_tools": 21,
     "modules": 76,
+    "nnharness_modules": 67,
     "recipes": 13
   },
-  "generated_at": "2026-12-05T18:22:25+0400",
+  "generated_at": "2026-12-05T20:09:09+0400",
   "mcp_tools": [
     "nn_status",
     "nn_leaderboard",
@@ -547,121 +553,127 @@
       "summary": "nnharness - pure-stdlib core package for the nn-training harness (Python 3.8+)."
     },
     {
-      "loc": 891,
+      "loc": 905,
       "path": "src/nnharness/_common.py",
       "public_symbols": [
         {
-          "end_line": 88,
+          "end_line": 94,
           "kind": "function",
-          "line": 86,
+          "line": 92,
           "name": "is_finite_real"
         },
         {
-          "end_line": 93,
+          "end_line": 99,
           "kind": "function",
-          "line": 91,
+          "line": 97,
           "name": "is_finite_num"
         },
         {
-          "end_line": 98,
+          "end_line": 104,
           "kind": "function",
-          "line": 96,
+          "line": 102,
           "name": "iso_now"
         },
         {
-          "end_line": 110,
+          "end_line": 116,
           "kind": "function",
-          "line": 101,
+          "line": 107,
           "name": "sha256_file"
         },
         {
-          "end_line": 152,
+          "end_line": 158,
           "kind": "function",
-          "line": 113,
+          "line": 119,
           "name": "safe_json_loads"
-        },
-        {
-          "end_line": 171,
-          "kind": "function",
-          "line": 155,
-          "name": "read_json"
         },
         {
           "end_line": 177,
           "kind": "function",
-          "line": 174,
+          "line": 161,
+          "name": "read_json"
+        },
+        {
+          "end_line": 183,
+          "kind": "function",
+          "line": 180,
           "name": "read_json_dict"
         },
         {
-          "end_line": 219,
+          "end_line": 225,
           "kind": "function",
-          "line": 180,
+          "line": 186,
           "name": "atomic_write_json"
         },
         {
-          "end_line": 247,
+          "end_line": 253,
           "kind": "function",
-          "line": 222,
+          "line": 228,
           "name": "is_reparse_or_symlink"
         },
         {
-          "end_line": 319,
+          "end_line": 325,
           "kind": "function",
-          "line": 250,
+          "line": 256,
           "name": "safe_resolve_under"
         },
         {
-          "end_line": 377,
+          "end_line": 383,
           "kind": "function",
-          "line": 322,
+          "line": 328,
           "name": "safe_copytree_no_links"
         },
         {
-          "end_line": 382,
+          "end_line": 388,
           "kind": "function",
-          "line": 380,
+          "line": 386,
           "name": "load_config"
         },
         {
-          "end_line": 453,
+          "end_line": 459,
           "kind": "function",
-          "line": 412,
+          "line": 418,
           "name": "load_config_fast"
         },
         {
-          "end_line": 713,
+          "end_line": 719,
           "kind": "function",
-          "line": 569,
+          "line": 575,
           "name": "scan_active_runs_fast"
         },
         {
-          "end_line": 746,
+          "end_line": 752,
           "kind": "function",
-          "line": 716,
+          "line": 722,
           "name": "unescape_git_path"
         },
         {
-          "end_line": 754,
+          "end_line": 760,
           "kind": "function",
-          "line": 749,
+          "line": 755,
           "name": "strip_rel_prefix"
         },
         {
-          "end_line": 841,
+          "end_line": 847,
           "kind": "function",
-          "line": 811,
+          "line": 817,
           "name": "match_glob"
         },
         {
-          "end_line": 866,
+          "end_line": 872,
           "kind": "function",
-          "line": 844,
+          "line": 850,
           "name": "path_is_sealed"
         },
         {
-          "end_line": 891,
+          "end_line": 882,
           "kind": "function",
-          "line": 869,
+          "line": 875,
+          "name": "safe_git_prefix"
+        },
+        {
+          "end_line": 905,
+          "kind": "function",
+          "line": 885,
           "name": "safe_git"
         }
       ],
@@ -1124,132 +1136,132 @@
       "summary": "Pure-stdlib training run & campaign health analyzer (`nn alerts`, `expctl alerts`)."
     },
     {
-      "loc": 1847,
+      "loc": 2139,
       "path": "src/nnharness/audit_stack.py",
       "public_symbols": [
         {
-          "end_line": 101,
+          "end_line": 109,
           "kind": "function",
-          "line": 93,
+          "line": 101,
           "name": "parse_iso_date"
         },
         {
-          "end_line": 148,
+          "end_line": 156,
           "kind": "function",
-          "line": 104,
+          "line": 112,
           "name": "parse_version"
         },
         {
-          "end_line": 159,
+          "end_line": 167,
           "kind": "function",
-          "line": 151,
+          "line": 159,
           "name": "validate_specifier"
         },
         {
-          "end_line": 199,
+          "end_line": 207,
           "kind": "function",
-          "line": 162,
+          "line": 170,
           "name": "version_matches_spec"
         },
         {
-          "end_line": 215,
+          "end_line": 223,
           "kind": "function",
-          "line": 202,
+          "line": 210,
           "name": "version_in_ranges"
         },
         {
-          "end_line": 341,
+          "end_line": 349,
           "kind": "function",
-          "line": 326,
+          "line": 334,
           "name": "load_advisory_db"
         },
         {
-          "end_line": 442,
+          "end_line": 471,
           "kind": "function",
-          "line": 358,
+          "line": 366,
           "name": "check_advisory_freshness"
         },
         {
-          "end_line": 524,
+          "end_line": 646,
           "kind": "function",
-          "line": 472,
+          "line": 589,
           "name": "merge_advisory_overlay"
         },
         {
-          "end_line": 649,
+          "end_line": 812,
           "kind": "function",
-          "line": 527,
+          "line": 649,
           "name": "load_advisory_overlay"
         },
         {
-          "end_line": 654,
+          "end_line": 817,
           "kind": "function",
-          "line": 652,
+          "line": 815,
           "name": "validate_remote_uri_ssrf"
         },
         {
-          "end_line": 722,
+          "end_line": 885,
           "kind": "function",
-          "line": 657,
+          "line": 820,
           "name": "audit_mlflow_target"
         },
         {
-          "end_line": 990,
+          "end_line": 1153,
           "kind": "function",
-          "line": 873,
+          "line": 1036,
           "name": "add_waiver"
         },
         {
-          "end_line": 1727,
+          "end_line": 2017,
           "kind": "function",
-          "line": 1137,
+          "line": 1306,
           "name": "audit_stack"
         },
         {
-          "end_line": 1843,
+          "end_line": 2135,
           "kind": "function",
-          "line": 1745,
+          "line": 2035,
           "name": "main"
         }
       ],
       "summary": "Offline-first Enterprise OSPO License Firewall, ML Stack CVE Auditor & Signed Waivers."
     },
     {
-      "loc": 255,
+      "loc": 593,
       "path": "src/nnharness/bisect_eval.py",
       "public_symbols": [
         {
-          "end_line": 78,
+          "end_line": 85,
           "kind": "function",
-          "line": 27,
+          "line": 33,
           "name": "analyze_item_flakiness"
-        },
-        {
-          "end_line": 105,
-          "kind": "function",
-          "line": 81,
-          "name": "apply_quarantine_gate"
         },
         {
           "end_line": 112,
           "kind": "function",
-          "line": 108,
+          "line": 88,
+          "name": "apply_quarantine_gate"
+        },
+        {
+          "end_line": 119,
+          "kind": "function",
+          "line": 115,
           "name": "save_quarantine"
         },
         {
-          "end_line": 222,
+          "end_line": 468,
           "kind": "function",
-          "line": 164,
+          "line": 251,
           "name": "statistical_bisect"
         },
         {
-          "end_line": 244,
+          "end_line": 582,
           "kind": "function",
-          "line": 225,
+          "line": 496,
           "name": "main"
         }
       ],
-      "summary": "Flaky Eval-Item Quarantine & SPRT-Gated Statistical Regression Bisect (`nnharness.bisect_eval`)."
+      "summary": "Flaky Eval-Item Quarantine & Probabilistic Bisection with Scale-Invariant Sequential t-LR (`nnharness.bisect_eval`)."
     },
     {
       "loc": 566,
@@ -1326,92 +1338,92 @@
       "summary": "One-line lazy-imported framework callbacks and lightweight training pathology probes (`nnharness.callbacks`)."
     },
     {
-      "loc": 855,
+      "loc": 1006,
       "path": "src/nnharness/cards.py",
       "public_symbols": [
         {
-          "end_line": 505,
+          "end_line": 646,
           "kind": "function",
-          "line": 319,
+          "line": 444,
           "name": "collect_card_evidence"
         },
         {
-          "end_line": 812,
+          "end_line": 963,
           "kind": "function",
-          "line": 773,
+          "line": 922,
           "name": "generate_card"
         },
         {
-          "end_line": 851,
+          "end_line": 1002,
           "kind": "function",
-          "line": 815,
+          "line": 966,
           "name": "main"
         }
       ],
       "summary": "Publication-Ready Anti-Slop Reproducibility & Model Cards (`nn card`, Python 3.8+ pure stdlib)."
     },
     {
-      "loc": 432,
+      "loc": 753,
       "path": "src/nnharness/cas.py",
       "public_symbols": [
         {
-          "end_line": 71,
+          "end_line": 230,
           "kind": "function",
-          "line": 48,
+          "line": 169,
           "name": "cas_put_file"
         },
         {
-          "end_line": 98,
+          "end_line": 262,
           "kind": "function",
-          "line": 74,
+          "line": 233,
           "name": "cas_get_file"
         },
         {
-          "end_line": 113,
+          "end_line": 281,
           "kind": "function",
-          "line": 101,
+          "line": 265,
           "name": "cas_register_ref"
         },
         {
-          "end_line": 123,
+          "end_line": 290,
           "kind": "function",
-          "line": 116,
+          "line": 284,
           "name": "cas_release_ref"
         },
         {
-          "end_line": 172,
+          "end_line": 400,
           "kind": "function",
-          "line": 126,
+          "line": 315,
           "name": "cas_gc"
         },
         {
-          "end_line": 208,
+          "end_line": 436,
           "kind": "function",
-          "line": 175,
+          "line": 403,
           "name": "compute_action_key"
         },
         {
-          "end_line": 283,
+          "end_line": 529,
           "kind": "function",
-          "line": 211,
+          "line": 439,
           "name": "run_cached_action"
         },
         {
-          "end_line": 321,
+          "end_line": 594,
           "kind": "function",
-          "line": 286,
+          "line": 532,
           "name": "diff_data_manifests"
         },
         {
-          "end_line": 375,
+          "end_line": 676,
           "kind": "function",
-          "line": 324,
+          "line": 597,
           "name": "pin_atomic_snapshot"
         },
         {
-          "end_line": 416,
+          "end_line": 734,
           "kind": "function",
-          "line": 378,
+          "line": 679,
           "name": "main"
         }
       ],
@@ -1461,310 +1473,328 @@
       "summary": "Zero-Execution Static Checkpoint Security Scanner, Atomic Writer & Ledger-Safe GC."
     },
     {
-      "loc": 1385,
+      "loc": 1402,
       "path": "src/nnharness/cli.py",
       "public_symbols": [
         {
-          "end_line": 466,
+          "end_line": 473,
           "kind": "function",
-          "line": 382,
+          "line": 389,
           "name": "render_help"
         },
         {
-          "end_line": 650,
+          "end_line": 657,
           "kind": "function",
-          "line": 474,
+          "line": 481,
           "name": "generate_completion"
         },
         {
-          "end_line": 665,
+          "end_line": 672,
           "kind": "function",
-          "line": 653,
+          "line": 660,
           "name": "completion_main"
         },
         {
-          "end_line": 1015,
+          "end_line": 1022,
           "kind": "function",
-          "line": 801,
+          "line": 808,
           "name": "setup_main"
         },
         {
-          "end_line": 1099,
+          "end_line": 1106,
           "kind": "function",
-          "line": 1018,
+          "line": 1025,
           "name": "quickstart_main"
         },
         {
-          "end_line": 1381,
+          "end_line": 1398,
           "kind": "function",
-          "line": 1104,
+          "line": 1111,
           "name": "main"
         }
       ],
       "summary": "Unified single-word `nn` CLI for the nn-training harness (Python 3.8+, pure stdlib)."
     },
     {
-      "loc": 986,
+      "loc": 1248,
       "path": "src/nnharness/client.py",
       "public_symbols": [
         {
-          "end_line": 234,
+          "end_line": 397,
           "kind": "class",
-          "line": 117,
+          "line": 280,
           "name": "RunCollection"
         },
         {
-          "end_line": 281,
+          "end_line": 444,
           "kind": "class",
-          "line": 237,
+          "line": 400,
           "name": "ModelCollection"
         },
         {
-          "end_line": 481,
+          "end_line": 644,
           "kind": "class",
-          "line": 284,
+          "line": 447,
           "name": "RunHandle"
         },
         {
-          "end_line": 555,
+          "end_line": 718,
           "kind": "class",
-          "line": 484,
+          "line": 647,
           "name": "SweepHandle"
         },
         {
-          "end_line": 632,
+          "end_line": 802,
           "kind": "class",
-          "line": 558,
+          "line": 721,
           "name": "PromptHandle"
         },
         {
-          "end_line": 713,
+          "end_line": 883,
           "kind": "class",
-          "line": 635,
+          "line": 805,
           "name": "TraceHandle"
         },
         {
-          "end_line": 975,
+          "end_line": 1237,
           "kind": "class",
-          "line": 727,
+          "line": 897,
           "name": "Client"
         }
       ],
       "summary": "Unified zero-dependency programmatic Python SDK & Jupyter rich display (`nnharness.client`)."
     },
     {
-      "loc": 1891,
+      "loc": 2341,
       "path": "src/nnharness/compliance.py",
       "public_symbols": [
         {
-          "end_line": 189,
+          "end_line": 249,
           "kind": "function",
-          "line": 180,
+          "line": 237,
           "name": "scrub_pii_text"
         },
         {
-          "end_line": 200,
+          "end_line": 260,
           "kind": "function",
-          "line": 192,
+          "line": 252,
           "name": "scrub_pii_and_secrets_text"
         },
         {
-          "end_line": 221,
+          "end_line": 288,
           "kind": "function",
-          "line": 203,
+          "line": 280,
           "name": "scrub_pii_and_secrets_obj"
         },
         {
-          "end_line": 253,
+          "end_line": 323,
           "kind": "function",
-          "line": 224,
+          "line": 291,
           "name": "detect_pii_or_secrets"
         },
         {
-          "end_line": 528,
+          "end_line": 339,
           "kind": "function",
-          "line": 406,
+          "line": 328,
+          "name": "make_salted_commitment"
+        },
+        {
+          "end_line": 358,
+          "kind": "function",
+          "line": 342,
+          "name": "verify_salted_commitment"
+        },
+        {
+          "end_line": 633,
+          "kind": "function",
+          "line": 511,
           "name": "build_data_manifest"
         },
         {
-          "end_line": 801,
+          "end_line": 1055,
           "kind": "function",
-          "line": 624,
+          "line": 762,
           "name": "evaluate_eu_ai_act_applicability"
         },
         {
-          "end_line": 1081,
+          "end_line": 1351,
           "kind": "function",
-          "line": 831,
+          "line": 1085,
           "name": "evaluate_compliance_scorecard"
         },
         {
-          "end_line": 1414,
+          "end_line": 1684,
           "kind": "function",
-          "line": 1212,
+          "line": 1482,
           "name": "export_capsule"
         },
         {
-          "end_line": 1747,
+          "end_line": 2017,
           "kind": "function",
-          "line": 1524,
+          "line": 1794,
           "name": "verify_capsule"
         },
         {
-          "end_line": 1821,
+          "end_line": 2197,
           "kind": "function",
-          "line": 1752,
+          "line": 2022,
+          "name": "export_in_toto_slsa_v12_bundle"
+        },
+        {
+          "end_line": 2271,
+          "kind": "function",
+          "line": 2202,
           "name": "main_data_manifest"
         },
         {
-          "end_line": 1887,
+          "end_line": 2337,
           "kind": "function",
-          "line": 1824,
+          "line": 2274,
           "name": "main_capsule"
         }
       ],
       "summary": "PII-safe data manifests, compliance scorecards & NovaFabric/ReproBridge Run Capsules (Python 3.8+, stdlib only)."
     },
     {
-      "loc": 1753,
+      "loc": 1848,
       "path": "src/nnharness/decide.py",
       "public_symbols": [
         {
-          "end_line": 39,
+          "end_line": 40,
           "kind": "function",
-          "line": 28,
+          "line": 29,
           "name": "t_tail"
         },
         {
-          "end_line": 50,
+          "end_line": 51,
           "kind": "function",
-          "line": 42,
+          "line": 43,
           "name": "t_quant"
         },
         {
-          "end_line": 58,
+          "end_line": 59,
           "kind": "function",
-          "line": 53,
+          "line": 54,
           "name": "t_mult"
         },
         {
-          "end_line": 67,
+          "end_line": 68,
           "kind": "function",
-          "line": 61,
+          "line": 62,
           "name": "mad_scale"
         },
         {
-          "end_line": 80,
+          "end_line": 81,
           "kind": "function",
-          "line": 70,
+          "line": 71,
           "name": "effective_sd"
         },
         {
-          "end_line": 94,
+          "end_line": 95,
           "kind": "function",
-          "line": 83,
+          "line": 84,
           "name": "seed_variance_share"
         },
         {
-          "end_line": 188,
+          "end_line": 189,
           "kind": "function",
-          "line": 147,
+          "line": 148,
           "name": "required_n"
         },
         {
-          "end_line": 224,
+          "end_line": 225,
           "kind": "function",
-          "line": 191,
+          "line": 192,
           "name": "mde_power"
         },
         {
-          "end_line": 273,
+          "end_line": 274,
           "kind": "function",
-          "line": 227,
+          "line": 228,
           "name": "optimal_seed_panel"
         },
         {
-          "end_line": 369,
+          "end_line": 370,
           "kind": "function",
-          "line": 276,
+          "line": 277,
           "name": "tost_equivalence"
         },
         {
-          "end_line": 385,
+          "end_line": 386,
           "kind": "function",
-          "line": 372,
+          "line": 373,
           "name": "non_inferiority_test"
         },
         {
-          "end_line": 397,
+          "end_line": 398,
           "kind": "function",
-          "line": 388,
+          "line": 389,
           "name": "staged_alpha_spending"
         },
         {
-          "end_line": 573,
+          "end_line": 574,
           "kind": "function",
-          "line": 412,
+          "line": 413,
           "name": "compare_stats"
         },
         {
-          "end_line": 864,
+          "end_line": 882,
           "kind": "function",
-          "line": 576,
+          "line": 577,
           "name": "decide_comparison"
         },
         {
-          "end_line": 916,
+          "end_line": 934,
           "kind": "function",
-          "line": 867,
+          "line": 885,
           "name": "loop_keep_decision"
         },
         {
-          "end_line": 1144,
+          "end_line": 1166,
           "kind": "function",
-          "line": 972,
+          "line": 990,
           "name": "e_value_test"
         },
         {
-          "end_line": 1183,
+          "end_line": 1205,
           "kind": "function",
-          "line": 1147,
+          "line": 1169,
           "name": "holm_stepdown"
         },
         {
-          "end_line": 1224,
+          "end_line": 1246,
           "kind": "function",
-          "line": 1186,
+          "line": 1208,
           "name": "bh_fdr"
         },
         {
-          "end_line": 1268,
+          "end_line": 1290,
           "kind": "function",
-          "line": 1227,
+          "line": 1249,
           "name": "ebh_fdr"
         },
         {
-          "end_line": 1440,
+          "end_line": 1462,
           "kind": "class",
-          "line": 1271,
+          "line": 1293,
           "name": "CampaignAlphaLedger"
         },
         {
-          "end_line": 1483,
+          "end_line": 1505,
           "kind": "function",
-          "line": 1443,
+          "line": 1465,
           "name": "adjusted_keep_margin"
         },
         {
-          "end_line": 1683,
+          "end_line": 1778,
           "kind": "function",
-          "line": 1506,
+          "line": 1528,
           "name": "val_budget_report"
         },
         {
-          "end_line": 1749,
+          "end_line": 1844,
           "kind": "function",
-          "line": 1686,
+          "line": 1781,
           "name": "main"
         }
       ],
@@ -1820,62 +1850,68 @@
       "summary": "Complete execution closure & elastic/rollout determinism verification (`nn closure`, `nn determinism-check`)."
     },
     {
-      "loc": 413,
+      "loc": 812,
       "path": "src/nnharness/eval_audits.py",
       "public_symbols": [
         {
-          "end_line": 80,
+          "end_line": 86,
           "kind": "function",
-          "line": 37,
+          "line": 43,
           "name": "audit_assigned_denominator"
         },
         {
-          "end_line": 112,
+          "end_line": 124,
           "kind": "function",
-          "line": 83,
+          "line": 89,
           "name": "audit_rendered_date_bias"
         },
         {
-          "end_line": 198,
+          "end_line": 298,
           "kind": "function",
-          "line": 115,
+          "line": 165,
           "name": "audit_quantization_slice_drift"
         },
         {
-          "end_line": 245,
+          "end_line": 391,
           "kind": "function",
-          "line": 201,
+          "line": 314,
           "name": "calibrate_llm_judge"
         },
         {
-          "end_line": 271,
+          "end_line": 421,
           "kind": "function",
-          "line": 248,
+          "line": 398,
           "name": "check_adaptive_holdout_exposure"
         },
         {
-          "end_line": 329,
+          "end_line": 618,
           "kind": "function",
-          "line": 274,
+          "line": 442,
           "name": "validate_harbor_atif_v18"
         },
         {
-          "end_line": 353,
+          "end_line": 642,
           "kind": "function",
-          "line": 332,
+          "line": 621,
           "name": "export_hf_community_eval"
         },
         {
-          "end_line": 375,
+          "end_line": 664,
           "kind": "function",
-          "line": 356,
+          "line": 645,
           "name": "classify_verification_scope"
         },
         {
-          "end_line": 394,
+          "end_line": 683,
           "kind": "function",
-          "line": 378,
+          "line": 667,
           "name": "import_evalplus_report"
+        },
+        {
+          "end_line": 791,
+          "kind": "function",
+          "line": 697,
+          "name": "main"
         }
       ],
       "summary": "Frontier Late-2026 Evaluation Integrity Audits & Lossless Standard Interop (`nnharness.eval_audits`)."
@@ -2027,43 +2063,43 @@
       "summary": "Sub-file region locking via `# EVOLVE-BLOCK-START` / `# EVOLVE-BLOCK-END` markers (Python 3.8+, stdlib only)."
     },
     {
-      "loc": 274,
+      "loc": 656,
       "path": "src/nnharness/evolve_harness.py",
       "public_symbols": [
         {
-          "end_line": 68,
+          "end_line": 156,
           "kind": "function",
-          "line": 50,
+          "line": 115,
           "name": "is_allowed_evolution_target"
         },
         {
-          "end_line": 97,
+          "end_line": 196,
           "kind": "function",
-          "line": 71,
+          "line": 176,
           "name": "cluster_failure_traces"
         },
         {
-          "end_line": 109,
+          "end_line": 251,
           "kind": "function",
-          "line": 100,
+          "line": 212,
           "name": "rrsi_leakage_critic"
         },
         {
-          "end_line": 198,
+          "end_line": 460,
           "kind": "function",
-          "line": 112,
+          "line": 289,
           "name": "rrsi_evaluate_patch"
         },
         {
-          "end_line": 248,
+          "end_line": 564,
           "kind": "function",
-          "line": 201,
+          "line": 463,
           "name": "propose_charter_patch_from_traces"
         },
         {
-          "end_line": 263,
+          "end_line": 641,
           "kind": "function",
-          "line": 251,
+          "line": 571,
           "name": "main"
         }
       ],
@@ -2145,55 +2181,61 @@
       "summary": "Verified delivery & attested PR generation (`nn finalize`)."
     },
     {
-      "loc": 448,
+      "loc": 707,
       "path": "src/nnharness/genai_traces.py",
       "public_symbols": [
         {
-          "end_line": 81,
+          "end_line": 152,
           "kind": "function",
-          "line": 54,
+          "line": 122,
           "name": "estimate_span_cost_usd"
         },
         {
-          "end_line": 100,
+          "end_line": 176,
           "kind": "function",
-          "line": 84,
+          "line": 155,
           "name": "normalize_genai_attributes"
         },
         {
-          "end_line": 175,
+          "end_line": 318,
           "kind": "function",
-          "line": 103,
+          "line": 269,
           "name": "record_span"
         },
         {
-          "end_line": 239,
+          "end_line": 382,
           "kind": "class",
-          "line": 178,
+          "line": 321,
           "name": "GenAiTracer"
         },
         {
-          "end_line": 336,
+          "end_line": 513,
           "kind": "function",
-          "line": 263,
+          "line": 400,
           "name": "ingest_otlp_traces_json"
         },
         {
-          "end_line": 376,
+          "end_line": 577,
           "kind": "function",
-          "line": 339,
+          "line": 544,
           "name": "load_trace"
         },
         {
-          "end_line": 390,
+          "end_line": 600,
           "kind": "function",
-          "line": 379,
+          "line": 580,
           "name": "list_traces"
         },
         {
-          "end_line": 433,
+          "end_line": 642,
           "kind": "function",
-          "line": 393,
+          "line": 603,
+          "name": "purge_expired_traces"
+        },
+        {
+          "end_line": 689,
+          "kind": "function",
+          "line": 645,
           "name": "render_waterfall_svg"
         }
       ],
@@ -2225,110 +2267,116 @@
       "summary": "Centralized Guard Rule IDs, structured decision classification, and recovery hints (Python 3.8+, stdlib only)."
     },
     {
-      "loc": 179,
+      "loc": 321,
       "path": "src/nnharness/handbook.py",
       "public_symbols": [
         {
-          "end_line": 106,
+          "end_line": 108,
           "kind": "function",
           "line": 46,
           "name": "generate_handbook"
         },
         {
-          "end_line": 153,
+          "end_line": 295,
           "kind": "function",
-          "line": 109,
+          "line": 171,
           "name": "check_doc_drift"
         },
         {
-          "end_line": 171,
+          "end_line": 313,
           "kind": "function",
-          "line": 156,
+          "line": 298,
           "name": "main"
         }
       ],
       "summary": "Behavior-Guided Harness Handbook Generator & CI Doc-Drift Validator (`nnharness.handbook`, HF 2607.13285)."
     },
     {
-      "loc": 2327,
+      "loc": 2806,
       "path": "src/nnharness/integrity.py",
       "public_symbols": [
         {
-          "end_line": 100,
+          "end_line": 106,
           "kind": "function",
-          "line": 99,
+          "line": 105,
           "name": "sha256_bytes"
         },
         {
-          "end_line": 187,
+          "end_line": 193,
           "kind": "function",
-          "line": 170,
+          "line": 176,
           "name": "collect_tracked_files"
         },
         {
-          "end_line": 455,
+          "end_line": 559,
           "kind": "function",
-          "line": 452,
+          "line": 556,
           "name": "row_hash"
         },
         {
-          "end_line": 507,
+          "end_line": 613,
           "kind": "function",
-          "line": 461,
+          "line": 565,
           "name": "append_integrity_event"
         },
         {
-          "end_line": 577,
+          "end_line": 683,
           "kind": "function",
-          "line": 510,
+          "line": 616,
           "name": "freeze_state"
         },
         {
-          "end_line": 588,
+          "end_line": 694,
           "kind": "function",
-          "line": 580,
+          "line": 686,
           "name": "read_tamper"
         },
         {
-          "end_line": 876,
+          "end_line": 982,
           "kind": "function",
-          "line": 591,
+          "line": 697,
           "name": "tripwire_check"
         },
         {
-          "end_line": 940,
+          "end_line": 1046,
           "kind": "function",
-          "line": 879,
+          "line": 985,
           "name": "write_claim"
         },
         {
-          "end_line": 1148,
+          "end_line": 1329,
           "kind": "function",
-          "line": 943,
+          "line": 1079,
+          "name": "compact_integrity_ledger"
+        },
+        {
+          "end_line": 1585,
+          "kind": "function",
+          "line": 1332,
           "name": "verify_integrity"
         },
         {
-          "end_line": 1552,
+          "end_line": 1996,
           "kind": "function",
-          "line": 1217,
+          "line": 1654,
           "name": "verify_trajectory"
         },
         {
-          "end_line": 1737,
+          "end_line": 2207,
           "kind": "function",
-          "line": 1582,
+          "line": 2026,
           "name": "query_integrity_as_of"
         },
         {
-          "end_line": 2116,
+          "end_line": 2595,
           "kind": "function",
-          "line": 1790,
+          "line": 2260,
           "name": "verify_claim_attribution"
         },
         {
-          "end_line": 2327,
+          "end_line": 2806,
           "kind": "function",
-          "line": 2119,
+          "line": 2598,
           "name": "check_offline_trust_root_age"
         }
       ],
@@ -2396,311 +2444,311 @@
       "summary": "Advanced leak detection for `expctl audit-splits` (pure Python 3.8+ stdlib only)."
     },
     {
-      "loc": 1387,
+      "loc": 1710,
       "path": "src/nnharness/lifecycle.py",
       "public_symbols": [
         {
-          "end_line": 148,
+          "end_line": 150,
           "kind": "function",
-          "line": 50,
+          "line": 52,
           "name": "create_plan"
         },
         {
-          "end_line": 246,
+          "end_line": 248,
           "kind": "function",
-          "line": 182,
+          "line": 184,
           "name": "run_profile"
         },
         {
-          "end_line": 408,
+          "end_line": 410,
           "kind": "function",
-          "line": 250,
+          "line": 252,
           "name": "export_check"
         },
         {
-          "end_line": 431,
+          "end_line": 433,
           "kind": "function",
-          "line": 412,
+          "line": 414,
           "name": "parse_hf_trainer_state"
         },
         {
-          "end_line": 453,
+          "end_line": 455,
           "kind": "function",
-          "line": 434,
+          "line": 436,
           "name": "parse_lightning_csv"
         },
         {
-          "end_line": 478,
+          "end_line": 480,
           "kind": "function",
-          "line": 456,
+          "line": 458,
           "name": "parse_stdout_regex"
         },
         {
-          "end_line": 767,
+          "end_line": 769,
           "kind": "function",
-          "line": 481,
+          "line": 483,
           "name": "wrap_run"
         },
         {
-          "end_line": 897,
+          "end_line": 899,
           "kind": "function",
-          "line": 771,
+          "line": 773,
           "name": "list_runs_filtered"
         },
         {
-          "end_line": 1040,
+          "end_line": 1042,
           "kind": "function",
-          "line": 901,
+          "line": 903,
           "name": "generate_report"
         },
         {
-          "end_line": 1150,
+          "end_line": 1152,
           "kind": "function",
-          "line": 1044,
+          "line": 1046,
           "name": "detect_accelerators"
         },
         {
-          "end_line": 1387,
+          "end_line": 1710,
           "kind": "function",
-          "line": 1153,
+          "line": 1373,
           "name": "run_doctor"
         }
       ],
       "summary": "4-Stage FLoRa Lifecycle (`Plan -> Train -> Eval -> Export`), zero-edit metric readers (`wrap`),"
     },
     {
-      "loc": 204,
+      "loc": 365,
       "path": "src/nnharness/mcgs.py",
       "public_symbols": [
         {
-          "end_line": 153,
+          "end_line": 301,
           "kind": "class",
-          "line": 24,
+          "line": 52,
           "name": "McgsGraphSearch"
         },
         {
-          "end_line": 196,
+          "end_line": 357,
           "kind": "class",
-          "line": 156,
+          "line": 304,
           "name": "ThinkAgainChallenger"
         }
       ],
       "summary": "Opt-In Progressive Monte Carlo Graph Search (MCGS) & Think-Again Self-Challenge (`nnharness.mcgs`)."
     },
     {
-      "loc": 4047,
+      "loc": 4211,
       "path": "src/nnharness/mcp_server.py",
       "public_symbols": [
         {
-          "end_line": 880,
+          "end_line": 883,
           "kind": "function",
-          "line": 864,
+          "line": 867,
           "name": "parse_tools_filter"
         },
         {
-          "end_line": 898,
+          "end_line": 901,
           "kind": "function",
-          "line": 883,
+          "line": 886,
           "name": "select_tools"
         },
         {
-          "end_line": 1058,
+          "end_line": 1061,
           "kind": "class",
-          "line": 1051,
+          "line": 1054,
           "name": "RpcError"
         },
         {
-          "end_line": 1416,
+          "end_line": 1419,
           "kind": "function",
-          "line": 1391,
+          "line": 1394,
           "name": "collect_runs"
         },
         {
-          "end_line": 1570,
+          "end_line": 1573,
           "kind": "function",
-          "line": 1419,
+          "line": 1422,
           "name": "compute_run_curve"
         },
         {
-          "end_line": 1703,
+          "end_line": 1706,
           "kind": "function",
-          "line": 1612,
+          "line": 1615,
           "name": "compute_run_diff"
         },
         {
-          "end_line": 1831,
+          "end_line": 1834,
           "kind": "function",
-          "line": 1706,
+          "line": 1709,
           "name": "query_failure_memory_and_lessons"
         },
         {
-          "end_line": 1929,
+          "end_line": 1932,
           "kind": "function",
-          "line": 1854,
+          "line": 1857,
           "name": "list_evolve_blocks_safe"
         },
         {
-          "end_line": 3508,
+          "end_line": 3517,
           "kind": "function",
-          "line": 3336,
+          "line": 3339,
           "name": "handle_request"
         },
         {
-          "end_line": 3688,
+          "end_line": 3697,
           "kind": "function",
-          "line": 3649,
+          "line": 3658,
           "name": "serve_stdio"
         },
         {
-          "end_line": 3705,
+          "end_line": 3714,
           "kind": "function",
-          "line": 3693,
+          "line": 3702,
           "name": "is_loopback_host"
         },
         {
-          "end_line": 3742,
+          "end_line": 3751,
           "kind": "function",
-          "line": 3708,
+          "line": 3717,
           "name": "parse_http_bind"
         },
         {
-          "end_line": 3959,
+          "end_line": 4111,
           "kind": "function",
-          "line": 3756,
+          "line": 3815,
           "name": "create_http_server"
         },
         {
-          "end_line": 3986,
+          "end_line": 4144,
           "kind": "function",
-          "line": 3962,
+          "line": 4114,
           "name": "serve_http"
         },
         {
-          "end_line": 4043,
+          "end_line": 4207,
           "kind": "function",
-          "line": 3989,
+          "line": 4147,
           "name": "main"
         }
       ],
       "summary": "Strictly read-only MCP (Model Context Protocol 2025-11-25) server over JSON-RPC 2.0 stdio (`nn mcp`)."
     },
     {
-      "loc": 3492,
+      "loc": 3756,
       "path": "src/nnharness/mirrors.py",
       "public_symbols": [
         {
-          "end_line": 144,
+          "end_line": 220,
           "kind": "function",
-          "line": 120,
+          "line": 134,
           "name": "detect_network_filesystem"
         },
         {
-          "end_line": 158,
+          "end_line": 234,
           "kind": "function",
-          "line": 147,
+          "line": 223,
           "name": "check_sqlite_wal_safety"
         },
         {
-          "end_line": 183,
+          "end_line": 259,
           "kind": "function",
-          "line": 178,
+          "line": 254,
           "name": "connect_db"
         },
         {
-          "end_line": 335,
+          "end_line": 423,
           "kind": "function",
-          "line": 200,
+          "line": 276,
           "name": "init_db"
         },
         {
-          "end_line": 637,
+          "end_line": 730,
           "kind": "function",
-          "line": 583,
+          "line": 676,
           "name": "validate_metric_schema"
         },
         {
-          "end_line": 960,
+          "end_line": 1064,
           "kind": "function",
-          "line": 721,
+          "line": 814,
           "name": "sync_project"
         },
         {
-          "end_line": 984,
+          "end_line": 1088,
           "kind": "function",
-          "line": 963,
+          "line": 1067,
           "name": "query_leaderboard"
         },
         {
-          "end_line": 1305,
+          "end_line": 1409,
           "kind": "class",
-          "line": 1189,
+          "line": 1293,
           "name": "BoundedMirrorQueue"
         },
         {
-          "end_line": 1370,
+          "end_line": 1474,
           "kind": "function",
-          "line": 1328,
+          "line": 1432,
           "name": "validate_remote_uri_ssrf"
         },
         {
-          "end_line": 1456,
+          "end_line": 1560,
           "kind": "function",
-          "line": 1373,
+          "line": 1477,
           "name": "check_mlflow_security"
         },
         {
-          "end_line": 1683,
+          "end_line": 1787,
           "kind": "function",
-          "line": 1540,
+          "line": 1644,
           "name": "push_to_trackio"
         },
         {
-          "end_line": 1859,
+          "end_line": 1963,
           "kind": "function",
-          "line": 1787,
+          "line": 1891,
           "name": "push_via_plugin"
         },
         {
-          "end_line": 2185,
+          "end_line": 2289,
           "kind": "function",
-          "line": 1862,
+          "line": 1966,
           "name": "push_to_mlflow"
         },
         {
-          "end_line": 2460,
+          "end_line": 2564,
           "kind": "function",
-          "line": 2288,
+          "line": 2392,
           "name": "audit_mirror_drift"
         },
         {
-          "end_line": 3280,
+          "end_line": 3544,
           "kind": "function",
-          "line": 2760,
+          "line": 2983,
           "name": "export_otlp_json"
         },
         {
-          "end_line": 3488,
+          "end_line": 3752,
           "kind": "function",
-          "line": 3283,
+          "line": 3547,
           "name": "main"
         }
       ],
       "summary": "Pure-stdlib WAL SQLite warehouse, crash-isolated unidirectional mirrors & OTLP exporter (`nn sync`)."
     },
     {
-      "loc": 747,
+      "loc": 751,
       "path": "src/nnharness/models.py",
       "public_symbols": [
         {
-          "end_line": 692,
+          "end_line": 696,
           "kind": "function",
-          "line": 402,
+          "line": 406,
           "name": "collect_logged_models"
         },
         {
-          "end_line": 743,
+          "end_line": 747,
           "kind": "function",
-          "line": 715,
+          "line": 719,
           "name": "main"
         }
       ],
@@ -2831,261 +2879,267 @@
       "summary": "Closed-Loop Reflective Prompt Evaluation & GEPA Trace Harvesting (`nn prompt-eval`, Python 3.8+ stdlib)."
     },
     {
-      "loc": 439,
+      "loc": 745,
       "path": "src/nnharness/prompts.py",
       "public_symbols": [
         {
-          "end_line": 105,
+          "end_line": 171,
           "kind": "function",
-          "line": 61,
+          "line": 114,
           "name": "commit_prompt"
         },
         {
-          "end_line": 120,
+          "end_line": 187,
           "kind": "function",
-          "line": 108,
+          "line": 174,
           "name": "tag_prompt_alias"
         },
         {
-          "end_line": 155,
+          "end_line": 228,
           "kind": "function",
-          "line": 123,
+          "line": 190,
           "name": "resolve_prompt"
         },
         {
-          "end_line": 178,
+          "end_line": 251,
           "kind": "function",
-          "line": 158,
+          "line": 231,
           "name": "diff_prompts"
         },
         {
-          "end_line": 198,
+          "end_line": 286,
           "kind": "function",
-          "line": 181,
+          "line": 254,
           "name": "list_prompts"
         },
         {
-          "end_line": 245,
+          "end_line": 344,
           "kind": "function",
-          "line": 201,
+          "line": 289,
           "name": "promote_trace_to_dataset"
         },
         {
-          "end_line": 336,
+          "end_line": 591,
           "kind": "function",
-          "line": 274,
+          "line": 523,
           "name": "run_eval_matrix"
         },
         {
-          "end_line": 363,
+          "end_line": 618,
           "kind": "function",
-          "line": 339,
+          "line": 594,
           "name": "score_conversation_session"
         },
         {
-          "end_line": 423,
+          "end_line": 725,
           "kind": "function",
-          "line": 366,
+          "line": 640,
           "name": "main"
         }
       ],
       "summary": "Immutable Git-Like Prompt Registry, Trace-to-Dataset Promotion & Declarative Eval Matrix (`nnharness.prompts`)."
     },
     {
-      "loc": 1758,
+      "loc": 2327,
       "path": "src/nnharness/protection.py",
       "public_symbols": [
         {
-          "end_line": 48,
+          "end_line": 52,
           "kind": "function",
-          "line": 44,
+          "line": 48,
           "name": "is_wsl"
         },
         {
-          "end_line": 58,
+          "end_line": 62,
           "kind": "function",
-          "line": 51,
+          "line": 55,
           "name": "platform_label"
         },
         {
-          "end_line": 63,
+          "end_line": 67,
           "kind": "function",
-          "line": 61,
+          "line": 65,
           "name": "has_seatbelt"
         },
         {
-          "end_line": 89,
+          "end_line": 93,
           "kind": "function",
-          "line": 67,
+          "line": 71,
           "name": "probe_bwrap"
         },
         {
-          "end_line": 94,
+          "end_line": 98,
           "kind": "function",
-          "line": 92,
+          "line": 96,
           "name": "has_icacls"
         },
         {
-          "end_line": 110,
+          "end_line": 114,
           "kind": "function",
-          "line": 97,
+          "line": 101,
           "name": "probe_windows_restricted_token"
         },
         {
-          "end_line": 145,
+          "end_line": 149,
           "kind": "function",
-          "line": 119,
+          "line": 123,
           "name": "probe_wsl_bwrap"
         },
         {
-          "end_line": 190,
+          "end_line": 197,
           "kind": "function",
-          "line": 148,
+          "line": 152,
           "name": "platform_capabilities"
         },
         {
-          "end_line": 316,
+          "end_line": 335,
           "kind": "function",
-          "line": 193,
+          "line": 200,
           "name": "detect_protection_level"
         },
         {
-          "end_line": 329,
+          "end_line": 351,
           "kind": "function",
-          "line": 319,
+          "line": 338,
           "name": "protection_banner"
         },
         {
-          "end_line": 382,
+          "end_line": 411,
           "kind": "function",
-          "line": 332,
+          "line": 354,
           "name": "claude_sandbox_settings"
         },
         {
-          "end_line": 444,
+          "end_line": 473,
           "kind": "function",
-          "line": 439,
+          "line": 468,
           "name": "generate_airgap_files"
         },
         {
-          "end_line": 841,
+          "end_line": 870,
           "kind": "function",
-          "line": 541,
+          "line": 570,
           "name": "generate_seatbelt_profile"
         },
         {
-          "end_line": 846,
+          "end_line": 875,
           "kind": "function",
-          "line": 844,
+          "line": 873,
           "name": "seatbelt_command"
         },
         {
-          "end_line": 897,
+          "end_line": 934,
           "kind": "function",
-          "line": 889,
+          "line": 926,
           "name": "windows_to_wsl_path"
         },
         {
-          "end_line": 1116,
+          "end_line": 1380,
           "kind": "function",
-          "line": 1014,
+          "line": 1262,
+          "name": "recover_orphaned_windows_acls"
+        },
+        {
+          "end_line": 1579,
+          "kind": "function",
+          "line": 1384,
           "name": "windows_deny_read_guard"
         },
         {
-          "end_line": 1162,
+          "end_line": 1623,
           "kind": "function",
-          "line": 1119,
+          "line": 1582,
           "name": "build_windows_sandbox_env"
         },
         {
-          "end_line": 1211,
+          "end_line": 1751,
           "kind": "function",
-          "line": 1165,
+          "line": 1646,
           "name": "build_wsl_bwrap_command"
         },
         {
-          "end_line": 1261,
+          "end_line": 1826,
           "kind": "function",
-          "line": 1214,
+          "line": 1754,
           "name": "build_container_sandbox_command"
         },
         {
-          "end_line": 1464,
+          "end_line": 2029,
           "kind": "class",
-          "line": 1264,
+          "line": 1829,
           "name": "WindowsAclSandbox"
         },
         {
-          "end_line": 1758,
+          "end_line": 2327,
           "kind": "function",
-          "line": 1467,
+          "line": 2032,
           "name": "resolve_sandbox_provider"
         }
       ],
       "summary": "Protection Level 1-4 detection, platform capability matrix, and sandbox profile generation."
     },
     {
-      "loc": 1395,
+      "loc": 1527,
       "path": "src/nnharness/query.py",
       "public_symbols": [
         {
-          "end_line": 63,
+          "end_line": 66,
           "kind": "class",
-          "line": 62,
+          "line": 65,
           "name": "QuerySyntaxError"
         },
         {
-          "end_line": 165,
+          "end_line": 168,
           "kind": "function",
-          "line": 129,
+          "line": 132,
           "name": "tokenize_query"
         },
         {
-          "end_line": 322,
+          "end_line": 325,
           "kind": "function",
-          "line": 317,
+          "line": 320,
           "name": "parse_query"
         },
         {
-          "end_line": 416,
+          "end_line": 419,
           "kind": "function",
-          "line": 367,
+          "line": 370,
           "name": "resolve_field"
         },
         {
-          "end_line": 478,
+          "end_line": 481,
           "kind": "function",
-          "line": 464,
+          "line": 467,
           "name": "eval_ast"
         },
         {
-          "end_line": 1121,
+          "end_line": 1242,
           "kind": "function",
-          "line": 1053,
+          "line": 1166,
           "name": "query_runs"
         },
         {
-          "end_line": 1218,
+          "end_line": 1340,
           "kind": "function",
-          "line": 1139,
+          "line": 1260,
           "name": "aggregate_runs"
         },
         {
-          "end_line": 1240,
+          "end_line": 1362,
           "kind": "function",
-          "line": 1233,
+          "line": 1355,
           "name": "flatten_run_record"
         },
         {
-          "end_line": 1299,
+          "end_line": 1422,
           "kind": "function",
-          "line": 1243,
+          "line": 1365,
           "name": "export_runs_table"
         },
         {
-          "end_line": 1391,
+          "end_line": 1523,
           "kind": "function",
-          "line": 1325,
+          "line": 1448,
           "name": "main"
         }
       ],
@@ -3384,25 +3438,25 @@
       "summary": "Dual-stage hardened triage engine for `nnharness.radar` (Python 3.8+, pure stdlib)."
     },
     {
-      "loc": 298,
+      "loc": 539,
       "path": "src/nnharness/reliability.py",
       "public_symbols": [
         {
-          "end_line": 223,
+          "end_line": 433,
           "kind": "function",
-          "line": 71,
+          "line": 181,
           "name": "compute_reliability_profile"
         },
         {
-          "end_line": 268,
+          "end_line": 479,
           "kind": "function",
-          "line": 226,
+          "line": 436,
           "name": "compute_study_budget"
         },
         {
-          "end_line": 289,
+          "end_line": 530,
           "kind": "function",
-          "line": 271,
+          "line": 501,
           "name": "main"
         }
       ],
@@ -3489,31 +3543,37 @@
       "summary": "Depth-transferable scaling & spectral optimizer validator (`nnharness.scaling`)."
     },
     {
-      "loc": 843,
+      "loc": 927,
       "path": "src/nnharness/score.py",
       "public_symbols": [
         {
-          "end_line": 369,
+          "end_line": 383,
           "kind": "function",
-          "line": 326,
+          "line": 340,
           "name": "check_constraints"
         },
         {
-          "end_line": 514,
+          "end_line": 447,
           "kind": "function",
-          "line": 458,
+          "line": 386,
+          "name": "check_transductive_eval_invariance"
+        },
+        {
+          "end_line": 598,
+          "kind": "function",
+          "line": 542,
           "name": "validate_visual_artifact"
         },
         {
-          "end_line": 550,
+          "end_line": 634,
           "kind": "function",
-          "line": 517,
+          "line": 601,
           "name": "register_visual_artifacts"
         },
         {
-          "end_line": 843,
+          "end_line": 927,
           "kind": "function",
-          "line": 553,
+          "line": 637,
           "name": "score_run"
         }
       ],
@@ -3671,269 +3731,311 @@
       "summary": "Bounded search topologies, negative-result memory, MAP-Elites, multi-GPU scheduling,"
     },
     {
-      "loc": 492,
+      "loc": 631,
       "path": "src/nnharness/signing.py",
       "public_symbols": [
         {
-          "end_line": 57,
+          "end_line": 89,
           "kind": "function",
-          "line": 55,
+          "line": 70,
+          "name": "detect_openssh_version"
+        },
+        {
+          "end_line": 94,
+          "kind": "function",
+          "line": 92,
           "name": "ssh_keygen_available"
         },
         {
-          "end_line": 260,
+          "end_line": 297,
           "kind": "function",
-          "line": 121,
+          "line": 158,
           "name": "generate_keypair"
         },
         {
-          "end_line": 344,
+          "end_line": 381,
           "kind": "function",
-          "line": 263,
+          "line": 300,
           "name": "sign_file"
         },
         {
-          "end_line": 418,
+          "end_line": 477,
           "kind": "function",
-          "line": 347,
+          "line": 387,
+          "name": "verify_bytes"
+        },
+        {
+          "end_line": 531,
+          "kind": "function",
+          "line": 480,
           "name": "verify_signature"
         },
         {
-          "end_line": 488,
+          "end_line": 555,
           "kind": "function",
-          "line": 452,
+          "line": 534,
+          "name": "verify_file"
+        },
+        {
+          "end_line": 627,
+          "kind": "function",
+          "line": 590,
           "name": "main"
         }
       ],
       "summary": "Zero-dependency OpenSSH Ed25519 attestation signing & verification (`ssh-keygen -Y sign` / `verify`)."
     },
     {
-      "loc": 997,
+      "loc": 1563,
       "path": "src/nnharness/sweep.py",
       "public_symbols": [
         {
-          "end_line": 196,
+          "end_line": 262,
           "kind": "function",
-          "line": 149,
+          "line": 216,
           "name": "validate_sweep_spec"
         },
         {
-          "end_line": 434,
+          "end_line": 712,
           "kind": "function",
-          "line": 401,
+          "line": 676,
           "name": "create_sweep"
         },
         {
-          "end_line": 526,
+          "end_line": 812,
           "kind": "function",
-          "line": 437,
+          "line": 715,
           "name": "ask_trial"
         },
         {
-          "end_line": 604,
+          "end_line": 873,
           "kind": "function",
-          "line": 529,
+          "line": 815,
+          "name": "renew_lease"
+        },
+        {
+          "end_line": 979,
+          "kind": "function",
+          "line": 876,
           "name": "tell_trial"
         },
         {
-          "end_line": 742,
+          "end_line": 1150,
           "kind": "function",
-          "line": 634,
+          "line": 1011,
           "name": "compute_param_importance"
         },
         {
-          "end_line": 768,
+          "end_line": 1187,
           "kind": "function",
-          "line": 745,
+          "line": 1153,
           "name": "render_importance_svg"
         },
         {
-          "end_line": 824,
+          "end_line": 1280,
           "kind": "function",
-          "line": 775,
+          "line": 1194,
           "name": "get_sweep_status"
         },
         {
-          "end_line": 835,
+          "end_line": 1293,
           "kind": "function",
-          "line": 827,
+          "line": 1283,
           "name": "list_sweeps"
         },
         {
-          "end_line": 909,
+          "end_line": 1471,
           "kind": "function",
-          "line": 838,
+          "line": 1322,
           "name": "run_sweep_agent"
         },
         {
-          "end_line": 980,
+          "end_line": 1545,
           "kind": "function",
-          "line": 912,
+          "line": 1474,
           "name": "main"
         }
       ],
       "summary": "Standalone WAL-SQLite HPO Sweep Engine with Multivariate/Conditional/Constrained TPE & condPED-ANOVA (`nnharness.sweep`)."
     },
     {
-      "loc": 281,
+      "loc": 568,
       "path": "src/nnharness/sysmetrics.py",
       "public_symbols": [
         {
-          "end_line": 159,
+          "end_line": 394,
           "kind": "function",
-          "line": 117,
+          "line": 348,
           "name": "sample_system_snapshot"
         },
         {
-          "end_line": 228,
+          "end_line": 498,
           "kind": "class",
-          "line": 162,
+          "line": 397,
           "name": "SystemMetricsCollector"
         },
         {
-          "end_line": 273,
+          "end_line": 560,
           "kind": "function",
-          "line": 231,
+          "line": 501,
           "name": "load_system_metrics"
         }
       ],
       "summary": "Zero-code background hardware & energy system metrics collector (`nnharness.sysmetrics`, Python 3.8+ stdlib)."
     },
     {
-      "loc": 381,
+      "loc": 1090,
       "path": "src/nnharness/team_sync.py",
       "public_symbols": [
         {
-          "end_line": 114,
+          "end_line": 195,
           "kind": "function",
-          "line": 59,
+          "line": 185,
+          "name": "scan_pack_for_secrets"
+        },
+        {
+          "end_line": 381,
+          "kind": "function",
+          "line": 304,
           "name": "build_run_pack"
         },
         {
-          "end_line": 227,
+          "end_line": 619,
           "kind": "function",
-          "line": 153,
+          "line": 420,
           "name": "merge_run_pack"
         },
         {
-          "end_line": 268,
+          "end_line": 690,
           "kind": "function",
-          "line": 230,
+          "line": 622,
           "name": "push_to_dir_remote"
         },
         {
-          "end_line": 303,
+          "end_line": 760,
           "kind": "function",
-          "line": 271,
+          "line": 693,
           "name": "pull_from_dir_remote"
         },
         {
-          "end_line": 340,
+          "end_line": 868,
           "kind": "function",
-          "line": 306,
+          "line": 763,
           "name": "push_to_git_ref"
         },
         {
-          "end_line": 369,
+          "end_line": 996,
           "kind": "function",
-          "line": 343,
+          "line": 871,
+          "name": "pull_from_git_ref"
+        },
+        {
+          "end_line": 1071,
+          "kind": "function",
+          "line": 999,
           "name": "main"
         }
       ],
       "summary": "Serverless 2-20 Engineer Team Sync with Signed Merkle-DAG, CRDT Merge & Trace-Scoped Redaction (`nnharness.team_sync`)."
     },
     {
-      "loc": 2452,
+      "loc": 2665,
       "path": "src/nnharness/telemetry.py",
       "public_symbols": [
         {
-          "end_line": 170,
+          "end_line": 166,
           "kind": "function",
-          "line": 152,
+          "line": 148,
           "name": "normalize_gpu_model"
         },
         {
-          "end_line": 191,
+          "end_line": 187,
           "kind": "function",
-          "line": 173,
+          "line": 169,
           "name": "project_gpu_hour_savings"
         },
         {
-          "end_line": 347,
+          "end_line": 343,
           "kind": "function",
-          "line": 194,
+          "line": 190,
           "name": "compute_mfu_hfu"
         },
         {
-          "end_line": 403,
+          "end_line": 399,
           "kind": "function",
-          "line": 350,
+          "line": 346,
           "name": "compute_goodput"
         },
         {
-          "end_line": 680,
+          "end_line": 676,
           "kind": "function",
-          "line": 456,
+          "line": 452,
           "name": "ingest_gpu_metrics_json"
         },
         {
-          "end_line": 816,
+          "end_line": 812,
           "kind": "function",
-          "line": 683,
+          "line": 679,
           "name": "classify_bottleneck"
         },
         {
-          "end_line": 937,
+          "end_line": 933,
           "kind": "function",
-          "line": 819,
+          "line": 815,
           "name": "detect_grad_norm_spike"
         },
         {
-          "end_line": 1574,
+          "end_line": 1570,
           "kind": "function",
-          "line": 1026,
+          "line": 1022,
           "name": "detect_training_pathologies"
         },
         {
-          "end_line": 1998,
+          "end_line": 1994,
           "kind": "function",
-          "line": 1844,
+          "line": 1840,
           "name": "plan_rollback"
         },
         {
-          "end_line": 2136,
+          "end_line": 2132,
           "kind": "function",
-          "line": 2001,
+          "line": 1997,
           "name": "summarize_project_telemetry"
         },
         {
-          "end_line": 2215,
+          "end_line": 2211,
           "kind": "function",
-          "line": 2139,
+          "line": 2135,
           "name": "main"
         },
         {
-          "end_line": 2264,
+          "end_line": 2260,
           "kind": "function",
-          "line": 2218,
+          "line": 2214,
           "name": "rollback_main"
         },
         {
-          "end_line": 2359,
+          "end_line": 2458,
           "kind": "function",
-          "line": 2287,
+          "line": 2350,
           "name": "parse_flight_recorder_dump"
         },
         {
-          "end_line": 2421,
+          "end_line": 2544,
           "kind": "function",
-          "line": 2362,
+          "line": 2461,
           "name": "parse_nvidia_hardware_faults"
         },
         {
-          "end_line": 2448,
+          "end_line": 2634,
           "kind": "function",
-          "line": 2424,
+          "line": 2547,
+          "name": "classify_spike_batch_vs_sdc"
+        },
+        {
+          "end_line": 2661,
+          "kind": "function",
+          "line": 2637,
           "name": "verify_rollback_state_parity"
         }
       ],
@@ -3984,25 +4086,25 @@
       "summary": "Zero-leakage filesystem iteration trace archive & BM25/regex search (`nnharness.traces`)."
     },
     {
-      "loc": 448,
+      "loc": 556,
       "path": "src/nnharness/tui.py",
       "public_symbols": [
         {
-          "end_line": 114,
+          "end_line": 171,
           "kind": "function",
-          "line": 93,
+          "line": 134,
           "name": "collect_tui_snapshot"
         },
         {
-          "end_line": 336,
+          "end_line": 427,
           "kind": "function",
-          "line": 117,
+          "line": 174,
           "name": "render_frame"
         },
         {
-          "end_line": 444,
+          "end_line": 552,
           "kind": "function",
-          "line": 381,
+          "line": 472,
           "name": "main"
         }
       ],
@@ -4083,260 +4185,260 @@
       "summary": "Version metadata, schema validation, and path helpers (Python 3.8+, stdlib only)."
     },
     {
-      "loc": 1057,
+      "loc": 1115,
       "path": "src/nnharness/wandb_shim.py",
       "public_symbols": [
         {
-          "end_line": 61,
+          "end_line": 114,
           "kind": "class",
-          "line": 51,
+          "line": 104,
           "name": "Settings"
         },
         {
-          "end_line": 164,
+          "end_line": 217,
           "kind": "class",
-          "line": 107,
+          "line": 160,
           "name": "AttrDict"
         },
         {
-          "end_line": 189,
+          "end_line": 242,
           "kind": "class",
-          "line": 167,
+          "line": 220,
           "name": "Table"
         },
         {
-          "end_line": 257,
+          "end_line": 310,
           "kind": "class",
-          "line": 192,
+          "line": 245,
           "name": "Histogram"
         },
         {
-          "end_line": 269,
+          "end_line": 322,
           "kind": "class",
-          "line": 260,
+          "line": 313,
           "name": "Html"
         },
         {
-          "end_line": 332,
+          "end_line": 385,
           "kind": "class",
-          "line": 272,
+          "line": 325,
           "name": "Image"
         },
         {
-          "end_line": 436,
+          "end_line": 489,
           "kind": "class",
-          "line": 377,
+          "line": 430,
           "name": "Artifact"
         },
         {
-          "end_line": 906,
+          "end_line": 964,
           "kind": "class",
-          "line": 540,
+          "line": 593,
           "name": "WandbRun"
         },
         {
-          "end_line": 915,
+          "end_line": 973,
           "kind": "function",
-          "line": 913,
+          "line": 971,
           "name": "login"
         },
         {
-          "end_line": 953,
+          "end_line": 1011,
           "kind": "function",
-          "line": 918,
+          "line": 976,
           "name": "init"
         },
         {
-          "end_line": 959,
+          "end_line": 1017,
           "kind": "function",
-          "line": 956,
+          "line": 1014,
           "name": "log"
         },
         {
-          "end_line": 965,
+          "end_line": 1023,
           "kind": "function",
-          "line": 962,
+          "line": 1020,
           "name": "define_metric"
         },
         {
-          "end_line": 970,
+          "end_line": 1028,
           "kind": "function",
-          "line": 968,
+          "line": 1026,
           "name": "watch"
         },
         {
-          "end_line": 976,
+          "end_line": 1034,
           "kind": "function",
-          "line": 973,
+          "line": 1031,
           "name": "alert"
         },
         {
-          "end_line": 982,
+          "end_line": 1040,
           "kind": "function",
-          "line": 979,
+          "line": 1037,
           "name": "save"
         },
         {
-          "end_line": 988,
+          "end_line": 1046,
           "kind": "function",
-          "line": 985,
+          "line": 1043,
           "name": "log_artifact"
         },
         {
-          "end_line": 994,
+          "end_line": 1052,
           "kind": "function",
-          "line": 991,
+          "line": 1049,
           "name": "use_artifact"
         },
         {
-          "end_line": 1004,
+          "end_line": 1062,
           "kind": "function",
-          "line": 997,
+          "line": 1055,
           "name": "sweep"
         },
         {
-          "end_line": 1020,
+          "end_line": 1078,
           "kind": "function",
-          "line": 1007,
+          "line": 1065,
           "name": "agent"
         },
         {
-          "end_line": 1025,
+          "end_line": 1083,
           "kind": "function",
-          "line": 1023,
+          "line": 1081,
           "name": "finish"
         }
       ],
       "summary": "Zero-dependency 1-line `wandb` drop-in compatibility shim backed by `RunLog` (`nnharness.wandb_shim`)."
     },
     {
-      "loc": 3432,
+      "loc": 3857,
       "path": "src/nnharness/webui.py",
       "public_symbols": [
         {
-          "end_line": 813,
+          "end_line": 776,
           "kind": "function",
-          "line": 582,
+          "line": 686,
           "name": "collect_dashboard_state"
         },
         {
-          "end_line": 916,
+          "end_line": 1144,
           "kind": "function",
-          "line": 816,
+          "line": 1091,
           "name": "collect_runs_payload"
-        },
-        {
-          "end_line": 1026,
-          "kind": "function",
-          "line": 919,
-          "name": "collect_lineage_payload"
-        },
-        {
-          "end_line": 1099,
-          "kind": "function",
-          "line": 1052,
-          "name": "collect_run_detail"
-        },
-        {
-          "end_line": 1176,
-          "kind": "function",
-          "line": 1142,
-          "name": "collect_run_curve_payload"
         },
         {
           "end_line": 1254,
           "kind": "function",
-          "line": 1200,
+          "line": 1147,
+          "name": "collect_lineage_payload"
+        },
+        {
+          "end_line": 1327,
+          "kind": "function",
+          "line": 1280,
+          "name": "collect_run_detail"
+        },
+        {
+          "end_line": 1404,
+          "kind": "function",
+          "line": 1370,
+          "name": "collect_run_curve_payload"
+        },
+        {
+          "end_line": 1482,
+          "kind": "function",
+          "line": 1428,
           "name": "collect_compare_payload"
         },
         {
-          "end_line": 1282,
+          "end_line": 1510,
           "kind": "function",
-          "line": 1257,
+          "line": 1485,
           "name": "collect_traces_payload"
         },
         {
-          "end_line": 1303,
+          "end_line": 1531,
           "kind": "function",
-          "line": 1285,
+          "line": 1513,
           "name": "collect_query_payload"
         },
         {
-          "end_line": 1318,
+          "end_line": 1546,
           "kind": "function",
-          "line": 1306,
+          "line": 1534,
           "name": "collect_models_payload"
         },
         {
-          "end_line": 1358,
+          "end_line": 1586,
           "kind": "function",
-          "line": 1321,
+          "line": 1549,
           "name": "collect_compliance_payload"
         },
         {
-          "end_line": 1402,
+          "end_line": 1630,
           "kind": "function",
-          "line": 1361,
+          "line": 1589,
           "name": "collect_radar_payload"
         },
         {
-          "end_line": 1904,
+          "end_line": 2132,
           "kind": "function",
-          "line": 1775,
+          "line": 2003,
           "name": "collect_tables_payload"
         },
         {
-          "end_line": 1957,
+          "end_line": 2217,
           "kind": "function",
-          "line": 1907,
+          "line": 2135,
           "name": "collect_sysmetrics_payload"
         },
         {
-          "end_line": 1998,
+          "end_line": 2272,
           "kind": "function",
-          "line": 1960,
+          "line": 2234,
           "name": "collect_sweeps_payload"
         },
         {
-          "end_line": 2039,
+          "end_line": 2313,
           "kind": "function",
-          "line": 2001,
+          "line": 2275,
           "name": "collect_genai_traces_payload"
         },
         {
-          "end_line": 2092,
+          "end_line": 2366,
           "kind": "function",
-          "line": 2066,
+          "line": 2340,
           "name": "render_dashboard_html"
         },
         {
-          "end_line": 2248,
+          "end_line": 2571,
           "kind": "function",
-          "line": 2219,
+          "line": 2537,
           "name": "export_static_html"
         },
         {
-          "end_line": 2328,
+          "end_line": 2656,
           "kind": "function",
-          "line": 2251,
+          "line": 2574,
           "name": "export_static_site"
         },
         {
-          "end_line": 3296,
+          "end_line": 3721,
           "kind": "function",
-          "line": 3252,
+          "line": 3677,
           "name": "create_server"
         },
         {
-          "end_line": 3351,
+          "end_line": 3776,
           "kind": "function",
-          "line": 3299,
+          "line": 3724,
           "name": "serve_dashboard"
         },
         {
-          "end_line": 3428,
+          "end_line": 3853,
           "kind": "function",
-          "line": 3354,
+          "line": 3779,
           "name": "main"
         }
       ],
@@ -4356,380 +4458,380 @@
       "summary": "Win32 Job Object process-tree containment for native Windows (Python 3.8+, stdlib only)."
     },
     {
-      "loc": 4549,
+      "loc": 4808,
       "path": ".claude/hooks/nn_guard.py",
       "public_symbols": [
         {
-          "end_line": 268,
+          "end_line": 269,
           "kind": "function",
-          "line": 248,
+          "line": 249,
           "name": "recursive_re"
         },
         {
-          "end_line": 894,
+          "end_line": 1015,
           "kind": "function",
-          "line": 893,
+          "line": 1014,
           "name": "harness_patterns"
         },
         {
-          "end_line": 908,
+          "end_line": 1031,
           "kind": "function",
-          "line": 897,
+          "line": 1018,
           "name": "ended_run_name"
         },
         {
-          "end_line": 929,
+          "end_line": 1054,
           "kind": "function",
-          "line": 911,
+          "line": 1034,
           "name": "forged_run_write"
         },
         {
-          "end_line": 986,
+          "end_line": 1111,
           "kind": "function",
-          "line": 932,
+          "line": 1057,
           "name": "py_mod_kind"
         },
         {
-          "end_line": 993,
+          "end_line": 1121,
           "kind": "function",
-          "line": 989,
+          "line": 1114,
           "name": "hits_credential"
         },
         {
-          "end_line": 1000,
+          "end_line": 1131,
           "kind": "function",
-          "line": 996,
+          "line": 1124,
           "name": "hits_signing_key"
         },
         {
-          "end_line": 1220,
+          "end_line": 1141,
+          "kind": "function",
+          "line": 1134,
+          "name": "hits_exec_substrate"
+        },
+        {
+          "end_line": 1361,
           "kind": "class",
-          "line": 1219,
+          "line": 1360,
           "name": "Unreadable"
-        },
-        {
-          "end_line": 1256,
-          "kind": "function",
-          "line": 1235,
-          "name": "load"
-        },
-        {
-          "end_line": 1297,
-          "kind": "function",
-          "line": 1260,
-          "name": "glob_re"
-        },
-        {
-          "end_line": 1324,
-          "kind": "function",
-          "line": 1322,
-          "name": "norm_pattern"
-        },
-        {
-          "end_line": 1338,
-          "kind": "function",
-          "line": 1327,
-          "name": "matches"
-        },
-        {
-          "end_line": 1359,
-          "kind": "function",
-          "line": 1341,
-          "name": "fragments"
-        },
-        {
-          "end_line": 1374,
-          "kind": "function",
-          "line": 1362,
-          "name": "sealed_parents"
-        },
-        {
-          "end_line": 1392,
-          "kind": "function",
-          "line": 1377,
-          "name": "sweeps_sealed"
-        },
-        {
-          "end_line": 1400,
-          "kind": "function",
-          "line": 1395,
-          "name": "under"
         },
         {
           "end_line": 1417,
           "kind": "function",
-          "line": 1404,
+          "line": 1396,
+          "name": "load"
+        },
+        {
+          "end_line": 1458,
+          "kind": "function",
+          "line": 1421,
+          "name": "glob_re"
+        },
+        {
+          "end_line": 1485,
+          "kind": "function",
+          "line": 1483,
+          "name": "norm_pattern"
+        },
+        {
+          "end_line": 1504,
+          "kind": "function",
+          "line": 1488,
+          "name": "matches"
+        },
+        {
+          "end_line": 1525,
+          "kind": "function",
+          "line": 1507,
+          "name": "fragments"
+        },
+        {
+          "end_line": 1540,
+          "kind": "function",
+          "line": 1528,
+          "name": "sealed_parents"
+        },
+        {
+          "end_line": 1558,
+          "kind": "function",
+          "line": 1543,
+          "name": "sweeps_sealed"
+        },
+        {
+          "end_line": 1566,
+          "kind": "function",
+          "line": 1561,
+          "name": "under"
+        },
+        {
+          "end_line": 1583,
+          "kind": "function",
+          "line": 1570,
           "name": "braces"
         },
         {
-          "end_line": 1427,
+          "end_line": 1593,
           "kind": "function",
-          "line": 1420,
+          "line": 1586,
           "name": "rg_glob"
         },
         {
-          "end_line": 1451,
+          "end_line": 1617,
           "kind": "function",
-          "line": 1430,
+          "line": 1596,
           "name": "find_globs"
         },
         {
-          "end_line": 1480,
+          "end_line": 1646,
           "kind": "function",
-          "line": 1454,
+          "line": 1620,
           "name": "file_filters"
         },
         {
-          "end_line": 1486,
+          "end_line": 1652,
           "kind": "function",
-          "line": 1483,
+          "line": 1649,
           "name": "type_exts"
         },
         {
-          "end_line": 1505,
+          "end_line": 1671,
           "kind": "function",
-          "line": 1489,
+          "line": 1655,
           "name": "search_args"
         },
         {
-          "end_line": 1529,
+          "end_line": 1695,
           "kind": "function",
-          "line": 1508,
+          "line": 1674,
           "name": "passes"
         },
         {
-          "end_line": 1546,
+          "end_line": 1712,
           "kind": "function",
-          "line": 1538,
+          "line": 1704,
           "name": "git_ignored"
         },
         {
-          "end_line": 1561,
+          "end_line": 1727,
           "kind": "function",
-          "line": 1550,
+          "line": 1716,
           "name": "taken_back"
         },
         {
-          "end_line": 1571,
+          "end_line": 1737,
           "kind": "function",
-          "line": 1565,
+          "line": 1731,
           "name": "let_in"
         },
         {
-          "end_line": 1587,
+          "end_line": 1753,
           "kind": "function",
-          "line": 1575,
+          "line": 1741,
           "name": "rg_config"
         },
         {
-          "end_line": 1600,
+          "end_line": 1766,
           "kind": "function",
-          "line": 1590,
+          "line": 1756,
           "name": "there"
         },
         {
-          "end_line": 1610,
+          "end_line": 1776,
           "kind": "function",
-          "line": 1603,
+          "line": 1769,
           "name": "walk"
         },
         {
-          "end_line": 1717,
+          "end_line": 1883,
           "kind": "function",
-          "line": 1613,
+          "line": 1779,
           "name": "reaches_sealed"
         },
         {
-          "end_line": 1740,
+          "end_line": 1906,
           "kind": "function",
-          "line": 1720,
+          "line": 1886,
           "name": "below"
-        },
-        {
-          "end_line": 1749,
-          "kind": "function",
-          "line": 1743,
-          "name": "searched"
-        },
-        {
-          "end_line": 1835,
-          "kind": "function",
-          "line": 1834,
-          "name": "lex"
-        },
-        {
-          "end_line": 1858,
-          "kind": "function",
-          "line": 1838,
-          "name": "front"
         },
         {
           "end_line": 1915,
           "kind": "function",
-          "line": 1861,
+          "line": 1909,
+          "name": "searched"
+        },
+        {
+          "end_line": 2001,
+          "kind": "function",
+          "line": 2000,
+          "name": "lex"
+        },
+        {
+          "end_line": 2024,
+          "kind": "function",
+          "line": 2004,
+          "name": "front"
+        },
+        {
+          "end_line": 2081,
+          "kind": "function",
+          "line": 2027,
           "name": "own_signs"
         },
         {
-          "end_line": 1984,
+          "end_line": 2150,
           "kind": "function",
-          "line": 1918,
+          "line": 2084,
           "name": "eval_words"
         },
         {
-          "end_line": 2022,
+          "end_line": 2188,
           "kind": "function",
-          "line": 1987,
+          "line": 2153,
           "name": "git_runs"
         },
         {
-          "end_line": 2058,
+          "end_line": 2224,
           "kind": "function",
-          "line": 2025,
+          "line": 2191,
           "name": "wild"
         },
         {
-          "end_line": 2085,
+          "end_line": 2251,
           "kind": "function",
-          "line": 2061,
+          "line": 2227,
           "name": "uncommented"
         },
         {
-          "end_line": 2131,
+          "end_line": 2297,
           "kind": "function",
-          "line": 2096,
+          "line": 2262,
           "name": "unquoted_bodies"
         },
         {
-          "end_line": 2219,
+          "end_line": 2385,
           "kind": "function",
-          "line": 2134,
+          "line": 2300,
           "name": "named"
         },
         {
-          "end_line": 2227,
+          "end_line": 2393,
           "kind": "function",
-          "line": 2222,
+          "line": 2388,
           "name": "ps_joined"
         },
         {
-          "end_line": 2406,
+          "end_line": 2572,
           "kind": "function",
-          "line": 2230,
+          "line": 2396,
           "name": "readings"
         },
         {
-          "end_line": 2429,
+          "end_line": 2595,
           "kind": "function",
-          "line": 2409,
+          "line": 2575,
           "name": "runs_notes"
         },
         {
-          "end_line": 2446,
+          "end_line": 2612,
           "kind": "function",
-          "line": 2432,
+          "line": 2598,
           "name": "decodes_into_line"
         },
         {
-          "end_line": 2455,
+          "end_line": 2621,
           "kind": "function",
-          "line": 2449,
+          "line": 2615,
           "name": "decoded"
         },
         {
-          "end_line": 2461,
+          "end_line": 2627,
           "kind": "function",
-          "line": 2458,
+          "line": 2624,
           "name": "out_words"
         },
         {
-          "end_line": 2482,
+          "end_line": 2648,
           "kind": "function",
-          "line": 2464,
+          "line": 2630,
           "name": "unpacks"
         },
         {
-          "end_line": 2499,
+          "end_line": 2665,
           "kind": "function",
-          "line": 2485,
+          "line": 2651,
           "name": "py_unpacks"
         },
         {
-          "end_line": 2539,
+          "end_line": 2705,
           "kind": "function",
-          "line": 2502,
+          "line": 2668,
           "name": "saves"
         },
         {
-          "end_line": 2564,
+          "end_line": 2730,
           "kind": "function",
-          "line": 2542,
+          "line": 2708,
           "name": "closes"
         },
         {
-          "end_line": 2614,
+          "end_line": 2780,
           "kind": "function",
-          "line": 2567,
+          "line": 2733,
           "name": "spliced"
         },
         {
-          "end_line": 2639,
+          "end_line": 2805,
           "kind": "function",
-          "line": 2621,
+          "line": 2787,
           "name": "run_vars"
         },
         {
-          "end_line": 2761,
+          "end_line": 2927,
           "kind": "function",
-          "line": 2642,
+          "line": 2808,
           "name": "inner_code"
         },
         {
-          "end_line": 2844,
+          "end_line": 3010,
           "kind": "function",
-          "line": 2768,
+          "line": 2934,
           "name": "joined"
         },
         {
-          "end_line": 2860,
+          "end_line": 3026,
           "kind": "function",
-          "line": 2847,
+          "line": 3013,
           "name": "strings"
         },
         {
-          "end_line": 2876,
+          "end_line": 3042,
           "kind": "function",
-          "line": 2863,
+          "line": 3029,
           "name": "shell_tokens"
         },
         {
-          "end_line": 2885,
+          "end_line": 3051,
           "kind": "function",
-          "line": 2879,
+          "line": 3045,
           "name": "winpath"
         },
         {
-          "end_line": 2900,
+          "end_line": 3066,
           "kind": "function",
-          "line": 2888,
+          "line": 3054,
           "name": "find_root"
-        },
-        {
-          "end_line": 2905,
-          "kind": "function",
-          "line": 2903,
-          "name": "git_top"
         }
       ],
       "summary": "Tool-call guard for the nn-training harness (stdlib only). One rule set for Claude Code, Codex and Cursor."
     },
     {
-      "loc": 201,
+      "loc": 224,
       "path": ".claude/hooks/nn_posttool.py",
       "public_symbols": [
         {
-          "end_line": 178,
+          "end_line": 201,
           "kind": "function",
-          "line": 106,
+          "line": 129,
           "name": "main"
         }
       ],
@@ -4742,13 +4844,13 @@
       "summary": "Hook for the read-only subagents (experiment-reviewer, run-analyst): the guard's read-only rules alone."
     },
     {
-      "loc": 213,
+      "loc": 288,
       "path": ".claude/hooks/nn_session_status.py",
       "public_symbols": [
         {
-          "end_line": 209,
+          "end_line": 284,
           "kind": "function",
-          "line": 140,
+          "line": 171,
           "name": "main"
         }
       ],
@@ -4786,7 +4888,7 @@
       "summary": "Optional Claude Code status line for the nn-training harness (stdlib only, fast)."
     },
     {
-      "loc": 5374,
+      "loc": 5424,
       "path": ".claude/skills/nn-training/scripts/expctl.py",
       "public_symbols": [
         {
@@ -5153,7 +5255,7 @@
       "summary": "expctl - experiment control for the nn-training harness."
     },
     {
-      "loc": 5583,
+      "loc": 6035,
       "path": ".claude/skills/nn-training/scripts/nnloop.py",
       "public_symbols": [
         {
@@ -5241,183 +5343,183 @@
           "name": "agent_argv"
         },
         {
-          "end_line": 662,
+          "end_line": 684,
           "kind": "function",
-          "line": 657,
+          "line": 679,
           "name": "git"
         },
         {
-          "end_line": 676,
+          "end_line": 698,
           "kind": "function",
-          "line": 665,
+          "line": 687,
           "name": "kill_tree"
         },
         {
-          "end_line": 689,
+          "end_line": 711,
           "kind": "function",
-          "line": 687,
+          "line": 709,
           "name": "gpu_names"
         },
         {
-          "end_line": 697,
+          "end_line": 719,
           "kind": "function",
-          "line": 692,
+          "line": 714,
           "name": "gpu_label"
         },
         {
-          "end_line": 702,
+          "end_line": 724,
           "kind": "function",
-          "line": 700,
+          "line": 722,
           "name": "write_text"
         },
         {
-          "end_line": 706,
+          "end_line": 728,
           "kind": "function",
-          "line": 705,
+          "line": 727,
           "name": "literal"
-        },
-        {
-          "end_line": 727,
-          "kind": "function",
-          "line": 722,
-          "name": "protected_files"
         },
         {
           "end_line": 749,
           "kind": "function",
-          "line": 730,
+          "line": 744,
+          "name": "protected_files"
+        },
+        {
+          "end_line": 771,
+          "kind": "function",
+          "line": 752,
           "name": "tool_inputs"
         },
         {
-          "end_line": 764,
+          "end_line": 786,
           "kind": "function",
-          "line": 756,
+          "line": 778,
           "name": "ends_sha"
         },
         {
-          "end_line": 787,
+          "end_line": 809,
           "kind": "function",
-          "line": 767,
+          "line": 789,
           "name": "file_sha"
         },
         {
-          "end_line": 798,
+          "end_line": 820,
           "kind": "function",
-          "line": 790,
+          "line": 812,
           "name": "last_json"
         },
         {
-          "end_line": 812,
+          "end_line": 834,
           "kind": "function",
-          "line": 801,
+          "line": 823,
           "name": "ledger_cut"
         },
         {
-          "end_line": 823,
+          "end_line": 845,
           "kind": "function",
-          "line": 815,
+          "line": 837,
           "name": "both_ends"
         },
         {
-          "end_line": 829,
+          "end_line": 851,
           "kind": "function",
-          "line": 826,
+          "line": 848,
           "name": "score_of"
         },
         {
-          "end_line": 849,
+          "end_line": 871,
           "kind": "function",
-          "line": 840,
+          "line": 862,
           "name": "shifted"
         },
         {
-          "end_line": 865,
+          "end_line": 887,
           "kind": "function",
-          "line": 852,
+          "line": 874,
           "name": "shifted_text"
         },
         {
-          "end_line": 872,
+          "end_line": 894,
           "kind": "function",
-          "line": 868,
+          "line": 890,
           "name": "read_text"
         },
         {
-          "end_line": 878,
+          "end_line": 900,
           "kind": "function",
-          "line": 875,
+          "line": 897,
           "name": "linked"
         },
         {
-          "end_line": 889,
+          "end_line": 911,
           "kind": "function",
-          "line": 886,
+          "line": 908,
           "name": "setting"
         },
         {
-          "end_line": 908,
+          "end_line": 930,
           "kind": "function",
-          "line": 892,
+          "line": 914,
           "name": "search_space"
         },
         {
-          "end_line": 931,
+          "end_line": 953,
           "kind": "function",
-          "line": 911,
+          "line": 933,
           "name": "draws"
         },
         {
-          "end_line": 952,
+          "end_line": 974,
           "kind": "function",
-          "line": 937,
+          "line": 959,
           "name": "t_mult"
         },
         {
-          "end_line": 4920,
+          "end_line": 5369,
           "kind": "class",
-          "line": 1085,
+          "line": 1107,
           "name": "Campaign"
         },
         {
-          "end_line": 4934,
+          "end_line": 5383,
           "kind": "function",
-          "line": 4925,
+          "line": 5374,
           "name": "batch_args"
         },
         {
-          "end_line": 5193,
+          "end_line": 5642,
           "kind": "function",
-          "line": 4937,
+          "line": 5386,
           "name": "preflight"
         },
         {
-          "end_line": 5204,
+          "end_line": 5653,
           "kind": "function",
-          "line": 5196,
+          "line": 5645,
           "name": "campaign_alive"
         },
         {
-          "end_line": 5418,
+          "end_line": 5867,
           "kind": "function",
-          "line": 5207,
+          "line": 5656,
           "name": "cmd_run"
         },
         {
-          "end_line": 5470,
+          "end_line": 5922,
           "kind": "function",
-          "line": 5421,
+          "line": 5870,
           "name": "cmd_status"
         },
         {
-          "end_line": 5480,
+          "end_line": 5932,
           "kind": "function",
-          "line": 5473,
+          "line": 5925,
           "name": "cmd_stop"
         },
         {
-          "end_line": 5579,
+          "end_line": 6031,
           "kind": "function",
-          "line": 5483,
+          "line": 5935,
           "name": "main"
         }
       ],
@@ -5773,5 +5875,5 @@
   ],
   "schema": "nnharness.harness_handbook/v1",
   "schema_version": 7,
-  "version": "9.0.0"
+  "version": "9.1.0"
 }

@@ -11,18 +11,22 @@ and `nnloop` to refuse until the user inspects and re-freezes (`expctl freeze`).
 """
 from __future__ import annotations
 
+import collections
 import contextlib
 import datetime
+import errno
 import hashlib
 import json
 import os
+import platform
 import re
 import stat
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Deque, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union
 
 from ._common import (
+    _pid_alive_fast,
     atomic_write_json as _atomic_write_json,
     is_finite_real as _is_finite_real,
     iso_now as _iso,
@@ -78,6 +82,8 @@ ALWAYS_TRIPWIRE_FILES = (
     ".claude/sandbox/Dockerfile.verifier",
     ".claude/sandbox/run_verifier.sh",
     ".claude/state/allowed_signers",
+    ".claude/nnharness_thin_pin.json",
+    ".claude/state/eval_quarantine.json",
     ".mcp.json",
     ".codex/hooks.json",
     ".codex/config.toml",
@@ -200,14 +206,54 @@ def _compute_bundle_hash(
     return h_all.hexdigest()
 
 
+_FLOCK_UNSUPPORTED_ERRNOS = frozenset((
+    getattr(errno, "ENOSYS", 38),
+    getattr(errno, "EOPNOTSUPP", 95),
+    getattr(errno, "ENOLCK", 37),
+))
+
+
+def _is_stale_excl_lock(excl_lp: Path, stale_after_s: float) -> bool:
+    """Return True if an atomic O_EXCL lockfile belongs to a dead local PID or exceeded stale age."""
+    now_t = time.time()
+    my_host = platform.node() or ""
+    try:
+        raw = excl_lp.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return False
+    if raw:
+        try:
+            meta = json.loads(raw)
+        except ValueError:
+            meta = None
+        if isinstance(meta, dict):
+            holder_ts = meta.get("ts")
+            if isinstance(holder_ts, (int, float)) and not isinstance(holder_ts, bool) and _is_finite_real(holder_ts) and (now_t - float(holder_ts)) > stale_after_s:
+                return True
+            holder_host = str(meta.get("host") or "")
+            holder_pid = meta.get("pid")
+            if (not holder_host or holder_host == my_host) and isinstance(holder_pid, int) and holder_pid > 0:
+                if not _pid_alive_fast(holder_pid):
+                    return True
+            return False
+    try:
+        st = excl_lp.stat()
+        return (now_t - float(st.st_mtime)) > stale_after_s
+    except OSError:
+        return False
+
+
 @contextlib.contextmanager
-def _builtin_lock(path: Path, wait: float = 10.0):
-    """Fail-closed cross-platform advisory file lock fallback when caller provides no lock_fn."""
+def _builtin_lock(path: Path, wait: float = 10.0) -> Iterator[None]:
+    """Fail-closed cross-platform advisory file lock with atomic O_EXCL fallback for NFSv3/Lustre."""
     lp = path.with_name(path.name + ".lock")
+    excl_lp = path.with_name(path.name + ".excl.lock")
     lp.parent.mkdir(parents=True, exist_ok=True)
     f = open(lp, "a+", encoding="utf-8")
     acquired = False
+    used_excl = False
     deadline = time.monotonic() + float(wait)
+    stale_after_s = max(30.0, float(wait) * 3.0)
     try:
         while True:
             try:
@@ -230,12 +276,45 @@ def _builtin_lock(path: Path, wait: float = 10.0):
                 acquired = True
                 break
             except OSError as exc:
+                if os.name != "nt" and exc.errno in _FLOCK_UNSUPPORTED_ERRNOS:
+                    # NFSv3/Lustre fallback: atomic O_CREAT | O_EXCL lockfile with PID/timestamp stale reclaim
+                    while True:
+                        try:
+                            fd = os.open(str(excl_lp), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                            try:
+                                payload = json.dumps({
+                                    "pid": os.getpid(),
+                                    "ts": round(time.time(), 3),
+                                    "host": platform.node() or "",
+                                }).encode("utf-8") + b"\n"
+                                os.write(fd, payload)
+                            finally:
+                                os.close(fd)
+                            used_excl = True
+                            acquired = True
+                            break
+                        except FileExistsError:
+                            if _is_stale_excl_lock(excl_lp, stale_after_s):
+                                try:
+                                    excl_lp.unlink()
+                                except OSError:
+                                    pass
+                                continue
+                            if time.monotonic() >= deadline:
+                                raise TimeoutError(f"could not acquire lock on {excl_lp} within {wait}s") from exc
+                            time.sleep(0.02)
+                    break
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f"could not acquire lock on {lp} within {wait}s") from exc
                 time.sleep(0.02)
         yield
     finally:
-        if acquired:
+        if used_excl and acquired:
+            try:
+                excl_lp.unlink()
+            except OSError:
+                pass
+        elif acquired:
             try:
                 if os.name == "nt":
                     import msvcrt
@@ -345,19 +424,23 @@ def _iter_jsonl_lines_reverse(
                 yield stripped
 
 
-def _read_tail_tip(path: Path, initial_chunk: int = _TAIL_CHUNK_INITIAL) -> Tuple[str, int, bool]:
-    """Read `(prev_hash, next_seq, need_leading_newline)` from EOF in O(1) I/O."""
+def _read_tail_tip_meta(
+    path: Path,
+    initial_chunk: int = _TAIL_CHUNK_INITIAL,
+) -> Tuple[str, int, bool, Optional[float]]:
+    """Read `(prev_hash, next_seq, need_leading_newline, last_recorded_ts)` from EOF in O(1) I/O."""
     try:
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
             pos = f.tell()
             if pos <= 0:
-                return "", 0, False
+                return "", 0, False, None
             chunk_size = max(512, int(initial_chunk))
             carry = b""
             need_nl = False
             first_block = True
             found_prev: Optional[str] = None
+            found_rec_ts: Optional[float] = None
             unnumbered_after = 0
             while pos > 0:
                 read_size = min(pos, chunk_size)
@@ -390,11 +473,16 @@ def _read_tail_tip(path: Path, initial_chunk: int = _TAIL_CHUNK_INITIAL) -> Tupl
                     if not isinstance(rec, dict) or not isinstance(rec.get("hash"), str):
                         continue
                     if found_prev is None:
-                        found_prev = rec["hash"]
+                        if rec.get("event") == "checkpoint" and isinstance(rec.get("data"), dict):
+                            ckpt_tip = rec["data"].get("compacted_tip_hash")
+                            found_prev = ckpt_tip if isinstance(ckpt_tip, str) and ckpt_tip else rec["hash"]
+                        else:
+                            found_prev = rec["hash"]
+                        _, found_rec_ts = _extract_event_and_recorded_times(rec)
                     raw_seq = rec.get("seq")
                     if raw_seq is not None and not isinstance(raw_seq, bool):
                         try:
-                            return found_prev, int(raw_seq) + 1 + unnumbered_after, need_nl
+                            return found_prev, int(raw_seq) + 1 + unnumbered_after, need_nl, found_rec_ts
                         except (TypeError, ValueError):
                             pass
                     unnumbered_after += 1
@@ -408,19 +496,30 @@ def _read_tail_tip(path: Path, initial_chunk: int = _TAIL_CHUNK_INITIAL) -> Tupl
                         rec = None
                     if isinstance(rec, dict) and isinstance(rec.get("hash"), str):
                         if found_prev is None:
-                            found_prev = rec["hash"]
+                            if rec.get("event") == "checkpoint" and isinstance(rec.get("data"), dict):
+                                ckpt_tip = rec["data"].get("compacted_tip_hash")
+                                found_prev = ckpt_tip if isinstance(ckpt_tip, str) and ckpt_tip else rec["hash"]
+                            else:
+                                found_prev = rec["hash"]
+                            _, found_rec_ts = _extract_event_and_recorded_times(rec)
                         raw_seq = rec.get("seq")
                         if raw_seq is not None and not isinstance(raw_seq, bool):
                             try:
-                                return found_prev, int(raw_seq) + 1 + unnumbered_after, need_nl
+                                return found_prev, int(raw_seq) + 1 + unnumbered_after, need_nl, found_rec_ts
                             except (TypeError, ValueError):
                                 pass
                         unnumbered_after += 1
             if found_prev is not None:
-                return found_prev, unnumbered_after, need_nl
-            return "", 0, need_nl
+                return found_prev, unnumbered_after, need_nl, found_rec_ts
+            return "", 0, need_nl, None
     except OSError:
-        return "", 0, False
+        return "", 0, False, None
+
+
+def _read_tail_tip(path: Path, initial_chunk: int = _TAIL_CHUNK_INITIAL) -> Tuple[str, int, bool]:
+    """Read `(prev_hash, next_seq, need_leading_newline)` from EOF in O(1) I/O."""
+    prev, seq, need_nl, _ = _read_tail_tip_meta(path, initial_chunk=initial_chunk)
+    return prev, seq, need_nl
 
 
 def _latest_freeze_event(root: Path) -> Optional[Dict[str, Any]]:
@@ -436,12 +535,17 @@ def _latest_freeze_event(root: Path) -> Optional[Dict[str, Any]]:
         for raw_line in _iter_jsonl_lines_reverse(
             chain_path,
             initial_chunk=_TAIL_CHUNK_INITIAL,
-            required_substrings=(b'"freeze"', b"\\u0066"),
+            required_substrings=(b'"freeze"', b'"checkpoint"', b"\\u0066"),
         ):
             try:
                 row = json.loads(raw_line.decode("utf-8", "replace"))
-                if isinstance(row, dict) and row.get("event") == "freeze":
-                    return row
+                if isinstance(row, dict):
+                    if row.get("event") == "freeze":
+                        return row
+                    if row.get("event") == "checkpoint":
+                        ckpt_d = row.get("data")
+                        if isinstance(ckpt_d, dict) and isinstance(ckpt_d.get("latest_freeze"), dict):
+                            return ckpt_d["latest_freeze"]
             except ValueError:
                 continue
     except OSError:
@@ -473,7 +577,7 @@ def append_integrity_event(
     path.parent.mkdir(parents=True, exist_ok=True)
 
     def _do_append() -> Dict[str, Any]:
-        prev, seq, need_nl = _read_tail_tip(path) if path.exists() else ("", 0, False)
+        prev, seq, need_nl, last_rec_ts = _read_tail_tip_meta(path) if path.exists() else ("", 0, False, None)
         now_rec = round(float(recorded_time), 3) if recorded_time is not None else round(time.time(), 3)
         row: Dict[str, Any] = {
             "schema": SCHEMA_INTEGRITY,
@@ -489,6 +593,8 @@ def append_integrity_event(
             row["event_time"] = round(float(event_time), 3)
         if recorded_time is not None:
             row["recorded_time"] = now_rec
+        if last_rec_ts is not None and now_rec < last_rec_ts:
+            row["clock_warning"] = f"non_monotonic_recorded_time: {now_rec} < prev {last_rec_ts}"
         row["hash"] = _row_hash(row)
         line_bytes = (("\n" if need_nl else "") + json.dumps(row, sort_keys=True) + "\n").encode("utf-8")
         with open(path, "ab") as f:
@@ -940,9 +1046,293 @@ def write_claim(root: Path, cfg: Dict[str, Any], compare_out: Dict[str, Any],
     return claim_path
 
 
+def _is_team_sync_remote_run(run_dir: Path) -> bool:
+    """Return True ONLY when `run_dir/manifest.json` explicitly marks `"team_sync_remote": true`."""
+    man_p = run_dir / "manifest.json"
+    if not man_p.is_file():
+        return False
+    try:
+        obj = json.loads(man_p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(obj, dict) and obj.get("team_sync_remote") is True
+
+
+def _parse_checkpoint_anchor(row: Dict[str, Any]) -> Optional[Tuple[int, str, Dict[str, Any]]]:
+    """Validate and unpack a line-0 compacted `checkpoint` anchor row -> `(next_seq, next_prev_hash, ckpt_data)`."""
+    if row.get("event") != "checkpoint":
+        return None
+    ckpt_data = row.get("data")
+    if not isinstance(ckpt_data, dict):
+        return None
+    tip = ckpt_data.get("compacted_tip_hash")
+    seq_val = row.get("seq")
+    if not isinstance(tip, str) or len(tip) != 64:
+        return None
+    if not isinstance(seq_val, int) or isinstance(seq_val, bool) or seq_val < 0:
+        return None
+    if row.get("hash") != _row_hash(row):
+        return None
+    return seq_val + 1, tip, ckpt_data
+
+
+def compact_integrity_ledger(
+    root: Path,
+    *,
+    keep_tail: int = 1000,
+    lock_fn: Any = None,
+) -> Dict[str, Any]:
+    """Roll over a large `.claude/state/integrity.jsonl` ledger by writing a hashed checkpoint anchor.
+
+    Streams the existing ledger under lock, verifies every hash/sequence link before compacting
+    (failing closed on any corruption), preserves the exact last `keep_tail` rows untouched
+    (so all existing tip hashes and attestations stay valid), and prepends a hashed `checkpoint`
+    anchor preserving `latest_freeze`, `anchored_scores`, and `claim_events` from pruned prefix rows.
+    """
+    root_p = Path(root).resolve()
+    chain_path = root_p / INTEGRITY_REL
+    keep_n = max(1, int(keep_tail))
+
+    if not chain_path.is_file():
+        return {
+            "ok": False,
+            "compacted": False,
+            "total_events": 0,
+            "pruned_events": 0,
+            "kept_tail": 0,
+            "checkpoint_hash": None,
+            "compacted_tip_hash": None,
+            "error": f"{INTEGRITY_REL} not found",
+        }
+
+    def _do_compact() -> Dict[str, Any]:
+        tail_buf: Deque[Tuple[str, Dict[str, Any]]] = collections.deque()
+        prev_link = ""
+        expected_seq = 0
+        total_events = 0
+        pruned_count = 0
+        first_pruned_seq: Optional[int] = None
+        last_pruned_seq: Optional[int] = None
+        last_pruned_hash = ""
+        last_pruned_prev = ""
+        pruned_hasher = hashlib.sha256()
+        prefix_latest_freeze: Optional[Dict[str, Any]] = None
+        prefix_scores: Dict[str, str] = {}
+        prefix_claims: Dict[str, Any] = {}
+
+        def _absorb_pruned(raw_line: str, prow: Dict[str, Any]) -> None:
+            nonlocal pruned_count, first_pruned_seq, last_pruned_seq, last_pruned_hash, last_pruned_prev
+            nonlocal prefix_latest_freeze
+            pruned_hasher.update((raw_line + "\n").encode("utf-8"))
+            p_seq = prow.get("seq")
+            if isinstance(p_seq, int) and not isinstance(p_seq, bool):
+                if first_pruned_seq is None:
+                    first_pruned_seq = p_seq
+                last_pruned_seq = p_seq
+            if prow.get("event") == "checkpoint" and isinstance(prow.get("data"), dict):
+                cd = prow["data"]
+                pruned_count += int(cd.get("pruned_count") or 0)
+                if isinstance(cd.get("first_seq"), int):
+                    first_pruned_seq = cd["first_seq"] if first_pruned_seq is None else min(first_pruned_seq, cd["first_seq"])
+                if isinstance(cd.get("latest_freeze"), dict):
+                    prefix_latest_freeze = cd["latest_freeze"]
+                if isinstance(cd.get("anchored_scores"), dict):
+                    for rel_k, sha_v in cd["anchored_scores"].items():
+                        if isinstance(rel_k, str) and isinstance(sha_v, str):
+                            prefix_scores[rel_k] = sha_v
+                if isinstance(cd.get("claim_events"), dict):
+                    for cid_k, cdata in cd["claim_events"].items():
+                        prefix_claims[str(cid_k)] = cdata
+                ckpt_tip = cd.get("compacted_tip_hash")
+                if isinstance(ckpt_tip, str) and ckpt_tip:
+                    last_pruned_hash = ckpt_tip
+                last_pruned_prev = str(prow.get("prev") or "")
+                return
+            pruned_count += 1
+            last_pruned_hash = str(prow.get("hash") or "")
+            last_pruned_prev = str(prow.get("prev") or "")
+            ev_kind = prow.get("event")
+            if ev_kind == "freeze":
+                prefix_latest_freeze = prow
+            elif ev_kind == "score":
+                d = prow.get("data") or {}
+                rel = d.get("score_file")
+                want = d.get("score_sha256")
+                if isinstance(rel, str) and rel and isinstance(want, str) and want:
+                    prefix_scores[rel] = want
+            elif ev_kind == "claim":
+                d = prow.get("data") or {}
+                cid = d.get("claim_id")
+                if cid is not None:
+                    prefix_claims[str(cid)] = d
+
+        with open(chain_path, "r", encoding="utf-8", errors="replace") as fh:
+            line_idx = 0
+            for raw in fh:
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                    if not isinstance(row, dict):
+                        raise ValueError("not a JSON object")
+                    check_schema(row, "expctl.integrity")
+                except Exception as exc:  # noqa: BLE001
+                    return {
+                        "ok": False,
+                        "compacted": False,
+                        "total_events": total_events,
+                        "pruned_events": 0,
+                        "kept_tail": 0,
+                        "checkpoint_hash": None,
+                        "compacted_tip_hash": None,
+                        "error": f"line {line_idx + 1}: invalid record ({exc})",
+                    }
+                if line_idx == 0 and row.get("event") == "checkpoint":
+                    parsed_ckpt = _parse_checkpoint_anchor(row)
+                    if parsed_ckpt is None:
+                        return {
+                            "ok": False,
+                            "compacted": False,
+                            "total_events": total_events,
+                            "pruned_events": 0,
+                            "kept_tail": 0,
+                            "checkpoint_hash": None,
+                            "compacted_tip_hash": None,
+                            "error": "line 1: invalid checkpoint anchor record",
+                        }
+                    expected_seq, prev_link, _ = parsed_ckpt
+                    _absorb_pruned(line, row)
+                    line_idx += 1
+                    continue
+                if row.get("seq") != expected_seq:
+                    return {
+                        "ok": False,
+                        "compacted": False,
+                        "total_events": total_events,
+                        "pruned_events": 0,
+                        "kept_tail": 0,
+                        "checkpoint_hash": None,
+                        "compacted_tip_hash": None,
+                        "error": f"line {line_idx + 1}: sequence gap (expected {expected_seq}, got {row.get('seq')})",
+                    }
+                if row.get("prev") != prev_link:
+                    return {
+                        "ok": False,
+                        "compacted": False,
+                        "total_events": total_events,
+                        "pruned_events": 0,
+                        "kept_tail": 0,
+                        "checkpoint_hash": None,
+                        "compacted_tip_hash": None,
+                        "error": f"line {line_idx + 1}: broken prev hash link",
+                    }
+                want_h = _row_hash(row)
+                if row.get("hash") != want_h:
+                    return {
+                        "ok": False,
+                        "compacted": False,
+                        "total_events": total_events,
+                        "pruned_events": 0,
+                        "kept_tail": 0,
+                        "checkpoint_hash": None,
+                        "compacted_tip_hash": None,
+                        "error": f"line {line_idx + 1}: row hash mismatch",
+                    }
+                prev_link = want_h
+                expected_seq += 1
+                line_idx += 1
+                total_events += 1
+                tail_buf.append((line, row))
+                if len(tail_buf) > keep_n:
+                    old_line, old_row = tail_buf.popleft()
+                    _absorb_pruned(old_line, old_row)
+
+        if total_events <= keep_n or not last_pruned_hash or last_pruned_seq is None:
+            return {
+                "ok": True,
+                "compacted": False,
+                "total_events": total_events,
+                "pruned_events": 0,
+                "kept_tail": len(tail_buf),
+                "checkpoint_hash": None,
+                "compacted_tip_hash": None,
+                "error": None,
+            }
+
+        now_ts = round(time.time(), 3)
+        ckpt_row: Dict[str, Any] = {
+            "schema": SCHEMA_INTEGRITY,
+            "seq": last_pruned_seq,
+            "ts": now_ts,
+            "at": _iso(now_ts),
+            "harness_version": VERSION,
+            "event": "checkpoint",
+            "prev": last_pruned_prev,
+            "data": {
+                "pruned_count": pruned_count,
+                "first_seq": first_pruned_seq if first_pruned_seq is not None else 0,
+                "last_seq": last_pruned_seq,
+                "compacted_tip_hash": last_pruned_hash,
+                "pruned_sha256": pruned_hasher.hexdigest(),
+                "latest_freeze": prefix_latest_freeze,
+                "anchored_scores": prefix_scores,
+                "claim_events": prefix_claims,
+            },
+        }
+        ckpt_row["hash"] = _row_hash(ckpt_row)
+
+        tmp_p = chain_path.with_name(f".{chain_path.name}.{os.getpid()}.{os.urandom(3).hex()}.tmp")
+        replaced = False
+        try:
+            with open(tmp_p, "w", encoding="utf-8", newline="\n") as out_fh:
+                out_fh.write(json.dumps(ckpt_row, sort_keys=True) + "\n")
+                for raw_tail, _ in tail_buf:
+                    out_fh.write(raw_tail + "\n")
+                out_fh.flush()
+                try:
+                    os.fsync(out_fh.fileno())
+                except OSError:
+                    pass
+            for attempt in range(20):
+                try:
+                    os.replace(tmp_p, chain_path)
+                    replaced = True
+                    break
+                except PermissionError:
+                    if attempt >= 19:
+                        raise
+                    time.sleep(0.025)
+        finally:
+            if not replaced:
+                try:
+                    if tmp_p.exists():
+                        tmp_p.unlink()
+                except OSError:
+                    pass
+
+        return {
+            "ok": True,
+            "compacted": True,
+            "total_events": total_events,
+            "pruned_events": pruned_count,
+            "kept_tail": len(tail_buf),
+            "checkpoint_hash": ckpt_row["hash"],
+            "compacted_tip_hash": last_pruned_hash,
+            "error": None,
+        }
+
+    if lock_fn is not None:
+        with lock_fn(chain_path, fail_closed=True):
+            return _do_compact()
+    with _builtin_lock(chain_path):
+        return _do_compact()
+
+
 def verify_integrity(root: Path, cfg: Dict[str, Any], target: Optional[str] = None) -> Dict[str, Any]:
     """Verify hash chain, freeze/tamper status, referenced run files, and claim files.
 
+    Streams `.claude/state/integrity.jsonl` line-by-line in O(1) memory for normal events.
     Fails on:
     - Any broken hash link, edited line, or deleted line (sequence gap) in `integrity.jsonl`
     - Active tamper marker or current drift of frozen/kit files
@@ -954,60 +1344,116 @@ def verify_integrity(root: Path, cfg: Dict[str, Any], target: Optional[str] = No
     runs_dir = root / (cfg.get("runs_dir") or "runs")
     issues: List[str] = []
     checks: List[Dict[str, Any]] = []
+    clock_warnings: List[str] = []
 
     def rec_check(name: str, ok: bool, detail: str = "") -> None:
         checks.append({"check": name, "ok": bool(ok), "detail": detail})
         if not ok:
             issues.append(f"{name}: {detail}" if detail else name)
 
-    # 1. Verify hash chain in integrity.jsonl
+    # 1. Stream & verify hash chain in integrity.jsonl line-by-line (constant RAM at 100k+ events)
     chain_path = root / INTEGRITY_REL
-    events: List[Dict[str, Any]] = []
+    event_count = 0
+    latest_freeze: Optional[Dict[str, Any]] = None
+    anchored_scores: Dict[Path, Tuple[str, str]] = {}
+    claim_events: Dict[Any, Any] = {}
     if not chain_path.is_file():
         rec_check("integrity_chain_exists", False, f"{INTEGRITY_REL} not found (run `expctl freeze` first)")
     else:
-        raw_lines = [ln for ln in chain_path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
         prev_hash = ""
         expected_seq = 0
         chain_ok = True
-        chain_detail = f"{len(raw_lines)} event(s)"
-        for idx, line in enumerate(raw_lines):
-            try:
-                row = json.loads(line)
-                if not isinstance(row, dict):
-                    raise ValueError("not a JSON object")
-                check_schema(row, "expctl.integrity")
-            except Exception as e:  # noqa: BLE001
-                chain_ok = False
-                chain_detail = f"line {idx + 1}: invalid record ({e})"
-                break
-            if row.get("seq") != expected_seq:
-                chain_ok = False
-                chain_detail = f"line {idx + 1}: sequence gap or deletion (expected seq={expected_seq}, got {row.get('seq')})"
-                break
-            if row.get("prev") != prev_hash:
-                chain_ok = False
-                chain_detail = f"line {idx + 1}: broken prev hash link (possible deletion or splice)"
-                break
-            want_hash = _row_hash(row)
-            if row.get("hash") != want_hash:
-                chain_ok = False
-                chain_detail = f"line {idx + 1}: row hash mismatch (record was modified)"
-                break
-            prev_hash = want_hash
-            expected_seq += 1
-            events.append(row)
-        if chain_ok and not events:
+        chain_detail = ""
+        prev_rec_ts: Optional[float] = None
+        idx = 0
+        try:
+            with open(chain_path, "r", encoding="utf-8", errors="replace") as fh:
+                for raw_line in fh:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                        if not isinstance(row, dict):
+                            raise ValueError("not a JSON object")
+                        check_schema(row, "expctl.integrity")
+                    except Exception as e:  # noqa: BLE001
+                        chain_ok = False
+                        chain_detail = f"line {idx + 1}: invalid record ({e})"
+                        break
+                    if idx == 0 and row.get("event") == "checkpoint":
+                        parsed_ckpt = _parse_checkpoint_anchor(row)
+                        if parsed_ckpt is None:
+                            chain_ok = False
+                            chain_detail = "line 1: invalid compacted checkpoint anchor"
+                            break
+                        expected_seq, prev_hash, ckpt_data = parsed_ckpt
+                        if isinstance(ckpt_data.get("latest_freeze"), dict):
+                            latest_freeze = ckpt_data["latest_freeze"]
+                        if isinstance(ckpt_data.get("anchored_scores"), dict):
+                            for rel_k, sha_v in ckpt_data["anchored_scores"].items():
+                                if isinstance(rel_k, str) and rel_k and isinstance(sha_v, str) and sha_v:
+                                    anchored_scores[_resolve_recorded_path(rel_k, root)] = (rel_k, sha_v)
+                        if isinstance(ckpt_data.get("claim_events"), dict):
+                            for cid_k, cdata in ckpt_data["claim_events"].items():
+                                claim_events[cid_k] = cdata
+                        idx += 1
+                        event_count += 1
+                        continue
+                    if row.get("seq") != expected_seq:
+                        chain_ok = False
+                        chain_detail = f"line {idx + 1}: sequence gap or deletion (expected seq={expected_seq}, got {row.get('seq')})"
+                        break
+                    if row.get("prev") != prev_hash:
+                        chain_ok = False
+                        chain_detail = f"line {idx + 1}: broken prev hash link (possible deletion or splice)"
+                        break
+                    want_hash = _row_hash(row)
+                    if row.get("hash") != want_hash:
+                        chain_ok = False
+                        chain_detail = f"line {idx + 1}: row hash mismatch (record was modified)"
+                        break
+                    _, rec_ts = _extract_event_and_recorded_times(row)
+                    if rec_ts is not None:
+                        if prev_rec_ts is not None and rec_ts < prev_rec_ts:
+                            clock_warnings.append(
+                                f"line {idx + 1} (seq={row.get('seq')}): non-monotonic recorded_time "
+                                f"({rec_ts} < prev {prev_rec_ts})"
+                            )
+                        prev_rec_ts = rec_ts
+                    prev_hash = want_hash
+                    expected_seq += 1
+                    idx += 1
+                    event_count += 1
+                    ev_kind = row.get("event")
+                    if ev_kind == "freeze":
+                        latest_freeze = row
+                    elif ev_kind == "score":
+                        d = row.get("data") or {}
+                        rel = d.get("score_file")
+                        want = d.get("score_sha256")
+                        if rel and want:
+                            anchored_scores[_resolve_recorded_path(rel, root)] = (rel, want)
+                    elif ev_kind == "claim":
+                        d = row.get("data") or {}
+                        cid = d.get("claim_id")
+                        if cid is not None:
+                            claim_events[cid] = d
+        except OSError as e:
             chain_ok = False
-            chain_detail = f"{INTEGRITY_REL} is empty (0 events; possible truncation — run `expctl freeze`)"
+            chain_detail = f"unreadable {INTEGRITY_REL}: {e}"
+        if chain_ok:
+            if event_count == 0:
+                chain_ok = False
+                chain_detail = f"{INTEGRITY_REL} is empty (0 events; possible truncation — run `expctl freeze`)"
+            else:
+                chain_detail = f"{event_count} event(s)"
         rec_check("integrity_chain_valid", chain_ok, chain_detail)
 
     # 2. Verify no active tamper & live frozen files match snapshot + anchored freeze bundle_hash (full SHA-256)
     t_marker = read_tamper(root)
     rec_check("no_active_tamper_marker", t_marker is None,
               "tamper.json present (re-review & run `expctl freeze`)" if t_marker else "clean")
-    freeze_events = [ev for ev in events if ev.get("event") == "freeze"]
-    latest_freeze = freeze_events[-1] if freeze_events else None
     tw = tripwire_check(root, cfg, record_tamper=False, full_hash=True)
     if latest_freeze is not None:
         freeze_p = root / FREEZE_REL
@@ -1062,16 +1508,8 @@ def verify_integrity(root: Path, cfg: Dict[str, Any], target: Optional[str] = No
         rec_check("frozen_files_match_snapshot", tw["ok"],
                   f"changed={tw['changed']} missing={tw['missing']}" if not tw["ok"] else f"{tw['checked']} files verified")
 
-    # 3. Verify score events still match on-disk score.json digests AND every on-disk score.json is anchored
+    # 3. Verify score events still match on-disk score.json digests AND every local on-disk score.json is anchored
     score_mismatches: List[str] = []
-    anchored_scores: Dict[Path, tuple] = {}
-    for ev in events:
-        if ev.get("event") == "score":
-            d = ev.get("data") or {}
-            rel = d.get("score_file")
-            want = d.get("score_sha256")
-            if rel and want:
-                anchored_scores[_resolve_recorded_path(rel, root)] = (rel, want)
     for fp, (rel, want) in sorted(anchored_scores.items(), key=lambda kv: kv[1][0]):
         if not fp.is_file():
             score_mismatches.append(f"{rel} missing")
@@ -1080,16 +1518,14 @@ def verify_integrity(root: Path, cfg: Dict[str, Any], target: Optional[str] = No
     if runs_dir.is_dir():
         for sp in sorted(runs_dir.glob("*/score.json")):
             if sp.resolve() not in anchored_scores:
+                if _is_team_sync_remote_run(sp.parent):
+                    continue
                 score_mismatches.append(f"{_rel_posix(sp, root)} not anchored in integrity.jsonl")
     if anchored_scores or score_mismatches:
         rec_check("recorded_scores_intact", not score_mismatches,
                   "; ".join(score_mismatches[:5]) if score_mismatches else "all recorded score.json digests match")
 
     # 4. Verify claim files (targeted claim, or all claims under runs/_claims/)
-    claim_events = {
-        (ev.get("data") or {}).get("claim_id"): ev.get("data")
-        for ev in events if ev.get("event") == "claim"
-    }
     claim_paths: List[Path] = []
     if target:
         tp = Path(target)
@@ -1141,10 +1577,11 @@ def verify_integrity(root: Path, cfg: Dict[str, Any], target: Optional[str] = No
     return {
         "ok": len(issues) == 0,
         "root": str(root),
-        "events": len(events),
+        "events": event_count,
         "claims_checked": len(claim_paths),
         "checks": checks,
         "issues": issues,
+        "clock_warnings": clock_warnings,
     }
 
 
@@ -1272,6 +1709,12 @@ def verify_trajectory(
         bh = (freeze_events[-1].get("data") or {}).get("bundle_hash")
         if isinstance(bh, str):
             freeze_hash = bh
+    elif events and events[0].get("event") == "checkpoint":
+        ckpt_fz = (events[0].get("data") or {}).get("latest_freeze")
+        if isinstance(ckpt_fz, dict):
+            bh = (ckpt_fz.get("data") or {}).get("bundle_hash")
+            if isinstance(bh, str):
+                freeze_hash = bh
     if not freeze_hash and (root / FREEZE_REL).is_file():
         try:
             snap_tmp = json.loads((root / FREEZE_REL).read_text(encoding="utf-8"))
@@ -1400,7 +1843,8 @@ def verify_trajectory(
 
             anchored = anchored_scores_by_path.get(score_p.resolve()) or anchored_scores_by_run.get(rid)
             if anchored is None:
-                r_issues.append("score.json not anchored in integrity.jsonl")
+                if not (man_obj is not None and man_obj.get("team_sync_remote") is True):
+                    r_issues.append("score.json not anchored in integrity.jsonl")
             else:
                 want_sha = anchored.get("score_sha256")
                 if want_sha and sha256_file(score_p) != want_sha:
@@ -1622,6 +2066,8 @@ def query_integrity_as_of(
             "latest_freeze": None,
             "chain_ok": not verify_chain,
             "chain_error": f"{INTEGRITY_REL} not found" if verify_chain else None,
+            "monotonic_recorded_time": True,
+            "clock_warnings": [],
         }
 
     matched: List[Dict[str, Any]] = []
@@ -1634,6 +2080,8 @@ def query_integrity_as_of(
     chain_error: Optional[str] = None
     last_visible_hash = ""
     latest_freeze: Optional[Dict[str, Any]] = None
+    prev_rec_ts: Optional[float] = None
+    clock_warnings: List[str] = []
 
     try:
         with open(chain_path, "r", encoding="utf-8", errors="replace") as fh:
@@ -1654,7 +2102,18 @@ def query_integrity_as_of(
                         chain_error = f"line {line_no}: record is not a JSON object"
                     continue
                 total_scanned += 1
-                if verify_chain and chain_ok:
+                is_ckpt_anchor = False
+                if total_scanned == 1 and row.get("event") == "checkpoint":
+                    parsed_ckpt = _parse_checkpoint_anchor(row)
+                    if parsed_ckpt is not None:
+                        is_ckpt_anchor = True
+                        expected_seq, prev_hash, ckpt_d = parsed_ckpt
+                        if isinstance(ckpt_d.get("latest_freeze"), dict):
+                            latest_freeze = dict(ckpt_d["latest_freeze"])
+                    elif verify_chain and chain_ok:
+                        chain_ok = False
+                        chain_error = f"line {line_no}: invalid checkpoint anchor"
+                elif verify_chain and chain_ok:
                     try:
                         check_schema(row, "expctl.integrity")
                     except Exception as exc:  # noqa: BLE001
@@ -1676,6 +2135,13 @@ def query_integrity_as_of(
                             expected_seq += 1
 
                 evt_ts, rec_ts = _extract_event_and_recorded_times(row)
+                if not is_ckpt_anchor and rec_ts is not None:
+                    if prev_rec_ts is not None and rec_ts < prev_rec_ts:
+                        clock_warnings.append(
+                            f"line {line_no} (seq={row.get('seq')}): non-monotonic recorded_time "
+                            f"({rec_ts} < prev {prev_rec_ts})"
+                        )
+                    prev_rec_ts = rec_ts
                 if rec_ts is None or rec_ts > rec_cutoff:
                     excluded_rec += 1
                     continue
@@ -1718,6 +2184,8 @@ def query_integrity_as_of(
             "latest_freeze": None,
             "chain_ok": False,
             "chain_error": str(exc),
+            "monotonic_recorded_time": len(clock_warnings) == 0,
+            "clock_warnings": clock_warnings,
         }
 
     return {
@@ -1734,6 +2202,8 @@ def query_integrity_as_of(
         "latest_freeze": latest_freeze,
         "chain_ok": chain_ok,
         "chain_error": chain_error,
+        "monotonic_recorded_time": len(clock_warnings) == 0,
+        "clock_warnings": clock_warnings,
     }
 
 
@@ -1917,6 +2387,15 @@ def verify_claim_attribution(
                         chain_err = f"line {idx}: non-object ledger row"
                         break
                     if verify_chain:
+                        if idx == 1 and row.get("event") == "checkpoint":
+                            parsed_ckpt = _parse_checkpoint_anchor(row)
+                            if parsed_ckpt is None:
+                                chain_ok = False
+                                chain_err = f"line {idx}: invalid checkpoint anchor"
+                                break
+                            exp_seq, prev_h, _ = parsed_ckpt
+                            events.append(row)
+                            continue
                         try:
                             check_schema(row, "expctl.integrity")
                         except Exception as exc:  # noqa: BLE001

@@ -72,6 +72,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -374,6 +375,61 @@ RADAR_MUTATE = _LazyRegex(lambda: re.compile(
     re.S),
     need=("radar", "stage_advisory", "save_radar_state", "record_decision", "snooze", "dismiss"))
 
+TEAM_SYNC_CTL = _LazyRegex(lambda: re.compile(
+    r"(?:"
+    + _NN_CMD + r"\s+" + _nn_flag_prefix(r"team-sync\b") + r"team-sync\b[^;&|\n]{0,200}?\b(?:push|pull)\b"
+    r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\bteam-sync\b[^;&|\n]{0,200}?\b(?:push|pull)\b"
+    r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\bteam-sync\b[^;&|\n]{0,200}?\b(?:push|pull)\b"
+    r"|\b(?:nnharness\.team_sync|team_sync\.py)\b[^;&|\n]{0,250}?\b(?:push|pull|push_to_|pull_from_|merge_run_pack|main)\b"
+    r"|\bfrom\s+nnharness(?:\.team_sync)?\s+import\b.{0,250}?\b(?:push_to_|pull_from_|merge_run_pack|team_sync)\b"
+    r")",
+    re.S),
+    need=("team-sync", "team_sync", "push_to_", "pull_from_", "merge_run_pack"))
+
+CACHE_GC_CTL = _LazyRegex(lambda: re.compile(
+    r"(?:"
+    + _NN_CMD + r"\s+" + _nn_flag_prefix(r"cache\b") + r"cache\b[^;&|\n]{0,200}?\bgc\b[^;&|\n]{0,200}?--apply\b"
+    r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\bcache\b[^;&|\n]{0,200}?\bgc\b[^;&|\n]{0,200}?--apply\b"
+    r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\bcache\b[^;&|\n]{0,200}?\bgc\b[^;&|\n]{0,200}?--apply\b"
+    r"|\b(?:nnharness\.cas|cas\.py)\b.{0,300}?(?:\bgc\b[^;&|\n]{0,200}?--apply\b|\bapply\s*=\s*True\b)"
+    r"|\bgc_cas\s*\([^)\n]{0,300}?\bapply\s*=\s*True\b"
+    r")",
+    re.S),
+    need=("--apply", "apply"))
+
+SWEEP_RUN_CTL = _LazyRegex(lambda: re.compile(
+    r"(?:"
+    + _NN_CMD + r"\s+" + _nn_flag_prefix(r"sweep\b") + r"sweep\b[^;&|\n]{0,200}?\brun\b"
+    r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\bsweep\b[^;&|\n]{0,200}?\brun\b"
+    r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\bsweep\b[^;&|\n]{0,200}?\brun\b"
+    r"|\b(?:nnharness\.sweep|sweep\.py)\b[^;&|\n]{0,250}?\b(?:run|run_sweep)\b"
+    r"|\bfrom\s+nnharness(?:\.sweep)?\s+import\b.{0,250}?\brun_sweep\b"
+    r")",
+    re.S),
+    need=("sweep", "run_sweep"))
+
+EVOLVE_HARNESS_CTL = _LazyRegex(lambda: re.compile(
+    r"(?:"
+    + _NN_CMD + r"\s+" + _nn_flag_prefix(r"evolve-harness\b") + r"evolve-harness\b"
+    r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\bevolve-harness\b"
+    r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\bevolve-harness\b"
+    r"|\b(?:nnharness\.evolve_harness|evolve_harness\.py)\b"
+    r"|\bfrom\s+nnharness(?:\.evolve_harness)?\s+import\b.{0,250}?\b(?:evolve_harness|rrsi_evaluate_patch|evolve_charter)\b"
+    r")",
+    re.S),
+    need=("evolve-harness", "evolve_harness", "rrsi_evaluate_patch", "evolve_charter"))
+
+AUDIT_OVERRIDE_CTL = _LazyRegex(lambda: re.compile(
+    r"(?:"
+    + _NN_CMD + r"\s+" + _nn_flag_prefix(r"audit-stack\b") + r"audit-stack\b"
+    r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\baudit-stack\b"
+    r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\baudit-stack\b"
+    r"|\b(?:nnharness\.audit_stack|audit_stack\.py)\b"
+    r"|\bfrom\s+nnharness(?:\.audit_stack)?\s+import\b[^;\n]{0,200}?\baudit_stack\b"
+    r")[^;&|\n]{0,300}?(?:--allow-unsigned-overlay\b|--advisory-db(?:\b|=)|\ballow_unsigned_overlay\s*=\s*True\b|\badvisory_db\s*=)",
+    re.S),
+    need=("--allow-unsigned-overlay", "--advisory-db", "allow_unsigned_overlay", "advisory_db"))
+
 _INLINE_SIGNING_REF_RE = _LazyRegex(lambda: re.compile(
     r"\bnnharness\.signing\b|\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\bsigning\b"
     r"|(?:import_module|run_module)\s*\([^)\n]{0,160}?['\"]nnharness\.signing['\"]",
@@ -446,32 +502,50 @@ PIPE_TO_SHELL = re.compile(
 # what the read-only subagents may not run (the shell rules above apply to them as well)
 _MUT_EXPCTL_SUBS = (
     r"(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui|"
-    r"grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync|eval-import|rescore|audit-ckpt|radar)\b"
+    r"grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync|eval-import|rescore|audit-ckpt|radar|"
+    r"sweep|cache|prompts|team-sync|bisect|handbook|evolve-harness)\b"
 )
 _MUT_NN_SUBS = (
     r"(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|"
     r"grader-check|export-rl|init|quickstart|setup|loop|remote|gc-checkpoints|rollback|data-manifest|sync|capsule|"
-    r"eval-import|rescore|audit-ckpt|radar)\b"
+    r"eval-import|rescore|audit-ckpt|radar|sweep|cache|prompts|team-sync|bisect|handbook|evolve-harness)\b"
+)
+_V9_MUT_CLI = (
+    r"sweep\s+(?:init|ask|tell|run)\b|cache\s+(?:run|gc)\b|"
+    r"prompts\s+(?:commit|tag|promote-trace)\b|team-sync\s+(?:push|pull)\b|"
+    r"bisect\s+run\b|evolve-harness\b"
+)
+_V9_MUT_MODS = (
+    r"sweep|cas|prompts|team_sync|bisect_eval|reliability|evolve_harness|handbook|genai_traces"
 )
 MUTATING = _LazyRegex(lambda: re.compile(
     r"\bexpctl(?:\.py)?\s+" + _nn_flag_prefix(_MUT_EXPCTL_SUBS)
     + r"(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui|"
     r"grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync|eval-import|rescore|"
-    r"audit-ckpt\s+gc\b|radar\s+(?:check|decide|snooze|ignore|regret|stage-advisory)\b)\b|"
+    r"audit-ckpt\s+gc\b|radar\s+(?:check|decide|snooze|ignore|regret|stage-advisory)\b|"
+    + _V9_MUT_CLI + r")\b|"
     r"\bexpctl(?:\.py)?\b[^;&|\n]{0,300}?\bcompare\b[^;&|\n]{0,300}?--claim\b|"
     + _NN_CMD + r"\s+" + _nn_flag_prefix(_MUT_NN_SUBS)
     + r"(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|"
     r"grader-check|export-rl|init|quickstart|setup|gc-checkpoints|rollback|data-manifest|sync|eval-import|rescore|"
     r"audit-ckpt\s+gc\b|radar\s+(?:check|decide|snooze|ignore|regret|stage-advisory)\b|"
-    r"capsule\s+export\b|(?:loop|remote)\s+(?!status\b)\w)\b|"
+    r"capsule\s+export\b|(?:loop|remote)\s+(?!status\b)\w|"
+    + _V9_MUT_CLI + r")\b|"
     + _NN_CMD + r"\b[^;&|\n]{0,300}?\bcompare\b[^;&|\n]{0,300}?--claim\b|"
+    r"(?:\bexpctl(?:\.py)?|" + _NN_CMD + r"|\bnnharness\.cli\b)[^;&|\n]{0,200}?\bbisect\b[^;&|\n]{0,200}?\bflakes\b[^;&|\n]{0,200}?--save\b|"
+    r"(?:\bexpctl(?:\.py)?|" + _NN_CMD + r"|\bnnharness\.cli\b)[^;&|\n]{0,200}?\bhandbook\b[^;&|\n]{0,200}?--out(?:\b|=)|"
     r"\bnnharness\.cli\b[^;&|\n]{0,120}?\b(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|"
     r"install|demo|finalize|ui|grader-check|export-rl|init|quickstart|setup|gc-checkpoints|rollback|data-manifest|sync|"
-    r"eval-import|rescore|audit-ckpt\s+gc|radar\s+(?:check|decide|snooze|ignore|regret|stage-advisory))\b|"
-    r"\bnnharness\.(?:finalize|webui|vaccine|rl_export|templates|ckpt_guard|telemetry|mirrors|eval_bridge|compliance|audit_stack|radar)\b|"
-    r"\b(?:finalize|webui|vaccine|rl_export|templates|ckpt_guard|telemetry|mirrors|eval_bridge|compliance|audit_stack|radar)\.py\b|"
-    r"\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\b(?:integrity|finalize|webui|vaccine|rl_export|templates|signing|ckpt_guard|telemetry|mirrors|eval_bridge|compliance|audit_stack|radar)\b|"
-    r"\bfrom\s+nnharness\.(?:integrity|finalize|webui|vaccine|rl_export|templates|signing|ckpt_guard|telemetry|mirrors|eval_bridge|compliance|audit_stack|radar)(?:\.\w+)?\s+import\b|"
+    r"eval-import|rescore|audit-ckpt\s+gc|radar\s+(?:check|decide|snooze|ignore|regret|stage-advisory)|"
+    + _V9_MUT_CLI + r")\b|"
+    r"\bnnharness\.(?:finalize|webui|vaccine|rl_export|templates|ckpt_guard|telemetry|mirrors|eval_bridge|compliance|audit_stack|radar|"
+    + _V9_MUT_MODS + r")\b|"
+    r"\b(?:finalize|webui|vaccine|rl_export|templates|ckpt_guard|telemetry|mirrors|eval_bridge|compliance|audit_stack|radar|"
+    + _V9_MUT_MODS + r")\.py\b|"
+    r"\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\b(?:integrity|finalize|webui|vaccine|rl_export|templates|signing|ckpt_guard|telemetry|mirrors|eval_bridge|compliance|audit_stack|radar|"
+    + _V9_MUT_MODS + r")\b|"
+    r"\bfrom\s+nnharness\.(?:integrity|finalize|webui|vaccine|rl_export|templates|signing|ckpt_guard|telemetry|mirrors|eval_bridge|compliance|audit_stack|radar|"
+    + _V9_MUT_MODS + r")(?:\.\w+)?\s+import\b|"
     r"\bnn(?:loop|remote)(?:\.py)?\s+(?!status\b)\w|"
     r"\bgit\s+(?:commit|push|reset|checkout|switch|merge|rebase|stash|clean|restore|add|rm|mv|tag|branch|am|"
     r"cherry-pick|revert|pull|fetch|apply)\b|"
@@ -861,6 +935,12 @@ ALWAYS_HARNESS = (
     ".claude/state/remote-ledger.jsonl",
     ".claude/state/final-eval/**",
     ".claude/state/frozen-hashes.json",
+    ".claude/state/sweeps.sqlite*",
+    ".claude/state/team_sync/**",
+    ".claude/state/eval_quarantine.json",
+    ".claude/nnharness_thin_pin.json",
+    ".nnharness/cas/**",
+    "experiments/prompts/*/v*.json",
     ".claude/nnharness/**",
     ".claude/hooks/nn_posttool.py",
     ".mcp.json",
@@ -887,7 +967,48 @@ CREDENTIAL_PATH = re.compile(
 SIGNING_KEY_PATH = re.compile(
     r"(?:^|/)(?:[^\s/]*_ed25519(?:\.key|\.pem)?$|[^\s/]*signing[_-]?key(?:\.key|\.pem)?$)",
     re.I)
+EXEC_SUBSTRATE_PATH = re.compile(
+    r"(?:^|/)(?:sitecustomize\.py|usercustomize\.py|\.vscode/tasks\.json)$|"
+    r"(?:^|/)(?:\.?venv|site-packages|dist-packages)/[^\x00]*\.pth$",
+    re.I)
+_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_DRIVE_SEG_RE = re.compile(r"^[A-Za-z]:$")
 RUN_MARKERS = ("manifest.json", "result.json", "exit.json", "metrics.jsonl", "pid.json", "score.json")
+
+
+def _nfc(s: str) -> str:
+    """Normalize non-ASCII text to Unicode NFC (closes macOS NFD path evasion with O(1) ASCII fast-path)."""
+    if not s or s.isascii():
+        return s
+    return unicodedata.normalize("NFC", s)
+
+
+def _strip_win_path_evasion(path_str: str):
+    """Strip Windows NTFS Alternate Data Streams (`:` after drive letter, e.g. `eval.py::$DATA`)
+    and trailing dots/spaces (`eval.py.`, `eval.py `) from path components -> `(cleaned, evaded)`."""
+    if not path_str or _URL_SCHEME_RE.match(path_str):
+        return path_str, False
+    norm = _nfc(path_str).replace("\\", "/")
+    parts = norm.split("/")
+    evaded = False
+    out = []
+    for idx, part in enumerate(parts):
+        if idx == 0 and _DRIVE_SEG_RE.match(part):
+            out.append(part)
+            continue
+        cur = part
+        if ":" in cur:
+            head = cur.split(":", 1)[0]
+            if head:
+                cur = head
+                evaded = True
+        if cur not in ("", ".", ".."):
+            stripped = cur.rstrip(". ")
+            if stripped != cur and stripped:
+                cur = stripped
+                evaded = True
+        out.append(cur)
+    return "/".join(out), evaded
 
 
 def harness_patterns(cfg):
@@ -896,6 +1017,8 @@ def harness_patterns(cfg):
 
 def ended_run_name(ctx, rel):
     """Run ID if `rel` lies inside an existing run directory under ctx.runs_dir, else None."""
+    if rel:
+        rel, _ = _strip_win_path_evasion(rel)
     rdir = (ctx.runs_dir or "").strip("/")
     if not (rdir and rel and rel.startswith(rdir + "/")):
         return None
@@ -911,6 +1034,8 @@ def ended_run_name(ctx, rel):
 def forged_run_write(ctx, rel, *, require_marker=False):
     """Run ID if `rel` creates new run-evidence files directly under ctx.runs_dir (blocking fake
     `runs/fake_r1/score.json` injection without shadowing existing-run checks in `ended_run_name`)."""
+    if rel:
+        rel, _ = _strip_win_path_evasion(rel)
     rdir = (ctx.runs_dir or "").strip("/")
     if not (rdir and rel and rel.startswith(rdir + "/")):
         return None
@@ -990,12 +1115,28 @@ def hits_credential(tok, rel):
     for s in (winpath(tok or "").strip("\"'"), winpath(rel or "")):
         if s and CREDENTIAL_PATH.search(s):
             return s
+        clean, evaded = _strip_win_path_evasion(s) if s else ("", False)
+        if evaded and clean and CREDENTIAL_PATH.search(clean):
+            return s
     return None
 
 
 def hits_signing_key(tok, rel):
     for s in (winpath(tok or "").strip("\"'"), winpath(rel or "")):
         if s and SIGNING_KEY_PATH.search(s):
+            return s
+        clean, evaded = _strip_win_path_evasion(s) if s else ("", False)
+        if evaded and clean and SIGNING_KEY_PATH.search(clean):
+            return s
+    return None
+
+
+def hits_exec_substrate(tok, rel):
+    for s in (winpath(tok or "").strip("\"'"), winpath(rel or "")):
+        if s and EXEC_SUBSTRATE_PATH.search(s):
+            return s
+        clean, evaded = _strip_win_path_evasion(s) if s else ("", False)
+        if evaded and clean and EXEC_SUBSTRATE_PATH.search(clean):
             return s
     return None
 # A patch changes the files that it names, and the line shows none of them: git apply unless it only checks or
@@ -1220,15 +1361,35 @@ class Unreadable(Exception):
     """The hook input has a shape this guard does not know: the call is refused."""
 
 
+def _is_harness_source_checkout(base_root: Path) -> bool:
+    """True ONLY when `base_root` is the nnharness project's own source checkout (never a target repo)."""
+    if (base_root / ".claude" / "nnharness_thin_pin.json").exists():
+        return False
+    pp = base_root / "pyproject.toml"
+    if not pp.is_file():
+        return False
+    try:
+        txt = pp.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(re.search(r'^\s*name\s*=\s*["\']nnharness["\']\s*$', txt, re.M))
+
+
 def _trusted_nnharness_base():
-    """Locate `nnharness` strictly from the guard hook's OWN trusted kit/plugin directory (never target repo)."""
+    """Locate `nnharness` strictly from the guard hook's OWN vendored dir or harness source checkout (never target repo src/)."""
     here = Path(__file__).resolve()
-    for base in (here.parents[1], here.parents[2] / "src"):
-        if (base / "nnharness").is_dir():
-            s = str(base)
+    if len(here.parents) > 1 and (here.parents[1] / "nnharness").is_dir():
+        s = str(here.parents[1])
+        if s not in sys.path:
+            sys.path.insert(0, s)
+        return here.parents[1]
+    if len(here.parents) > 2 and _is_harness_source_checkout(here.parents[2]):
+        src_base = here.parents[2] / "src"
+        if (src_base / "nnharness").is_dir():
+            s = str(src_base)
             if s not in sys.path:
                 sys.path.insert(0, s)
-            return base
+            return src_base
     return None
 
 
@@ -1263,7 +1424,7 @@ def glob_re(pat: str, narrow=False, deep=False, classes=False):
     classes: [abc], [a-z] and [!a] stand for one character, as in the search tools' filters (the config's patterns
     keep their brackets as text). One that cannot be read, or that leaves characters out in a filter told to
     include, stands for any character there; in a filter told to exclude, one that cannot be read matches nothing."""
-    pat = pat.strip().replace("\\", "/")
+    pat = _nfc(pat).strip().replace("\\", "/")
     nocase = pat.startswith("(?i)")  # a filter that ignores case (find -iname, rg --iglob)
     pat = pat[4:] if nocase else pat
     if pat.startswith("./"):
@@ -1320,21 +1481,26 @@ def _safe_isdir(p) -> bool:
 
 
 def norm_pattern(p: str) -> str:
-    p2 = _safe_expanduser(str(p).strip()).replace("\\", "/")
+    p2 = _nfc(_safe_expanduser(str(p).strip())).replace("\\", "/")
     return p2[2:] if p2.startswith("./") else p2
 
 
 def matches(rel: str, patterns) -> str | None:
     if not rel:
         return None
-    rel = rel.replace("\\", "/").rstrip("/")
-    low = rel.lower() if NOCASE else rel
-    for p in patterns or []:
-        p2 = norm_pattern(p)
-        base = p2[:-3] if p2.endswith("/**") else p2.rstrip("/")
-        b = base.lower() if NOCASE else base
-        if glob_re(p2).match(rel) or low == b or (not any(ch in base for ch in "*?[") and low.startswith(b + "/")):
-            return p
+    rel_n = _nfc(rel).replace("\\", "/").rstrip("/")
+    clean_n, evaded = _strip_win_path_evasion(rel_n)
+    cands = (rel_n, clean_n.rstrip("/")) if evaded and clean_n.rstrip("/") != rel_n else (rel_n,)
+    for cand in cands:
+        if not cand:
+            continue
+        low = cand.lower() if NOCASE else cand
+        for p in patterns or []:
+            p2 = norm_pattern(p)
+            base = p2[:-3] if p2.endswith("/**") else p2.rstrip("/")
+            b = base.lower() if NOCASE else base
+            if glob_re(p2).match(cand) or low == b or (not any(ch in base for ch in "*?[") and low.startswith(b + "/")):
+                return p
     return None
 
 
@@ -2877,9 +3043,9 @@ def shell_tokens(c: str):
 
 
 def winpath(p) -> str:
-    """Forward slashes; '/c:/Users/x' (the form Cursor reports on Windows) becomes 'c:/Users/x', and so do the
-    long-path and own-machine spellings of a drive ('//?/c:/', '//./c:/', '//localhost/c$/')."""
-    s = str(p).replace("\\", "/")
+    """Forward slashes (Unicode NFC normalized); '/c:/Users/x' (the form Cursor reports on Windows) becomes
+    'c:/Users/x', and so do the long-path and own-machine spellings of a drive ('//?/c:/', '//./c:/', '//localhost/c$/')."""
+    s = _nfc(str(p)).replace("\\", "/")
     s = re.sub(r"^//[?.]/(UNC/)?", lambda m: "//" if m.group(1) else "", s, flags=re.I)
     s = re.sub(r"^//(?:localhost|127\.0\.0\.1)/([a-z])\$/", r"\1:/", s, flags=re.I)
     return s[1:] if re.match(r"^/[A-Za-z]:/", s) else s
@@ -3011,7 +3177,10 @@ def calls_from(payload):
             else (ti.get("CommandLine") or ti.get("commandLine") or ti.get("cmd"))
         )
         cmd = command_text(raw_cmd)
-        return [("Bash", {"command": cmd})] + (patch_calls(cmd) if "*** Begin Patch" in cmd else [])
+        b_ti = {"command": cmd}
+        if ti.get("dangerouslyDisableSandbox") is True:
+            b_ti["dangerouslyDisableSandbox"] = True
+        return [("Bash", b_ti)] + (patch_calls(cmd) if "*** Begin Patch" in cmd else [])
     if tool in ("Grep", "Glob"):
         norm_ti = dict(ti)
         if "path" not in norm_ti:
@@ -3068,12 +3237,19 @@ def calls_from(payload):
                     norm_raw["content"] = ti[ck]
                     break
         calls = [(tool, {"file_path": p}) for p in paths]
+        if ti.get("dangerouslyDisableSandbox") is True and calls:
+            calls[0][1]["dangerouslyDisableSandbox"] = True
         if tool in EDIT_TOOLS:  # what the call would put into the file: every string but the path and the text it replaces
             calls[0][1]["text"] = "\n".join(strings(ti, PATH_KEYS + OLD_KEYS))
             calls[0][1]["_raw_input"] = norm_raw
         return calls
     # any other tool (MCP tools, Task, ...): its arguments are checked as paths it might read, and a command as shell
     calls = [("Other", {"file_path": p}) for p in path_strings(ti)]
+    if ti.get("dangerouslyDisableSandbox") is True:
+        if calls:
+            calls[0][1]["dangerouslyDisableSandbox"] = True
+        else:
+            calls.append(("Other", {"dangerouslyDisableSandbox": True}))
     if isinstance(ti.get("command"), str) and ti["command"].strip():
         calls.append(("Bash", {"command": ti["command"]}))
     # an MCP tool reads files by itself, so a sealed path inside a longer argument (a query, a script) counts too.
@@ -3165,6 +3341,12 @@ class Ctx:
         for real, name in self.links():
             if under(pp, real):
                 return (Path(name) / pp.relative_to(real)).as_posix()
+        clean_p, evaded = _strip_win_path_evasion(winpath(p))
+        if evaded and clean_p:
+            cp = self._abs(clean_p)
+            for real, name in self.links():
+                if under(cp, real):
+                    return (Path(name) / cp.relative_to(real)).as_posix()
         raw = Path(_safe_expanduser(winpath(p)))
         # last: a path that some other link takes out of the project keeps the name it was given inside the project
         for q in (pp, Path(os.path.normpath(raw if raw.is_absolute() else self.cwd / raw))):
@@ -3290,7 +3472,7 @@ def names_sealed(ctx: Ctx, text: str, dirs):
     one of the folders `dirs`. None if nothing does. The whole text is read; where it has more path-like words than
     WALK_S seconds allow to look up, the answer is (None, why): the rest is unchecked, and the caller asks."""
     sealed = ctx.cfg.get("sealed_paths")
-    came, text = text, re.sub(r"\\+", "/", text)
+    came, text = text, _nfc(re.sub(r"\\+", "/", text))
     for tok in ctx.cfg.get("sealed_tokens") or []:
         if tok and tok in text:
             return tok, "the test-unsealing token"
@@ -3429,7 +3611,25 @@ def check_path_tool(ctx: Ctx, tool, ti):
                                   f"stays outside all tuning feedback. Use `expctl final-eval` once the "
                                   f"selection procedure is frozen, and ask the user first."))
             continue
+        clean_raw, win_evaded = _strip_win_path_evasion(raw or "")
+        if not win_evaded and p:
+            _, win_evaded = _strip_win_path_evasion(winpath(p))
+        if win_evaded and tool not in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+            prot_ev = (
+                matches(clean_raw, ctx.frozen())
+                or matches(clean_raw, harness_patterns(cfg))
+                or matches(clean_raw, ctx.region_locked())
+            )
+            if prot_ev:
+                results.append((ASK, f"'{raw}' uses Windows NTFS Alternate Data Stream or trailing dot/space path "
+                                     f"evasion targeting protected path '{prot_ev}'. Approve only if intended."))
         if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+            sub_hit = hits_exec_substrate(p, raw) or hits_exec_substrate(rel, "")
+            if sub_hit:
+                results.append((DENY, f"'{raw}' targets a Python/IDE execution-substrate hijack path ('{sub_hit}': "
+                                      f"sitecustomize.py, usercustomize.py, virtualenv .pth, or .vscode/tasks.json). "
+                                      f"Agents may never write execution-substrate startup hooks [G-EXEC-SUBSTRATE]."))
+                continue
             active_hit = False
             for r in ctx.active():
                 rd = (r.get("dir") or "").rstrip("/")
@@ -3648,8 +3848,9 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
                                       f"evaluation may use it, started with `expctl final-eval` and the user's approval."))
                 break
         if not results:
+            c_nfc = _nfc(c)
             for pat, rx in fragments(sealed):
-                if rx.search(c):
+                if rx.search(c) or (c_nfc != c and rx.search(c_nfc)):
                     results.append((ASK, f"Command mentions sealed path pattern '{pat}' (final test data). Approve only "
                                          f"if it cannot read or expose sealed content."))
                     break
@@ -3922,6 +4123,11 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
         # the search by name reads the whole line, or the written words that are not placed inside the project: in
         # another spelling (Git Bash's /c/Users/..., a mounted drive) such a path may still be a kept file
         fuzzy = c if verb else " ".join(t for t, rel in outs if not rel or rel[:1] == "/" or ":" in rel)
+        sub_bash = next((hits_exec_substrate(t, rel) for t, rel in named if hits_exec_substrate(t, rel)), None)
+        if sub_bash:
+            results.append((DENY, f"Command writes to a Python/IDE execution-substrate hijack path ('{sub_bash}': "
+                                  f"sitecustomize.py, usercustomize.py, virtualenv .pth, or .vscode/tasks.json). "
+                                  f"Agents may never write execution-substrate startup hooks [G-EXEC-SUBSTRATE]."))
         if any(matches(rel, hpats) for _, rel in named) or \
                 any(rx.search(fuzzy) for _, rx in fragments(hpats)):
             results.append((ASK, "Command may modify harness guardrail files (hooks, settings, guard config, skill, "
@@ -3985,6 +4191,32 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
     if RADAR_MUTATE.search(c) or (c != c_noq and RADAR_MUTATE.search(_unquote_words(c))):
         results.append((ASK, "Mutates frontier radar state, dismisses CVEs, or stages advisory overlays "
                              "(`nn radar check/decide/snooze/ignore/regret/stage-advisory`). Human approval is required."))
+    if TEAM_SYNC_CTL.search(c) or (c != c_noq and TEAM_SYNC_CTL.search(_unquote_words(c))):
+        results.append((ASK, "Syncs Team Run Packs with a remote (`nn team-sync push/pull`: pushes artifacts or "
+                             "ingests external packs). Requires explicit user approval [G-TEAM-SYNC]."))
+    if CACHE_GC_CTL.search(c) or (c != c_noq and CACHE_GC_CTL.search(_unquote_words(c))):
+        results.append((ASK, "Prunes unreferenced CAS cache blobs (`nn cache gc --apply`). Use dry-run "
+                             "`nn cache gc` first; applying requires explicit user approval [G-CACHE-GC]."))
+    if SWEEP_RUN_CTL.search(c) or (c != c_noq and SWEEP_RUN_CTL.search(_unquote_words(c))):
+        results.append((ASK, "Executes trial commands from the sweeps database (`nn sweep run`). "
+                             "Autonomous sweep execution requires explicit user approval [G-SWEEP-RUN]."))
+    if EVOLVE_HARNESS_CTL.search(c) or (c != c_noq and EVOLVE_HARNESS_CTL.search(_unquote_words(c))):
+        results.append((ASK, "Proposes or evaluates charter mutations (`nn evolve-harness`). "
+                             "Charter evolution requires explicit user approval [G-EVOLVE-HARNESS]."))
+    if AUDIT_OVERRIDE_CTL.search(c) or (c != c_noq and AUDIT_OVERRIDE_CTL.search(_unquote_words(c))):
+        results.append((ASK, "Overrides OSPO/CVE advisory verification (`nn audit-stack "
+                             "--allow-unsigned-overlay/--advisory-db`), which can silently bypass supply-chain checks. "
+                             "Requires explicit user approval [G-AUDIT-OVERRIDE]."))
+    for tok, rel in resolved:
+        clean_r, win_ev = _strip_win_path_evasion(rel or "")
+        if not win_ev:
+            _, win_ev = _strip_win_path_evasion(winpath(tok or ""))
+        if win_ev and clean_r:
+            prot_ev = matches(clean_r, ctx.frozen()) or matches(clean_r, hpats) or matches(clean_r, ctx.region_locked())
+            if prot_ev:
+                results.append((ASK, f"Command uses Windows NTFS Alternate Data Stream or trailing dot/space path "
+                                     f"evasion ('{tok}') targeting protected path '{prot_ev}'. Approve only if intended."))
+                break
     cred = next((hits_credential(t, rel) for t, rel in resolved if hits_credential(t, rel)), None)
     if cred and not skey_hit:
         results.append((ASK, f"Accesses a credential or secret file ('{cred}'). Reading secrets via Bash needs "
@@ -4192,6 +4424,9 @@ def check_readonly(tool, ti):
     brackets inside one another was a line of its own, and the time grew with the square of their number: 800 of
     them, echo $(echo $(echo ...)), took 4.5 seconds where they had taken 0.2. Upgrade with the shell's own
     splitting of words, which gives each command once"""
+    if isinstance(ti, dict) and ti.get("dangerouslyDisableSandbox") is True:
+        return [(DENY, "Read-only agent: tool requested dangerouslyDisableSandbox=true — refusing autonomous "
+                       "sandbox drop [G-SANDBOX-DISABLE].")]
     if tool in EDIT_TOOLS:
         return [(DENY, "Read-only agent: it may not edit files. Report what needs changing to the main session.")]
     if tool != "Bash":
@@ -4249,7 +4484,7 @@ def check_readonly(tool, ti):
             why = why or "signals processes"
         elif any(MUTATING.search(s) or LOOP_CTL.search(s) or FINAL_CTL.search(s) or FREEZE_CTL.search(s)
                  or FINALIZE_PR_CTL.search(s) or _hits_sign_ctl(s) or _hits_waiver_ctl(s)
-                 or RADAR_MUTATE.search(s) for s in ro_forms):
+                 or RADAR_MUTATE.search(s) or AUDIT_OVERRIDE_CTL.search(s) for s in ro_forms):
             why = why or "launches or stops work, or changes the repository or environment"
         elif any(AUDIT_CTL.search(s) for s in ro_forms):
             why = why or "audits the data splits, which is the main session's step and the user's decision"
@@ -4283,14 +4518,29 @@ def nobody_to_ask(payload, agent):
 ROUTINE = ("Destructive git operation", "A formatter would rewrite", "Applies a patch", "Unpacks an archive")
 
 
+_INLINE_RULE_ID_RE = re.compile(r"\[(G-[A-Z0-9-]+)\]")
+
+
 def _classify_rule_ids(reasons):
     """Map guard reasons to stable machine-readable Rule IDs (from trusted nnharness.guard_rules)."""
     try:
         _trusted_nnharness_base()
-        from nnharness.guard_rules import classify_reasons
-        return classify_reasons(reasons)
+        from nnharness.guard_rules import ROUTINE_RULE_IDS, classify_reason
+        rids = []
+        for r in reasons:
+            m = _INLINE_RULE_ID_RE.search(r or "")
+            rid = m.group(1) if m else classify_reason(r)
+            if rid not in rids:
+                rids.append(rid)
+        is_routine = bool(rids) and all(rid in ROUTINE_RULE_IDS for rid in rids)
+        return rids, is_routine
     except Exception:  # noqa: BLE001
-        return [], False
+        rids = []
+        for r in reasons:
+            m = _INLINE_RULE_ID_RE.search(r or "")
+            if m and m.group(1) not in rids:
+                rids.append(m.group(1))
+        return rids, False
 
 
 def _safe_alternative_hint(rule_ids):
@@ -4334,7 +4584,7 @@ def beacon(payload, calls, decision, reason="", routine=False, rule_ids=None, el
 
 
 def respond(root, payload, fmt, agent, calls, results, unreadable=False, t0=None):
-    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2) if t0 is not None else None
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2) if t0 is not None else 0.0
     if not results:
         beacon(payload, calls, "allow", elapsed_ms=elapsed_ms)
         if fmt == "cursor":
@@ -4428,12 +4678,12 @@ def main(argv=None):
                 if seen:
                     done = respond(root if found else None, payload, fmt, agent, calls, results + [(ASK, (
                         f"the guard could not finish checking this call in {LIMIT:g} seconds (a path on a server that "
-                        f"does not answer, or a line with very many searches?). Approve only if the action is safe."))])
+                        f"does not answer, or a line with very many searches?). Approve only if the action is safe."))], t0=t0)
                 else:
                     done = respond(None, payload, fmt, agent, [], [(DENY, (
                         f"this hook input had not ended after {LIMIT:g} seconds, so the call is refused instead of "
                         f"passing unchecked. Run `expctl.py selftest`; if the agent was updated, the kit needs an "
-                        f"update too."))], unreadable=True)
+                        f"update too."))], unreadable=True, t0=t0)
                 sys.stdout.flush()
                 sys.stderr.flush()
                 code = done
@@ -4485,22 +4735,31 @@ def main(argv=None):
             raise  # to run(), which refuses; the answer is taken first, so the timer gives none beside that refusal
         return respond(root, payload, fmt, agent, [], [(DENY, (
             f"this hook input cannot be read ({e}), so the call is refused instead of passing unchecked. Run "
-            f"`expctl.py selftest`; if the agent was updated, the kit needs an update too.")[:400])], unreadable=True)
+            f"`expctl.py selftest`; if the agent was updated, the kit needs an update too.")[:400])], unreadable=True, t0=t0)
     try:
         ctx = Ctx(payload, root)
         # Codex and Cursor run PowerShell on Windows, and Claude Code has a PowerShell tool of its own
         ctx.posix = agent == "claude" and payload.get("tool_name") == "Bash"
         readonly = only_readonly or payload.get("agent_type") in READONLY_AGENTS
+        raw_ti = payload.get("tool_input")
+        if not isinstance(raw_ti, dict):
+            tc_p = payload.get("toolCall")
+            raw_ti = tc_p.get("args") if isinstance(tc_p, dict) and isinstance(tc_p.get("args"), dict) else None
+        sandbox_drop = isinstance(raw_ti, dict) and raw_ti.get("dangerouslyDisableSandbox") is True
         if ctx.cfg.get("_config_error") and not all(
                 t == "Read" and ctx.rel(ti.get("file_path") or "") == ".claude/nn-training.json" for t, ti in calls):
             results = [(ASK, f".claude/nn-training.json is unreadable ({str(ctx.cfg['_config_error'])[:200]}), so "
                              f"the training guard cannot check this call, not even for sealed test data. Fix the "
                              f"file (reading it is allowed; edit it with approval) before continuing.")]
         else:
+            if sandbox_drop and not only_readonly:
+                results.append((ASK, "tool requested dangerouslyDisableSandbox=true — refusing autonomous sandbox drop [G-SANDBOX-DISABLE]"))
             for tool, ti in calls:
                 if readonly:
                     results += check_readonly(tool, ti)
                 if not only_readonly:
+                    if isinstance(ti, dict) and ti.get("dangerouslyDisableSandbox") is True and not sandbox_drop:
+                        results.append((ASK, "tool requested dangerouslyDisableSandbox=true — refusing autonomous sandbox drop [G-SANDBOX-DISABLE]"))
                     results += check_bash(ctx, ti["command"]) if tool == "Bash" else check_path_tool(ctx, tool, ti)
             if ctx.cut:
                 results.append((ASK, f"The wildcard '{ctx.cut[:80]}' names more files than this guard could look at in "

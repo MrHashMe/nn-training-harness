@@ -649,9 +649,31 @@ def agent_argv(
 # ---------------------------------------------------------------- helpers
 
 # A repository's settings can make git start a program by itself (core.fsmonitor on every status, a hook on every
-# change of the index). The kit's own git calls run with the user's rights, outside the agent's session and its
-# guard, so they switch both off. Checked with git 2.43 and 2.52: the empty value turns the monitor off
-GIT = ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=" + os.devnull]
+# change of the index, or ext:: remote transport). The kit's own git calls run with the user's rights, outside
+# the agent's session and its guard, so they switch all three off. Checked with git 2.43 and 2.52.
+GIT = ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never"]
+
+
+def _dir_size_bytes(path: Path) -> int:
+    """Compute total regular-file byte size under `path` without following symlinks."""
+    if not path.exists():
+        return 0
+    if path.is_file():
+        try:
+            return 0 if path.is_symlink() else int(path.lstat().st_size)
+        except OSError:
+            return 0
+    total = 0
+    for walk_root, _dirs, files in os.walk(path, followlinks=False):
+        wr = Path(walk_root)
+        for fname in files:
+            fp = wr / fname
+            try:
+                if not fp.is_symlink():
+                    total += int(fp.lstat().st_size)
+            except OSError:
+                pass
+    return total
 
 
 def git(cwd, *args, check=True, env=None, inp=None):
@@ -1167,6 +1189,290 @@ class Campaign:
         self.strategy_evolver = None
         self.alpha_ledger = None
         self._last_prompt_prefix = None
+        # v9.1.0 MCGS two-parent DAG search, ThinkAgain self-challenge & disk cap
+        self.mcgs = None
+        self.self_challenge_enabled = False
+        self.self_challenger = None
+        self.max_disk_gb = None
+        self._init_mcgs_and_challenger()
+
+    def _init_mcgs_and_challenger(self):
+        """Instantiate/restore opt-in MCGS graph search, ThinkAgainChallenger, and --max-disk-gb."""
+        self.topology = str(self.st.get("topology") or self.L.get("topology") or self.topology or "linear")
+        self.self_challenge_enabled = bool(self.st.get("self_challenge") or self.L.get("self_challenge"))
+        raw_md = (
+            self.st.get("max_disk_gb")
+            if self.st.get("max_disk_gb") is not None
+            else self.L.get("max_disk_gb")
+        )
+        self.max_disk_gb = float(raw_md) if raw_md is not None else None
+        if not expctl._HAS_NNHARNESS:
+            return
+        try:
+            from nnharness.mcgs import McgsGraphSearch, ThinkAgainChallenger
+        except ImportError:
+            return
+        direction = str(self.L.get("direction") or "minimize")
+        if self.topology == "mcgs" and self.mcgs is None:
+            mcgs_path = self.dir / "mcgs_graph.json"
+            saved_g = expctl.read_json(mcgs_path) if mcgs_path.is_file() else None
+            if not isinstance(saved_g, dict) or "nodes" not in saved_g:
+                st_g = self.st.get("mcgs_graph")
+                saved_g = st_g if isinstance(st_g, dict) and "nodes" in st_g else None
+            if isinstance(saved_g, dict):
+                from_dict_fn = getattr(McgsGraphSearch, "from_dict", None)
+                if callable(from_dict_fn):
+                    self.mcgs = from_dict_fn(saved_g)
+                else:
+                    g = McgsGraphSearch(direction=str(saved_g.get("direction") or direction))
+                    raw_nodes = saved_g.get("nodes")
+                    if isinstance(raw_nodes, dict):
+                        for nid, nd in raw_nodes.items():
+                            if isinstance(nd, dict):
+                                node_key = str(nd.get("id") or nid)
+                                g.add_node(
+                                    node_key,
+                                    parent_ids=nd.get("parent_ids") or (),
+                                    reference_ids=nd.get("reference_ids") or (),
+                                    commit=nd.get("commit"),
+                                    score=nd.get("score"),
+                                    tags=nd.get("tags") or (),
+                                    changed_files=nd.get("changed_files") or (),
+                                )
+                                if isinstance(nd.get("visits"), int):
+                                    g.nodes[node_key]["visits"] = int(nd["visits"])
+                                if isinstance(nd.get("reward_sum"), (int, float)):
+                                    g.nodes[node_key]["reward_sum"] = float(nd["reward_sum"])
+                    if isinstance(saved_g.get("total_visits"), int):
+                        g.total_visits = int(saved_g["total_visits"])
+                    self.mcgs = g
+            else:
+                g = McgsGraphSearch(direction=direction)
+                raw_list = self.st.get("mcgs_nodes")
+                if isinstance(raw_list, list):
+                    for nd in raw_list:
+                        if isinstance(nd, dict) and nd.get("id"):
+                            g.add_node(
+                                str(nd["id"]),
+                                parent_ids=nd.get("parent_ids") or (),
+                                reference_ids=nd.get("reference_ids") or (),
+                                commit=nd.get("commit"),
+                                score=nd.get("score"),
+                                tags=nd.get("tags") or (),
+                                changed_files=nd.get("changed_files") or (),
+                            )
+                self.mcgs = g
+        if self.self_challenge_enabled and self.self_challenger is None:
+            sw = int(self.L.get("self_challenge_stall_window") or 3)
+            self.self_challenger = ThinkAgainChallenger(stall_window=sw)
+
+    def _save_mcgs_state(self):
+        if self.mcgs is None:
+            return
+        to_dict_fn = getattr(self.mcgs, "to_dict", None)
+        g_dict = (
+            to_dict_fn()
+            if callable(to_dict_fn)
+            else {
+                "schema": "nnharness.mcgs_graph/v1",
+                "direction": getattr(self.mcgs, "direction", "minimize"),
+                "total_visits": getattr(self.mcgs, "total_visits", 0),
+                "node_count": len(getattr(self.mcgs, "nodes", {})),
+                "nodes": dict(getattr(self.mcgs, "nodes", {})),
+            }
+        )
+        if self.dir.is_dir():
+            expctl.write_json_atomic(self.dir / "mcgs_graph.json", g_dict)
+        self.st["mcgs_graph"] = g_dict
+        self.st["mcgs_nodes"] = list((g_dict.get("nodes") or {}).values())
+
+    def _select_mcgs_context(self):
+        """Select MCGS parent or orthogonal crossover pair and run `git merge-tree` preflight."""
+        if self.mcgs is None:
+            return None, None
+        st = self.st
+        if not self.mcgs.nodes and st.get("baseline") and st.get("kept_commit"):
+            self.mcgs.add_node(
+                "baseline",
+                parent_ids=(),
+                commit=st["kept_commit"],
+                score=float(st["baseline"]["mean"]),
+                tags=["baseline"],
+                changed_files=(),
+            )
+            self._save_mcgs_state()
+        pair = self.mcgs.select_crossover_pair()
+        if pair is not None:
+            node_a, node_b = pair
+            ref_a = node_a.get("commit")
+            ref_b = node_b.get("commit")
+            base_ref = st.get("base_commit") or st.get("kept_commit") or ref_a
+            valid_a = bool(
+                ref_a and git(self.root, "rev-parse", "--verify", "-q", f"{ref_a}^{{commit}}", check=False).strip()
+            )
+            valid_b = bool(
+                ref_b and git(self.root, "rev-parse", "--verify", "-q", f"{ref_b}^{{commit}}", check=False).strip()
+            )
+            preflight = None
+            if valid_a and valid_b:
+                try:
+                    preflight = self.mcgs.git_merge_tree_preflight(
+                        self.root, str(base_ref or ref_a), str(ref_a), str(ref_b)
+                    )
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    preflight = None
+            chosen_parent = str(ref_a) if valid_a else (str(ref_b) if valid_b else None)
+            return chosen_parent, {
+                "mode": "crossover",
+                "parent_ids": [str(node_a["id"]), str(node_b["id"])],
+                "parent_a": node_a,
+                "parent_b": node_b,
+                "merge_preflight": preflight,
+            }
+        uct_p = self.mcgs.select_uct_parent()
+        if uct_p is not None:
+            cand_c = uct_p.get("commit")
+            valid_c = bool(
+                cand_c and git(self.root, "rev-parse", "--verify", "-q", f"{cand_c}^{{commit}}", check=False).strip()
+            )
+            return (str(cand_c) if valid_c else None), {
+                "mode": "uct",
+                "parent_ids": [str(uct_p["id"])],
+                "selected_parent": uct_p,
+            }
+        return None, None
+
+    def _evaluate_self_challenge(self, rows):
+        """Evaluate ThinkAgainChallenger against recent ledger rows when `--self-challenge` is enabled."""
+        if not (self.st.get("self_challenge") or self.self_challenge_enabled):
+            return None
+        if not expctl._HAS_NNHARNESS:
+            return None
+        if self.self_challenger is None:
+            try:
+                from nnharness.mcgs import ThinkAgainChallenger
+
+                sw = int(self.L.get("self_challenge_stall_window") or 3)
+                self.self_challenger = ThinkAgainChallenger(stall_window=sw)
+            except ImportError:
+                return None
+        best_score = (self.st.get("baseline") or {}).get("mean")
+        try:
+            return self.self_challenger.evaluate_intervention(rows, best_score=best_score)
+        except (ValueError, TypeError, KeyError):
+            return None
+
+    def _enforce_max_disk_gb(self):
+        """Enforce `--max-disk-gb`: safely prune non-kept checkpoints (keeping genesis, best & last 2), else stop cleanly."""
+        raw_cap = (
+            self.st.get("max_disk_gb")
+            if self.st.get("max_disk_gb") is not None
+            else (self.L.get("max_disk_gb") if self.L.get("max_disk_gb") is not None else self.max_disk_gb)
+        )
+        if raw_cap is None:
+            return None
+        cap_gb = float(raw_cap)
+        if not math.isfinite(cap_gb) or cap_gb <= 0.0:
+            return None
+        cap_bytes = int(cap_gb * float(1024 ** 3))
+        runs_dir = expctl.runs_root(self.root, self.cfg)
+        before_bytes = _dir_size_bytes(runs_dir) + _dir_size_bytes(self.dir)
+        if before_bytes <= cap_bytes:
+            return {"ok": True, "used_bytes": before_bytes, "cap_bytes": cap_bytes, "pruned_count": 0}
+
+        # Build protected run set: genesis + best + kept runs + last 2 most recent runs
+        protected = set()
+        st = self.st
+        for blk in (st.get("baseline"), (st.get("best") or {}).get("baseline")):
+            if isinstance(blk, dict) and blk.get("run"):
+                protected.add(str(blk["run"]))
+        for rid in (st.get("confirm") or {}).get("runs") or []:
+            if rid:
+                protected.add(str(rid))
+        led_p = self.dir / "ledger.jsonl"
+        if led_p.is_file():
+            for row in ledger_rows(led_p)[0]:
+                if row.get("type") == "iteration" and row.get("status") in ("keep", "keep_simpler"):
+                    for rid in row.get("runs") or []:
+                        if rid:
+                            protected.add(str(rid))
+
+        run_dirs = []
+        if runs_dir.is_dir():
+            for d in runs_dir.iterdir():
+                if d.is_dir() and not d.is_symlink() and not d.name.startswith((".", "_")):
+                    try:
+                        mt = d.stat().st_mtime
+                    except OSError:
+                        mt = 0.0
+                    run_dirs.append((mt, d))
+        run_dirs.sort(key=lambda pair: (pair[0], pair[1].name))
+        if run_dirs:
+            protected.add(run_dirs[0][1].name)  # genesis run
+            for _, recent_d in run_dirs[-2:]:   # last 2 runs
+                protected.add(recent_d.name)
+
+        ckpt_suffixes = (".pt", ".pth", ".bin", ".ckpt", ".safetensors", ".onnx", ".ts")
+        ckpt_dirs = ("ckpt", "checkpoints", "adapter")
+        pruned = []
+        cur_bytes = before_bytes
+
+        # Pass 1: prune checkpoint artifacts in non-protected runs (oldest first)
+        for _, rdir in run_dirs:
+            if cur_bytes <= cap_bytes:
+                break
+            if rdir.name in protected:
+                continue
+            for cname in ckpt_dirs:
+                cp = rdir / cname
+                if cp.is_dir() and not cp.is_symlink():
+                    sz = _dir_size_bytes(cp)
+                    shutil.rmtree(cp, onerror=_force_rm)
+                    if not cp.exists():
+                        cur_bytes = max(0, cur_bytes - sz)
+                        pruned.append(f"{rdir.name}/{cname}")
+            for fp in sorted(rdir.rglob("*")):
+                if cur_bytes <= cap_bytes:
+                    break
+                if fp.is_file() and not fp.is_symlink() and fp.suffix.lower() in ckpt_suffixes:
+                    try:
+                        sz = int(fp.lstat().st_size)
+                        fp.unlink()
+                        cur_bytes = max(0, cur_bytes - sz)
+                        pruned.append(f"{rdir.name}/{fp.relative_to(rdir).as_posix()}")
+                    except OSError:
+                        pass
+
+        # Pass 2: if still over cap, prune bulky src/ snapshots in non-protected runs (keep manifests/scores intact)
+        if cur_bytes > cap_bytes:
+            for _, rdir in run_dirs:
+                if cur_bytes <= cap_bytes:
+                    break
+                if rdir.name in protected:
+                    continue
+                snap_d = rdir / "src"
+                if snap_d.is_dir() and not snap_d.is_symlink():
+                    sz = _dir_size_bytes(snap_d)
+                    shutil.rmtree(snap_d, onerror=_force_rm)
+                    if not snap_d.exists():
+                        cur_bytes = max(0, cur_bytes - sz)
+                        pruned.append(f"{rdir.name}/src")
+
+        after_bytes = _dir_size_bytes(runs_dir) + _dir_size_bytes(self.dir)
+        if pruned and self.dir.is_dir() and "counters" in self.st:
+            self.record(
+                type="disk_prune",
+                before_gb=round(before_bytes / float(1024 ** 3), 4),
+                after_gb=round(after_bytes / float(1024 ** 3), 4),
+                max_disk_gb=cap_gb,
+                pruned_count=len(pruned),
+            )
+        if after_bytes > cap_bytes:
+            raise Stop(
+                f"max_disk_gb_exceeded: {after_bytes / float(1024 ** 3):.4f} GiB > {cap_gb:.4f} GiB "
+                f"(pruned {len(pruned)} item(s))"
+            )
+        return {"ok": True, "used_bytes": after_bytes, "cap_bytes": cap_bytes, "pruned_count": len(pruned)}
 
     def _init_search_helpers(self):
         """Initialize opt-in Tier 5, v3 Phase 4, v4 Frontier, v5 Universal & v8 search/control primitives."""
@@ -1386,6 +1692,7 @@ class Campaign:
                     branch_budget_runs=int(self.L.get("branch_budget_runs") or 2),
                     direction=direction,
                 )
+        self._init_mcgs_and_challenger()
 
     def _save_map_elites(self):
         if self.map_elites is None:
@@ -1436,6 +1743,8 @@ class Campaign:
         if self.cache_tracker is not None and self.dir.is_dir():
             expctl.write_json_atomic(self.dir / "cache-pacing.json", self.cache_tracker.to_dict())
             self.st["cache_pacing"] = self.cache_tracker.summary()
+        if self.mcgs is not None:
+            self._save_mcgs_state()
 
     def check_vaccine_gate(self) -> tuple:
         """Verify `.claude/state/grader-vaccine.json` exists with `ok=True` AND matches the latest
@@ -3175,6 +3484,8 @@ class Campaign:
         val_budget_note="",
         ada_ctx=None,
         strategy_ctx=None,
+        mcgs_ctx=None,
+        self_challenge_ctx=None,
     ):
         """Build `(immutable_prefix, volatile_suffix)` for KV-cache prefix stability (Opp #6)
         with CSPRNG nonce fencing on ALL untrusted external sections (RT-P2-22)."""
@@ -3320,6 +3631,44 @@ class Campaign:
         if debug_ctx_raw:
             volatile_sections.append(("uct_debug_context", debug_ctx_raw))
 
+        # Opt-in MCGS two-parent orthogonal crossover hint (strictly in volatile worker suffix!)
+        eff_mcgs_ctx = mcgs_ctx
+        if eff_mcgs_ctx is None and self.topology == "mcgs" and self.mcgs is not None:
+            _, eff_mcgs_ctx = self._select_mcgs_context()
+        if isinstance(eff_mcgs_ctx, dict) and eff_mcgs_ctx.get("mode") == "crossover":
+            pa = eff_mcgs_ctx.get("parent_a") or {}
+            pb = eff_mcgs_ctx.get("parent_b") or {}
+            pf = eff_mcgs_ctx.get("merge_preflight") or {}
+            pf_s = (
+                f"git merge-tree preflight: clean={pf.get('clean')}"
+                + (f", conflicts={pf.get('conflicts')[:3]}" if pf.get("conflicts") else "")
+                if isinstance(pf, dict) and pf
+                else "git merge-tree preflight: unavailable"
+            )
+            mcgs_hint = (
+                "MCGS orthogonal crossover recommendation (combine distinct improvements from both winning branches):\n"
+                f"- Parent A: id={pa.get('id')}, commit={str(pa.get('commit') or '')[:10]}, "
+                f"score={pa.get('score')}, tags={pa.get('tags')}, files={pa.get('changed_files')}\n"
+                f"- Parent B: id={pb.get('id')}, commit={str(pb.get('commit') or '')[:10]}, "
+                f"score={pb.get('score')}, tags={pb.get('tags')}, files={pb.get('changed_files')}\n"
+                f"- {pf_s}"
+            )
+            volatile_sections.append(("mcgs_crossover_hint", mcgs_hint))
+
+        # Opt-in ThinkAgainChallenger counterfactual intervention (strictly in volatile worker suffix!)
+        eff_challenge = self_challenge_ctx
+        if eff_challenge is None and (st.get("self_challenge") or self.self_challenge_enabled):
+            eff_challenge = self._evaluate_self_challenge(rows)
+        if isinstance(eff_challenge, dict) and eff_challenge.get("trigger") is True:
+            ch_prompts = [str(p) for p in (eff_challenge.get("prompts") or []) if str(p).strip()]
+            if ch_prompts:
+                ch_txt = (
+                    f"Think-Again self-challenge triggered (reason={eff_challenge.get('reason')}, "
+                    f"window={eff_challenge.get('stalled_window')}):\n"
+                    + "\n".join(f"- {cp}" for cp in ch_prompts)
+                )
+                volatile_sections.append(("self_challenge_intervention", ch_txt))
+
         if expctl._HAS_NNHARNESS:
             try:
                 from nnharness.fencing import fence_prompt_section
@@ -3333,10 +3682,11 @@ class Campaign:
                         max_chars_per_section=4000,
                     )
             except (ImportError, ValueError, TypeError):
-                if human_hints:
-                    hist_txt += "\n\nHuman operator hints (from interactive dashboard):\n" + "\n".join(f"- {h}" for h in human_hints[:5])
-        elif human_hints:
-            hist_txt += "\n\nHuman operator hints (from interactive dashboard):\n" + "\n".join(f"- {h}" for h in human_hints[:5])
+                for sec_name, sec_body in volatile_sections:
+                    hist_txt += f"\n\n[{sec_name}]\n{sec_body}"
+        elif volatile_sections:
+            for sec_name, sec_body in volatile_sections:
+                hist_txt += f"\n\n[{sec_name}]\n{sec_body}"
 
         prefix = WORKER_PREFIX.format(
             task=L["task"],
@@ -3374,6 +3724,8 @@ class Campaign:
         val_budget_note="",
         ada_ctx=None,
         strategy_ctx=None,
+        mcgs_ctx=None,
+        self_challenge_ctx=None,
     ):
         """k: the versions a search would train in this iteration; 0 offers none."""
         prefix, suffix = self._build_worker_prompt_parts(
@@ -3387,6 +3739,8 @@ class Campaign:
             val_budget_note=val_budget_note,
             ada_ctx=ada_ctx,
             strategy_ctx=strategy_ctx,
+            mcgs_ctx=mcgs_ctx,
+            self_challenge_ctx=self_challenge_ctx,
         )
         return prefix + suffix
 
@@ -3948,6 +4302,7 @@ class Campaign:
         st, L = self.st, self.L
         human_hints, pinned_commit = self._poll_human_controls()
         self.check(runs=len(L["seeds"]))
+        self._enforce_max_disk_gb()
         n = st["iteration"] + 1
         idir = self.dir / f"iter-{n:03d}"
         active_branch = None
@@ -3955,6 +4310,8 @@ class Campaign:
         tree_ctx = None
         pareto_ctx = None
         ada_ctx = None
+        mcgs_ctx = None
+        self_challenge_ctx = None
         strategy_ctx = None
         routed_model = None
         routed_agent_spec = None
@@ -4024,6 +4381,13 @@ class Campaign:
             cand_parent = (elite or {}).get("payload", {}).get("commit")
             if cand_parent and git(self.root, "rev-parse", "--verify", "-q", f"{cand_parent}^{{commit}}", check=False).strip():
                 parent_commit = cand_parent
+        elif self.mcgs is not None:
+            cand_parent, mcgs_ctx = self._select_mcgs_context()
+            if cand_parent:
+                parent_commit = cand_parent
+        if st.get("self_challenge") or self.self_challenge_enabled:
+            recent_it_rows = [e for e in ledger_rows(self.dir / "ledger.jsonl")[0] if e.get("type") == "iteration"]
+            self_challenge_ctx = self._evaluate_self_challenge(recent_it_rows)
         if self.agent_router is not None:
             routed_agent_spec = self.agent_router.select(role=router_role)
             routed_agent, routed_model = parse_agent_spec(routed_agent_spec, default_agent=st["agent"])
@@ -4046,6 +4410,8 @@ class Campaign:
                 val_budget_note=val_budget_note,
                 ada_ctx=ada_ctx,
                 strategy_ctx=strategy_ctx,
+                mcgs_ctx=mcgs_ctx,
+                self_challenge_ctx=self_challenge_ctx,
             ),
             idir,
             model_override=routed_model,
@@ -4068,6 +4434,17 @@ class Campaign:
         if tree_ctx is not None:
             entry["tree_action"] = tree_ctx.get("action")
             entry["tree_parent_id"] = tree_ctx.get("parent_id")
+        if mcgs_ctx is not None:
+            entry["mcgs_mode"] = mcgs_ctx.get("mode")
+            entry["mcgs_parent_ids"] = list(mcgs_ctx.get("parent_ids") or [])
+            if isinstance(mcgs_ctx.get("merge_preflight"), dict):
+                entry["mcgs_merge_clean"] = mcgs_ctx["merge_preflight"].get("clean")
+        if isinstance(self_challenge_ctx, dict) and self_challenge_ctx.get("trigger") is True:
+            entry["self_challenge"] = {
+                "triggered": True,
+                "reason": self_challenge_ctx.get("reason"),
+                "stalled_window": self_challenge_ctx.get("stalled_window"),
+            }
         if routed_model is not None:
             entry["routed_model"] = routed_model
         if routed_agent_spec is not None:
@@ -4186,6 +4563,8 @@ class Campaign:
                                     human_hints=extra_hints,
                                     val_budget_note=val_budget_note,
                                     ada_ctx=ada_ctx,
+                                    mcgs_ctx=mcgs_ctx,
+                                    self_challenge_ctx=self_challenge_ctx,
                                 ),
                                 p_dir,
                                 model_override=p_mod,
@@ -4363,7 +4742,7 @@ class Campaign:
                     ev_obj = None
                     if expctl._HAS_NNHARNESS and (self.evalue_gate or self.alpha_ledger is not None):
                         try:
-                            from nnharness.decide import e_value_test
+                            from nnharness.decide import CampaignAlphaLedger, e_value_test
                             b_vals, c_vals = self._align_evalue_scores(base["scores"], scores)
                             if len(b_vals) >= 2 and len(c_vals) >= 2:
                                 ev_alpha = max(1e-6, 0.05 / float(batch_k))
@@ -4373,6 +4752,33 @@ class Campaign:
                                     ev_obj["multiplicity_applied_once"] = True
                                     entry["e_value"] = ev_obj
                                     evalue_ok = bool(ev_obj.get("reject_null"))
+                                    # Evaluate campaign-wide e-BH FDR gate BEFORE committing the keep
+                                    if evalue_ok and self.alpha_ledger is not None:
+                                        ev_num_pre = (
+                                            float(ev_obj["e_value"])
+                                            if expctl.is_num(ev_obj.get("e_value")) and float(ev_obj["e_value"]) >= 0.0
+                                            else None
+                                        )
+                                        cand_id_pre = f"iter-{n:03d}"
+                                        probe_ledger = CampaignAlphaLedger.from_dict(self.alpha_ledger.to_dict())
+                                        probe_ledger.record(
+                                            cand_id_pre,
+                                            e_value=ev_num_pre,
+                                            batch_k=batch_k,
+                                            metadata={"prospective": True, "delta": delta, "commit": commit},
+                                        )
+                                        ebh_pre = probe_ledger.evaluate(method="ebh")
+                                        ebh_ok = cand_id_pre in (ebh_pre.get("accepted_ids") or [])
+                                        entry["ebh_gate"] = {
+                                            "method": "ebh",
+                                            "accepted": ebh_ok,
+                                            "e_value": ev_num_pre,
+                                            "total_queries": ebh_pre.get("total_queries"),
+                                            "accepted_count": len(ebh_pre.get("accepted_ids") or []),
+                                        }
+                                        ev_obj["ebh_accepted"] = ebh_ok
+                                        if not ebh_ok:
+                                            evalue_ok = False
                         except (ImportError, ValueError, TypeError, ZeroDivisionError):
                             evalue_ok = True
                     parsimony_keep_simpler = False
@@ -4415,10 +4821,16 @@ class Campaign:
                         again = True
                     elif delta > m and not evalue_ok:
                         ev_info = entry.get("e_value") or {}
+                        ebh_info = entry.get("ebh_gate") or {}
+                        ebh_note = (
+                            f", e-BH rejected across Q={ebh_info.get('total_queries')} queries"
+                            if ebh_info.get("accepted") is False
+                            else ""
+                        )
                         status, why = "inconclusive", (
                             f"better by {delta:.4g}{on} (above margin {m:.4g}), "
                             f"but rejected by --evalue-gate "
-                            f"(e={ev_info.get('e_value')}, threshold={ev_info.get('threshold')})"
+                            f"(e={ev_info.get('e_value')}, threshold={ev_info.get('threshold')}{ebh_note})"
                         )
                     elif delta > 0:
                         status, why = "inconclusive", f"better by {delta:.4g}{on}, which is within the noise margin {m:.4g}"
@@ -4443,6 +4855,20 @@ class Campaign:
                         )
                         al_eval = self.alpha_ledger.evaluate()
                         self.alpha_ledger.save(self.dir / "alpha-ledger.json")
+                        reconciled_vb = dict(self.alpha_ledger.to_dict())
+                        reconciled_vb["schema"] = "nnharness.val_budget/v1"
+                        reconciled_vb["method"] = al_eval.get("method") or self.alpha_ledger.method
+                        reconciled_vb["total_entries"] = al_eval.get("total_entries")
+                        reconciled_vb["accepted_count"] = len(al_eval.get("accepted_ids") or [])
+                        reconciled_vb["accepted_ids"] = list(al_eval.get("accepted_ids") or [])
+                        vb_q_live = int((val_budget_info or {}).get("queries") or 0)
+                        reconciled_vb["queries"] = max(int(al_eval.get("total_queries") or 0), vb_q_live)
+                        if isinstance(val_budget_info, dict):
+                            for vk in ("status", "soft_limit", "hard_limit", "margin_multiplier", "effective_alpha"):
+                                if vk in val_budget_info:
+                                    reconciled_vb[vk] = val_budget_info[vk]
+                        reconciled_vb["updated_at"] = expctl.iso(time.time())
+                        expctl.write_json_atomic(self.dir / "val_budget.json", reconciled_vb)
                         st["alpha_ledger"] = {
                             "method": al_eval.get("method"),
                             "total_entries": al_eval.get("total_entries"),
@@ -4458,6 +4884,27 @@ class Campaign:
                 st["tried"].remove(entry["diff_sha"])  # not decided: proposed again, it is trained and not a duplicate
             self.record(**dict(entry, status="unfinished", why=str(e), scores=scores, runs=runs))
             raise
+        # Update MCGS two-parent DAG search graph on each keep/discard outcome
+        if self.mcgs is not None and scores and status in ("keep", "branch_candidate", "inconclusive", "discard"):
+            mcgs_parents = list((mcgs_ctx or {}).get("parent_ids") or [])
+            if not mcgs_parents and "baseline" in self.mcgs.nodes:
+                mcgs_parents = ["baseline"]
+            mcgs_tags = [str(status)]
+            if entry.get("source"):
+                mcgs_tags.append(str(entry["source"])[:60])
+            if entry.get("title"):
+                mcgs_tags.append(str(entry["title"])[:60])
+            mcgs_node = self.mcgs.add_node(
+                f"iter-{n:03d}",
+                parent_ids=mcgs_parents,
+                commit=commit or parent_commit,
+                score=statistics.mean(scores.values()),
+                tags=mcgs_tags,
+                changed_files=list(changed or ()),
+            )
+            entry["mcgs_node_id"] = mcgs_node["id"]
+            entry["mcgs_parent_ids"] = mcgs_parents
+            self._save_mcgs_state()
         # Update MAP-Elites archive if opt-in topology is active (N12: real runtime/VRAM x diff telemetry axes)
         if self.map_elites is not None and scores and commit and status in ("keep", "branch_candidate", "inconclusive", "discard"):
             from nnharness.search import code_fingerprint
@@ -4917,7 +5364,9 @@ class Campaign:
         except (OSError, ValueError, TypeError, RuntimeError):
             pass
         print(f"nnloop: campaign {self.name} stopped: {st['stop_reason']}", flush=True)
-        return 0 if str(st["stop_reason"]).startswith(("limit reached", "stop requested", "search exhausted")) else 1
+        return 0 if str(st["stop_reason"]).startswith(
+            ("limit reached", "stop requested", "search exhausted", "max_disk_gb_exceeded")
+        ) else 1
 
 
 # ---------------------------------------------------------------- commands
@@ -5462,6 +5911,9 @@ def cmd_status(args):
                     **({"session_mode": st["session_mode"]} if st.get("session_mode") else {}),
                     **({"search_strategy": st["search_strategy"]} if st.get("search_strategy") else {}),
                     **({"alpha_ledger": st["alpha_ledger"]} if st.get("alpha_ledger") else {}),
+                    **({"mcgs_graph": {"node_count": len((st["mcgs_graph"].get("nodes") or {})), "total_visits": st["mcgs_graph"].get("total_visits")}} if isinstance(st.get("mcgs_graph"), dict) else {}),
+                    **({"self_challenge": True} if st.get("self_challenge") else {}),
+                    **({"max_disk_gb": st["max_disk_gb"]} if st.get("max_disk_gb") is not None else {}),
                     **({"ledger_note": "the ledger's last line has no line end: the loop was ended while it wrote it, and "
                                        + ("`resume` gives that row its line end" if whole else
                                           "`resume` takes that line out")} if cut else {}),

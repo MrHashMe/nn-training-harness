@@ -144,6 +144,12 @@ COMMAND_REGISTRY: Dict[str, Dict[str, Any]] = {
     "export-check": _cmd_entry("verify", "Verify exported model/ONNX artifact parity against checkpoint", "expctl", True),
     "eval-import": _cmd_entry("verify", "Losslessly import Inspect AI / lm-eval / Giskard v3 reports", "entrypoint", False),
     "eval-compare": _cmd_entry("verify", "Paired McNemar & cluster-robust bootstrap eval comparison", "entrypoint", False),
+    "eval-audit": _cmd_entry(
+        "verify",
+        "Frontier evaluation audits (denominator, rendered-date, quant-slice, judge calibration, ATIF v1.8)",
+        "entrypoint",
+        False,
+    ),
     "rescore": _cmd_entry("verify", "Zero-GPU offline archived-trace re-scoring anchored in integrity.jsonl", "entrypoint", True),
     "ablate": _cmd_entry(
         "verify",
@@ -281,7 +287,7 @@ COMMAND_REGISTRY: Dict[str, Dict[str, Any]] = {
         "Autonomous experiment loop (linear, MAP-Elites, tree, Pareto, AdaEvolve, MCGS)",
         "entrypoint",
         True,
-        ("start", "resume", "status", "stop", "report"),
+        ("start", "resume", "status", "stop"),
     ),
     "evolve-harness": _cmd_entry(
         "workflows",
@@ -312,7 +318,7 @@ COMMAND_REGISTRY: Dict[str, Dict[str, Any]] = {
         False,
         ("bash", "zsh", "fish", "powershell"),
     ),
-    "doctor": _cmd_entry("setup", "Diagnose environment, hooks, permissions, and harness configuration", "expctl", True),
+    "doctor": _cmd_entry("setup", "Diagnose environment, hooks, permissions, telemetry, thin-pin & Windows ACLs (--fix-acls)", "expctl", True),
     "demo": _cmd_entry("setup", "Run zero-dep CPU end-to-end training & verification demo", "script", False),
     "hash": _cmd_entry("setup", "Compute canonical SHA-256 digests for protocol or artifact files", "expctl", True),
     "env": _cmd_entry("setup", "Capture hardware, Python, git, and ML stack environment snapshot", "expctl", True),
@@ -326,33 +332,34 @@ _INTERNAL_EXPCTL_CMDS: FrozenSet[str] = frozenset(("_supervise",))
 # consumes `--root` when it appears as the argument to another flag, e.g. `--name --root`).
 _VALUE_TAKING_FLAGS: FrozenSet[str] = frozenset((
     "-a", "-b", "-c", "-d", "-f", "-k", "-m", "-n", "-o", "-p", "-q", "-r", "-s", "-t", "-u", "-w",
-    "--a", "--advisory-db", "--agent-pool", "--agents", "--alpha",
-    "--b", "--backend", "--base", "--benchmark", "--bootstrap", "--branch", "--budget",
-    "--campaign", "--cand", "--candidate", "--checkpoint", "--ckpt", "--cluster-key", "--cmd", "--command",
-    "--config", "--copy-to",
+    "--a", "--advisory-db", "--agent-pool", "--agents", "--alias", "--alpha",
+    "--b", "--backend", "--bad-baseline", "--base", "--benchmark", "--bootstrap", "--branch", "--budget",
+    "--campaign", "--cand", "--candidate", "--charter", "--checkpoint", "--ckpt", "--cluster-key", "--cmd",
+    "--command", "--commits", "--config", "--constraints", "--copy-to",
     "--dataset", "--dir", "--direction",
-    "--embargo", "--eval-cmd", "--expires", "--export-cmd", "--export-hf-space", "--export-pages",
+    "--embargo", "--eval-cmd", "--expected", "--expires", "--export-cmd", "--export-hf-space", "--export-pages",
     "--file", "--filter", "--format",
-    "--group", "--group-col",
+    "--good-baseline", "--group", "--group-col",
     "--host", "--hours",
-    "--id", "--identity", "--interval",
+    "--id", "--identity", "--in", "--interval",
     "--key", "--kind",
-    "--lane", "--limit", "--llm-mode", "--log", "--log-path",
-    "--margin", "--max-gpu-hours", "--max-hours", "--max-runs", "--max-time", "--max-usd",
+    "--lane", "--lease-s", "--limit", "--llm-mode", "--log", "--log-path",
+    "--margin", "--max-disk-gb", "--max-gpu-hours", "--max-hours", "--max-rules", "--max-runs", "--max-time", "--max-usd",
     "--message", "--method", "--metric", "--metrics", "--model", "--msg",
-    "--n-val", "--name", "--note", "--notes",
+    "--n-val", "--name", "--node-id", "--noise-sd", "--note", "--notes",
     "--offline-fixture", "--on", "--operator", "--out", "--output",
-    "--path", "--pattern", "--policy", "--port", "--project", "--prompt-file", "--pubkey", "--python-cmd",
-    "--queries", "--query",
-    "--reason", "--reference-prompt-hash", "--repo", "--results", "--retries", "--rope", "--rule",
+    "--path", "--pattern", "--policy", "--port", "--profile", "--project", "--prompt-file", "--pubkey", "--python-cmd",
+    "--quantile", "--queries", "--query",
+    "--reason", "--reference-prompt-hash", "--remote", "--repo", "--results", "--retries", "--rope", "--rule",
     "--run", "--run-id", "--runs", "--runs-dir",
-    "--sandbox", "--seed", "--seeds", "--sig", "--sign-key", "--signature", "--sort", "--source",
-    "--split", "--state", "--steps", "--story",
+    "--sandbox", "--scope", "--search-strategy", "--seed", "--seeds", "--sig", "--sign-key", "--signature",
+    "--sort", "--source", "--span-id", "--spec", "--split", "--state", "--steps", "--story", "--subject",
+    "--svg-out", "--sweep",
     "--tag", "--tags", "--target", "--task", "--template", "--threshold", "--tier", "--timeout", "--title",
-    "--traces", "--tracking-uri",
+    "--topology", "--trace-id", "--traces", "--tracking-uri", "--trial",
     "--until", "--url",
-    "--verdict", "--verifier",
-    "--where", "--width", "--worktree",
+    "--value", "--values", "--verdict", "--verifier", "--version",
+    "--where", "--width", "--worker", "--worktree",
 ))
 
 
@@ -1292,6 +1299,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         if leading_root is not None:
             _warn_ignored_root("reliability")
         return _with_nn_prog("nn reliability", _rel_main, rest)
+    if cmd == "eval-audit":
+        from . import eval_audits as _ea_mod
+
+        _ea_main = getattr(_ea_mod, "main", None)
+        if not callable(_ea_main):
+            sys.stderr.write("nn eval-audit: nnharness.eval_audits.main is not available in this build.\n")
+            return 2
+        if leading_root is not None:
+            _warn_ignored_root("eval-audit")
+        return _with_nn_prog("nn eval-audit", _ea_main, rest)
 
     # --- Entrypoints with subcommand-scoped `--root` or custom root flags
     if cmd == "init":

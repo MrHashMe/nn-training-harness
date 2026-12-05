@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import io
 import json
 import math
@@ -34,8 +35,10 @@ from ._scrub import scrub_obj
 SCHEMA_QUERY_RESULT = "nnharness.query_result/v1"
 _MAX_TOKENS = 512
 _MAX_DEPTH = 32
-_FINGERPRINT_FILES = frozenset({"manifest.json", "metrics.jsonl", "score.json", "result.json", "exit.json"})
+_FINGERPRINT_FILES = frozenset({"manifest.json", "metrics.jsonl", "score.json", "result.json", "exit.json", "config.json"})
 _RUN_MARKER_FILES = frozenset({"manifest.json", "metrics.jsonl", "score.json", "result.json"})
+_FAST_STALENESS_DIR_THRESHOLD = 64
+_VALID_STALENESS_MODES = frozenset({"auto", "fast", "strict"})
 
 _CORE_EXPORT_COLUMNS: Tuple[str, ...] = (
     "run_id",
@@ -631,8 +634,8 @@ def _scan_dir_fingerprint_for_query(run_dir: Path) -> Tuple[Optional[Tuple[int, 
     has_live_only = False
     has_res_or_exit = False
     has_hb_or_pid = False
-    m_sz = m_mt = man_mt = sc_mt = res_mt = ex_mt = 0
-    man_sz = sc_sz = res_sz = ex_sz = 0
+    m_sz = m_mt = man_mt = sc_mt = res_mt = ex_mt = cfg_mt = 0
+    man_sz = sc_sz = res_sz = ex_sz = cfg_sz = 0
     is_nt = os.name == "nt"
     try:
         with os.scandir(run_dir) as it:
@@ -667,13 +670,15 @@ def _scan_dir_fingerprint_for_query(run_dir: Path) -> Tuple[Optional[Tuple[int, 
                 elif name == "exit.json":
                     ex_mt, ex_sz = mt_ns, sz
                     has_res_or_exit = True
+                elif name == "config.json":
+                    cfg_mt, cfg_sz = mt_ns, sz
     except OSError:
         return None, True
     if has_hb_or_pid and not has_res_or_exit:
         has_live_only = True
     if not has_marker:
         return None, has_live_only
-    return (m_sz, m_mt, man_mt, sc_mt, res_mt, ex_mt, f"{man_sz}:{sc_sz}:{res_sz}:{ex_sz}"), has_live_only
+    return (m_sz, m_mt, man_mt, sc_mt, res_mt, ex_mt, f"{man_sz}:{sc_sz}:{res_sz}:{ex_sz}:{cfg_sz}:{cfg_mt}"), has_live_only
 
 
 def _hydrate_sqlite_row(
@@ -681,8 +686,10 @@ def _hydrate_sqlite_row(
     runs_dir: Path,
     cfg: Dict[str, Any],
     dir_name: str,
+    *,
+    has_config_col: bool = False,
 ) -> Dict[str, Any]:
-    """Reconstruct a run dict from SQLite row + sidecar `config.json`/`export_check.json` with exact disk parity."""
+    """Reconstruct a run dict from SQLite row (projecting `config_json` directly without disk re-reads)."""
     mcfg_raw = cfg.get("metric")
     mcfg: Dict[str, Any] = mcfg_raw if isinstance(mcfg_raw, dict) else {}
     default_m = mcfg.get("name")
@@ -732,17 +739,24 @@ def _hydrate_sqlite_row(
         vram_gb = float(res["constraints"]["vram_gb"])
 
     cfg_d: Dict[str, Any] = {}
+    raw_cfg_json = row["config_json"] if has_config_col else None
+    cfg_projected = isinstance(raw_cfg_json, str) and bool(raw_cfg_json)
+    if cfg_projected:
+        cfg_d = _loads_dict(raw_cfg_json)
+
     export_ok: Optional[bool] = None
     metrics_d: Dict[str, Any] = {}
+    hb: Dict[str, Any] = {}
     if rdir.is_dir() and not is_reparse_or_symlink(rdir):
-        cp = rdir / "config.json"
-        if cp.is_file() and not is_reparse_or_symlink(cp):
-            try:
-                loaded = safe_json_loads(cp.read_text(encoding="utf-8", errors="replace"))
-                if isinstance(loaded, dict):
-                    cfg_d = loaded
-            except (OSError, ValueError):
-                pass
+        if not cfg_projected and not has_config_col:
+            cp = rdir / "config.json"
+            if cp.is_file() and not is_reparse_or_symlink(cp):
+                try:
+                    loaded = safe_json_loads(cp.read_text(encoding="utf-8", errors="replace"))
+                    if isinstance(loaded, dict):
+                        cfg_d = loaded
+                except (OSError, ValueError):
+                    pass
         ep = rdir / "export_check.json"
         if ep.is_file() and not is_reparse_or_symlink(ep):
             try:
@@ -752,7 +766,6 @@ def _hydrate_sqlite_row(
             except (OSError, ValueError):
                 pass
         hp = rdir / "heartbeat.json"
-        hb = {}
         if hp.is_file() and not is_reparse_or_symlink(hp):
             try:
                 loaded_h = safe_json_loads(hp.read_text(encoding="utf-8", errors="replace"))
@@ -760,14 +773,14 @@ def _hydrate_sqlite_row(
                     hb = loaded_h
             except (OSError, ValueError):
                 pass
-        for src_doc in (res, hb, sc):
-            src = src_doc.get("metrics") or src_doc.get("latest") or src_doc.get("extra") or {}
-            if isinstance(src, dict):
-                for mk, mv in src.items():
-                    if is_finite_real(mv):
-                        metrics_d[str(mk)] = float(mv)
-        if is_finite_real(sc.get("value")) and isinstance(sc.get("metric"), str):
-            metrics_d[sc["metric"]] = float(sc["value"])
+    for src_doc in (res, hb, sc):
+        src = src_doc.get("metrics") or src_doc.get("latest") or src_doc.get("extra") or {}
+        if isinstance(src, dict):
+            for mk, mv in src.items():
+                if is_finite_real(mv):
+                    metrics_d[str(mk)] = float(mv)
+    if is_finite_real(sc.get("value")) and isinstance(sc.get("metric"), str):
+        metrics_d[sc["metric"]] = float(sc["value"])
 
     m_name = row["metric_name"] or default_m
     if m_name and metric_val is not None and is_finite_real(metric_val):
@@ -810,6 +823,22 @@ def _hydrate_sqlite_row(
     return item
 
 
+def _lookup_dir_names(conn: sqlite3.Connection, run_ids: Sequence[str]) -> Dict[str, str]:
+    """Resolve `run_id -> dir_name` for only the returned page rows (O(K) instead of O(N))."""
+    if not run_ids:
+        return {}
+    out: Dict[str, str] = {}
+    # Chunk to stay well under SQLite's parameter limit (999)
+    for start in range(0, len(run_ids), 400):
+        chunk = list(run_ids[start : start + 400])
+        ph = ",".join("?" for _ in chunk)
+        sql = f"SELECT run_id, dir_name FROM run_sync_fingerprints WHERE run_id IN ({ph})"  # noqa: S608  # static '?' placeholders
+        for r in conn.execute(sql, chunk).fetchall():
+            rid_s = str(r["run_id"])
+            out[rid_s] = str(r["dir_name"] or rid_s)
+    return out
+
+
 def _try_query_sqlite(
     root: Path,
     cfg: Dict[str, Any],
@@ -819,11 +848,12 @@ def _try_query_sqlite(
     eff_offset: int,
     *,
     sync_sqlite: bool = False,
-) -> Optional[Tuple[List[Dict[str, Any]], int, str]]:
-    """Attempt indexed SQLite read-through execution with strict disk-parity verification.
+    staleness_mode: str = "auto",
+) -> Optional[Tuple[List[Dict[str, Any]], int, int, str]]:
+    """Attempt indexed SQLite read-through execution with O(1) or strict freshness verification.
 
-    Returns `(matched_runs, total_scanned, planner_name)` on hit, or `None` to fall back
-    seamlessly to disk JSON scanning.
+    Returns `(matched_runs, total_matched, total_scanned, planner_name)` on hit, or `None`
+    to fall back seamlessly to disk JSON scanning.
     """
     from . import mcp_server
 
@@ -840,51 +870,13 @@ def _try_query_sqlite(
     if not db_path.is_file() or is_reparse_or_symlink(db_path):
         return None
 
-    conn: Optional[sqlite3.Connection] = None
+    smode = str(staleness_mode or "auto").strip().lower()
+    # Measure runs_dir mtime + immediate entries BEFORE opening SQLite (WAL ?mode=ro can touch -shm inside runs_dir)
+    is_nt = os.name == "nt"
     try:
-        uri = db_path.resolve().as_uri() + "?mode=ro"
-        conn = sqlite3.connect(uri, uri=True, timeout=2.0)
-        conn.row_factory = sqlite3.Row
-
-        # 1. Verify SQLite index is 100% fresh against runs_dir on disk
-        fp_rows = conn.execute(
-            "SELECT run_id, metrics_size, metrics_mtime_ns, manifest_mtime_ns, score_mtime_ns, "
-            "result_mtime_ns, exit_mtime_ns, meta_sig, dir_name FROM run_sync_fingerprints"
-        ).fetchall()
-        fp_by_dir: Dict[str, Tuple[str, Tuple[int, int, int, int, int, int, str]]] = {}
-        rid_to_dir: Dict[str, str] = {}
-        for r in fp_rows:
-            rid_s = str(r["run_id"])
-            dname_s = str(r["dir_name"] or rid_s)
-            fp_by_dir[dname_s] = (
-                rid_s,
-                (
-                    int(r["metrics_size"]),
-                    int(r["metrics_mtime_ns"]),
-                    int(r["manifest_mtime_ns"]),
-                    int(r["score_mtime_ns"]),
-                    int(r["result_mtime_ns"]),
-                    int(r["exit_mtime_ns"]),
-                    str(r["meta_sig"] or ""),
-                ),
-            )
-            rid_to_dir[rid_s] = dname_s
-
-        total_in_db = int(conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0])
-        if total_in_db != len(fp_by_dir):
-            return None
-
-        # Parity guard: check for state='scored' or missing-trainer-value edge cases
-        edge_cnt = int(
-            conn.execute(
-                "SELECT COUNT(*) FROM runs WHERE state = 'scored' "
-                "OR (verified_score IS NULL AND trainer_value IS NULL AND result_json IS NOT NULL)"
-            ).fetchone()[0]
-        )
-        if edge_cnt > 0:
-            return None
-
-        disk_count = 0
+        rdir_st = runs_dir.stat()
+        rdir_mtime_ns = int(getattr(rdir_st, "st_mtime_ns", int(rdir_st.st_mtime * 1_000_000_000)))
+        disk_entries: List[Tuple[str, Path]] = []
         with os.scandir(runs_dir) as it:
             for e in it:
                 ename = e.name
@@ -893,9 +885,98 @@ def _try_query_sqlite(
                 try:
                     if e.is_symlink() or not e.is_dir(follow_symlinks=False):
                         continue
+                    if is_nt:
+                        st_e = e.stat(follow_symlinks=False)
+                        if int(getattr(st_e, "st_file_attributes", 0) or 0) & 0x0400:
+                            continue
                 except OSError:
                     continue
-                dpath = Path(e.path)
+                disk_entries.append((ename, Path(e.path)))
+    except OSError:
+        return None
+    disk_entries.sort(key=lambda item: item[0])
+    disk_dir_count = len(disk_entries)
+    disk_names_hash = hashlib.sha256(
+        "\n".join(name for name, _ in disk_entries).encode("utf-8", errors="replace")
+    ).hexdigest()[:24]
+    db_inside_runs_dir = db_path.resolve().parent == runs_dir.resolve()
+
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        uri = db_path.resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+        conn.row_factory = sqlite3.Row
+
+        total_in_db = int(conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0])
+
+        # Parity guard: only bail when both verified_score and trainer_value are NULL despite result_json
+        edge_row = conn.execute(
+            "SELECT 1 FROM runs WHERE verified_score IS NULL AND trainer_value IS NULL AND result_json IS NOT NULL LIMIT 1"
+        ).fetchone()
+        if edge_row is not None:
+            return None
+
+        # Check runs schema for config_json projection
+        run_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(runs)").fetchall()}
+        has_config_col = "config_json" in run_cols
+
+        # 1. Verify SQLite index freshness: O(1) fast-path via runs_dir mtime_ns + entry count/hash when eligible
+        meta_map: Dict[str, str] = {}
+        try:
+            for k, v in conn.execute("SELECT key, value FROM sync_meta").fetchall():
+                meta_map[str(k)] = str(v)
+        except sqlite3.Error:
+            meta_map = {}
+
+        meta_mtime = meta_map.get("runs_dir_mtime_ns")
+        meta_cnt = meta_map.get("runs_dir_entry_count")
+        meta_names_hash = meta_map.get("runs_dir_names_hash")
+        fast_eligible = (
+            smode == "fast"
+            or (smode == "auto" and disk_dir_count > _FAST_STALENESS_DIR_THRESHOLD)
+        )
+        if fast_eligible and meta_cnt == str(disk_dir_count):
+            if db_inside_runs_dir:
+                # WAL -shm creation/removal inside runs_dir updates runs_dir mtime; verify exact entry set hash
+                fast_verified = bool(meta_names_hash is not None and meta_names_hash == disk_names_hash)
+            else:
+                fast_verified = bool(
+                    meta_mtime == str(rdir_mtime_ns)
+                    and (meta_names_hash is None or meta_names_hash == disk_names_hash)
+                )
+        else:
+            fast_verified = False
+
+        rid_to_dir: Optional[Dict[str, str]] = None
+        if not fast_verified:
+            fp_rows = conn.execute(
+                "SELECT run_id, metrics_size, metrics_mtime_ns, manifest_mtime_ns, score_mtime_ns, "
+                "result_mtime_ns, exit_mtime_ns, meta_sig, dir_name FROM run_sync_fingerprints"
+            ).fetchall()
+            fp_by_dir: Dict[str, Tuple[str, Tuple[int, int, int, int, int, int, str]]] = {}
+            rid_to_dir = {}
+            for r in fp_rows:
+                rid_s = str(r["run_id"])
+                dname_s = str(r["dir_name"] or rid_s)
+                fp_by_dir[dname_s] = (
+                    rid_s,
+                    (
+                        int(r["metrics_size"]),
+                        int(r["metrics_mtime_ns"]),
+                        int(r["manifest_mtime_ns"]),
+                        int(r["score_mtime_ns"]),
+                        int(r["result_mtime_ns"]),
+                        int(r["exit_mtime_ns"]),
+                        str(r["meta_sig"] or ""),
+                    ),
+                )
+                rid_to_dir[rid_s] = dname_s
+
+            if total_in_db != len(fp_by_dir):
+                return None
+
+            disk_count = 0
+            for ename, dpath in disk_entries:
                 if is_reparse_or_symlink(dpath):
                     continue
                 disk_count += 1
@@ -906,23 +987,38 @@ def _try_query_sqlite(
                 if has_live_only or cur_fp is None or cur_fp != cached[1]:
                     return None
 
-        if disk_count != total_in_db:
-            return None
+            if disk_count != total_in_db:
+                return None
 
         # 2. Try full SQL pushdown (WHERE + ORDER BY + LIMIT + OFFSET)
         filt_ast = parsed.get("filter")
         full_where = _compile_ast_to_sql(filt_ast)
         order_sql = _compile_order_by_sql(order_by)
-        base_select = (
-            "SELECT r.run_id, r.name, r.state, r.seed, r.metric_name, r.trainer_value, "
-            "r.verified_score, r.score_status, r.independently_scored, r.constraints_ok, "
-            "r.discrepancy, r.duration_s, r.git_commit, r.source_hash, r.created_at, "
-            "r.created_ts, r.tags_json, r.manifest_json, r.result_json, r.score_json "
-            "FROM runs r"
-        )
+        if has_config_col:
+            base_select = (
+                "SELECT r.run_id, r.name, r.state, r.seed, r.metric_name, r.trainer_value, "
+                "r.verified_score, r.score_status, r.independently_scored, r.constraints_ok, "
+                "r.discrepancy, r.duration_s, r.git_commit, r.source_hash, r.created_at, "
+                "r.created_ts, r.tags_json, r.config_json, r.manifest_json, r.result_json, r.score_json "
+                "FROM runs r"
+            )
+        else:
+            base_select = (
+                "SELECT r.run_id, r.name, r.state, r.seed, r.metric_name, r.trainer_value, "
+                "r.verified_score, r.score_status, r.independently_scored, r.constraints_ok, "
+                "r.discrepancy, r.duration_s, r.git_commit, r.source_hash, r.created_at, "
+                "r.created_ts, r.tags_json, NULL AS config_json, r.manifest_json, r.result_json, r.score_json "
+                "FROM runs r"
+            )
         if full_where is not None and order_sql is not None:
             where_sql, params = full_where
-            sql = f"{base_select} WHERE {where_sql} ORDER BY {order_sql}"
+            if eff_limit is not None or eff_offset > 0:
+                total_matched = int(
+                    conn.execute(f"SELECT COUNT(*) FROM runs r WHERE {where_sql}", params).fetchone()[0]  # noqa: S608
+                )
+            else:
+                total_matched = -1
+            sql = f"{base_select} WHERE {where_sql} ORDER BY {order_sql}"  # noqa: S608
             sql_params = list(params)
             if eff_limit is not None and eff_limit >= 0:
                 sql += " LIMIT ? OFFSET ?"
@@ -931,11 +1027,20 @@ def _try_query_sqlite(
                 sql += " LIMIT -1 OFFSET ?"
                 sql_params.append(int(eff_offset))
             rows = conn.execute(sql, sql_params).fetchall()
+            if total_matched < 0:
+                total_matched = len(rows)
+            dir_map = rid_to_dir if rid_to_dir is not None else _lookup_dir_names(conn, [str(r["run_id"]) for r in rows])
             hydrated = [
-                _hydrate_sqlite_row(r, runs_dir, cfg, rid_to_dir.get(str(r["run_id"]), str(r["run_id"])))
+                _hydrate_sqlite_row(
+                    r,
+                    runs_dir,
+                    cfg,
+                    dir_map.get(str(r["run_id"]), str(r["run_id"])),
+                    has_config_col=has_config_col,
+                )
                 for r in rows
             ]
-            return hydrated, total_in_db, "sqlite_indexed"
+            return hydrated, total_matched, total_in_db, "sqlite_indexed"
 
         # 3. Hybrid pushdown: push down any top-level indexed AND conjuncts, finish in Python
         conjuncts = _split_and_conjuncts(filt_ast)
@@ -948,14 +1053,22 @@ def _try_query_sqlite(
                 sql_params_h.extend(comp[1])
         if sql_parts:
             where_h = " AND ".join(sql_parts)
-            rows = conn.execute(f"{base_select} WHERE {where_h} ORDER BY r.run_id ASC", sql_params_h).fetchall()
+            rows = conn.execute(f"{base_select} WHERE {where_h} ORDER BY r.run_id ASC", sql_params_h).fetchall()  # noqa: S608
+            dir_map = rid_to_dir if rid_to_dir is not None else _lookup_dir_names(conn, [str(r["run_id"]) for r in rows])
             candidates = [
-                _hydrate_sqlite_row(r, runs_dir, cfg, rid_to_dir.get(str(r["run_id"]), str(r["run_id"])))
+                _hydrate_sqlite_row(
+                    r,
+                    runs_dir,
+                    cfg,
+                    dir_map.get(str(r["run_id"]), str(r["run_id"])),
+                    has_config_col=has_config_col,
+                )
                 for r in rows
             ]
-            matched = [r for r in candidates if eval_ast(filt_ast, r)]
-            matched = _sort_and_slice(matched, order_by, eff_limit, eff_offset)
-            return matched, total_in_db, "sqlite_hybrid"
+            matched_all = [r for r in candidates if eval_ast(filt_ast, r)]
+            total_matched = len(matched_all)
+            matched = _sort_and_slice(matched_all, order_by, eff_limit, eff_offset)
+            return matched, total_matched, total_in_db, "sqlite_hybrid"
 
         return None
     except (sqlite3.Error, OSError, ValueError):
@@ -1061,6 +1174,7 @@ def query_runs(
     limit: Optional[int] = None,
     offset: int = 0,
     sync_sqlite: bool = False,
+    staleness_mode: str = "auto",
 ) -> Dict[str, Any]:
     """Filter, sort, slice, and paginate runs using the safe SQL-like query DSL.
 
@@ -1068,6 +1182,10 @@ def query_runs(
     `runs/metrics.sqlite` is present and up-to-date (or when `sync_sqlite=True`), with
     automatic fallback to disk JSON scan for nested fields or unindexed runs.
     """
+    smode = str(staleness_mode or "auto").strip().lower()
+    if smode not in _VALID_STALENESS_MODES:
+        raise ValueError(f"unsupported staleness_mode {staleness_mode!r} (expected 'auto', 'fast', or 'strict')")
+
     eff_expr = where if (where is not None and not expr) else expr
     if where is not None and expr:
         eff_expr = f"({expr}) and ({where})"
@@ -1082,8 +1200,9 @@ def query_runs(
     if runs is not None:
         pool = [dict(r) for r in runs if isinstance(r, dict)]
         eff_cfg = cfg or {}
-        matched = [r for r in pool if eval_ast(parsed["filter"], r)]
-        matched = _sort_and_slice(matched, order_by, eff_limit, eff_offset)
+        matched_all = [r for r in pool if eval_ast(parsed["filter"], r)]
+        total_matched = len(matched_all)
+        matched = _sort_and_slice(matched_all, order_by, eff_limit, eff_offset)
         total_scanned = len(pool)
     else:
         rpath = Path(root or ".").resolve()
@@ -1096,14 +1215,16 @@ def query_runs(
             eff_limit,
             eff_offset,
             sync_sqlite=sync_sqlite,
+            staleness_mode=smode,
         )
         if sq_res is not None:
-            matched, total_scanned, planner = sq_res
+            matched, total_matched, total_scanned, planner = sq_res
         else:
             pool = _enrich_runs_for_query(rpath, eff_cfg)
             total_scanned = len(pool)
-            matched = [r for r in pool if eval_ast(parsed["filter"], r)]
-            matched = _sort_and_slice(matched, order_by, eff_limit, eff_offset)
+            matched_all = [r for r in pool if eval_ast(parsed["filter"], r)]
+            total_matched = len(matched_all)
+            matched = _sort_and_slice(matched_all, order_by, eff_limit, eff_offset)
             planner = "disk_json"
 
     return {
@@ -1113,7 +1234,7 @@ def query_runs(
         "planner": planner,
         "total_scanned": total_scanned,
         "matched": len(matched),
-        "total_matched": len(matched),
+        "total_matched": total_matched,
         "order_by": list(order_by) if order_by else None,
         "limit": eff_limit,
         "offset": eff_offset,
@@ -1145,6 +1266,7 @@ def aggregate_runs(
     cfg: Optional[Dict[str, Any]] = None,
     runs: Optional[Sequence[Dict[str, Any]]] = None,
     sync_sqlite: bool = False,
+    staleness_mode: str = "auto",
 ) -> Dict[str, Any]:
     """GROUP BY multi-seed aggregation (`count`, `min`, `max`, `mean`, `sd`, `ci95`)."""
     if isinstance(group_by, str):
@@ -1154,7 +1276,7 @@ def aggregate_runs(
     if not group_fields:
         raise ValueError("group_by must specify at least one field name")
 
-    qres = query_runs(root, where=where, cfg=cfg, runs=runs, sync_sqlite=sync_sqlite)
+    qres = query_runs(root, where=where, cfg=cfg, runs=runs, sync_sqlite=sync_sqlite, staleness_mode=staleness_mode)
     rows = list(qres.get("runs") or [])
 
     buckets: Dict[Tuple[str, ...], Dict[str, Any]] = {}
@@ -1249,13 +1371,14 @@ def export_runs_table(
     cfg: Optional[Dict[str, Any]] = None,
     runs: Optional[Sequence[Dict[str, Any]]] = None,
     sync_sqlite: bool = False,
+    staleness_mode: str = "auto",
 ) -> Dict[str, Any]:
     """Emit flat tidy run records as CSV or JSONL ready for DuckDB, Parquet, Polars, or pandas."""
     norm_fmt = str(fmt or "csv").strip().lower()
     if norm_fmt not in ("csv", "jsonl"):
         raise ValueError(f"unsupported export format {fmt!r} (expected 'csv' or 'jsonl')")
 
-    qres = query_runs(root, where=where, cfg=cfg, runs=runs, sync_sqlite=sync_sqlite)
+    qres = query_runs(root, where=where, cfg=cfg, runs=runs, sync_sqlite=sync_sqlite, staleness_mode=staleness_mode)
     raw_runs = list(qres.get("runs") or [])
 
     raw_flats = [flatten_run_record(r) for r in raw_runs]
@@ -1341,6 +1464,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--export", choices=("csv", "jsonl"), default=None, help="Export matching runs as flat tidy csv or jsonl")
     ap.add_argument("--out", default=None, help="Output file path for --export")
     ap.add_argument("--sync-sqlite", action="store_true", help="Lazily sync runs/ into runs/metrics.sqlite before querying")
+    ap.add_argument(
+        "--staleness-mode",
+        choices=("auto", "fast", "strict"),
+        default="auto",
+        help="SQLite freshness check mode: auto (O(1) for >64 dirs), fast (O(1) mtime+count), or strict (per-run scan)",
+    )
     ap.add_argument("--json", action="store_true", help="Emit JSON output")
     args = ap.parse_args(argv)
     expr_str = " ".join(args.expr).strip()
@@ -1352,6 +1481,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 args.metric,
                 where=expr_str or None,
                 sync_sqlite=args.sync_sqlite,
+                staleness_mode=args.staleness_mode,
             )
             print(json.dumps(res, indent=2))
             return 0
@@ -1362,6 +1492,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 where=expr_str or None,
                 out_path=args.out,
                 sync_sqlite=args.sync_sqlite,
+                staleness_mode=args.staleness_mode,
             )
             if args.json:
                 print(json.dumps({k: v for k, v in eres.items() if k != "rows"}, indent=2))
@@ -1376,6 +1507,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             limit=args.limit,
             offset=args.offset,
             sync_sqlite=args.sync_sqlite,
+            staleness_mode=args.staleness_mode,
         )
     except (QuerySyntaxError, ValueError) as exc:
         err = {"schema": SCHEMA_QUERY_RESULT, "ok": False, "error": str(exc), "expr": expr_str}

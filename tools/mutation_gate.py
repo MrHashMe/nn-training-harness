@@ -207,6 +207,102 @@ MUTANTS = [
         "replace": "if False:  # MUTANT: disable SVG script/XSS detection in figure_audit",
         "probe": "test_figure_audit_svg_xss",
     },
+    {
+        "id": "M27_team_sync_skips_run_id_validation",
+        "rel_path": "src/nnharness/team_sync.py",
+        "find": "raise ValueError(f\"invalid {label}: {val!r}\")",
+        "replace": "return s  # MUTANT: skip strict run_id/node_id validation",
+        "probe": "test_team_sync_run_id_validation",
+    },
+    {
+        "id": "M28_cas_diff_ignores_merkle_sha256",
+        "rel_path": "src/nnharness/cas.py",
+        "find": "digest = str(sv.get(\"merkle_sha256\") or sv.get(\"sha256\") or sv.get(\"merkle_root\") or \"\").strip()",
+        "replace": "digest = str(sv.get(\"sha256\") or sv.get(\"merkle_root\") or \"ignored\").strip()  # MUTANT: ignore merkle_sha256",
+        "probe": "test_cas_diff_merkle_sha256",
+    },
+    {
+        "id": "M29_cas_skips_digest_regex",
+        "rel_path": "src/nnharness/cas.py",
+        "find": "if not _SHA256_RE.fullmatch(d_str):",
+        "replace": "if False:  # MUTANT: skip 64-hex SHA-256 digest regex",
+        "probe": "test_cas_digest_regex",
+    },
+    {
+        "id": "M30_evolve_harness_drops_dot_slash_norm",
+        "rel_path": "src/nnharness/evolve_harness.py",
+        "find": "return re.sub(r\"^(?:\\./)+\", \"\", norm)",
+        "replace": "return norm  # MUTANT: disable leading ./ normalization",
+        "probe": "test_evolve_harness_dot_slash_norm",
+    },
+    {
+        "id": "M31_prompts_skips_slug_traversal_check",
+        "rel_path": "src/nnharness/prompts.py",
+        "find": (
+            "    if (\n"
+            "        not raw\n"
+            "        or raw in (\".\", \"..\")\n"
+            "        or \"..\" in raw\n"
+            "        or \"/\" in raw\n"
+            "        or \"\\\\\" in raw\n"
+            "        or \"\\x00\" in raw\n"
+            "        or raw.startswith(\".\")\n"
+            "    ):\n"
+            "        raise ValueError(f\"invalid prompt or dataset name: {name!r}\")\n"
+            "    s = _SAFE_SLUG_RE.sub(\"-\", raw).strip(\"-.\")\n"
+            "    if not s or s in (\".\", \"..\") or \"..\" in s or s.startswith(\".\"):\n"
+            "        raise ValueError(f\"invalid prompt or dataset name: {name!r}\")"
+        ),
+        "replace": "    s = _SAFE_SLUG_RE.sub(\"-\", raw).strip(\"-\") or \"prompt\"  # MUTANT: skip _slug traversal check",
+        "probe": "test_prompts_slug_traversal",
+    },
+    {
+        "id": "M32_audit_stack_allows_unsigned_overlay_in_prod",
+        "rel_path": "src/nnharness/audit_stack.py",
+        "find": "if overlay_warning:",
+        "replace": "if False:  # MUTANT: allow unsigned overlay in prod-verified",
+        "probe": "test_audit_stack_unsigned_overlay_prod",
+    },
+    {
+        "id": "M33_webui_skips_gzip_bomb_cap",
+        "rel_path": "src/nnharness/webui.py",
+        "find": "if decomp.unconsumed_tail or len(out_bytes) > _MAX_OTLP_BODY_BYTES:",
+        "replace": "if False:  # MUTANT: disable bounded gzip decompression cap",
+        "probe": "test_webui_gzip_bomb_cap",
+    },
+    {
+        "id": "M34_mcp_skips_host_header_check",
+        "rel_path": "src/nnharness/mcp_server.py",
+        "find": "if enforce_loopback_origin and not _is_allowed_host_header(self.headers.get(\"Host\"), bound_host=host):",
+        "replace": "if False:  # MUTANT: disable Host header DNS rebinding check",
+        "probe": "test_mcp_host_header_check",
+    },
+    {
+        "id": "M35_guard_drops_sandbox_disable_block",
+        "rel_path": ".claude/hooks/nn_guard.py",
+        "find": "if sandbox_drop and not only_readonly:",
+        "replace": "if False:  # MUTANT: disable dangerouslyDisableSandbox check",
+        "probe": "test_guard_sandbox_disable_block",
+    },
+    {
+        "id": "M36_reliability_reports_1_on_zero_pass",
+        "rel_path": "src/nnharness/reliability.py",
+        "find": (
+            "    if len(dim_vals) < 2:\n"
+            "        overall = None\n"
+            "    elif nominal_rows and nom_rate <= 0.0:\n"
+            "        overall = 0.0\n"
+            "    else:\n"
+            "        overall = round(sum(dim_vals) / float(len(dim_vals)), 4)"
+        ),
+        "replace": (
+            "    if False:  # MUTANT: disable zero-pass & min-dimensions gate\n"
+            "        overall = None\n"
+            "    else:\n"
+            "        overall = round(sum(dim_vals) / float(len(dim_vals)), 4) if dim_vals else 1.0"
+        ),
+        "probe": "test_reliability_zero_pass_gate",
+    },
 ]
 
 
@@ -558,6 +654,161 @@ def _run_probe(copy_root: Path, probe: str) -> bool:
             "    res = audit_figure(svg)\n"
             "    assert (not res['ok']) and any(i.get('code') == 'SVG_UNSAFE_ACTIVE_CONTENT' for i in res.get('issues', [])), f'LEAKED: {res}'\n"
         )
+    elif probe == "test_team_sync_run_id_validation":
+        code = (
+            "import hashlib, json, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness import team_sync\n"
+            "def _make_pack(rid):\n"
+            "    body = {'schema': team_sync.SCHEMA_TEAM_PACK, 'run_id': rid, 'node_id': 'node1', 'scope': 'metrics-only', 'files': {'manifest.json': {'run_id': rid}}, 'annotations': {}}\n"
+            "    body['pack_sha256'] = hashlib.sha256(team_sync._canonical_pack_bytes(body)).hexdigest()\n"
+            "    return body\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); (p/'.claude').mkdir()\n"
+            "    caught_trav = False\n"
+            "    try:\n"
+            "        team_sync.merge_run_pack(p, _make_pack('../.claude'))\n"
+            "    except ValueError as e:\n"
+            "        caught_trav = 'invalid run_id' in str(e)\n"
+            "    assert caught_trav and not (p/'.claude/manifest.json').exists(), 'LEAKED: ../.claude run_id bypassed strict validator'\n"
+            "    caught_slash = False\n"
+            "    try:\n"
+            "        team_sync.merge_run_pack(p, _make_pack('nested/escape'))\n"
+            "    except ValueError as e:\n"
+            "        caught_slash = 'invalid run_id' in str(e)\n"
+            "    assert caught_slash, 'LEAKED: nested/escape run_id accepted'\n"
+        )
+    elif probe == "test_cas_diff_merkle_sha256":
+        code = (
+            "import sys; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.cas import diff_data_manifests\n"
+            "ma = {'splits': {'train': {'merkle_sha256': 'a'*64}}}\n"
+            "mb = {'splits': {'train': {'merkle_sha256': 'b'*64}}}\n"
+            "res = diff_data_manifests(ma, mb)\n"
+            "assert res['ok'] and (not res['identical']) and bool(res['changed']), f'LEAKED: {res}'\n"
+        )
+    elif probe == "test_cas_digest_regex":
+        code = (
+            "import sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.cas import cas_get_file\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td)\n"
+            "    raised_val = False\n"
+            "    try:\n"
+            "        cas_get_file(p, '../../evil', p/'out.txt')\n"
+            "    except ValueError:\n"
+            "        raised_val = True\n"
+            "    assert raised_val, 'LEAKED: cas_get_file did not raise ValueError for ../../evil digest'\n"
+        )
+    elif probe == "test_evolve_harness_dot_slash_norm":
+        code = (
+            "import sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.evolve_harness import is_allowed_evolution_target, propose_charter_patch_from_traces\n"
+            "ok1, why1 = is_allowed_evolution_target('.claude/hooks/nn_guard.py')\n"
+            "ok2, why2 = is_allowed_evolution_target('./.claude/hooks/nn_guard.py')\n"
+            "ok3, why3 = is_allowed_evolution_target('./program.md', frozen_paths=['program.md'])\n"
+            "ok4, why4 = is_allowed_evolution_target('./program.md')\n"
+            "assert (not ok1) and why1 == 'hard_locked_security_target:.claude/hooks/nn_guard.py', f'LEAKED1: {ok1} {why1}'\n"
+            "assert (not ok2) and why2 == 'hard_locked_security_target:.claude/hooks/nn_guard.py', f'LEAKED2: {ok2} {why2}'\n"
+            "assert (not ok3) and why3 == 'frozen_path:program.md', f'LEAKED3: {ok3} {why3}'\n"
+            "assert ok4 and why4 == 'ok', f'LEAKED4: {ok4} {why4}'\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    rep = propose_charter_patch_from_traces(Path(td), charter_path='./.claude/hooks/nn_guard.py', traces=[{'ok': False, 'error': 'oom'}])\n"
+            "    assert not rep.get('ok'), f'LEAKED5: {rep}'\n"
+        )
+    elif probe == "test_prompts_slug_traversal":
+        code = (
+            "import sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.prompts import _slug, commit_prompt\n"
+            "slug_err = False\n"
+            "try:\n"
+            "    _slug('..')\n"
+            "except ValueError:\n"
+            "    slug_err = True\n"
+            "assert slug_err, 'LEAKED: _slug(\"..\") did not raise ValueError'\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    commit_err = False\n"
+            "    try:\n"
+            "        commit_prompt(Path(td), '..', 'hello')\n"
+            "    except ValueError as e:\n"
+            "        commit_err = 'invalid prompt or dataset name' in str(e)\n"
+            "    assert commit_err, 'LEAKED: commit_prompt(\"..\") bypassed _slug check'\n"
+        )
+    elif probe == "test_audit_stack_unsigned_overlay_prod":
+        code = (
+            "import json, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.audit_stack import audit_stack\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); ov = p / 'overlay.json'\n"
+            "    ov.write_text(json.dumps({'schema': 'nnharness.advisories/v1', 'cves': []}), encoding='utf-8')\n"
+            "    rep = audit_stack(p, tier='prod-verified', advisory_overlay=ov, allow_unsigned_overlay=True, allow_stale_advisories=True, scan_env=False, write_state=False)\n"
+            "    assert not rep['ok'], f'LEAKED: unsigned overlay allowed in prod-verified: {rep}'\n"
+        )
+    elif probe == "test_webui_gzip_bomb_cap":
+        code = (
+            "import gzip, http.client, json, sys, tempfile, threading; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness import webui\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); (p/'.claude').mkdir(); (p/'.claude/nn-training.json').write_text(json.dumps({'runs_dir':'runs'}))\n"
+            "    srv = webui.create_server(p, host='127.0.0.1', port=0, collect_traces=True)\n"
+            "    port = srv.server_address[1]\n"
+            "    th = threading.Thread(target=srv.serve_forever, daemon=True); th.start()\n"
+            "    try:\n"
+            "        bomb = gzip.compress(b'\\x00' * (5 * 1024 * 1024))\n"
+            "        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=10)\n"
+            "        conn.request('POST', '/v1/traces', body=bomb, headers={'Content-Type': 'application/json', 'Content-Encoding': 'gzip'})\n"
+            "        resp = conn.getresponse(); resp.read(); st = resp.status; conn.close()\n"
+            "        assert st == 413, f'LEAKED: expected HTTP 413 for 5 MiB gzip bomb, got {st}'\n"
+            "    finally:\n"
+            "        srv.shutdown(); srv.server_close(); th.join(timeout=3)\n"
+        )
+    elif probe == "test_mcp_host_header_check":
+        code = (
+            "import http.client, json, sys, tempfile, threading; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness import mcp_server\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); (p/'.claude').mkdir(); (p/'.claude/nn-training.json').write_text(json.dumps({'runs_dir':'runs'}))\n"
+            "    srv = mcp_server.create_http_server(p, host='127.0.0.1', port=0)\n"
+            "    port = srv.server_address[1]\n"
+            "    th = threading.Thread(target=srv.serve_forever, daemon=True); th.start()\n"
+            "    try:\n"
+            "        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)\n"
+            "        conn.putrequest('GET', '/health', skip_host=True)\n"
+            "        conn.putheader('Host', 'rebind.evil.com')\n"
+            "        conn.endheaders()\n"
+            "        resp = conn.getresponse(); resp.read(); st = resp.status; conn.close()\n"
+            "        assert st == 403, f'LEAKED: expected HTTP 403 for Host: rebind.evil.com, got {st}'\n"
+            "    finally:\n"
+            "        srv.shutdown(); srv.server_close(); th.join(timeout=3)\n"
+        )
+    elif probe == "test_guard_sandbox_disable_block":
+        code = (
+            "import json, subprocess, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1])\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); (p/'.claude').mkdir()\n"
+            "    (p/'.claude/nn-training.json').write_text(json.dumps({'runs_dir':'runs'}))\n"
+            "    pay = json.dumps({'tool_name':'Bash','tool_input':{'command':'echo hi','dangerouslyDisableSandbox':True},'cwd':str(p)})\n"
+            "    r = subprocess.run([sys.executable, str(root/'.claude/hooks/nn_guard.py')], input=pay, capture_output=True, text=True)\n"
+            "    assert r.stdout.strip() and ('ask' in r.stdout or 'deny' in r.stdout), f'LEAKED: {r.stdout}'\n"
+        )
+    elif probe == "test_reliability_zero_pass_gate":
+        code = (
+            "import sys; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.reliability import compute_reliability_profile\n"
+            "r1 = compute_reliability_profile([{'passed': False}])\n"
+            "assert r1['overall_reliability'] is None, f'LEAKED1: {r1}'\n"
+            "r2 = compute_reliability_profile([{'task_id': 't1', 'passed': False, 'severity': 0.0}, {'task_id': 't1', 'passed': False, 'severity': 0.0}])\n"
+            "assert r2['overall_reliability'] == 0.0, f'LEAKED2: {r2}'\n"
+        )
     else:
         raise ValueError(probe)
 
@@ -620,7 +871,7 @@ def run_mutation_gate(
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Run the 26-mutant security & integrity mutation gate.")
+    ap = argparse.ArgumentParser(description=f"Run the {len(MUTANTS)}-mutant security & integrity mutation gate.")
     ap.add_argument("--json", action="store_true", help="Emit JSON report (default behavior, accepted for CI compatibility)")
     ap.add_argument("--only", action="append", default=None, help="Run only mutants matching ID or prefix (repeatable)")
     ap.add_argument("-j", "--jobs", type=int, default=4, help="Parallel worker threads (default: 4)")

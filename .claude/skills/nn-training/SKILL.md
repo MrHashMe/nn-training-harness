@@ -30,7 +30,7 @@ In this skill, `expctl` means `python3 .claude/skills/nn-training/scripts/expctl
 | Verify chain, frozen files, trajectory & sig | `expctl verify [claim \| --trajectory \| --signature S --allowed-signers F]` |
 | Structured health, val-budget & tamper alerts | `expctl alerts [--run ID] [--json]` |
 | Verified clean branch, signed attestation & PR | `expctl finalize [--campaign N] --dry-run` (`--create-pr` needs OK; `--sign-key` human-only) |
-| Read-only MCP 2025-11-25 (19 tools) / UI / SSH TUI | `expctl mcp` (19 read-only tools + 4 prompts + 6 resource templates) · `expctl ui [--port 8765] [--interactive] [--export out.html]` · `nn top [--once]` |
+| Read-only MCP 2026-07-28 (21 tools) / UI / SSH TUI | `expctl mcp` (21 read-only tools + `--profile core` + 4 prompts + 6 resource templates) · `expctl ui [--port 8765] [--interactive] [--export out.html]` · `nn top [--once]` |
 | Stage 4 Export parity & attested RLVR/SFT/DPO traces | `expctl export-check <run> [--verify-cmd "..."] --tol 1e-4` · `expctl export-rl --format rlvr` |
 | Graceful stop / Resume (stop needs OK) | `expctl stop <run> --wait 60s` (set shell `timeout` to `kill_after_s` plus 3 minutes, which is 5 minutes with the default `kill_after_s` (120 s by default, and for a configured 0) — `timeout` 300000 — or pass a shorter `--kill-after`) · `expctl resume <run>` |
 | Leakage, group/embargo, near-dup & label-perturbation | `expctl audit-splits [--key F] [--group-col G] [--near-dup] [--target-col Y] [--time-col T --embargo D] [--label-leak-cmd "..."]` |
@@ -40,6 +40,7 @@ In this skill, `expctl` means `python3 .claude/skills/nn-training/scripts/expctl
 | Deep log diagnosis / Sceptical audit | `run-analyst` subagent · `experiment-reviewer` subagent (read-only; MCP-first) |
 | Optional unattended loop, remote GPU & mirrors | `nnloop.py` (`references/loop.md`) · `nnremote.py` (`references/remote.md`) · `nn sync [--mirror trackio\|mlflow] [--audit-drift]` |
 | Control plane: OSPO, ckpt, MFU, radar, plugins | `nn audit-stack` · `nn audit-ckpt` · `nn gc-checkpoints` · `nn mfu` · `nn rollback` · `nn closure` · `nn determinism-check` · `nn eval-import` · `nn rescore` · `nn scaling` · `nn data-manifest` · `nn capsule` · `nn radar` · `nn plugins` · `nn prompt-eval` |
+| v9/v9.1 HPO, cache, prompts, sync & audits | `nn sweep` · `nn cache` · `nn prompts` · `nn team-sync` · `nn bisect` · `nn reliability` · `nn evolve-harness` · `nn eval-audit` · `nn handbook` · `nn doctor --fix-acls` |
 
 - **Prefer scrubbed read-only `nn mcp` tools when connected** (`nn_compare_runs`, `nn_run_detail`, `nn_alerts`, `nn_search_traces`, `nn_verify_integrity`, `nn_radar_digest`, `nn_grader_vaccine`, `nn_audit_ckpt`, `nn_plan_journal`), falling back cleanly to `nn` / `expctl` CLI when MCP is unavailable.
 - **`runlog.py` & `nnharness.callbacks`**: portable run logger (`tools/runlog.py`: `RunLog`, `rl.phase()`, `preflight_check()`, `record_constraints()`, `stateful_resume_check()`) plus one-line lazy-imported adapters (`hf_callback`, `trl_callback`, `lightning_callback`, `torchtitan_metrics_hook`, `jax_host_callback`, `mlx_callback`, `TorchPathologyProbe`).
@@ -79,4 +80,4 @@ In this skill, `expctl` means `python3 .claude/skills/nn-training/scripts/expctl
 - `references/finetuning.md` — LoRA/QLoRA, Merge-Aware BF16 LoRA, Unsloth/Axolotl/TRL v1.0, RLVR (GSPO/DAPO/CISPO), OPSD
 - `references/llm.md` — 3:1 hybrid GDN/KDA/Mamba-3 + MLA/DSA, Engram, mHC, FLoRa looped MTP, autoresearch
 - `references/operations.md` — reproducibility, Win32 Job Objects, notifications, supply chain
-- `references/stack.md` — Dec-2026 audited tool matrix, OSPO firewall, retired tools, 9 opt-in `uv` recipe packs, MCP
+- `references/stack.md` — Dec-2026 audited tool matrix, OSPO firewall, retired tools, 13 opt-in `uv` recipe packs, MCP

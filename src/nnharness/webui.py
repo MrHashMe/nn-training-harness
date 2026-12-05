@@ -36,16 +36,16 @@ from __future__ import annotations
 import argparse
 import base64
 import collections
-import gzip
 import hashlib
 import hmac
 import html
 import importlib.resources
+import inspect
 import json
 import os
 import re
 import secrets
-import select
+import selectors
 import socket
 import sqlite3
 import sys
@@ -53,6 +53,7 @@ import threading
 import time
 import urllib.parse
 import webbrowser
+import zlib
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -302,12 +303,41 @@ _INTEGRITY_CACHE: "collections.OrderedDict[Tuple[str, bool], Tuple[Any, Dict[str
 
 _STATE_CACHE_LOCK = threading.Lock()
 _STATE_SNAPSHOT_CACHE: "collections.OrderedDict[Tuple[str, bool], Tuple[float, Any, Any, int, Dict[str, Any]]]" = collections.OrderedDict()
+_STATE_BUILD_LOCKS_GUARD = threading.Lock()
+_STATE_BUILD_LOCKS: Dict[Tuple[str, bool], threading.Lock] = {}
 _STATE_CACHE_TTL_S = 1.0
 _LARGE_RUNS_THRESHOLD = 100
 _LARGE_RUNS_TTL_S = 3.0
 
+_RUNS_BASE_CACHE_LOCK = threading.Lock()
+_RUNS_BASE_CACHE: "collections.OrderedDict[Tuple[str, int, int], Tuple[float, Any, Dict[str, Any]]]" = collections.OrderedDict()
+_RUNS_BUILD_LOCKS_GUARD = threading.Lock()
+_RUNS_BUILD_LOCKS: Dict[Tuple[str, int, int], threading.Lock] = {}
+
 _RUNS_REV_CACHE_LOCK = threading.Lock()
 _RUNS_REV_CACHE: "collections.OrderedDict[Tuple[str, str], Tuple[float, Tuple[bool, int, int], int, str]]" = collections.OrderedDict()
+
+
+def _get_state_build_lock(skey: Tuple[str, bool]) -> threading.Lock:
+    with _STATE_BUILD_LOCKS_GUARD:
+        lk = _STATE_BUILD_LOCKS.get(skey)
+        if lk is None:
+            if len(_STATE_BUILD_LOCKS) >= 128:
+                _STATE_BUILD_LOCKS.clear()
+            lk = threading.Lock()
+            _STATE_BUILD_LOCKS[skey] = lk
+        return lk
+
+
+def _get_runs_build_lock(rkey: Tuple[str, int, int]) -> threading.Lock:
+    with _RUNS_BUILD_LOCKS_GUARD:
+        lk = _RUNS_BUILD_LOCKS.get(rkey)
+        if lk is None:
+            if len(_RUNS_BUILD_LOCKS) >= 128:
+                _RUNS_BUILD_LOCKS.clear()
+            lk = threading.Lock()
+            _RUNS_BUILD_LOCKS[rkey] = lk
+        return lk
 
 
 def _stat_sig(path: Path) -> Tuple[bool, int, int]:
@@ -579,12 +609,86 @@ def _collect_mirror_sync_summary(root: Path, cfg: Dict[str, Any]) -> Dict[str, A
     }
 
 
+_GUARD_LOG_REL = ".claude/state/guard.log"
+
+
+def _collect_watchman_latency(root: Path, cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Summarize Watchman hook latency & decisions from `.claude/state/guard.log` tail (strictly read-only)."""
+    raw = _safe_read_text_under(root, root / _GUARD_LOG_REL, root, cfg, max_bytes=128 * 1024, tail=True)
+    if not raw:
+        return {
+            "available": False,
+            "samples": 0,
+            "p50_ms": None,
+            "p95_ms": None,
+            "max_ms": None,
+            "mean_ms": None,
+            "deny_count": 0,
+            "ask_count": 0,
+            "allow_count": 0,
+        }
+    latencies: List[float] = []
+    deny_cnt = 0
+    ask_cnt = 0
+    allow_cnt = 0
+    lines = raw.splitlines()[-500:]
+    for ln in lines:
+        s = ln.strip()
+        if not s or not s.startswith("{"):
+            continue
+        try:
+            obj = json.loads(s)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        dec = str(obj.get("decision") or "").lower()
+        if dec == "deny":
+            deny_cnt += 1
+        elif dec == "ask":
+            ask_cnt += 1
+        elif dec == "allow":
+            allow_cnt += 1
+        ms = obj.get("elapsed_ms") if obj.get("elapsed_ms") is not None else obj.get("latency_ms")
+        if ms is not None and _is_finite_num(ms):
+            fms = float(ms)
+            if fms >= 0.0:
+                latencies.append(fms)
+    if not latencies:
+        return {
+            "available": (deny_cnt + ask_cnt + allow_cnt) > 0,
+            "samples": 0,
+            "p50_ms": None,
+            "p95_ms": None,
+            "max_ms": None,
+            "mean_ms": None,
+            "deny_count": deny_cnt,
+            "ask_count": ask_cnt,
+            "allow_count": allow_cnt,
+        }
+    latencies.sort()
+    n = len(latencies)
+    p50 = latencies[min(n - 1, int(0.50 * (n - 1)))]
+    p95 = latencies[min(n - 1, int(0.95 * (n - 1)))]
+    return {
+        "available": True,
+        "samples": n,
+        "p50_ms": round(p50, 2),
+        "p95_ms": round(p95, 2),
+        "max_ms": round(latencies[-1], 2),
+        "mean_ms": round(sum(latencies) / float(n), 2),
+        "deny_count": deny_cnt,
+        "ask_count": ask_cnt,
+        "allow_count": allow_cnt,
+    }
+
+
 def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> Dict[str, Any]:
     """Collect the primary live state snapshot for `GET /api/state` and `GET /api/events`.
 
-    Uses a shared server-side snapshot cache keyed by `(runs_rev, lineage_rev, integrity_sig, scrub_fp)`
-    with fast large-project (>100 runs) throttling so 2,000-run warm polls complete in <50ms while
-    any tamper/config/audit/runs_dir edit invalidates immediately.
+    Uses a single-flight locked server-side snapshot cache keyed by `(runs_rev, lineage_rev,
+    integrity_sig, scrub_fp)` with fast large-project (>100 runs) throttling so 2,000-run warm
+    polls complete in <50ms while any tamper/config/audit/runs_dir edit invalidates immediately.
     """
     root = Path(root).resolve()
     cfg = load_config(root)
@@ -594,6 +698,7 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
     audit_sig = _stat_sig(root / AUDIT_STACK_REL)
     drift_sig = _stat_sig(root / MIRROR_DRIFT_REL)
     sqlite_sig = _stat_sig(runs_dir / "metrics.sqlite")
+    guard_sig = _stat_sig(root / _GUARD_LOG_REL)
     fast_sig = (
         _stat_sig(root / INTEGRITY_REL),
         _stat_sig(root / FREEZE_REL),
@@ -603,6 +708,7 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
         audit_sig,
         drift_sig,
         sqlite_sig,
+        guard_sig,
         scrub_fp,
     )
     skey = (str(root), bool(verify_checkpoints))
@@ -624,20 +730,64 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
                 snap_copy["ts"] = round(time.time(), 3)
                 return snap_copy
 
-    integrity, ig_sig, ig_hit = _cached_verify_integrity(root, cfg, verify_checkpoints=verify_checkpoints)
-    runs_rev = _compute_runs_rev(root, cfg)
-    lineage_rev = _compute_lineage_rev(root)
-    full_sig = (runs_rev, lineage_rev, ig_sig, cfg_sig, audit_sig, drift_sig, sqlite_sig, scrub_fp)
-
-    if ig_hit:
+    # Single-flight lock prevents thundering-herd cache misses under concurrent polls
+    with _get_state_build_lock(skey):
+        now_mono = time.monotonic()
         with _STATE_CACHE_LOCK:
-            cached = _STATE_SNAPSHOT_CACHE.get(skey)
-            if cached is not None and cached[2] == full_sig and (now_mono - cached[0]) < _STATE_CACHE_TTL_S:
-                _STATE_SNAPSHOT_CACHE.move_to_end(skey)
-                snap_copy = dict(cached[4])
-                snap_copy["timestamp"] = _iso()
-                snap_copy["ts"] = round(time.time(), 3)
-                return snap_copy
+            cached_fast2 = _STATE_SNAPSHOT_CACHE.get(skey)
+            if cached_fast2 is not None:
+                c_ts, c_fast_sig, _c_full_sig, c_run_cnt, c_snap = cached_fast2
+                if (
+                    c_run_cnt > _LARGE_RUNS_THRESHOLD
+                    and c_fast_sig == fast_sig
+                    and (now_mono - c_ts) < _LARGE_RUNS_TTL_S
+                ):
+                    _STATE_SNAPSHOT_CACHE.move_to_end(skey)
+                    snap_copy = dict(c_snap)
+                    snap_copy["timestamp"] = _iso()
+                    snap_copy["ts"] = round(time.time(), 3)
+                    return snap_copy
+
+        integrity, ig_sig, ig_hit = _cached_verify_integrity(root, cfg, verify_checkpoints=verify_checkpoints)
+        runs_rev = _compute_runs_rev(root, cfg)
+        lineage_rev = _compute_lineage_rev(root)
+        full_sig = (runs_rev, lineage_rev, ig_sig, cfg_sig, audit_sig, drift_sig, sqlite_sig, guard_sig, scrub_fp)
+
+        if ig_hit:
+            with _STATE_CACHE_LOCK:
+                cached = _STATE_SNAPSHOT_CACHE.get(skey)
+                if cached is not None and cached[2] == full_sig and (now_mono - cached[0]) < _STATE_CACHE_TTL_S:
+                    _STATE_SNAPSHOT_CACHE.move_to_end(skey)
+                    snap_copy = dict(cached[4])
+                    snap_copy["timestamp"] = _iso()
+                    snap_copy["ts"] = round(time.time(), 3)
+                    return snap_copy
+
+        return _build_dashboard_state_locked(
+            root=root,
+            cfg=cfg,
+            skey=skey,
+            fast_sig=fast_sig,
+            full_sig=full_sig,
+            integrity=integrity,
+            runs_rev=runs_rev,
+            lineage_rev=lineage_rev,
+            verify_checkpoints=verify_checkpoints,
+        )
+
+
+def _build_dashboard_state_locked(
+    *,
+    root: Path,
+    cfg: Dict[str, Any],
+    skey: Tuple[str, bool],
+    fast_sig: Any,
+    full_sig: Any,
+    integrity: Dict[str, Any],
+    runs_rev: str,
+    lineage_rev: str,
+    verify_checkpoints: bool,
+) -> Dict[str, Any]:
 
     pinfo = detect_protection_level(root, cfg)
     tamper = read_tamper(root)
@@ -729,6 +879,7 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
     telemetry_summary = summarize_project_telemetry(root, cfg)
     ospo_audit = _collect_ospo_audit_summary(root, cfg)
     mirror_sync = _collect_mirror_sync_summary(root, cfg)
+    watchman_stats = _collect_watchman_latency(root, cfg)
     spike_runs_map: Dict[str, Dict[str, Any]] = {
         str(item["run_id"]): dict(item)
         for item in (telemetry_summary.get("grad_norm_spike_runs") or [])
@@ -749,6 +900,37 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
     grad_norm_spikes = {
         "count": len(spike_runs_map),
         "runs": list(spike_runs_map.values())[:20],
+    }
+
+    # 3-Axis Assurance Vector: procedural integrity, statistical health, unfrozen surface
+    tampered_any = bool(pinfo.get("tampered") or integrity.get("tampered") or tamper is not None)
+    procedural_ok = bool(integrity.get("ok")) and (not tampered_any) and (ospo_audit.get("ok") is not False)
+    vb_raw = alerts_res.get("val_budget")
+    vb_status = str(vb_raw.get("status") or "").lower() if isinstance(vb_raw, dict) else ""
+    if alerts_res["has_critical"] or vb_status in ("critical", "exhausted"):
+        stat_health = "critical"
+    elif alerts_res["has_warning"] or vb_status in ("high", "elevated", "warn") or len(spike_runs_map) > 0:
+        stat_health = "warning"
+    elif scored_count > 0:
+        stat_health = "healthy"
+    else:
+        stat_health = "idle"
+    frozen_cnt = len(cfg.get("frozen_paths") or [])
+    sealed_cnt = len(cfg.get("sealed_paths") or [])
+    region_cnt = len(cfg.get("region_locked_paths") or [])
+    freeze_active = bool(integrity.get("freeze_hash"))
+    surface_unfrozen = (not freeze_active) or (frozen_cnt == 0)
+    assurance_vector = {
+        "procedural_ok": procedural_ok,
+        "statistical_health": stat_health,
+        "unfrozen_surface": {
+            "unfrozen": surface_unfrozen,
+            "status": "unfrozen" if surface_unfrozen else "locked",
+            "freeze_active": freeze_active,
+            "frozen_paths_count": frozen_cnt,
+            "sealed_paths_count": sealed_cnt,
+            "region_locked_paths_count": region_cnt,
+        },
     }
 
     state_obj = {
@@ -777,6 +959,8 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
             "events": int(integrity.get("events", 0)),
             "issues": list(integrity.get("issues") or [])[:10],
         },
+        "assurance_vector": assurance_vector,
+        "watchman": watchman_stats,
         "summary": {
             "total_runs": len(runs),
             "independently_scored": scored_count,
@@ -813,6 +997,97 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
     return state_obj
 
 
+def _get_cached_runs_base(
+    root: Path,
+    cfg: Dict[str, Any],
+    *,
+    max_curves: int = 12,
+    curve_points: int = 60,
+) -> Dict[str, Any]:
+    """Build or reuse cached ranked runs, Pareto frontier, curves & discrepancies for pagination."""
+    runs_rev = _compute_runs_rev(root, cfg)
+    cfg_sig = _stat_sig(root / ".claude" / "nn-training.json")
+    scrub_fp = _scrub_config_fingerprint(cfg)
+    sig = (runs_rev, cfg_sig, scrub_fp)
+    rkey = (str(root), int(max_curves), int(curve_points))
+    now_mono = time.monotonic()
+
+    with _RUNS_BASE_CACHE_LOCK:
+        hit = _RUNS_BASE_CACHE.get(rkey)
+        if hit is not None and hit[1] == sig:
+            _RUNS_BASE_CACHE.move_to_end(rkey)
+            return hit[2]
+
+    with _get_runs_build_lock(rkey):
+        with _RUNS_BASE_CACHE_LOCK:
+            hit2 = _RUNS_BASE_CACHE.get(rkey)
+            if hit2 is not None and hit2[1] == sig:
+                _RUNS_BASE_CACHE.move_to_end(rkey)
+                return hit2[2]
+
+        _mcfg = cfg.get("metric")
+        mcfg: Dict[str, Any] = _mcfg if isinstance(_mcfg, dict) else {}
+        m_name = mcfg.get("name") or "metric"
+        m_dir = mcfg.get("direction") or "minimize"
+        maximize = m_dir == "maximize"
+
+        runs = collect_runs(root, cfg)
+
+        def _sort_key(r: Dict[str, Any]) -> Tuple[int, int, float]:
+            has_v = 0 if _is_finite_num(r.get("metric_value")) else 1
+            feas = 0 if r.get("constraints_ok") is not False else 1
+            val = float(r["metric_value"]) if has_v == 0 else 0.0
+            return (has_v, feas, -val if maximize else val)
+
+        runs.sort(key=_sort_key)
+        pareto = _compute_pareto_ids(runs, maximize)
+        pareto_ids = {p["run_id"] for p in pareto}
+        for r in runs:
+            r["pareto"] = r["run_id"] in pareto_ids
+
+        curves: Dict[str, Any] = {}
+        selected_ids: List[str] = []
+        for r in runs[:max_curves]:
+            selected_ids.append(r["run_id"])
+        newest = sorted(runs, key=lambda r: r.get("created_ts") or 0.0, reverse=True)
+        for r in newest[:max_curves]:
+            if r["run_id"] not in selected_ids and len(selected_ids) < max_curves:
+                selected_ids.append(r["run_id"])
+
+        for rid in selected_ids:
+            try:
+                c = compute_run_curve(root, cfg, rid, points=curve_points)
+                if c.get("series"):
+                    curves[rid] = c["series"]
+            except _RpcError:
+                pass
+
+        discrepancies = [
+            {
+                "run_id": r["run_id"],
+                "name": r["name"],
+                "evaluator": r["metric_value"],
+                "trainer": r["trainer_reported_value"],
+                "delta": r["discrepancy"],
+            }
+            for r in runs
+            if r.get("independently_scored") and _is_finite_num(r.get("discrepancy")) and abs(float(r["discrepancy"])) > 1e-6
+        ]
+
+        base_obj: Dict[str, Any] = {
+            "metric": {"name": m_name, "direction": m_dir},
+            "runs": runs,
+            "pareto_frontier": pareto,
+            "curves": curves,
+            "discrepancies": discrepancies,
+        }
+        with _RUNS_BASE_CACHE_LOCK:
+            while len(_RUNS_BASE_CACHE) >= 32:
+                _RUNS_BASE_CACHE.popitem(last=False)
+            _RUNS_BASE_CACHE[rkey] = (now_mono, sig, base_obj)
+        return base_obj
+
+
 def collect_runs_payload(
     root: Path,
     *,
@@ -821,37 +1096,20 @@ def collect_runs_payload(
     limit: Optional[int] = None,
     offset: int = 0,
 ) -> Dict[str, Any]:
-    """Collect ranked runs (with optional server-side pagination), downsampled curves, and Pareto frontier."""
+    """Collect ranked runs (with cached server-side pagination), downsampled curves, and Pareto frontier."""
     root = Path(root).resolve()
     cfg = load_config(root)
-    _mcfg = cfg.get("metric")
-    mcfg: Dict[str, Any] = _mcfg if isinstance(_mcfg, dict) else {}
-    m_name = mcfg.get("name") or "metric"
-    m_dir = mcfg.get("direction") or "minimize"
-    maximize = m_dir == "maximize"
-
-    runs = collect_runs(root, cfg)
-
-    def _sort_key(r: Dict[str, Any]) -> Tuple[int, int, float]:
-        has_v = 0 if _is_finite_num(r.get("metric_value")) else 1
-        feas = 0 if r.get("constraints_ok") is not False else 1
-        val = float(r["metric_value"]) if has_v == 0 else 0.0
-        return (has_v, feas, -val if maximize else val)
-
-    runs.sort(key=_sort_key)
-    pareto = _compute_pareto_ids(runs, maximize)
-    pareto_ids = {p["run_id"] for p in pareto}
-    for r in runs:
-        r["pareto"] = r["run_id"] in pareto_ids
-
-    total = len(runs)
+    base = _get_cached_runs_base(root, cfg, max_curves=max_curves, curve_points=curve_points)
+    all_runs: List[Dict[str, Any]] = base["runs"]
+    total = len(all_runs)
     eff_offset = max(0, int(offset or 0))
     eff_limit: Optional[int] = None
     if limit is not None:
         eff_limit = max(1, min(1000, int(limit)))
-        page_runs = runs[eff_offset : eff_offset + eff_limit]
+        page_slice = all_runs[eff_offset : eff_offset + eff_limit]
     else:
-        page_runs = runs[eff_offset:] if eff_offset > 0 else runs
+        page_slice = all_runs[eff_offset:] if eff_offset > 0 else all_runs
+    page_runs = [dict(r) for r in page_slice]
     has_more = (eff_offset + len(page_runs)) < total
 
     runs_dir = (root / (cfg.get("runs_dir") or "runs")).resolve()
@@ -870,48 +1128,18 @@ def collect_runs_payload(
                 if isinstance(extra_m, dict) and _is_finite_num(extra_m.get("mfu")) and "mfu" not in r:
                     r["mfu"] = float(extra_m["mfu"])
 
-    # Attach downsampled metric curves for top + newest runs
-    curves: Dict[str, Any] = {}
-    selected_ids: List[str] = []
-    for r in runs[:max_curves]:
-        selected_ids.append(r["run_id"])
-    newest = sorted(runs, key=lambda r: r.get("created_ts") or 0.0, reverse=True)
-    for r in newest[:max_curves]:
-        if r["run_id"] not in selected_ids and len(selected_ids) < max_curves:
-            selected_ids.append(r["run_id"])
-
-    for rid in selected_ids:
-        try:
-            c = compute_run_curve(root, cfg, rid, points=curve_points)
-            if c.get("series"):
-                curves[rid] = c["series"]
-        except _RpcError:
-            pass
-
-    discrepancies = [
-        {
-            "run_id": r["run_id"],
-            "name": r["name"],
-            "evaluator": r["metric_value"],
-            "trainer": r["trainer_reported_value"],
-            "delta": r["discrepancy"],
-        }
-        for r in runs
-        if r.get("independently_scored") and _is_finite_num(r.get("discrepancy")) and abs(float(r["discrepancy"])) > 1e-6
-    ]
-
     payload = {
         "ok": True,
-        "metric": {"name": m_name, "direction": m_dir},
+        "metric": base["metric"],
         "total_runs": total,
         "total": total,
         "limit": eff_limit,
         "offset": eff_offset,
         "has_more": has_more,
         "runs": page_runs,
-        "pareto_frontier": pareto,
-        "curves": curves,
-        "discrepancies": discrepancies,
+        "pareto_frontier": base["pareto_frontier"],
+        "curves": base["curves"],
+        "discrepancies": base["discrepancies"],
     }
     return _scrub_obj(payload, cfg, redact_paths=False)
 
@@ -1950,11 +2178,57 @@ def collect_sysmetrics_payload(
     if _is_reparse_or_symlink(sm_file):
         return HTTPStatus.FORBIDDEN, {"ok": False, "error": "system_metrics.jsonl symlink/reparse point rejected"}
 
-    from .sysmetrics import load_system_metrics
-    eff_pts = max(10, min(1000, int(max_points)))
-    res = load_system_metrics(rdir, max_points=eff_pts)
+    eff_pts = max(10, min(5000, int(max_points)))
+    max_sm_bytes = 4 * 1024 * 1024
+    max_sm_rows = 5000
+    rows = _read_jsonl_safe(
+        sm_file,
+        max_bytes=max_sm_bytes,
+        max_rows=max_sm_rows,
+        base_dir=rdir,
+        root=root_res,
+        cfg=cfg,
+    )
+    if not rows:
+        res: Dict[str, Any] = {"run_id": rdir.name, "count": 0, "points": [], "summary": {}}
+    else:
+        gpu_u = [float(r["gpu_util_pct"]) for r in rows if _is_finite_num(r.get("gpu_util_pct"))]
+        vram_u = [float(r["gpu_vram_used_mb"]) for r in rows if _is_finite_num(r.get("gpu_vram_used_mb"))]
+        pwr = [float(r["gpu_power_w"]) for r in rows if _is_finite_num(r.get("gpu_power_w"))]
+        ram_u = [float(r["ram_used_mb"]) for r in rows if _is_finite_num(r.get("ram_used_mb"))]
+        summary = {
+            "samples": len(rows),
+            "gpu_util_mean_pct": round(sum(gpu_u) / len(gpu_u), 1) if gpu_u else None,
+            "gpu_vram_peak_mb": round(max(vram_u), 1) if vram_u else None,
+            "gpu_power_mean_w": round(sum(pwr) / len(pwr), 1) if pwr else None,
+            "gpu_energy_j": rows[-1].get("gpu_energy_j"),
+            "gpu_energy_kwh": rows[-1].get("gpu_energy_kwh"),
+            "ram_peak_mb": round(max(ram_u), 1) if ram_u else None,
+        }
+        if len(rows) > eff_pts:
+            stride = max(1, len(rows) // eff_pts)
+            sampled = rows[::stride]
+            if sampled[-1] is not rows[-1]:
+                sampled.append(rows[-1])
+        else:
+            sampled = rows
+        res = {"run_id": rdir.name, "count": len(rows), "points": sampled, "summary": summary}
     payload = {"ok": True, "available_runs": available_runs, **res}
     return HTTPStatus.OK, _scrub_obj(payload, cfg, redact_paths=False)
+
+
+def _call_sweep_ro(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Invoke a `sweep` query function with `read_only=True` when supported, safely falling back otherwise."""
+    try:
+        sig = inspect.signature(fn)
+        if "read_only" in sig.parameters:
+            return fn(*args, read_only=True, **kwargs)
+    except (TypeError, ValueError):
+        pass
+    try:
+        return fn(*args, read_only=True, **kwargs)
+    except TypeError:
+        return fn(*args, **kwargs)
 
 
 def collect_sweeps_payload(
@@ -1975,7 +2249,7 @@ def collect_sweeps_payload(
     from .sweep import compute_param_importance, get_sweep_status, list_sweeps
 
     if not sweep_id or not str(sweep_id).strip():
-        sweeps = list_sweeps(root_res)
+        sweeps = _call_sweep_ro(list_sweeps, root_res)
         return HTTPStatus.OK, _scrub_obj({"ok": True, "count": len(sweeps), "sweeps": sweeps}, cfg, redact_paths=False)
 
     sid = str(sweep_id).strip()
@@ -1983,8 +2257,8 @@ def collect_sweeps_payload(
         return HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid sweep_id rejected: {sid!r}"}
 
     try:
-        status = get_sweep_status(root_res, sid)
-        importance = compute_param_importance(root_res, sid, baseline_quantile=float(baseline_quantile))
+        status = _call_sweep_ro(get_sweep_status, root_res, sid)
+        importance = _call_sweep_ro(compute_param_importance, root_res, sid, baseline_quantile=float(baseline_quantile))
     except KeyError:
         return HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Sweep not found: {sid!r}"}
 
@@ -2216,6 +2490,50 @@ def _collect_static_visual_artifacts(root: Path, cfg: Dict[str, Any], runs: List
     return out
 
 
+def _collect_static_extra_panels(root: Path, cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Collect scrubbed `tables`, `sweeps`, `genai_traces`, and `sysmetrics` summaries for static exports."""
+    _, tables_obj = collect_tables_payload(root)
+    _, sys_obj = collect_sysmetrics_payload(root, max_points=200)
+    _, sweeps_list_obj = collect_sweeps_payload(root)
+    sweeps_items = sweeps_list_obj.get("sweeps") if isinstance(sweeps_list_obj, dict) else []
+    selected_sweep: Optional[Dict[str, Any]] = None
+    if isinstance(sweeps_items, list) and sweeps_items and isinstance(sweeps_items[0], dict):
+        first_sid = str(sweeps_items[0].get("sweep_id") or "").strip()
+        if first_sid:
+            st_sw, det_sw = collect_sweeps_payload(root, sweep_id=first_sid)
+            if st_sw == HTTPStatus.OK:
+                selected_sweep = det_sw
+    sweeps_bundle = {
+        "ok": True,
+        "count": len(sweeps_items) if isinstance(sweeps_items, list) else 0,
+        "sweeps": sweeps_items[:50] if isinstance(sweeps_items, list) else [],
+        "selected": selected_sweep,
+    }
+
+    _, traces_list_obj = collect_genai_traces_payload(root, limit=50)
+    traces_items = traces_list_obj.get("traces") if isinstance(traces_list_obj, dict) else []
+    selected_trace: Optional[Dict[str, Any]] = None
+    if isinstance(traces_items, list) and traces_items and isinstance(traces_items[0], dict):
+        first_tid = str(traces_items[0].get("trace_id") or "").strip()
+        if first_tid:
+            st_tr, det_tr = collect_genai_traces_payload(root, trace_id=first_tid)
+            if st_tr == HTTPStatus.OK:
+                selected_trace = det_tr
+    genai_bundle = {
+        "ok": True,
+        "count": len(traces_items) if isinstance(traces_items, list) else 0,
+        "traces": traces_items[:50] if isinstance(traces_items, list) else [],
+        "selected": selected_trace,
+    }
+
+    return {
+        "tables": _scrub_obj(tables_obj, cfg, redact_paths=False),
+        "sweeps": _scrub_obj(sweeps_bundle, cfg, redact_paths=False),
+        "genai_traces": _scrub_obj(genai_bundle, cfg, redact_paths=False),
+        "sysmetrics": _scrub_obj(sys_obj, cfg, redact_paths=False),
+    }
+
+
 def export_static_html(root: Path, out_path: Path) -> Dict[str, Any]:
     """Export a frozen, self-contained offline HTML dashboard artifact to `out_path`."""
     root = Path(root).resolve()
@@ -2225,6 +2543,7 @@ def export_static_html(root: Path, out_path: Path) -> Dict[str, Any]:
         out_p = (root / out_p).resolve()
     runs_payload = collect_runs_payload(root)
     static_artifacts = _collect_static_visual_artifacts(root, cfg, runs_payload.get("runs") or [])
+    extras = _collect_static_extra_panels(root, cfg)
     snapshot = {
         "state": _scrub_obj(collect_dashboard_state(root), cfg, redact_paths=False),
         "runs": _scrub_obj(runs_payload, cfg, redact_paths=False),
@@ -2232,6 +2551,10 @@ def export_static_html(root: Path, out_path: Path) -> Dict[str, Any]:
         "compliance": _scrub_obj(collect_compliance_payload(root), cfg, redact_paths=False),
         "radar": _scrub_obj(collect_radar_payload(root), cfg, redact_paths=False),
         "models": _scrub_obj(collect_models_payload(root), cfg, redact_paths=False),
+        "tables": extras["tables"],
+        "sweeps": extras["sweeps"],
+        "genai_traces": extras["genai_traces"],
+        "sysmetrics": extras["sysmetrics"],
         "static_artifacts": static_artifacts,
     }
     html_doc = render_dashboard_html(root, static_snapshot=snapshot)
@@ -2272,6 +2595,7 @@ def export_static_site(
 
     runs_payload = collect_runs_payload(root)
     static_artifacts = _collect_static_visual_artifacts(root, cfg, runs_payload.get("runs") or [])
+    extras = _collect_static_extra_panels(root, cfg)
     snapshot = {
         "state": _scrub_obj(collect_dashboard_state(root), cfg, redact_paths=False),
         "runs": _scrub_obj(runs_payload, cfg, redact_paths=False),
@@ -2279,6 +2603,10 @@ def export_static_site(
         "compliance": _scrub_obj(collect_compliance_payload(root), cfg, redact_paths=False),
         "radar": _scrub_obj(collect_radar_payload(root), cfg, redact_paths=False),
         "models": _scrub_obj(collect_models_payload(root), cfg, redact_paths=False),
+        "tables": extras["tables"],
+        "sweeps": extras["sweeps"],
+        "genai_traces": extras["genai_traces"],
+        "sysmetrics": extras["sysmetrics"],
         "static_artifacts": static_artifacts,
     }
     html_doc = render_dashboard_html(root, static_snapshot=snapshot)
@@ -2510,6 +2838,8 @@ def _apply_control_action(root: Path, body: Dict[str, Any]) -> Tuple[int, Dict[s
 
 
 _MAX_SSE_CLIENTS = 16
+_MAX_CONCURRENT_REQUESTS = 64
+_MAX_OTLP_POSTS_PER_MIN = 120
 _SSE_HISTORY_MAXLEN = 64
 _MAX_OTLP_BODY_BYTES = 4 * 1024 * 1024
 
@@ -2581,6 +2911,10 @@ class _DashboardServer(ThreadingHTTPServer):
         self._sse_history_lock = threading.Lock()
         self._sse_seq = 0
         self._sse_history: "collections.OrderedDict[str, collections.deque]" = collections.OrderedDict()
+        self._req_sem = threading.BoundedSemaphore(_MAX_CONCURRENT_REQUESTS)
+        self._otlp_rate_lock = threading.Lock()
+        self._otlp_post_ts: "collections.deque[float]" = collections.deque()
+        self.max_otlp_posts_per_min = _MAX_OTLP_POSTS_PER_MIN
         # In-memory-only 256-bit CSPRNG token when interactive=True (NEVER written to disk/logs/env)
         if self.interactive:
             tok = str(control_token).strip() if isinstance(control_token, str) and control_token.strip() else secrets.token_urlsafe(32)
@@ -2588,6 +2922,18 @@ class _DashboardServer(ThreadingHTTPServer):
         else:
             self._control_token = None
         super().__init__(server_address, handler_cls)
+
+    def allow_otlp_post(self) -> bool:
+        """Sliding 60s window rate limiter for `POST /v1/traces` (120 POSTs/min)."""
+        now = time.monotonic()
+        cutoff = now - 60.0
+        with self._otlp_rate_lock:
+            while self._otlp_post_ts and self._otlp_post_ts[0] < cutoff:
+                self._otlp_post_ts.popleft()
+            if len(self._otlp_post_ts) >= self.max_otlp_posts_per_min:
+                return False
+            self._otlp_post_ts.append(now)
+            return True
 
     def _get_history_deque_locked(self, root_key: str) -> "collections.deque":
         dq = self._sse_history.get(root_key)
@@ -2719,7 +3065,29 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _run_bounded(self, fn: Any) -> None:
+        """Enforce bounded concurrent request handlers (returning 503 if saturated)."""
+        sem: Optional[threading.BoundedSemaphore] = getattr(self.server, "_req_sem", None)
+        if sem is not None:
+            if not sem.acquire(blocking=False):
+                self.close_connection = True
+                self._send_json(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    {"ok": False, "error": f"Server busy (max {_MAX_CONCURRENT_REQUESTS} concurrent requests)"},
+                    extra_headers={"Retry-After": "2", "Connection": "close"},
+                )
+                return
+            try:
+                fn()
+            finally:
+                sem.release()
+            return
+        fn()
+
     def _method_not_allowed(self) -> None:
+        self._run_bounded(self._do_method_not_allowed)
+
+    def _do_method_not_allowed(self) -> None:
         if not self._check_host_header():
             return
         self._send_json(
@@ -2734,6 +3102,35 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(
                 HTTPStatus.FORBIDDEN,
                 {"ok": False, "error": "OTLP /v1/traces collector is strictly loopback-only"},
+            )
+            return
+        # CSRF defense: reject cross-origin Origin headers on POST /v1/traces
+        origin_hdr = self.headers.get("Origin")
+        if origin_hdr is not None:
+            bound_host = getattr(self.server, "bound_host", "127.0.0.1")
+            srv_addr = self.server.server_address
+            bound_port: Optional[int] = int(srv_addr[1]) if isinstance(srv_addr, tuple) and len(srv_addr) >= 2 else None
+            if not _is_allowed_origin_header(origin_hdr, bound_host=bound_host, bound_port=bound_port):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "Forbidden cross-origin Origin header on POST /v1/traces"},
+                )
+                return
+        # Require application/json Content-Type (blocks HTML form / text/plain CSRF)
+        ctype = (self.headers.get("Content-Type") or "").strip().lower()
+        if not (ctype == "application/json" or ctype.startswith("application/json;")):
+            self._send_json(
+                HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                {"ok": False, "error": "POST /v1/traces requires Content-Type: application/json"},
+            )
+            return
+        # Per-minute rate limit (120 POSTs/min)
+        allow_fn = getattr(self.server, "allow_otlp_post", None)
+        if callable(allow_fn) and not allow_fn():
+            self._send_json(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {"ok": False, "error": "Rate limit exceeded on POST /v1/traces (120/min)"},
+                extra_headers={"Retry-After": "60"},
             )
             return
         target_root = self._resolve_active_root(qs)
@@ -2758,13 +3155,23 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         try:
             raw_body = self.rfile.read(clen)
             if (self.headers.get("Content-Encoding") or "").strip().lower() == "gzip":
-                raw_body = gzip.decompress(raw_body)
-                if len(raw_body) > _MAX_OTLP_BODY_BYTES:
+                try:
+                    decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    out_bytes = decomp.decompress(raw_body, _MAX_OTLP_BODY_BYTES + 1)
+                    if len(out_bytes) <= _MAX_OTLP_BODY_BYTES and not decomp.unconsumed_tail:
+                        out_bytes += decomp.flush(_MAX_OTLP_BODY_BYTES + 1 - len(out_bytes))
+                except zlib.error as ze:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid gzip OTLP payload: {ze}"})
+                    return
+                if decomp.unconsumed_tail or len(out_bytes) > _MAX_OTLP_BODY_BYTES:
+                    self.close_connection = True
                     self._send_json(
                         HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                         {"ok": False, "error": f"Decompressed OTLP payload exceeds {_MAX_OTLP_BODY_BYTES} byte (4 MiB) cap"},
+                        extra_headers={"Connection": "close"},
                     )
                     return
+                raw_body = out_bytes
             body_obj = _safe_json_loads(raw_body, max_bytes=_MAX_OTLP_BODY_BYTES)
         except (OSError, UnicodeDecodeError, ValueError, RecursionError, EOFError) as e:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid OTLP JSON payload: {e}"})
@@ -2780,6 +3187,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.OK, res)
 
     def do_POST(self) -> None:  # noqa: N802
+        self._run_bounded(self._do_post_impl)
+
+    def _do_post_impl(self) -> None:
         if not self._check_host_header():
             return
         parsed = urllib.parse.urlsplit(self.path)
@@ -2885,6 +3295,9 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         return root_p
 
     def do_GET(self) -> None:  # noqa: N802
+        self._run_bounded(self._do_get_impl)
+
+    def _do_get_impl(self) -> None:
         if not self._check_host_header():
             return
         parsed = urllib.parse.urlsplit(self.path)
@@ -3115,32 +3528,44 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown endpoint: {route}"})
 
     def _sse_client_disconnected(self, wait_s: float, stop_ev: threading.Event) -> bool:
-        """Sleep up to `wait_s` while polling socket EOF via `select.select` (<1s slot release on disconnect)."""
+        """Sleep up to `wait_s` while polling socket EOF via `selectors.DefaultSelector` (no POSIX 1024 FD cap)."""
         deadline = time.monotonic() + max(0.05, float(wait_s))
         conn = self.connection
-        while not stop_ev.is_set():
-            rem = deadline - time.monotonic()
-            if rem <= 0.0:
-                return False
-            slice_s = min(0.25, rem)
+        try:
+            sel = selectors.DefaultSelector()
+        except OSError:
+            return True
+        try:
             try:
-                rlist, _, xlist = select.select([conn], [], [conn], slice_s)
-            except (OSError, ValueError):
+                sel.register(conn, selectors.EVENT_READ)
+            except (OSError, ValueError, KeyError):
                 return True
-            if xlist:
-                return True
-            if rlist:
+            while not stop_ev.is_set():
+                rem = deadline - time.monotonic()
+                if rem <= 0.0:
+                    return False
+                slice_s = min(0.25, rem)
                 try:
-                    peeked = conn.recv(1, socket.MSG_PEEK)
-                    if not peeked:
-                        return True
-                    # Drain unexpected client bytes if any without blocking
-                    conn.recv(256)
-                except BlockingIOError:
-                    pass
-                except OSError:
+                    events = sel.select(timeout=slice_s)
+                except (OSError, ValueError):
                     return True
-        return True
+                if events:
+                    try:
+                        peeked = conn.recv(1, socket.MSG_PEEK)
+                        if not peeked:
+                            return True
+                        # Drain unexpected client bytes if any without blocking
+                        conn.recv(256)
+                    except BlockingIOError:
+                        pass
+                    except OSError:
+                        return True
+            return True
+        finally:
+            try:
+                sel.close()
+            except OSError:
+                pass
 
     def _handle_sse(self, root: Path, qs: Dict[str, List[str]]) -> None:
         once = (qs.get("once") or [""])[0] in ("1", "true", "yes")

@@ -28,13 +28,16 @@ Implements Pillar 6 of nn-training-harness v7.0.0:
 from __future__ import annotations
 
 import argparse
+import base64
 import csv
 import datetime
 import hashlib
+import hmac
 import json
 import os
 import posixpath
 import re
+import secrets
 import sys
 import tarfile
 import tempfile
@@ -144,8 +147,48 @@ _EXTRACT_CHUNK_BYTES = 65536  # 64 KiB streaming read/hash chunks
 # PII detection patterns (applied on top of `_scrub` secret & sealed-path scrubbers)
 _EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z])")
 _SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
+_SSN_CONTEXT_RE = re.compile(
+    r"(\b(?:ssn|social[\s_-]*security(?:\s*(?:number|no|num|#))?)\s*[:=#]?\s*['\"]?)(\d{9})\b",
+    re.I,
+)
 _PHONE_RE = re.compile(r"(?<!\w)(?:\+?1[-.\s])?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}(?!\w)")
-_CARD_RE = re.compile(r"\b(?:\d{4}[-\s]){3}\d{4}\b")
+_INTL_PHONE_RE = re.compile(
+    r"(?<![\w+])\+[1-9]\d{0,2}[\s.-]?\(?\d{1,4}\)?(?:[\s.-]?\(?\d{2,4}\)?){2,4}(?!\w)"
+)
+_SIGNED_FLOAT_RE = re.compile(r"^\+\d+\.\d+$")
+_IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b")
+_CARD_RE = re.compile(
+    r"(?<!\d)(?:"
+    r"(?:\d{4}[-\s]){3}\d{4}|"
+    r"3[47]\d{2}[-\s]\d{6}[-\s]\d{5}|"
+    r"4\d{15}|"
+    r"5[1-5]\d{14}|"
+    r"2(?:22[1-9]|2[3-9]\d|[3-6]\d{2}|7[01]\d|720)\d{12}|"
+    r"3[47]\d{13}|"
+    r"6(?:011|5\d{2})\d{12}"
+    r")(?!\d)"
+)
+
+_EU_AI_ACT_DISCLAIMER = "Technical evidence artifact only; does not constitute legal conformity assessment."
+_SUBGROUP_PLACEHOLDER_STRINGS = frozenset({
+    "none",
+    "n/a",
+    "na",
+    "tbd",
+    "todo",
+    "nil",
+    "null",
+    "pending",
+    "unknown",
+    "placeholder",
+    "pass",
+    "ok",
+    "yes",
+    "true",
+    "-",
+    "--",
+    "...",
+})
 
 # Files that are expected to contain armored public/signature material rather than raw private keys
 _SKIP_PII_SCAN_SUFFIXES = (".sig",)
@@ -177,14 +220,31 @@ def _scrub_card_match(m: Any) -> str:
     return raw
 
 
+def _is_valid_intl_phone(raw: str) -> bool:
+    if _SIGNED_FLOAT_RE.match(raw):
+        return False
+    digits = re.sub(r"\D", "", raw)
+    return 8 <= len(digits) <= 15
+
+
+def _scrub_intl_phone_match(m: Any) -> str:
+    raw = m.group(0)
+    if _is_valid_intl_phone(raw):
+        return "[REDACTED_PII_PHONE]"
+    return raw
+
+
 def scrub_pii_text(text: str) -> str:
-    """Redact common raw PII markers (emails with TLD, US SSNs, phone numbers, Luhn card numbers)."""
+    """Redact common raw PII markers (emails, US/contextual SSNs, US & intl phones, IBANs, Luhn payment cards)."""
     out = str(text or "")
     if not out:
         return ""
     out = _EMAIL_RE.sub("[REDACTED_PII_EMAIL]", out)
     out = _SSN_RE.sub("[REDACTED_PII_SSN]", out)
+    out = _SSN_CONTEXT_RE.sub(r"\1[REDACTED_PII_SSN]", out)
+    out = _IBAN_RE.sub("[REDACTED_PII_IBAN]", out)
     out = _CARD_RE.sub(_scrub_card_match, out)
+    out = _INTL_PHONE_RE.sub(_scrub_intl_phone_match, out)
     out = _PHONE_RE.sub("[REDACTED_PII_PHONE]", out)
     return out
 
@@ -200,25 +260,32 @@ def scrub_pii_and_secrets_text(
     return scrub_pii_text(out)
 
 
+def _apply_pii_scrub_recursive(obj: Any, *, _depth: int = 0, max_depth: int = 64) -> Any:
+    if _depth > max_depth:
+        return "[REDACTED_MAX_DEPTH]"
+    if isinstance(obj, str):
+        return scrub_pii_text(obj)
+    if isinstance(obj, list):
+        return [_apply_pii_scrub_recursive(x, _depth=_depth + 1, max_depth=max_depth) for x in obj]
+    if isinstance(obj, tuple):
+        return [_apply_pii_scrub_recursive(x, _depth=_depth + 1, max_depth=max_depth) for x in obj]
+    if isinstance(obj, dict):
+        return {
+            scrub_pii_text(str(k)): _apply_pii_scrub_recursive(v, _depth=_depth + 1, max_depth=max_depth)
+            for k, v in obj.items()
+        }
+    return obj
+
+
 def scrub_pii_and_secrets_obj(
     obj: Any,
     cfg: Optional[Dict[str, Any]] = None,
     *,
-    redact_paths: bool = False,
+    redact_paths: bool = True,
 ) -> Any:
-    """Recursively scrub secrets and PII from nested JSON-like objects."""
-    if isinstance(obj, str):
-        return scrub_pii_and_secrets_text(obj, cfg, redact_paths=redact_paths)
-    if isinstance(obj, list):
-        return [scrub_pii_and_secrets_obj(x, cfg, redact_paths=redact_paths) for x in obj]
-    if isinstance(obj, tuple):
-        return [scrub_pii_and_secrets_obj(x, cfg, redact_paths=redact_paths) for x in obj]
-    if isinstance(obj, dict):
-        return {
-            str(k): scrub_pii_and_secrets_obj(v, cfg, redact_paths=redact_paths)
-            for k, v in obj.items()
-        }
-    return obj
+    """Recursively scrub secrets/sealed paths (`_scrub.scrub_obj`) AND PII (`scrub_pii_text`) across keys and values."""
+    secret_clean = _scrub.scrub_obj(obj, cfg, redact_paths=redact_paths)
+    return _apply_pii_scrub_recursive(secret_clean)
 
 
 def detect_pii_or_secrets(text: str) -> List[str]:
@@ -242,15 +309,53 @@ def detect_pii_or_secrets(text: str) -> List[str]:
                 break
     if _EMAIL_RE.search(s):
         findings.append("raw_email_pii")
-    if _SSN_RE.search(s):
+    if _SSN_RE.search(s) or _SSN_CONTEXT_RE.search(s):
         findings.append("raw_ssn_pii")
-    if _PHONE_RE.search(s):
+    if _IBAN_RE.search(s):
+        findings.append("raw_iban_pii")
+    has_intl_phone = any(_is_valid_intl_phone(m.group(0)) for m in _INTL_PHONE_RE.finditer(s))
+    if has_intl_phone or _PHONE_RE.search(s):
         findings.append("raw_phone_pii")
     for m in _CARD_RE.finditer(s):
         if _luhn_valid(re.sub(r"\D", "", m.group(0))):
             findings.append("raw_card_pii")
             break
     return findings
+
+
+# --------------------------------------------------------------------------- GDPR Art. 17 Salted Commitments
+
+def make_salted_commitment(payload: Any) -> Dict[str, str]:
+    """Create a GDPR Art. 17 crypto-shreddable 128-bit salted SHA-256 commitment over `payload`.
+
+    Deleting the off-chain `salt_hex` and raw `payload` satisfies right-to-erasure without
+    mutating or breaking append-only integrity hash chains.
+    """
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    salt_hex = secrets.token_hex(16)
+    digest = hashlib.sha256(
+        b"nn-gdpr-art17-commitment-v1\x00" + bytes.fromhex(salt_hex) + b"\x00" + canonical
+    ).hexdigest()
+    return {"salt_hex": salt_hex, "commitment_sha256": digest}
+
+
+def verify_salted_commitment(payload: Any, salt_hex: str, commitment_sha256: str) -> bool:
+    """Verify `payload` against a GDPR Art. 17 salted commitment in constant time."""
+    if not isinstance(salt_hex, str) or not isinstance(commitment_sha256, str):
+        return False
+    s_hex = salt_hex.strip().lower()
+    c_hex = commitment_sha256.strip().lower()
+    if len(s_hex) < 32 or len(c_hex) != 64:
+        return False
+    try:
+        salt_bytes = bytes.fromhex(s_hex)
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    except (ValueError, TypeError):
+        return False
+    expected = hashlib.sha256(
+        b"nn-gdpr-art17-commitment-v1\x00" + salt_bytes + b"\x00" + canonical
+    ).hexdigest()
+    return hmac.compare_digest(expected, c_hex)
 
 
 # --------------------------------------------------------------------------- order-independent Merkle commitments
@@ -577,48 +682,81 @@ def _validate_responsible_signoff(signoff: Any) -> Tuple[bool, Optional[Dict[str
     return True, normalized, []
 
 
+def _is_substantive_text(val: str, *, min_len: int = 10) -> bool:
+    t = str(val or "").strip()
+    if len(t) < min_len:
+        return False
+    if t.lower() in _SUBGROUP_PLACEHOLDER_STRINGS:
+        return False
+    if all(ch in ".-_=*/? \t\r\n" for ch in t):
+        return False
+    return True
+
+
+def _has_substantive_subgroup_record(obj: Any, *, _depth: int = 0) -> bool:
+    if _depth > 16 or obj is None or isinstance(obj, bool):
+        return False
+    if isinstance(obj, (int, float)):
+        return _common.is_finite_real(obj)
+    if isinstance(obj, str):
+        return _is_substantive_text(obj, min_len=10)
+    if isinstance(obj, (list, tuple)):
+        return any(_has_substantive_subgroup_record(item, _depth=_depth + 1) for item in obj)
+    if isinstance(obj, dict):
+        meta_keys = frozenset({"documented", "present", "verified", "ok", "status", "checked"})
+        for k, v in obj.items():
+            if str(k).strip().lower() in meta_keys:
+                continue
+            if _has_substantive_subgroup_record(v, _depth=_depth + 1):
+                return True
+        return False
+    return False
+
+
 def _validate_subgroup_evidence(subgroup_evidence: Any) -> Tuple[bool, List[str]]:
     """Validate Annex IV points 2(g), 3 & 4 subgroup performance & known-limitations evidence."""
     if subgroup_evidence is None or isinstance(subgroup_evidence, bool):
         return False, ["subgroup_evidence missing (Annex IV points 2(g), 3 & 4 require subgroup performance & limitations evidence)"]
     if isinstance(subgroup_evidence, str):
-        if subgroup_evidence.strip():
+        if _is_substantive_text(subgroup_evidence, min_len=10):
             return True, []
-        return False, ["subgroup_evidence string is empty"]
+        return False, ["subgroup_evidence string is empty, too short (<10 chars), or a placeholder"]
     if isinstance(subgroup_evidence, (list, tuple)):
-        non_empty = [
-            item for item in subgroup_evidence
-            if item is not None and item is not False and (not isinstance(item, (str, dict, list, tuple)) or bool(item))
-        ]
-        if non_empty:
+        if any(_has_substantive_subgroup_record(item) for item in subgroup_evidence):
             return True, []
-        return False, ["subgroup_evidence list is empty"]
+        return False, ["subgroup_evidence list contains no substantive subgroup slice or metric records"]
     if isinstance(subgroup_evidence, dict):
         if not subgroup_evidence:
             return False, ["subgroup_evidence object is empty"]
         if subgroup_evidence.get("documented") is False or subgroup_evidence.get("present") is False:
             return False, ["subgroup_evidence explicitly marked as not documented"]
-        # Reject dicts whose only entries are empty subgroup containers
-        substantive = False
-        for k, v in subgroup_evidence.items():
-            if k in ("documented", "present"):
-                if v is True:
-                    substantive = True
-                continue
-            if v is None or v is False:
-                continue
-            if isinstance(v, (str, list, tuple, dict)):
-                if isinstance(v, str):
-                    if v.strip():
-                        substantive = True
-                elif len(v) > 0:
-                    substantive = True
-            else:
-                substantive = True
-        if substantive:
+        if _has_substantive_subgroup_record(subgroup_evidence):
             return True, []
-        return False, ["subgroup_evidence contains no non-empty subgroup metrics or limitations records"]
+        return False, ["subgroup_evidence contains no actual subgroup slice, metric, or limitation entries"]
     return False, [f"unsupported subgroup_evidence type: {type(subgroup_evidence).__name__}"]
+
+
+def _validate_statutory_evidence(evidence: Any, label: str) -> Tuple[bool, List[str]]:
+    """Validate non-trivial statutory compliance evidence for GPAI, Art. 50 transparency, AI literacy, or deployer duties."""
+    if evidence is None or isinstance(evidence, bool):
+        return False, [f"{label} missing"]
+    if isinstance(evidence, str):
+        if _is_substantive_text(evidence, min_len=10):
+            return True, []
+        return False, [f"{label} string is empty, too short (<10 chars), or a placeholder"]
+    if isinstance(evidence, (list, tuple)):
+        if any(_has_substantive_subgroup_record(item) for item in evidence):
+            return True, []
+        return False, [f"{label} list contains no substantive records"]
+    if isinstance(evidence, dict):
+        if not evidence:
+            return False, [f"{label} object is empty"]
+        if evidence.get("documented") is False or evidence.get("present") is False:
+            return False, [f"{label} explicitly marked as not documented"]
+        if _has_substantive_subgroup_record(evidence):
+            return True, []
+        return False, [f"{label} contains no substantive evidence fields"]
+    return False, [f"unsupported {label} type: {type(evidence).__name__}"]
 
 
 def evaluate_eu_ai_act_applicability(
@@ -629,21 +767,30 @@ def evaluate_eu_ai_act_applicability(
     as_of_date: Optional[Any] = None,
     responsible_signoff: Optional[Dict[str, Any]] = None,
     subgroup_evidence: Optional[Any] = None,
+    statutory_evidence: Optional[Any] = None,
+    deployer_evidence: Optional[Dict[str, Any]] = None,
+    art50_subclause: str = "art50_2",
+    is_sme_or_smc: bool = False,
 ) -> Dict[str, Any]:
     """Evaluate EU AI Act applicability under Regulation (EU) 2026/1744 ('Digital Omnibus on AI').
 
     Reflects Official Journal 2026-07-24 (effective 2026-07-27) statutory timelines:
       - `research_only`: exempt under Art. 2(6)/(8) unless placed on market / put into service.
       - `prohibited_practices` & `ai_literacy`: effective 2025-02-02.
-      - `gpai` (Annex XI): effective 2025-08-02.
-      - `transparency_art50` (Art. 50(2)): effective 2026-08-02 (pre-existing systems transitional deadline 2026-12-02).
+      - `gpai` (Annex XI): effective 2025-08-02 (transitional 2027-08-02 for pre-existing models).
+      - `transparency_art50`:
+        - Art. 50(2) synthetic-content marking: effective 2026-08-02; pre-existing systems granted
+          transitional deadline until 2026-12-02 under Art. 111(4) / Regulation (EU) 2026/1744.
+        - Art. 50(1)/(3)/(4) disclosures: effective 2026-08-02 (no Art. 111(4) transitional extension).
       - `high_risk_annex_iii` (Art. 6(2)): deferred to 2027-12-02.
       - `high_risk_annex_i` (Art. 6(1)): deferred to 2028-08-02.
 
-    Enforces Annex IV points 2(g), 3 & 4 evidence ownership: for `high_risk_annex_iii` and
-    `high_risk_annex_i`, automated metrics alone CANNOT produce `status="compliant"` without
-    BOTH a dated human `responsible_signoff` (`signer_name`, `role`, `signed_at`) AND
-    `subgroup_evidence`.
+    Differentiates `actor_role`:
+      - `provider` / `product_manufacturer`: checks Annex IV human sign-off & subgroup evidence
+        (noting SME/SMC simplified documentation availability under Regulation (EU) 2026/1744).
+      - `deployer`: checks Art. 26 human oversight / log retention (`deployer_art26_oversight`) and
+        Art. 27 Fundamental Rights Impact Assessment (`deployer_art27_fria`).
+    Never emits `ok=True` / `status="compliant"` when `in_force=True` and statutory evidence is absent.
     """
     cat = str(category or "").strip().lower()
     if cat not in EU_AI_ACT_SCHEDULE:
@@ -655,6 +802,13 @@ def evaluate_eu_ai_act_applicability(
     if role not in EU_AI_ACT_VALID_ROLES:
         raise ValueError(
             f"Unsupported actor_role {actor_role!r}; expected one of {list(EU_AI_ACT_VALID_ROLES)}"
+        )
+
+    subclause = str(art50_subclause or "art50_2").strip().lower()
+    valid_art50_subclauses = ("art50_2", "art50_1", "art50_3", "art50_4", "art50_1_3_4", "disclosure")
+    if subclause not in valid_art50_subclauses:
+        raise ValueError(
+            f"Unsupported art50_subclause {art50_subclause!r}; expected one of {list(valid_art50_subclauses)}"
         )
 
     if as_of_date is None:
@@ -681,11 +835,23 @@ def evaluate_eu_ai_act_applicability(
     transitional_applied = False
     applicable_date_s: Optional[str] = spec["applicable_date"]
     transitional_deadline_s: Optional[str] = spec["transitional_deadline"]
-    annex_iv_required = bool(spec["annex_iv_required"])
+    annex_iv_required = bool(spec["annex_iv_required"]) and (role != "deployer")
     signoff_ok = False
     signoff_norm: Optional[Dict[str, Any]] = None
     subgroup_ok = False
+    deployer_oversight_ok = False
+    deployer_fria_ok = False
+    statutory_ok = False
     days_until_applicable: Optional[int] = None
+    article_s = str(spec["article"])
+    art50_breakdown: Optional[Dict[str, Any]] = None
+    sme_smc_simplified_docs = bool(role in ("provider", "product_manufacturer") and cat in ("high_risk_annex_iii", "high_risk_annex_i"))
+    sme_smc_note: Optional[str] = (
+        "SMEs and small mid-cap enterprises (SMCs) may use simplified Annex IV technical documentation "
+        "forms under Art. 11(1) as amended by Regulation (EU) 2026/1744."
+        if sme_smc_simplified_docs
+        else None
+    )
 
     if cat == "research_only":
         if market_d is None:
@@ -707,18 +873,51 @@ def evaluate_eu_ai_act_applicability(
         base_d = _parse_iso_date_val(spec["applicable_date"])
         trans_d = _parse_iso_date_val(spec["transitional_deadline"])
         assert base_d is not None and trans_d is not None
-        if market_d is not None and market_d < base_d:
-            eff_d = trans_d
-            transitional_applied = True
-            applicable_date_s = trans_d.isoformat()
+        art50_breakdown = {
+            "selected_subclause": subclause,
+            "art50_2_synthetic_marking": {
+                "general_date": base_d.isoformat(),
+                "transitional_deadline_art111_4": trans_d.isoformat(),
+                "applies_to_preexisting_before": base_d.isoformat(),
+            },
+            "art50_1_3_4_disclosures": {
+                "applicable_date": base_d.isoformat(),
+                "transitional_deadline": None,
+            },
+        }
+        if subclause == "art50_2":
+            article_s = "Art. 50(2) & Art. 111(4) (Synthetic Content Marking)"
+            if market_d is not None and market_d < base_d:
+                eff_d = trans_d
+                transitional_applied = True
+                applicable_date_s = trans_d.isoformat()
+            else:
+                eff_d = base_d
+                applicable_date_s = base_d.isoformat()
         else:
+            article_s = "Art. 50(1)/(3)/(4) (AI Interaction, Emotion/Biometric & Deepfake Disclosures)"
             eff_d = base_d
             applicable_date_s = base_d.isoformat()
+            transitional_deadline_s = None
+            transitional_applied = False
+
         in_force = as_of_d >= eff_d
         deferred = not in_force
         days_until_applicable = max(0, (eff_d - as_of_d).days)
-        status = "applicable" if in_force else "deferred"
-        ok = True
+        ev_key = "art50_2_synthetic_marking_evidence" if subclause == "art50_2" else "art50_disclosure_evidence"
+        statutory_ok, stat_errs = _validate_statutory_evidence(statutory_evidence, ev_key)
+        if not statutory_ok:
+            missing_evidence.append(ev_key)
+            evidence_issues.extend(stat_errs)
+        if statutory_ok:
+            status = "evidence_recorded" if in_force else "deferred"
+            ok = True
+        elif in_force:
+            status = "evidence_required"
+            ok = False
+        else:
+            status = "deferred_missing_evidence"
+            ok = False
     elif cat in ("high_risk_annex_iii", "high_risk_annex_i"):
         parsed_d = _parse_iso_date_val(spec["applicable_date"])
         assert parsed_d is not None
@@ -727,15 +926,37 @@ def evaluate_eu_ai_act_applicability(
         deferred = not in_force
         days_until_applicable = max(0, (eff_d - as_of_d).days)
 
-        signoff_ok, signoff_norm, signoff_errs = _validate_responsible_signoff(responsible_signoff)
-        if not signoff_ok:
-            missing_evidence.append("annex_iv_responsible_person_signoff")
-            evidence_issues.extend(signoff_errs)
+        if role == "deployer":
+            article_s = "Art. 26 (Deployer Human Oversight & Log Retention) & Art. 27 (FRIA)"
+            dep_ev: Dict[str, Any] = {}
+            if isinstance(deployer_evidence, dict):
+                dep_ev.update(deployer_evidence)
+            elif isinstance(statutory_evidence, dict):
+                dep_ev.update(statutory_evidence)
+            ov_val = dep_ev.get("deployer_art26_oversight")
+            if ov_val is None:
+                ov_val = dep_ev.get("art26_oversight")
+            fria_val = dep_ev.get("deployer_art27_fria")
+            if fria_val is None:
+                fria_val = dep_ev.get("art27_fria")
+            deployer_oversight_ok, ov_errs = _validate_statutory_evidence(ov_val, "deployer_art26_oversight")
+            if not deployer_oversight_ok:
+                missing_evidence.append("deployer_art26_oversight")
+                evidence_issues.extend(ov_errs)
+            deployer_fria_ok, fria_errs = _validate_statutory_evidence(fria_val, "deployer_art27_fria")
+            if not deployer_fria_ok:
+                missing_evidence.append("deployer_art27_fria")
+                evidence_issues.extend(fria_errs)
+        else:
+            signoff_ok, signoff_norm, signoff_errs = _validate_responsible_signoff(responsible_signoff)
+            if not signoff_ok:
+                missing_evidence.append("annex_iv_responsible_person_signoff")
+                evidence_issues.extend(signoff_errs)
 
-        subgroup_ok, subgroup_errs = _validate_subgroup_evidence(subgroup_evidence)
-        if not subgroup_ok:
-            missing_evidence.append("annex_iv_subgroup_performance_limitations")
-            evidence_issues.extend(subgroup_errs)
+            subgroup_ok, subgroup_errs = _validate_subgroup_evidence(subgroup_evidence)
+            if not subgroup_ok:
+                missing_evidence.append("annex_iv_subgroup_performance_limitations")
+                evidence_issues.extend(subgroup_errs)
 
         # Automated metrics alone CANNOT produce status="compliant" for Annex III / Annex I high-risk systems!
         if not missing_evidence:
@@ -760,11 +981,35 @@ def evaluate_eu_ai_act_applicability(
         parsed_d = _parse_iso_date_val(spec["applicable_date"])
         assert parsed_d is not None
         eff_d = parsed_d
+        if cat == "gpai" and spec.get("transitional_deadline") and market_d is not None and market_d < parsed_d:
+            trans_gpai = _parse_iso_date_val(spec["transitional_deadline"])
+            if trans_gpai is not None:
+                eff_d = trans_gpai
+                transitional_applied = True
+                applicable_date_s = trans_gpai.isoformat()
         in_force = as_of_d >= eff_d
         deferred = not in_force
         days_until_applicable = max(0, (eff_d - as_of_d).days)
-        status = "applicable" if in_force else "deferred"
-        ok = True
+        ev_key = "gpai_annex_xi_documentation" if cat == "gpai" else "art4_ai_literacy_training_records"
+        statutory_ok, stat_errs = _validate_statutory_evidence(statutory_evidence, ev_key)
+        if not statutory_ok:
+            missing_evidence.append(ev_key)
+            evidence_issues.extend(stat_errs)
+        if statutory_ok:
+            status = "evidence_recorded" if in_force else "deferred"
+            ok = True
+        elif in_force:
+            status = "evidence_required"
+            ok = False
+        else:
+            status = "deferred_missing_evidence"
+            ok = False
+
+    ready_for_enforcement = bool(
+        ok
+        and (not missing_evidence)
+        and status not in ("prohibited", "reclassification_required", "deferred_missing_evidence", "evidence_required", "non_compliant_missing_evidence")
+    )
 
     return {
         "regulation": EU_AI_ACT_OMNIBUS_REGULATION,
@@ -773,7 +1018,7 @@ def evaluate_eu_ai_act_applicability(
         "omnibus_effective_date": EU_AI_ACT_OMNIBUS_EFFECTIVE_DATE,
         "category": cat,
         "actor_role": role,
-        "article": spec["article"],
+        "article": article_s,
         "summary": spec["summary"],
         "as_of_date": as_of_d.isoformat(),
         "market_entry_date": market_d.isoformat() if market_d is not None else None,
@@ -788,13 +1033,22 @@ def evaluate_eu_ai_act_applicability(
         "days_until_applicable": days_until_applicable,
         "status": status,
         "ok": ok,
+        "ready_for_enforcement": ready_for_enforcement,
+        "disclaimer": _EU_AI_ACT_DISCLAIMER,
         "annex_iv_required": annex_iv_required,
         "annex_iv_points": ["2(g)", "3", "4"] if annex_iv_required else [],
-        "automated_metrics_sufficient": not annex_iv_required,
+        "sme_smc_simplified_docs_available": sme_smc_simplified_docs,
+        "is_sme_or_smc": bool(is_sme_or_smc),
+        "sme_smc_note": sme_smc_note,
+        "art50_breakdown": art50_breakdown,
+        "automated_metrics_sufficient": False if (not exempt and cat != "research_only") else True,
         "evidence_ownership": {
             "responsible_signoff_present": signoff_ok,
             "responsible_signoff": signoff_norm,
             "subgroup_evidence_present": subgroup_ok,
+            "deployer_art26_oversight_present": deployer_oversight_ok,
+            "deployer_art27_fria_present": deployer_fria_ok,
+            "statutory_evidence_present": statutory_ok,
         },
         "missing_evidence": missing_evidence,
         "evidence_issues": evidence_issues,
@@ -1012,8 +1266,13 @@ def evaluate_compliance_scorecard(
             "checks": items,
         }
 
+    iso_summary = _summarize("ISO/IEC 42001", iso_checks)
+    iso_summary["controls_checked"] = len(iso_checks)
+    iso_summary["controls_total_annex_a"] = 38
+    iso_summary["coverage_scope"] = "partial_technical_controls_only"
+
     frameworks = {
-        "iso_42001": _summarize("ISO/IEC 42001", iso_checks),
+        "iso_42001": iso_summary,
         "owasp_aisvs": _summarize("OWASP AISVS", aisvs_checks),
         "harness_risk": _summarize("HarnessRisk (6 Operational Phases)", harness_risk_checks),
         "rh_detect": _summarize("RH-Detect Reward-Hacking Defense", rh_detect_checks),
@@ -1049,16 +1308,22 @@ def evaluate_compliance_scorecard(
         as_of_date=eu_cfg.get("as_of_date"),
         responsible_signoff=eff_signoff,
         subgroup_evidence=eff_subgroup,
+        statutory_evidence=eu_cfg.get("statutory_evidence"),
+        deployer_evidence=eu_cfg.get("deployer_evidence"),
+        art50_subclause=str(eu_cfg.get("art50_subclause") or "art50_2"),
+        is_sme_or_smc=bool(eu_cfg.get("is_sme_or_smc", False)),
     )
 
-    # Automated controls alone cannot assert EU AI Act high-risk compliance without Annex IV human evidence
+    # Automated controls alone cannot assert EU AI Act compliance when statutory evidence is missing
     eu_blocks_ok = bool(
-        (eu_applicability["category"] in ("high_risk_annex_iii", "high_risk_annex_i") and eu_applicability["in_force"] and not eu_applicability["ok"])
+        (not eu_applicability["ok"])
+        or bool(eu_applicability.get("missing_evidence"))
         or (eu_applicability["category"] == "prohibited_practices" and eu_applicability["in_force"])
         or (eu_applicability["status"] == "reclassification_required")
     )
     overall_ok = (passed_total == total_checks) and (not eu_blocks_ok)
-    if eu_applicability["annex_iv_required"] and eu_applicability["missing_evidence"]:
+    ready_for_enforcement = bool(overall_ok and eu_applicability.get("ready_for_enforcement"))
+    if eu_applicability.get("missing_evidence"):
         compliance_status = eu_applicability["status"]
     elif overall_ok:
         compliance_status = "compliant" if not eu_applicability["exempt"] else "exempt_research_checks_passed"
@@ -1070,10 +1335,15 @@ def evaluate_compliance_scorecard(
         "harness_version": VERSION,
         "generated_at": _common.iso_now(),
         "ok": overall_ok,
+        "ready_for_enforcement": ready_for_enforcement,
+        "disclaimer": _EU_AI_ACT_DISCLAIMER,
         "compliance_status": compliance_status,
         "passed_checks": passed_total,
         "total_checks": total_checks,
         "score_pct": score_pct,
+        "controls_checked": iso_summary["controls_checked"],
+        "controls_total_annex_a": iso_summary["controls_total_annex_a"],
+        "coverage_scope": iso_summary["coverage_scope"],
         "chain_tip": chain_tip,
         "freeze_hash": freeze_hash,
         "frameworks": frameworks,
@@ -1745,6 +2015,186 @@ def verify_capsule(
     finally:
         if extract_ctx is not None:
             extract_ctx.cleanup()
+
+
+# --------------------------------------------------------------------------- in-toto v1 / SLSA v1.2 / DSSE + CycloneDX ML-BOM Bundle
+
+def export_in_toto_slsa_v12_bundle(
+    root: Path,
+    *,
+    run_id: Optional[str] = None,
+    environment_attestation: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build a pure-JSON in-toto v1 / DSSE envelope with SLSA v1.2 Build + Source predicates,
+    CycloneDX 1.6 ML-BOM data/license digests, and an extensible GPU TEE `environment_attestation` slot.
+    """
+    root_p = Path(root).resolve()
+    cfg = _common.load_config_fast(root_p)
+    verify_res = integrity.verify_trajectory(root_p, run_id=run_id, cfg=cfg)
+    dm_doc = _common.read_json_dict(root_p / DATA_MANIFEST_REL) or {}
+    closure_doc = _common.read_json_dict(root_p / ".claude" / "state" / "closure.json") or {}
+    sel_run = _select_run_dir(root_p, cfg, run_id)
+    eff_run_id = sel_run.name if sel_run is not None else (run_id or None)
+
+    rc_git, git_head, _ = _common.safe_git(root_p, "rev-parse", "HEAD")
+    git_commit = git_head.strip() if rc_git == 0 and git_head.strip() else None
+
+    subjects: List[Dict[str, Any]] = []
+
+    def _add_subject(rel_name: str, file_path: Path) -> None:
+        if _common.is_reparse_or_symlink(file_path):
+            return
+        safe_p = _common.safe_resolve_under(root_p, file_path, allow_missing=False)
+        if safe_p is None or not safe_p.is_file():
+            return
+        subjects.append({
+            "name": rel_name,
+            "digest": {"sha256": _sha256_file_chunked(safe_p)},
+        })
+
+    if sel_run is not None:
+        for fname in ("manifest.json", "score.json", "result.json", "attestation.json", "closure.json"):
+            _add_subject(f"runs/{sel_run.name}/{fname}", sel_run / fname)
+    _add_subject(DATA_MANIFEST_REL, root_p / DATA_MANIFEST_REL)
+    _add_subject(integrity.FREEZE_REL, root_p / integrity.FREEZE_REL)
+
+    resolved_deps: List[Dict[str, Any]] = []
+    if dm_doc.get("root_merkle_sha256"):
+        resolved_deps.append({
+            "uri": f"file:{DATA_MANIFEST_REL}",
+            "digest": {"sha256": str(dm_doc["root_merkle_sha256"])},
+            "mediaType": "application/json",
+        })
+    if closure_doc.get("closure_sha256"):
+        resolved_deps.append({
+            "uri": "file:.claude/state/closure.json",
+            "digest": {"sha256": str(closure_doc["closure_sha256"])},
+            "mediaType": "application/json",
+        })
+
+    ml_bom_components: List[Dict[str, Any]] = []
+    raw_splits = dm_doc.get("splits")
+    splits_map: Dict[str, Any] = raw_splits if isinstance(raw_splits, dict) else {}
+    for split_name, split_meta in sorted(splits_map.items()):
+        if not isinstance(split_meta, dict):
+            continue
+        ml_bom_components.append({
+            "type": "data",
+            "name": str(split_name),
+            "hashes": [
+                {"alg": "SHA-256", "content": str(split_meta.get("merkle_sha256") or "")},
+            ],
+            "properties": [
+                {"name": "record_count", "value": str(split_meta.get("record_count", 0))},
+                {"name": "byte_size", "value": str(split_meta.get("byte_size", 0))},
+                {"name": "pii_mode", "value": str(dm_doc.get("pii_mode") or "salted_commitment_only")},
+            ],
+        })
+
+    raw_lic_val = dm_doc.get("licenses")
+    raw_licenses: Dict[str, Any] = raw_lic_val if isinstance(raw_lic_val, dict) else {}
+    cyclonedx_ml_bom: Dict[str, Any] = scrub_pii_and_secrets_obj(
+        {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "version": 1,
+            "data_manifest_root_merkle_sha256": str(dm_doc.get("root_merkle_sha256") or ""),
+            "licenses": {
+                "code_license": str(raw_licenses.get("code_license") or dm_doc.get("code_license") or "unknown"),
+                "data_license": str(raw_licenses.get("data_license") or dm_doc.get("data_license") or "unknown"),
+                "model_weight_license": str(
+                    raw_licenses.get("model_weight_license") or dm_doc.get("model_weight_license") or "unknown"
+                ),
+            },
+            "synthetic_data": dm_doc.get("synthetic_data") if isinstance(dm_doc.get("synthetic_data"), dict) else {},
+            "components": ml_bom_components,
+        },
+        cfg=cfg,
+        redact_paths=True,
+    )
+
+    if isinstance(environment_attestation, dict):
+        env_att: Dict[str, Any] = scrub_pii_and_secrets_obj(dict(environment_attestation), cfg=cfg, redact_paths=True)
+        env_att.setdefault("tee_type", "unknown")
+        env_att.setdefault("quote", None)
+        env_att.setdefault("measurement", None)
+        env_att.setdefault("verified", False)
+        env_att["provided"] = True
+        env_att.setdefault("supported_tee_types", ["nvidia-blackwell-cc", "intel-tdx", "amd-sev-snp"])
+    else:
+        env_att = {
+            "provided": False,
+            "tee_type": None,
+            "quote": None,
+            "measurement": None,
+            "verified": False,
+            "supported_tee_types": ["nvidia-blackwell-cc", "intel-tdx", "amd-sev-snp"],
+        }
+
+    now_iso = _common.iso_now()
+    chain_tip = str(verify_res.get("chain_tip") or "")
+    freeze_hash = str(verify_res.get("freeze_hash") or "")
+
+    statement: Dict[str, Any] = {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": subjects,
+        "predicateType": "https://slsa.dev/provenance/v1.2",
+        "predicate": {
+            "buildDefinition": {
+                "buildType": "https://nnharness.dev/slsa/build/v1.2",
+                "externalParameters": {
+                    "run_id": eff_run_id,
+                    "git_commit": git_commit,
+                    "freeze_hash": freeze_hash,
+                    "chain_tip": chain_tip,
+                },
+                "internalParameters": {
+                    "harness_version": VERSION,
+                    "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+                },
+                "resolvedDependencies": resolved_deps,
+            },
+            "runDetails": {
+                "builder": {
+                    "id": "https://nnharness.dev/builder/v1",
+                    "version": {"nnharness": VERSION},
+                },
+                "metadata": {
+                    "invocationId": eff_run_id or chain_tip[:16] or "unindexed",
+                    "finishedOn": now_iso,
+                },
+            },
+            "slsaSource": {
+                "predicateType": "https://slsa.dev/source_provenance/v1.2",
+                "commit": git_commit,
+                "freeze_hash": freeze_hash,
+                "chain_tip": chain_tip,
+                "chain_ok": bool(verify_res.get("chain_ok")),
+                "trajectory_ok": bool(verify_res.get("ok")),
+            },
+            "cyclonedxMlBom": cyclonedx_ml_bom,
+            "environment_attestation": env_att,
+        },
+    }
+
+    payload_bytes = json.dumps(statement, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    dsse_envelope: Dict[str, Any] = {
+        "payloadType": "application/vnd.in-toto+json",
+        "payload": base64.b64encode(payload_bytes).decode("ascii"),
+        "signatures": [],
+    }
+    return {
+        "ok": True,
+        "payloadType": "application/vnd.in-toto+json",
+        "statement_type": "https://in-toto.io/Statement/v1",
+        "predicate_type": "https://slsa.dev/provenance/v1.2",
+        "payload_sha256": hashlib.sha256(payload_bytes).hexdigest(),
+        "run_id": eff_run_id,
+        "subject_count": len(subjects),
+        "dsse": dsse_envelope,
+        "statement": statement,
+        "created_at": now_iso,
+    }
 
 
 # --------------------------------------------------------------------------- CLI entrypoints

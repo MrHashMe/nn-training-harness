@@ -58,6 +58,12 @@ _DEFAULT_CONFIG_FAST: Dict[str, Any] = {
         ".claude/state/remote-ledger.jsonl",
         ".claude/state/final-eval/**",
         ".claude/state/frozen-hashes.json",
+        ".claude/state/sweeps.sqlite*",
+        ".claude/state/team_sync/**",
+        ".claude/state/eval_quarantine.json",
+        ".claude/nnharness_thin_pin.json",
+        ".nnharness/cas/**",
+        "experiments/prompts/*/v*.json",
     ],
     "python": None,
     "external_jobs": [],
@@ -866,14 +872,22 @@ def path_is_sealed(
     return False
 
 
+def safe_git_prefix() -> List[str]:
+    """Return hardened git command prefix disabling fsmonitor, repo hooks, and ext:: transport."""
+    return [
+        "git",
+        "-c", "core.fsmonitor=",
+        "-c", "core.hooksPath=/dev/null",
+        "-c", "protocol.ext.allow=never",
+    ]
+
+
 def safe_git(root: Path, *args: str, timeout: float = 15.0) -> Tuple[int, str, str]:
-    """Run read-only git with hooks/fsmonitor disabled, unquoted UTF-8 paths, and stable a/b prefixes."""
+    """Run read-only git with hooks/fsmonitor/ext-protocol disabled, unquoted UTF-8 paths, and stable a/b prefixes."""
     try:
         p = subprocess.run(
             [
-                "git",
-                "-c", "core.fsmonitor=",
-                "-c", f"core.hooksPath={os.devnull}",
+                *safe_git_prefix(),
                 "-c", "core.quotepath=false",
                 "-c", "diff.noprefix=false",
                 "-c", "diff.mnemonicPrefix=false",

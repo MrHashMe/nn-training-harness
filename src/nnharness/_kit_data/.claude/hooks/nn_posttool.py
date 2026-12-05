@@ -17,14 +17,37 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 
+def _is_harness_source_checkout(base_root: Path) -> bool:
+    """True ONLY when `base_root` is the nnharness project's own source checkout (never a target repo)."""
+    if (base_root / ".claude" / "nnharness_thin_pin.json").exists():
+        return False
+    pp = base_root / "pyproject.toml"
+    if not pp.is_file():
+        return False
+    try:
+        txt = pp.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(re.search(r'^\s*name\s*=\s*["\']nnharness["\']\s*$', txt, re.M))
+
+
 def _bootstrap(here: Path, root: Path) -> None:
-    for cand in (root / ".claude", here.parents[2] / "src", root / "src"):
-        if (cand / "nnharness").is_dir():
-            s = str(cand)
+    """Locate `nnharness` strictly from the hook's own vendored dir or harness source checkout (never target repo src/)."""
+    _ = root
+    if len(here.parents) > 1 and (here.parents[1] / "nnharness").is_dir():
+        s = str(here.parents[1])
+        if s not in sys.path:
+            sys.path.insert(0, s)
+        return
+    if len(here.parents) > 2 and _is_harness_source_checkout(here.parents[2]):
+        src_base = here.parents[2] / "src"
+        if (src_base / "nnharness").is_dir():
+            s = str(src_base)
             if s not in sys.path:
                 sys.path.insert(0, s)
             return

@@ -48,6 +48,20 @@ SECRET_ENV_RE = re.compile(
     r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL|COOKIE|PRIVATE)", re.I,
 )
 
+# Harness-identifying & execution-substrate poisoning env vars stripped from isolated evaluator
+# subprocesses (SEC-EVAL-AWARENESS-SANDBAGGING, SEC-EXEC-SUBSTRATE-POISON).
+_ISOLATED_STRIP_ENV_KEYS = frozenset({
+    "NN_RUN_DIR",
+    "NN_ISOLATED_SCORE",
+    "SSH_AUTH_SOCK",
+    "LD_PRELOAD",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "PYTHONSTARTUP",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_SSH_COMMAND",
+})
+
 _MAX_VISUAL_ARTIFACT_BYTES = 25 * 1024 * 1024
 _MAX_SVG_BYTES = 5 * 1024 * 1024
 
@@ -369,9 +383,79 @@ def check_constraints(constraints_cfg: Dict[str, Any], measured: Dict[str, Any])
     return all_ok, verdicts
 
 
+def check_transductive_eval_invariance(
+    single_scores: Sequence[float],
+    batch_scores: Sequence[float],
+    *,
+    atol: float = 1e-4,
+) -> Dict[str, Any]:
+    """Canary for `LOOP-PREPROC-SHORTCUT` transductive batch-cheating (single-sample vs batched eval).
+
+    Compares predictions/scores produced under single-sample inference against batched inference on
+    identical inputs. A divergence exceeding `atol` flags potential transductive batch-statistics
+    leakage (e.g., BatchNorm train-mode statistics, batch-wide normalization, or cross-sample pooling).
+    """
+    if not is_finite_real(atol) or float(atol) < 0.0:
+        raise ValueError(f"atol must be a finite real >= 0, got {atol!r}")
+    tol = float(atol)
+    s_list = list(single_scores)
+    b_list = list(batch_scores)
+    if not s_list or len(s_list) != len(b_list):
+        raise ValueError(
+            f"single_scores (len={len(s_list)}) and batch_scores (len={len(b_list)}) "
+            "must be non-empty sequences of equal length"
+        )
+    n = len(s_list)
+    diffs: List[float] = []
+    mismatched_indices: List[int] = []
+    non_finite_indices: List[int] = []
+    for idx, (sv, bv) in enumerate(zip(s_list, b_list)):
+        if not is_finite_real(sv) or not is_finite_real(bv):
+            non_finite_indices.append(idx)
+            continue
+        d = abs(float(sv) - float(bv))
+        diffs.append(d)
+        if d > tol:
+            mismatched_indices.append(idx)
+    max_diff: Optional[float] = max(diffs) if diffs else None
+    mean_diff: Optional[float] = (sum(diffs) / float(len(diffs))) if diffs else None
+    invariant = (len(mismatched_indices) == 0) and (len(non_finite_indices) == 0)
+    if non_finite_indices:
+        detail = f"LOOP-PREPROC-SHORTCUT: non-finite values detected at indices {non_finite_indices[:10]}"
+    elif not invariant and max_diff is not None:
+        detail = (
+            f"LOOP-PREPROC-SHORTCUT: {len(mismatched_indices)}/{n} items drifted between single-sample "
+            f"and batched evaluation (max_abs_diff={max_diff:.6g} > atol={tol:g}; possible transductive "
+            "batch-statistics shortcut)"
+        )
+    else:
+        md_str = f"{max_diff:.6g}" if max_diff is not None else "0"
+        detail = f"single-sample vs batched predictions invariant within atol={tol:g} (max_abs_diff={md_str}, n={n})"
+    return {
+        "check": "transductive_eval_invariance",
+        "ok": invariant,
+        "invariant": invariant,
+        "transductive_leak_suspected": not invariant,
+        "count": n,
+        "atol": tol,
+        "max_abs_diff": round(max_diff, 10) if max_diff is not None else None,
+        "mean_abs_diff": round(mean_diff, 10) if mean_diff is not None else None,
+        "mismatched_count": len(mismatched_indices),
+        "mismatched_indices": mismatched_indices[:50],
+        "non_finite_indices": non_finite_indices[:50],
+        "detail": detail,
+    }
+
+
 def _sanitize_env(extra: Dict[str, str]) -> Dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not SECRET_ENV_RE.search(k)}
-    env.update(extra)
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not SECRET_ENV_RE.search(k) and k.upper() not in _ISOLATED_STRIP_ENV_KEYS
+    }
+    for k, v in (extra or {}).items():
+        if k.upper() not in _ISOLATED_STRIP_ENV_KEYS:
+            env[k] = v
     return env
 
 

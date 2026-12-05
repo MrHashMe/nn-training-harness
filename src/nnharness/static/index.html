@@ -6,6 +6,10 @@
 <title>__TITLE__</title>
 <style>
 __INLINE_CSS__
+#error-banner { display: none; border-radius: 8px; padding: 10px 14px; border: 1px solid var(--crit); background: rgba(239,68,68,0.14); align-items: center; justify-content: space-between; gap: 10px; }
+#error-banner.visible { display: flex; flex-wrap: wrap; }
+tbody tr.run-row:focus-visible, .dead-item[tabindex="0"]:focus-visible, .svg-node:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+[data-theme="light"] .legend-chip { background: var(--surface2); border-color: var(--border); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -19,6 +23,7 @@ __INLINE_CSS__
     <span class="pill" id="pill-protection">Protection L?</span>
     <span class="pill" id="pill-integrity">Chain: ...</span>
     <span class="pill" id="pill-ospo">OSPO: ...</span>
+    <span class="pill info" id="pill-assurance" title="3-Axis Assurance Vector (Procedural | Statistical | Surface)">Assurance: ...</span>
     <span class="pill info" id="pill-live">__MODE_LABEL__</span>
     <button class="btn" id="btn-theme" type="button" title="Toggle Dark/Light Theme (shortcut: t)">Theme</button>
   </div>
@@ -36,6 +41,7 @@ __INLINE_CSS__
 </nav>
 
 <main>
+  <section id="error-banner" role="alert" aria-live="assertive"></section>
   <section id="alert-banner" aria-live="polite"></section>
 
   <!-- TAB 1: Overview & Curves -->
@@ -116,13 +122,13 @@ __INLINE_CSS__
         <span class="muted" id="runs-meta"></span>
       </h2>
       <div class="controls query-bar">
-        <input id="runs-query-input" type="text" placeholder="SQL-like query DSL, e.g. state == 'completed' and metric < 2.0 order by metric asc" aria-label="SQL-like run query filter" style="flex:1 1 320px;min-width:240px;font-family:var(--mono)">
+        <input id="runs-query-input" type="text" placeholder="SQL-like query DSL, e.g. state == 'completed' and metric < 2.0 order by metric asc" aria-label="SQL-like run query filter" style="flex:1 1 320px;min-width:min(240px, 100%);font-family:var(--mono)">
         <button class="btn" id="btn-runs-query" type="button">Run Query</button>
         <button class="btn" id="btn-runs-query-clear" type="button">Clear</button>
-        <span class="muted" id="runs-query-status"></span>
+        <span class="muted" id="runs-query-status" aria-live="polite"></span>
       </div>
       <div class="controls">
-        <input id="runs-search" type="text" placeholder="Filter runs by ID or name (shortcut: /)" aria-label="Filter runs" style="min-width:220px">
+        <input id="runs-search" type="text" placeholder="Filter runs by ID or name (shortcut: /)" aria-label="Filter runs" style="min-width:min(220px, 100%)">
         <select id="runs-state-filter" aria-label="Filter by state">
           <option value="">All states</option>
           <option value="completed">completed</option>
@@ -191,7 +197,7 @@ __INLINE_CSS__
         <span class="muted" id="trace-meta"></span>
       </h2>
       <div class="controls">
-        <input id="trace-search-input" type="text" placeholder="Search trace hypotheses, diffs, or errors" aria-label="Search traces" style="min-width:280px">
+        <input id="trace-search-input" type="text" placeholder="Search trace hypotheses, diffs, or errors" aria-label="Search traces" style="min-width:min(280px, 100%)">
         <button class="btn" id="trace-regex-toggle" type="button" aria-pressed="false">Regex</button>
         <button class="btn" id="btn-trace-search" type="button">Search Traces</button>
       </div>
@@ -213,7 +219,7 @@ __INLINE_CSS__
         <button class="btn" id="btn-diff" type="button">Compare</button>
       </div>
       <div class="compare-box" id="compare-summary" style="display:none"></div>
-      <div class="muted" id="diff-stat">Select two runs to compare stats and diffs.</div>
+      <div class="muted" id="diff-stat" aria-live="polite">Select two runs to compare stats and diffs.</div>
       <div class="diff-box" id="diff-output"></div>
     </section>
 
@@ -321,7 +327,7 @@ __INLINE_CSS__
         </select>
         <label class="muted" for="tables-name-select">Table:</label>
         <select id="tables-name-select" aria-label="Select eval table"></select>
-        <input id="tables-filter-input" type="text" placeholder="Filter by item ID or text" aria-label="Filter eval table rows" style="min-width:180px">
+        <input id="tables-filter-input" type="text" placeholder="Filter by item ID or text" aria-label="Filter eval table rows" style="min-width:min(180px, 100%)">
         <select id="tables-status-filter" aria-label="Filter diff status">
           <option value="">All rows</option>
           <option value="regression">Regressions</option>
@@ -399,7 +405,7 @@ __INLINE_CSS__
       <div class="controls">
         <label class="muted" for="genai-trace-select">Trace:</label>
         <select id="genai-trace-select" aria-label="Select GenAI trace"></select>
-        <input id="genai-run-filter" type="text" placeholder="Filter by run_id (optional)" aria-label="Filter GenAI traces by run ID" style="min-width:170px">
+        <input id="genai-run-filter" type="text" placeholder="Filter by run_id (optional)" aria-label="Filter GenAI traces by run ID" style="min-width:min(170px, 100%)">
         <button class="btn" id="btn-genai-refresh" type="button">Refresh Traces</button>
       </div>
       <div class="grid-4" style="margin-bottom:12px">
@@ -456,36 +462,36 @@ __INLINE_CSS__
     </h2>
     <div id="ctrl-unlock-row" class="controls">
       <label class="muted" for="ctrl-token-input">Terminal Bearer Token:</label>
-      <input id="ctrl-token-input" type="password" placeholder="Paste token from terminal stdout" autocomplete="off" style="min-width:280px">
+      <input id="ctrl-token-input" type="password" placeholder="Paste token from terminal stdout" autocomplete="off" style="min-width:min(280px, 100%)">
       <button class="btn" id="btn-ctrl-unlock" type="button">Unlock Controls</button>
     </div>
     <div id="ctrl-panel" style="display:none">
       <div class="controls">
         <label class="muted" for="ctrl-campaign-select">Campaign:</label>
         <select id="ctrl-campaign-select" aria-label="Select campaign for control"></select>
-        <input id="ctrl-campaign" type="text" placeholder="or enter campaign name" style="min-width:160px">
+        <input id="ctrl-campaign" type="text" placeholder="or enter campaign name" aria-label="Campaign name" style="min-width:min(160px, 100%)">
         <button class="btn" id="btn-ctrl-pause" type="button">Pause</button>
         <button class="btn" id="btn-ctrl-resume" type="button">Resume</button>
         <button class="btn danger" id="btn-ctrl-stop" type="button">Stop</button>
         <button class="btn" id="btn-ctrl-lock" type="button">Lock</button>
       </div>
       <div class="controls">
-        <input id="ctrl-hint-text" type="text" placeholder="Inject human guidance hint for next iteration" style="min-width:340px">
+        <input id="ctrl-hint-text" type="text" placeholder="Inject human guidance hint for next iteration" aria-label="Human guidance hint text" style="min-width:min(340px, 100%)">
         <button class="btn" id="btn-ctrl-hint" type="button">Inject Hint</button>
       </div>
       <div class="controls">
-        <input id="ctrl-pin-commit" type="text" placeholder="Candidate commit SHA to pin" style="min-width:260px">
+        <input id="ctrl-pin-commit" type="text" placeholder="Candidate commit SHA to pin" aria-label="Candidate commit SHA to pin" style="min-width:min(260px, 100%)">
         <button class="btn" id="btn-ctrl-pin" type="button">Pin Candidate</button>
       </div>
     </div>
-    <div class="muted" id="ctrl-status">Paste the CSPRNG bearer token printed in your terminal to unlock human controls (verified against server and stored in sessionStorage only).</div>
+    <div class="muted" id="ctrl-status" aria-live="polite">Paste the CSPRNG bearer token printed in your terminal to unlock human controls (verified against server and stored in sessionStorage only).</div>
   </section>
 
   <footer class="muted" id="readonly-hint"></footer>
 </main>
 
 <div class="drawer-backdrop" id="run-drawer-backdrop"></div>
-<aside class="run-drawer" id="run-drawer" role="dialog" aria-modal="true" aria-label="Run Inspector">
+<aside class="run-drawer" id="run-drawer" role="dialog" aria-modal="true" aria-label="Run Inspector" aria-hidden="true" inert>
   <div class="drawer-hdr">
     <strong id="drawer-title">Run Inspector</strong>
     <div class="controls-inline">

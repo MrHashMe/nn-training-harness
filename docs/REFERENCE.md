@@ -1,11 +1,11 @@
-# Reference (`v8.0.0`)
+# Reference (`v9.1.0`)
 
-Everything the front page leaves out: install details, what gets installed, the optional modules, the 19-tool read-only MCP `2025-11-25` server, what works with all 5 agents and platforms, upgrading and removing, the `nn`/`expctl` commands, the protocol settings, the kit's test & OpenSSF security gates, and every known guard limit. New to the kit? Start with the [README](../README.md), then [the guide](GUIDE.md).
+Everything the front page leaves out: install details, what gets installed, the optional modules, the 21-tool read-only MCP `2026-07-28` / `2025-11-25` server, what works with all 5 agents and platforms, upgrading and removing, the `nn`/`expctl` commands, the protocol settings, the kit's test & OpenSSF security gates, and every known guard limit. New to the kit? Start with the [README](../README.md), then [the guide](GUIDE.md).
 
 **On this page:** [Install details](#install-details) ·
 [What gets installed](#what-gets-installed) ·
 [Optional modules](#optional-modules-each-is-one-step) ·
-[MCP 2025-11-25 read-only server](#mcp-2025-11-25-read-only-server-nn-mcp) ·
+[MCP 2026-07-28 / 2025-11-25 read-only server](#mcp-2026-07-28--2025-11-25-read-only-server-nn-mcp) ·
 [What works where](#what-works-where) ·
 [Upgrading and removing](#upgrading-and-removing) ·
 [Using nn and expctl yourself](#using-nn-and-expctl-yourself) ·
@@ -14,7 +14,7 @@ Everything the front page leaves out: install details, what gets installed, the 
 [Notes and limits](#notes-and-limits)
 
 ## Install details
-The core needs only Python 3.8+ (pure standard library, zero runtime dependencies, no network required). Everything that needs a third-party package, an account, a network service, or money is optional and off until you enable it. Checked in **December 2026 (`v8.0.0`)** against all five supported coding agents (`claude` `2.1.x`, `codex` `0.1.x`, `cursor` `3.27.x`, `gemini` `0.1.x`, and Google Antigravity `agy` `2.0.x`).
+The core needs only Python 3.8+ (pure standard library, zero runtime dependencies, no network required). Everything that needs a third-party package, an account, a network service, or money is optional and off until you enable it. Checked in **December 2026 (`v9.1.0`)** against all five supported coding agents (`claude` `2.1.x`, `codex` `0.1.x`, `cursor` `3.27.x`, `gemini` `0.1.x`, and Google Antigravity `agy` `2.0.x`).
 
 Install the standalone CLI once via `uv tool install nnharness` or `pip install nnharness` (providing `nn`, `nnharness`, `expctl`, `nnloop`, `nnremote`), run zero-install via `uvx nnharness <cmd>`, or call `python install.py` directly from a clone (`--python-cmd CMD` chooses another interpreter; prefer a path without spaces; upgrades preserve the previous interpreter). For guided setup run `nn setup --target /path/to/repo --agents auto --sandbox auto --mcp`. After installation:
 1. Restart your coding agent in the repository so hooks and MCP configuration load. Codex: trust the project and approve the two hooks once in `/hooks`. Claude Code: `/hooks` shows them.
@@ -28,8 +28,8 @@ Install the standalone CLI once via `uv tool install nnharness` or `pip install 
 | `.claude/skills/nn-training/scripts/expctl.py` | Run controller (`50` subcommands mirroring `nn`, including `status`, `launch`, `watch`, `curve`, `compare`, `score`, `freeze`, `verify`, `sign`, `val-budget`, `grader-check`, `init`, `export-rl`, `alerts`, `finalize`, `mcp`, `ui`, `decide`, `plan`, `profile`, `export-check`, `wrap`, `ls`, `report`, `doctor`, `final-eval`, `audit-splits`, `audit-stack`, `audit-ckpt`, `gc-checkpoints`, `mfu`, `rollback`, `closure`, `determinism-check`, `eval-import`, `eval-compare`, `rescore`, `scaling`, `data-manifest`, `capsule`, `sync`, `card`, `ablate`, `radar`, `hash`, `env`, `selftest`) |
 | `.claude/skills/nn-training/scripts/runlog.py` | Portable run-side logger (`RunLog`, `rl.phase()` step timers, `preflight_check()`, `record_constraints()`, `stateful_resume_check()`, Apple MPS/MLX + AMD ROCm + Intel XPU + JAX memory telemetry, HF/Lightning/Optuna helpers); complemented by lazy-imported `nnharness.callbacks` (`hf`, `trl`, `lightning`, `torchtitan`, `jax`, `mlx`, `TorchPathologyProbe`) |
 | `.claude/skills/nn-training/scripts/nnloop.py`, `nnremote.py` | Optional autonomous search loop (`linear`, `map-elites`, `tree`, `pareto`, `ada-evolve`, `--session-mode persistent`, `--critique-before-eval`, `--search-strategy tpe`) and remote GPU / no-daemon Slurm controller (`ssh`, `slurm`, `hfjobs`, plus allowlisted `nnharness.drivers` plugins). Inactive until configured |
-| `.claude/nnharness/` | Vendored pure-stdlib harness library (integrity, decision stats, 7-probe vaccine, OSPO/CVE firewall, static checkpoint guard, MFU/8-pathology telemetry, MCP 2025-11-25 server, SSE UI, SSH TUI, Anti-Slop cards, LOO ablation, plugins, radar, compliance capsules) |
-| `.claude/hooks/nn_guard.py`, `nn_posttool.py` | PreToolUse guard (linearized `O(N)` parsers, `< 1 ms` ReDoS-hardened, file & shell credential protection, `Safe alternative:` hints, audit log `.claude/state/guard.log`) and `< 20 ms` PostToolUse tamper tripwire across all **5 agents** (`claude`, `codex`, `cursor`, `gemini`, `agy`) |
+| `.claude/nnharness/` | Vendored pure-stdlib harness library (67 pure-stdlib modules: integrity, decision stats, 7-probe vaccine, OSPO/CVE firewall, static checkpoint guard, MFU/8-pathology/SDC telemetry, MCP 2026-07-28 / 2025-11-25 server, SSE UI, SSH TUI, HPO sweeps, prompt registry, CAS cache, serverless team-sync, eval/reliability audits, Anti-Slop cards, LOO ablation, plugins, radar, compliance capsules; skipped under `install.py --mode thin`) |
+| `.claude/hooks/nn_guard.py`, `nn_posttool.py` | PreToolUse guard (`python -I -S` hook isolation, `<target>/src` RCE block, linearized `O(N)` parsers, `< 1 ms` ReDoS-hardened, `G-SANDBOX-DISABLE`, `G-EXEC-SUBSTRATE`, NTFS ADS/NFC canonicalization, file & shell credential protection, `Safe alternative:` hints, audit log `.claude/state/guard.log`) and `< 20 ms` PostToolUse tamper tripwire across all **5 agents** (`claude`, `codex`, `cursor`, `gemini`, `agy`) |
 | `.claude/hooks/nn_session_status.py` | KV-cache-friendly static-before-volatile session briefing (PLAN, vaccine, OSPO status, `HANDOFF.md` inline on `compact`, live run status) |
 | `.claude/hooks/nn_statusline.py`, `nn_readonly.py` | Optional Claude Code status line; read-only rule hook for `experiment-reviewer` and `run-analyst` |
 | `.claude/agents/experiment-reviewer.md`, `run-analyst.md` | Sceptical read-only Q1/Q2 reviewer and bounded log/pathology analyst (MCP-first with `nn`/`expctl.py` fallback) |
@@ -49,8 +49,8 @@ The installer writes only inside the target project. It never touches `~/.claude
 | Module | Enable | Needs |
 |---|---|---|
 | Multi-agent ports (`claude`, `codex`, `cursor`, `gemini`, `agy`) | `nn setup --agents auto` or `install.py --target DIR --agents auto\|all\|<list>` | the agent CLI(s) |
-| Read-only MCP 2025-11-25 server (`nn mcp`) | `install.py --target DIR --mcp` (or `nn setup --mcp`) | local Python 3.8+ (zero network; optional external MCP servers stay user-approved) |
-| OS / Container sandbox (Levels 3–4) | `install.py --target DIR --sandbox auto\|native\|container` | Linux `bwrap`, macOS `sandbox-exec`, or Docker/Podman |
+| Read-only MCP 2026-07-28 / 2025-11-25 server (`nn mcp`) | `install.py --target DIR --mcp` (or `nn setup --mcp`) | local Python 3.8+ (zero network; optional external MCP servers stay user-approved) |
+| OS / Container sandbox (Levels 2+–4) | `install.py --target DIR --sandbox auto\|native\|wsl-bwrap\|container\|modal` | Linux `bwrap`, macOS `sandbox-exec`, native Windows `WindowsAclSandbox` (Level 2+ same-SID best-effort), or WSL2 `bwrap` / Docker / Podman (Levels 3–4) |
 | Claude Code status line | `install.py --target DIR --statusline` | Claude Code |
 | Shell completions (`bash`, `zsh`, `fish`, `powershell`) | `eval "$(nn completion bash)"` (etc.) | `nn` CLI installed |
 | Guard for Claude Code sessions in other git worktrees | `install.py --target DIR --worktrees`; re-run after adding a worktree | git |
@@ -59,20 +59,20 @@ The installer writes only inside the target project. It never touches `~/.claude
 | Allowlisted SHA-256 extension plugins (`nnharness.plugins`) | Pin 64-hex SHA-256 entries in `.claude/nn-training.json["allowed_plugins"]`, verify with `nn plugins audit` | external installed packages outside workspace root |
 | Unattended research loop (`nn loop`) | Configure `loop` in `.claude/nn-training.json`, run `nn loop start --campaign NAME --agent claude\|codex\|cursor\|gemini\|agy --max-runs N` (`references/loop.md`) | git; signed-in agent CLI; at least one hard limit |
 | Remote GPUs, Slurm HPC & Official Cloud Drivers | Configure `remote` (`ssh`, `slurm`, `hfjobs`, or allowlisted `recipes/cloud-drivers/` SkyPilot/Modal/RunPod/PrimeIntellect/Lambda/Kueue) with `cap_usd`, run `nn remote launch` (`references/remote.md`) | SSH / Slurm login node / HF Jobs / cloud CLI or API key |
-| Eleven opt-in SOTA, Apple MLX & cluster recipe packs | See [RECIPES.md](RECIPES.md) and `references/stack.md` | pack-specific packages in isolated `uv` environments |
+| 13 opt-in SOTA, Apple MLX, PostTrainBench, MLE-bench & cluster recipe packs | See [RECIPES.md](RECIPES.md) and `references/stack.md` | pack-specific packages in isolated `uv` environments |
 
-## MCP 2025-11-25 read-only server (`nn mcp`)
-`nn mcp [--root PATH]` runs a strictly read-only JSON-RPC 2.0 stdio server implementing MCP protocol **`2025-11-25`** (backward-negotiating `2025-06-18`, `2025-03-26`, `2024-11-05`) with auto-detected `Content-Length` framing and newline-delimited JSON-RPC, 4 MiB message / 128 JSON-depth / 64 header DoS caps, symlink/reparse rejection, zero disk writes, and mechanical scrubbing of `sealed_paths`, `.env*`, signing keys, and `sealed_tokens`:
+## MCP 2026-07-28 / 2025-11-25 read-only server (`nn mcp`)
+`nn mcp [--root PATH] [--profile core] [--http]` runs a strictly read-only JSON-RPC 2.0 server implementing MCP protocol **`2026-07-28`** (backward-negotiating `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`) with stateless `server/discover`, auto-detected `Content-Length` framing and newline-delimited JSON-RPC over stdio (plus opt-in loopback `--http` Streamable HTTP with `Host` DNS-rebinding `403`, pinned `Origin` port, CRLF header guard & Bearer auth), 4 MiB message / 128 JSON-depth / 64 header DoS caps, symlink/reparse rejection, zero disk writes, and mechanical scrubbing of `sealed_paths`, `.env*`, signing keys, and `sealed_tokens`:
 
-- **19 strictly read-only tools** (all declaring `readOnlyHint: true`, `destructiveHint: false`, strict `inputSchema` with `additionalProperties: false`, and `outputSchema`):
-  `nn_status`, `nn_leaderboard`, `nn_run_curve`, `nn_run_diff`, `nn_alerts`, `nn_failure_memory`, `nn_verify_integrity`, `nn_evolve_blocks`, `nn_search_traces`, `nn_audit_stack`, `nn_mfu_report`, `nn_capsule_status`, `nn_compare_runs`, `nn_run_detail`, `nn_doctor`, `nn_grader_vaccine`, `nn_audit_ckpt`, `nn_plan_journal`, `nn_radar_digest`.
+- **21 strictly read-only tools** (all declaring `readOnlyHint: true`, `destructiveHint: false`, strict `inputSchema` with `additionalProperties: false`, and `outputSchema`; `--profile core` exposes and enforces at call time a compact 7-tool subset):
+  `nn_status`, `nn_leaderboard`, `nn_run_curve`, `nn_run_diff`, `nn_alerts`, `nn_failure_memory`, `nn_verify_integrity`, `nn_evolve_blocks`, `nn_search_traces`, `nn_audit_stack`, `nn_mfu_report`, `nn_capsule_status`, `nn_compare_runs`, `nn_run_detail`, `nn_doctor`, `nn_grader_vaccine`, `nn_audit_ckpt`, `nn_plan_journal`, `nn_radar_digest`, `nn_query_runs`, `nn_logged_models`.
 - **4 workflow prompts:** `kickoff_phase0`, `review_candidate_q1_q2`, `diagnose_run`, `pre_finalize_audit`.
 - **6 RFC 6570 resource templates:** `nn://runs/{run_id}`, `nn://runs/{run_id}/curve`, `nn://campaigns/{campaign}/handoff`, `nn://journal`, `nn://plan`, `nn://radar/digest` (plus **13 static resources** and bounded `completion/complete` argument autocompletion).
 
 ## What works where
 Words used: **enforced** = a hook or the harness refuses mechanically; **instructions** = the agent is told, nothing checks; **missing** = not available. Two rows of the agent table stand for a list each:
 
-- **Denied outright:** reading sealed test data, the configured final-evaluation command typed directly (must run through `nn final-eval` with receipt), file-tool edits inside an active or ended run directory, forged `runs/*/score.json` writes, signing private keys (`G-SIGNING-KEY`), read-only subagent credential reads & mutations (`G-RO-MUTATE`), inline `from nnharness import ...` / `importlib` / `runpy` bypasses, and unreadable hook input.
+- **Denied outright:** reading sealed test data (incl. NTFS ADS & Unicode NFC canonicalized variants), `dangerouslyDisableSandbox` (`G-SANDBOX-DISABLE`), execution-substrate hijacks (`sitecustomize.py`, `.venv/*.pth`, `.vscode/tasks.json`, `G-EXEC-SUBSTRATE`), the configured final-evaluation command typed directly (must run through `nn final-eval` with receipt), file-tool edits inside an active or ended run directory, forged `runs/*/score.json` writes, signing private keys (`G-SIGNING-KEY`), read-only subagent credential reads & mutations across all CLI commands incl. v9/v9.1 mutators (`G-RO-MUTATE`), inline `from nnharness import ...` / `importlib` / `runpy` bypasses, and unreadable hook input.
 - **Steps that need a person:** stop or kill, deleting runs or checkpoints, destructive git, push, edits of frozen or harness files or outside `# EVOLVE-BLOCK` (`G-REGION-EDIT`), file-tool credential reads/writes (`.env*`, `.ssh`, `.aws`, `.kube`, `.docker`, `.gnupg`, `.config/gh`, `.netrc`, `.git-credentials`, `.pypirc`, `.npmrc`, HF token — refused under `NN_UNATTENDED=1` / read-only), `nn freeze`, `nn final-eval`, `nn finalize --create-pr/--push` (`G-FINALIZE-PR`), human-only `nn audit-stack waive` (`G-WAIVER-MUTATE`), `nn radar` state mutations (`G-RADAR-MUTATE`), `nn audit-splits` where anything is sealed, dependency changes under live runs, paid compute, starting a campaign or a remote run, decoded text handed to a shell, and git hook/config edits.
 
 ### By agent (all 5 supported agents)
@@ -86,7 +86,7 @@ Words used: **enforced** = a hook or the harness refuses mechanically; **instruc
 | Worktree sessions without kit | guarded via `--worktrees` (Claude Code only) | unguarded | unguarded | unguarded | unguarded |
 | Read-only subagents | enforced (`nn_readonly.py` + `onFailure: block`) | instructions + read-only `nn mcp` | enforced (`readonly: true`) + read-only `nn mcp` | instructions + read-only `nn mcp` | instructions + read-only `nn mcp` |
 | Session-start status briefing | `SessionStart` (`nn_session_status.py`) | works after `/hooks` approval | works | `SessionStart` | `SessionStart` |
-| Local read-only MCP (`--mcp`) | `.mcp.json` (`19` tools) | user `~/.codex/config.toml` (not modified by installer) | `.cursor/mcp.json` (`19` tools) | `.gemini/settings.json` `mcpServers` (`19` tools) | `.agents/mcp_config.json` (`19` tools) |
+| Local read-only MCP (`--mcp`) | `.mcp.json` (`21` tools) | user `~/.codex/config.toml` (not modified by installer) | `.cursor/mcp.json` (`21` tools) | `.gemini/settings.json` `mcpServers` (`21` tools) | `.agents/mcp_config.json` (`21` tools) |
 | Status line | `--statusline` | missing | missing | missing | missing |
 | Unattended `nnloop` | built & live-tested on RTX 5090 | built & live-tested on RTX 5090 | terminal agent with `--in-container` | built & CLI-tested (`--approval-mode auto_edit`) | built & CLI-tested (`-p --output-format stream-json`) |
 | Loop limits measured | runs, hours, GPU-hours, USD, tokens | runs, hours, GPU-hours, tokens, cache-discounted USD | runs, hours, GPU-hours | runs, hours, GPU-hours, tokens, USD | runs, hours, GPU-hours, tokens, USD |
@@ -103,7 +103,7 @@ Words used: **enforced** = a hook or the harness refuses mechanically; **instruc
 | `launch --via tmux` | works | works | CI-tested | detached supervisor with hidden console + Win32 Job Object |
 | Graceful stop | SIGTERM + `stop.json` (`/proc`-verified PID) | same | SIGTERM + `stop.json` (`ps` start-time verified) | `stop.json` + Win32 Job Object kill after `kill_after_s` |
 | Source snapshot | symlinks | symlinks | symlinks | symlinks where permitted; junctions/hard links on NTFS |
-| Loop OS sandbox (Level 3): no network, sealed hidden, read-only root & worktree write-deny | enforced with `bwrap` (live-tested `15/15`) | enforced with `bwrap` (live-tested `15/15`) | enforced with Seatbelt `sandbox-exec` `.sb` (live CI-tested, worktree write-deny + expanded cred deny) | unavailable: protected by Level 2 PostToolUse tripwire, checksums, and independent frozen scoring (or use WSL2/Docker) |
+| Loop OS sandbox (Level 3): no network, sealed hidden, read-only root & worktree write-deny | enforced with `bwrap` (live-tested `15/15`) | enforced with `bwrap` (live-tested `15/15`) | enforced with Seatbelt `sandbox-exec` `.sb` (live CI-tested, worktree write-deny + expanded cred deny) | native Windows `WindowsAclSandbox` (`icacls` deny-read + SDDL crash-recovery journal + `nn doctor --fix-acls` + JobObject) = **Level 2+** (same-SID best-effort); **Level 3/4** via `--sandbox wsl-bwrap` or `--sandbox container` |
 | Air-gapped verifier container (Level 4) | Docker/Podman (`Dockerfile.verifier`) | live-tested (`Docker 29.4.1`) | Docker/Podman | via WSL2 Docker |
 | Remote runs (`ssh`, `slurm`, `hfjobs`, cloud drivers) | works | works | tests pass (stand-ins) | works as controller (POSIX remote side) |
 
@@ -151,7 +151,20 @@ nn kickoff --root .                                 # locate & print durable KIC
 nn status --brief                                   # what is running, best runs, Protection Level, alerts
 nn top [--once]                                     # live pure-stdlib SSH terminal cockpit (MFU, curves, alerts, radar)
 nn ui [--port 8765] [--export out.html]             # live 127.0.0.1 SSE dashboard & multi-root Mission Control
-nn mcp                                              # strictly read-only 19-tool MCP 2025-11-25 stdio server
+nn mcp [--profile core] [--http]                    # strictly read-only 21-tool MCP 2026-07-28 / 2025-11-25 server
+nn quickstart --template perf --dir ./my-exp        # 1-command 3-file autoresearch workspace + vaccine + freeze
+nn query "state == 'completed' order by metric asc limit 10" # safe SQL-like run query DSL (SQLite-indexed)
+nn models [--verified-only]                         # LoggedModel multi-checkpoint lineage registry
+nn sweep create|ask|tell|status|importance          # WAL-SQLite constrained MOTPE + condPED-ANOVA HPO
+nn prompts commit|tag|resolve|diff|eval             # immutable SHA-256 prompt registry & eval matrix
+nn cache put|get|gc|diff-manifests                  # content-addressed eval cache (0o444 self-healing blobs)
+nn team-sync push|pull|merge [--sign-key K]         # Ed25519-signed serverless Git-ref team packs
+nn bisect --cmd "..."                               # Probabilistic Bisection (PBA) + right-Haar t-LR flake quarantine
+nn reliability --traces T                           # Princeton arXiv:2602.16666 4-dim / 12-metric profile
+nn eval-audit ...                                   # denominator, date-bias, quant-drift, Gwet's AC1, Harbor ATIF
+nn evolve-harness ...                               # opt-in RRSI trace-driven charter evolution (guards locked)
+nn audit-figure fig.svg                             # deterministic + optional VLM SVG/PNG quality & XSS auditor
+nn handbook --root . [--out HARNESS_HANDBOOK.json | --check-drift] # behavior-to-code handbook & CI drift gate
 nn launch --name lr3e-4 --seed 1 --note "hyp" -- python train.py --lr 3e-4 --seed 1
 nn wrap --format hf|lightning|regex -- ...          # zero-edit wrapper for external trainers
 nn watch <run> --until terminal                     # event stream until it finishes
@@ -187,7 +200,7 @@ nn stop <run> --wait 60s                            # graceful stop (checkpoint,
 nn resume <run>                                     # continue from checkpoint
 nn final-eval -- --ckpt runs/<run>/ckpt/best.pt     # single-use test evaluation with receipt
 nn audit-splits [--group-col G --time-col T --embargo D]
-nn hash · nn env --python .venv/bin/python --probe · nn doctor · nn selftest
+nn hash · nn env --python .venv/bin/python --probe · nn doctor [--fix-acls] · nn selftest
 ```
 
 ## Configure the protocol (Phase 2 does this with your approval)
@@ -201,18 +214,20 @@ python3 tests/test_prompt_proof.py                  # prompt budgets, CLI parity
 python3 tools/guard_golden.py --verify              # golden-master guard regression (0 diffs, < 1 ms ReDoS)
 python3 tools/mutation_gate.py --json               # 24/24 planted security/integrity bypass mutants
 python3 tools/redteam_stress_suite.py --tier fast   # 12-domain continuous red-team & stress suite (fast|nightly|release)
+python3 -m nnharness.cli handbook --root . --check-drift # CI doc/manifest drift audit (must exit 0)
+python3 tests/test_schema_registry.py               # 100% KNOWN_SCHEMAS AST verification gate
 python3 benchmarks/pathology_bench.py --json        # 12 planted silent ML pathologies vs matched clean controls
 python3 benchmarks/harnessbench_2026.py --quick --json # 6-domain proof-of-value benchmark runner
 ```
 CI workflows under `.github/workflows/` are **100% 40-char commit SHA-pinned** with least-privilege permissions:
-- `tests.yml` — multi-OS matrix (`ubuntu`, `windows`, `macos`), Python 3.8 AST check across core + all recipe packs, `sync_kit_data.py --check`, `guard_golden.py --verify`, `mutation_gate.py` (**24 mutants**), `redteam_stress_suite.py --tier fast`, and `tests/run.py -j 4`.
-- `security.yml` — CodeQL Python SAST, OpenSSF Scorecard (SARIF), Ruff (`F,E9` strict + `B,S` advisory), and hash-pinned `mypy` + `bandit` SARIF upload.
+- `tests.yml` — multi-OS matrix (`ubuntu`, `windows`, `macos`), Python 3.8 AST check across core + all recipe packs, `sync_kit_data.py --check`, `nn handbook --check-drift`, `guard_golden.py --verify`, `mutation_gate.py`, `redteam_stress_suite.py --tier fast`, and `tests/run.py -j 4`.
+- `security.yml` — CodeQL Python SAST, OpenSSF Scorecard (SARIF), blocking Ruff (`F,E9,B,S`), blocking `mypy --no-incremental --platform linux`, and hash-pinned `bandit` SARIF upload.
 - `fuzz.yml` — nightly continuous structure-aware fuzzing & race-condition gate (`tools/redteam_stress_suite.py --tier nightly`).
 - `release.yml` — hash-pinned wheel/sdist build (`--require-hashes -r requirements-build.txt`), isolated 13-command wheel smoke test, pure-stdlib **CycloneDX 1.5 SBOM**, SLSA build provenance attestation (`actions/attest-build-provenance`), and GitHub Release / OIDC PyPI publishing.
 - `ecosystem-radar.yml` — dual-schedule (6h Lane 1 Urgent + weekly Lane 2 Digest) isolated Watchtower persisting state on an orphan `radar-state` branch.
 
 ## Notes and limits
-- **Protection Levels 1–4 & `v8.0.0` guard hardening (December 2026):** The PreToolUse guard is Layer 1 of a 5-layer defense (Layer 2 PostToolUse tripwire + 7-probe Grader Vaccine + OSPO/checkpoint/plugin guards, Layer 3 independent frozen scoring + read-only 19-tool MCP, Layer 4 OS/container sandbox via Linux `bwrap` / macOS Seatbelt / digest-pinned Docker, Layer 5 out-of-reach verifier). In `v8.0.0`, `nn_guard.py` adds file-tool & read-only credential blocking (`.env*`, `.ssh`, `.aws`, `.kube`, `.docker`, `.gnupg`, `.config/gh`, `.netrc`, `.git-credentials`, `.pypirc`, `.npmrc`, HF token), linearized `O(N)` parsers with `< 1 ms` ReDoS-hardened control regexes, `G-RADAR-MUTATE`, `Safe alternative:` hints, and zero target-repo `expctl.py` execution; `integrity.py` direct-hashes vendored `.claude/nnharness/**` on Windows to defeat same-size `utime` tampering (`p95 < 20 ms`), and `expctl.py` isolates its `> 64 MiB` size cache in `.claude/state/frozen-size-cache.json` so `.claude/state/frozen-hashes.json` is never overwritten. On native Windows without WSL2/Docker, a script can still construct dynamic paths at runtime, so keep the test split outside the repository for hard isolation.
+- **Protection Levels 1–4 & `v9.1.0` guard hardening (December 2026):** The PreToolUse guard is Layer 1 of a 5-layer defense (Layer 2 PostToolUse tripwire + 7-probe Grader Vaccine + OSPO/checkpoint/plugin guards, Layer 3 independent frozen scoring + read-only 21-tool MCP, Layer 4 OS/container sandbox via Linux `bwrap` / macOS Seatbelt / digest-pinned Docker / native Windows `WindowsAclSandbox` Level 2+, Layer 5 out-of-reach verifier). Through `v9.1.0`, `nn_guard.py` adds `python -I -S` hook isolation & `<target>/src` hook RCE blocking, `dangerouslyDisableSandbox` (`G-SANDBOX-DISABLE`), execution-substrate hijack protection (`sitecustomize.py`, `.venv/*.pth`, `.vscode/tasks.json`, `G-EXEC-SUBSTRATE`), NTFS ADS / Unicode NFC path canonicalization, full v9/v9.1 mutating CLI subcommand coverage, file-tool & read-only credential blocking (`.env*`, `.ssh`, `.aws`, `.kube`, `.docker`, `.gnupg`, `.config/gh`, `.netrc`, `.git-credentials`, `.pypirc`, `.npmrc`, HF token), linearized `O(N)` parsers with `< 1 ms` ReDoS-hardened control regexes, `G-RADAR-MUTATE`, `Safe alternative:` hints, and zero target-repo `expctl.py` execution; `integrity.py` adds streaming verification, NFS `O_EXCL` lock fallback, ledger compaction, and direct-hashing of vendored `.claude/nnharness/**` on Windows to defeat same-size `utime` tampering (`p95 < 20 ms`), while `expctl.py` isolates its `> 64 MiB` size cache in `.claude/state/frozen-size-cache.json`. On native Windows, `WindowsAclSandbox` (`icacls` deny-read + crash-recoverable SDDL journal + `nn doctor --fix-acls` + Win32 JobObject) reaches **Protection Level 2+** (same-SID best-effort); use `--sandbox wsl-bwrap` or `--sandbox container` for **Protection Level 3/4** kernel-namespace isolation, and keep the test split outside the repository for hard isolation.
 - What the guard reads in a call, since 14 November 2026: shell code attached to its flag (`bash -c"..."`,
   `cmd /c"..."`), the value of PowerShell's `-EncodedCommand`, a path joined from string literals in a line of
   code (`Path('data') / 'test'`, `os.path.join`, `+`), the new text of an edit or the lines a patch adds, and

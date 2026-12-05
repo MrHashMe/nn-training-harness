@@ -18,6 +18,7 @@ import datetime
 import itertools
 import json
 import math
+import sqlite3
 import statistics
 import sys
 import time
@@ -853,9 +854,26 @@ def decide_comparison(
     if adj_info is not None:
         out["multiplicity_adjustment"] = adj_info
     if use_evalue:
-        # Avoid double multiplicity penalty: `compare_stats` + `adjusted_keep_margin` already
-        # adjusted for `queries`; the sequential t-LR e-value is anytime-valid at nominal `alpha`.
+        # Sequential t-LR e-value is anytime-valid for one hypothesis stream, and scales its
+        # threshold by campaign multiplicity when M > 1 distinct hypotheses/proposals are tested.
+        m_tests = max(1, int(total_k))
         ev = e_value_test(xa, xb, direction=direction, alpha=alpha, prior_sigma=prior_sigma)
+        if m_tests > 1:
+            eff_alpha_e = (
+                min(float(alpha), float(eff_alpha_for_stats))
+                if adj_info is not None
+                else max(1e-12, float(alpha) / float(m_tests))
+            )
+            eff_thresh_e = 1.0 / max(1e-12, eff_alpha_e)
+            ev["effective_alpha"] = float(f"{eff_alpha_e:.6g}")
+            ev["multiplicity_m"] = m_tests
+            ev["effective_threshold"] = round(eff_thresh_e, 6)
+            ev["threshold"] = round(eff_thresh_e, 6)
+            ev["reject_null"] = bool(float(ev["e_value"]) >= eff_thresh_e)
+        else:
+            ev["effective_alpha"] = float(alpha)
+            ev["multiplicity_m"] = 1
+            ev["effective_threshold"] = ev["threshold"]
         ev["multiplicity_applied_once"] = True
         out["e_value"] = ev
         if out["decision"] == "keep" and not ev["reject_null"]:
@@ -976,21 +994,21 @@ def e_value_test(
     direction: str = "minimize",
     alpha: float = 0.05,
     prior_sigma: Optional[float] = None,
+    m_tests: int = 1,
 ) -> Dict[str, Any]:
     """Scale-invariant sequential one-sided t-likelihood-ratio e-value test (`H0: mu <= 0` vs `H1: mu > 0`).
 
     Implements the exact right-Haar maximal-invariant t-test likelihood ratio (Perez-Ortiz et al.,
-    Annals of Statistics 2024) mixed over a one-sided half-normal standardized effect prior
-    `delta = mu / sigma ~ N_+(0, tau_0^2)` via 32-point Gauss-Legendre quadrature:
-      `E_n = 2 / (sqrt(1 + w^2) * (1 - gamma^2 r^2)^((df+1)/2)) * E_{S ~ chi_{df+1}}[Phi(c * S)]`
-    where `r = t / sqrt(t^2 + df)`, `w^2 = n_eff * tau_0^2`, `gamma^2 = w^2 / (1 + w^2)`.
-    Satisfies exact supermartingale property `E_H0[E_tau] <= 1` for every stopping time `tau`
-    and unknown `sigma > 0`, with a `1e-9` discrete-metric variance floor against quantization artifacts.
+    Annals of Statistics 2024) mixed over a fixed data-independent grid of one-sided half-normal
+    standardized effect priors `delta = mu / sigma ~ N_+(0, tau_0^2)` via 32-point Gauss-Legendre
+    quadrature. Satisfies exact supermartingale property `E_H0[E_tau] <= 1` for every stopping time
+    `tau` and unknown `sigma > 0`, with multiplicity threshold scaling `m_tests / alpha` when `m_tests > 1`.
     """
     if direction not in ("maximize", "minimize"):
         raise ValueError("direction must be 'maximize' or 'minimize'")
     if not (0.0 < float(alpha) < 1.0):
         raise ValueError("alpha must lie in (0, 1)")
+    m_mult = max(1, int(m_tests))
     if prior_sigma is not None:
         ps = float(prior_sigma)
         if not math.isfinite(ps) or ps <= 0.0:
@@ -998,7 +1016,8 @@ def e_value_test(
     xa = _check_finite(base_vals, "base_vals")
     xb = _check_finite(cand_vals, "cand_vals")
     na, nb = len(xa), len(xb)
-    threshold = 1.0 / float(alpha)
+    eff_alpha = max(1e-12, float(alpha) / float(m_mult))
+    threshold = 1.0 / eff_alpha
     if na == 0 or nb == 0:
         return {
             "ok": False,
@@ -1006,6 +1025,8 @@ def e_value_test(
             "log_e": 0.0,
             "threshold": round(threshold, 6),
             "alpha": float(alpha),
+            "effective_alpha": float(f"{eff_alpha:.6g}"),
+            "multiplicity_m": m_mult,
             "reject_null": False,
             "anytime_valid": True,
             "method": "sequential_t_lr_gauss_legendre",
@@ -1088,15 +1109,12 @@ def e_value_test(
                 + _log_chi_expected_phi(c_val, float(df) + 1.0)
             )
 
-        if prior_sigma is not None:
-            tau_used = float(prior_sigma)
-            # Fixed data-independent 3-point scale mixture (exact convex combination of valid e-values)
-            grid_logs = [_log_e_for_tau(tv) for tv in (0.5, 1.0, 2.0)]
-            mx_l = max(grid_logs)
-            log_e = mx_l + math.log(sum(math.exp(lv - mx_l) for lv in grid_logs) / float(len(grid_logs)))
-        else:
-            tau_used = sigma_hat
-            log_e = _log_e_for_tau(1.0)
+        # Fixed data-independent 4-point scale mixture (exact convex combination of valid right-Haar e-values)
+        # preserves exact E_H0[E_tau] <= 1 while avoiding artificial ceiling on high-SNR small-n effects.
+        tau_used = float(prior_sigma) if prior_sigma is not None else sigma_hat
+        grid_logs = [_log_e_for_tau(tv) for tv in (0.5, 1.0, 2.0, 5.0)]
+        mx_l = max(grid_logs)
+        log_e = mx_l + math.log(sum(math.exp(lv - mx_l) for lv in grid_logs) / float(len(grid_logs)))
     elif prior_sigma is not None:
         # Exact known-variance one-sided normal-mixture e-value when sample variance is identically zero
         tau_used = float(prior_sigma)
@@ -1113,6 +1131,8 @@ def e_value_test(
             "log_e": 0.0,
             "threshold": round(threshold, 6),
             "alpha": float(alpha),
+            "effective_alpha": float(f"{eff_alpha:.6g}"),
+            "multiplicity_m": m_mult,
             "reject_null": False,
             "anytime_valid": True,
             "method": "sequential_t_lr_gauss_legendre",
@@ -1132,6 +1152,8 @@ def e_value_test(
         "log_e": round(log_e, 6),
         "threshold": round(threshold, 6),
         "alpha": float(alpha),
+        "effective_alpha": float(f"{eff_alpha:.6g}"),
+        "multiplicity_m": m_mult,
         "reject_null": bool(e_val >= threshold),
         "anytime_valid": True,
         "method": "sequential_t_lr_gauss_legendre",
@@ -1639,7 +1661,78 @@ def val_budget_report(
                     continue
                 ledger_only.add((cname, row.get("iter", row.get("n", idx))))
 
-    queries = len(seen_run_ids) + len(ledger_only)
+    # Scan `.claude/state/sweeps.sqlite` strictly read-only (`?mode=ro`) to close the HPO trial blind spot
+    sweep_only_trials = set()
+    sweeps_db = root_p / ".claude" / "state" / "sweeps.sqlite"
+    if sweeps_db.is_file() and not sweeps_db.is_symlink():
+        conn_ro: Optional[sqlite3.Connection] = None
+        try:
+            conn_ro = sqlite3.connect(sweeps_db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)
+            conn_ro.row_factory = sqlite3.Row
+            trows = conn_ro.execute(
+                "SELECT sweep_id, trial_number, state, run_id, updated_ts, created_ts "
+                "FROM trials WHERE state IN ('complete', 'completed', 'pruned')"
+            ).fetchall()
+            for tr in trows:
+                tts = _parse_ts(tr["updated_ts"]) or _parse_ts(tr["created_ts"])
+                if refresh_ts is not None and tts is not None and tts < refresh_ts:
+                    continue
+                tr_rid = tr["run_id"]
+                if isinstance(tr_rid, str) and tr_rid in seen_run_ids:
+                    continue
+                sweep_only_trials.add((str(tr["sweep_id"]), int(tr["trial_number"])))
+        except (sqlite3.Error, OSError):
+            pass
+        finally:
+            if conn_ro is not None:
+                try:
+                    conn_ro.close()
+                except sqlite3.Error:
+                    pass
+
+    # Reconcile CampaignAlphaLedger files (`.claude/state/alpha-ledger.json`, `experiments/val_budget.json`, loop ledgers)
+    alpha_ledger_only_queries = 0
+    alpha_ledger_paths: List[Path] = [
+        root_p / ".claude" / "state" / "alpha-ledger.json",
+        root_p / "experiments" / "val_budget.json",
+    ]
+    if loop_root.is_dir():
+        alpha_ledger_paths.extend(sorted(loop_root.glob("*/alpha-ledger.json")))
+    seen_alpha_keys = set()
+    for alp in alpha_ledger_paths:
+        if not alp.is_file() or alp.is_symlink():
+            continue
+        try:
+            al_doc = json.loads(alp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(al_doc, dict):
+            continue
+        al_entries = al_doc.get("entries")
+        if not isinstance(al_entries, list):
+            continue
+        for idx_a, entry in enumerate(al_entries):
+            if not isinstance(entry, dict):
+                continue
+            ets = _parse_ts(entry.get("recorded_at")) or _parse_ts(entry.get("ts"))
+            if refresh_ts is not None and ets is not None and ets < refresh_ts:
+                continue
+            cid = str(entry.get("candidate_id") or "")
+            ekey = (str(alp), cid or f"idx:{idx_a}")
+            if ekey in seen_alpha_keys:
+                continue
+            seen_alpha_keys.add(ekey)
+            bk_e = max(1, int(entry.get("batch_k", 1)))
+            raw_meta = entry.get("metadata")
+            meta: Dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
+            m_rid = str(meta.get("run_id") or "")
+            if (cid and cid in seen_run_ids) or (m_rid and m_rid in seen_run_ids):
+                # Candidate run already counted in seen_run_ids; still account for unpromoted batch_k - 1 siblings
+                alpha_ledger_only_queries += max(0, bk_e - 1)
+            else:
+                alpha_ledger_only_queries += bk_e
+
+    queries = len(seen_run_ids) + len(ledger_only) + len(sweep_only_trials) + alpha_ledger_only_queries
     elevated_limit = max(1, soft_limit // 2)
     if queries >= hard_limit:
         status = "exhausted"
@@ -1669,6 +1762,8 @@ def val_budget_report(
         "queries": queries,
         "run_queries": len(seen_run_ids),
         "ledger_only_queries": len(ledger_only),
+        "sweep_only_queries": len(sweep_only_trials),
+        "alpha_ledger_queries": alpha_ledger_only_queries,
         "soft_limit": soft_limit,
         "hard_limit": hard_limit,
         "status": status,

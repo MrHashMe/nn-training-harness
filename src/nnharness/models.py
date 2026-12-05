@@ -193,10 +193,14 @@ def _resolve_prompt_sha_readonly(root: Path, prompt_ref: str) -> Optional[str]:
         name_part, target = raw.rsplit("@", 1)
     else:
         name_part, target = raw, "latest"
-    slug = _SAFE_SLUG_RE.sub("-", name_part.strip()).strip("-")
-    if not slug:
+    slug = _SAFE_SLUG_RE.sub("-", name_part.strip()).strip("-.")
+    if not slug or slug in (".", "..") or ".." in slug:
         return None
     pdir = base / slug
+    try:
+        pdir.resolve().relative_to(base.resolve())
+    except ValueError:
+        return None
     if not pdir.is_dir() or is_reparse_or_symlink(pdir):
         return None
     aliases = _read_json_safe(pdir / "aliases.json") or {}

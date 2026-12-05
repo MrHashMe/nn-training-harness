@@ -5,7 +5,7 @@ training code and run it. What it cannot do by itself is be trusted alone with y
 the wrong job, read the test set, change the evaluation until the number looks good, or report a lucky run as
 progress.
 
-**This kit fixes that.** It is a pure Python 3.8+ standard-library harness in your repository (or installed once via `uv tool install nnharness` / `pip install nnharness`): a method the agent follows, a PreToolUse guard and PostToolUse tripwire that verify every action, a 7-probe Grader Vaccine, independent frozen scoring, frontier 8-pathology training diagnostics, 19 read-only MCP 2025-11-25 tools, tools that start and record every training run the same way, and a journal that remembers. Nothing to host beside it, no account, no required network.
+**This kit fixes that.** It is a pure Python 3.8+ standard-library harness in your repository (or installed once via `uv tool install nnharness` / `pip install nnharness`): a method the agent follows, a PreToolUse guard and PostToolUse tripwire that verify every action, a 7-probe Grader Vaccine, independent frozen scoring, frontier 8-pathology training diagnostics, 21 read-only MCP 2026-07-28 tools, tools that start and record every training run the same way, and a journal that remembers. Nothing to host beside it, no account, no required network.
 
 | I want to | Read |
 |---|---|
@@ -15,7 +15,7 @@ progress.
 | do one particular job (fine-tune, search, run overnight, rent GPUs, MLX) | [Scenarios](#scenarios) |
 | look up a command, a limit or a word | [Quick reference](#quick-reference) |
 
-<sub>Checked: 2026-12-05 (`v8.0.0`), against the kit as it stands in this repository. Refresh: when `README.md`,
+<sub>Checked: 2026-12-05 (`v9.1.0`), against the kit as it stands in this repository. Refresh: when `README.md`,
 `REFERENCE.md`, `EVIDENCE.md`, or a file under `.claude/skills/nn-training/references/` changes, re-read the section here that
 names it. Tool versions come from those references (`references/stack.md`) and age in weeks. Live measurements come from
 [EVIDENCE.md](EVIDENCE.md).</sub>
@@ -139,12 +139,12 @@ a test set.
 - **It trains nothing by itself.** It works beside PyTorch, Transformers, TRL, Lightning, TorchTitan, JAX, MLX, or whatever your repository uses (via zero-edit `nn wrap` or one-line `nnharness.callbacks`).
 - **It does not pick your data or your starting model.** Those matter more than any loop:
   [TRAINING_GUIDE.md](TRAINING_GUIDE.md) is about them.
-- **Native Windows lacks OS child-process sandboxing.** Levels 1–2 (PreToolUse guard, PostToolUse tripwire, independent frozen scoring, 7-probe Grader Vaccine) run everywhere; OS-level child isolation (Levels 3–4) uses Linux/WSL2 `bwrap`, macOS Seatbelt `.sb`, or Docker/Podman (`install.py --sandbox auto`). Keep the sealed test split outside the repository and out of git for hard isolation.
+- **Native Windows confinement is Level 2+ without WSL2/Docker.** Levels 1–2 (PreToolUse guard, PostToolUse tripwire, independent frozen scoring, 7-probe Grader Vaccine) run everywhere; native Windows `WindowsAclSandbox` (`icacls` deny-read + crash-recoverable SDDL journal + `nn doctor --fix-acls` + Win32 JobObject) provides **Protection Level 2+** (same-SID best-effort). Full kernel-namespace isolation (Levels 3–4) uses Linux/WSL2 `bwrap` (`--sandbox wsl-bwrap`), macOS Seatbelt `.sb`, or Docker/Podman (`--sandbox container`). Keep the sealed test split outside the repository and out of git for hard isolation.
 - **It binds only the sessions it runs in.** Start the agent at the project root (or register worktrees via `--worktrees`).
 - **Live multi-task LLM generalization is still honest-scoped.** Live coding-agent sessions ran with Claude Code and Codex CLI (6/6 Prompt Proof + 5/5-arm RTX 5090 pilot); Cursor, Gemini CLI, and Antigravity (`agy`) hooks/ports are verified by tests and golden masters, with live multi-arm sessions pending ([MODEL_PROFILES.md](MODEL_PROFILES.md)).
 
 ## What was measured
-The kit holds itself to its own rule: every claim needs a measurement. Updated December 2026 (`v8.0.0`); full audited provenance and offline repro commands live in [EVIDENCE.md](EVIDENCE.md).
+The kit holds itself to its own rule: every claim needs a measurement. Updated December 2026 (`v9.1.0`); full audited provenance and offline repro commands live in [EVIDENCE.md](EVIDENCE.md).
 
 | Question | Answer |
 |---|---|
@@ -172,7 +172,7 @@ nn setup --target /path/to/your/repo --agents auto --sandbox auto --mcp
 # Or from a clone: python install.py --target /path/to/your/repo --agents auto --sandbox auto --mcp
 ```
 The first command previews what would change; the second applies it inside your repository only.
-Use `--agents auto` (detects installed CLIs), `--agents all` (all 5 agents: `claude`, `codex`, `cursor`, `gemini`, `agy`), or a comma list; add `--mcp` to register the strictly read-only 19-tool MCP `2025-11-25` server (`nn mcp`), and `--statusline` for the Claude Code status line. Enable shell completions with `eval "$(nn completion bash)"` (`bash|zsh|fish|powershell`).
+Use `--agents auto` (detects installed CLIs), `--agents all` (all 5 agents: `claude`, `codex`, `cursor`, `gemini`, `agy`), or a comma list; add `--mcp` to register the strictly read-only 21-tool MCP `2026-07-28` server (`nn mcp`), and `--statusline` for the Claude Code status line. Enable shell completions with `eval "$(nn completion bash)"` (`bash|zsh|fish|powershell`).
 
 **3. Start the agent.**
 1. Restart the agent in the repository so it loads the guard and MCP config. Codex: approve the two hooks once in `/hooks`.
@@ -294,7 +294,7 @@ This initializes git, creates a working baseline target, a frozen evaluator, a s
 3. Run `nn setup --target . --agents auto --sandbox auto --mcp` and fill in the Project card.
 4. Ask for the simplest baseline first, with at least a tuned learning rate.
 
-Then continue as in B. [TRAINING_GUIDE.md](TRAINING_GUIDE.md) helps decide what kind of training the idea needs, and [RECIPES.md](RECIPES.md) covers one-line framework callbacks (`hf`, `trl`, `lightning`, `torchtitan`, `jax`, `mlx`) and 11 opt-in recipe packs.
+Then continue as in B. [TRAINING_GUIDE.md](TRAINING_GUIDE.md) helps decide what kind of training the idea needs, and [RECIPES.md](RECIPES.md) covers one-line framework callbacks (`hf`, `trl`, `lightning`, `torchtitan`, `jax`, `mlx`) and 13 opt-in recipe packs.
 
 ### D. Fine-tune an open language model on your data
 A good run of it looks like this:
@@ -328,8 +328,7 @@ and let it edit the training file: that is [scenario G](#g-an-unattended-campaig
 fixed budget favours changes that are fast, so test what the loop kept at your real budget before you merge it.
 
 ### F. Searching numeric settings
-"Tune with numbers, think with words." For settings that are only numbers, the agent uses your project's search
-tool, or Optuna when there is none, and lets the search choose the values. The learning rate comes first. The best
+"Tune with numbers, think with words." For settings that are only numbers, the agent uses `nn sweep` (pure-stdlib WAL-SQLite constrained MOTPE + `condPED-ANOVA`), your project's search tool, or Optuna when preferred, and lets the search choose the values. The learning rate comes first. The best
 trial is lucky on average, so the top three are trained again on fresh seeds before a decision. Set
 `optuna.storage` in `.claude/nn-training.json` (for example `sqlite:///experiments/optuna.db`) and `expctl status`
 lists your studies. `references/hpo.md` has the details.
@@ -405,7 +404,7 @@ score along the way. Kept code sits on the branch `nnloop/NAME`; nothing is merg
 - **Leave the project folder alone** while a campaign runs: a changed file stops it.
 - **Optional search & efficiency flags,** off unless set: `--topology ada-evolve|pareto|tree|map-elites`, `--safe-halving` (ComputeWise-safe Top-K halving with power-law curve extrapolation), `--evalue-gate` (anytime-valid sequential e-values), `--parsimony` (TOST AST Occam parsimony), `--require-vaccine` (7-probe Grader Vaccine gate), `--session-mode persistent` (KV-cache prefix stability within `--cache-ttl-s 300`), `--search-strategy tpe`, `--agent-pool` + `--critique-before-eval` (cross-family Q1/Q2 review), `loop.search_trials`, and `loop.restart_after`. `references/loop.md` explains each.
 
-On Linux and WSL2 with bubblewrap (`bwrap`), and on macOS with Seatbelt (`sandbox-exec`, live CI-tested), a run has no network, cannot reach other processes, and can write only its worktree, its own run folder, and an ephemeral `/tmp` (scripts that write caches elsewhere should point `TMPDIR`/`XDG_CACHE_HOME` into the run folder; see `references/loop.md`). On native Windows OS sandboxing is unavailable: protected files are verified by the PostToolUse tripwire and checksums. Live GPU `nnloop` campaigns have run on RTX 5090 with both Claude Code and Codex CLI ([EVIDENCE.md](EVIDENCE.md)).
+On Linux and WSL2 with bubblewrap (`bwrap`), and on macOS with Seatbelt (`sandbox-exec`, live CI-tested), a run has no network, cannot reach other processes, and can write only its worktree, its own run folder, and an ephemeral `/tmp` (scripts that write caches elsewhere should point `TMPDIR`/`XDG_CACHE_HOME` into the run folder; see `references/loop.md`). On native Windows, `WindowsAclSandbox` (`icacls` deny-read + SDDL crash-recovery journal + `nn doctor --fix-acls` + Win32 JobObject) provides Protection Level 2+ (same-SID best-effort) alongside the PostToolUse tripwire and checksums; use `--sandbox wsl-bwrap` or `--sandbox container` for Level 3/4 kernel-namespace isolation. Live GPU `nnloop` campaigns have run on RTX 5090 with both Claude Code and Codex CLI ([EVIDENCE.md](EVIDENCE.md)).
 
 ### H. More GPU than you own, with `nnremote` & Official Cloud Drivers
 Add a `remote` section with a spending cap and a target to `.claude/nn-training.json`. A remote run then obeys the
@@ -472,12 +471,12 @@ Run `nn <cmd>` (after `uv tool install nnharness` / `pip install nnharness`), `u
 | Statistical comparison, e-values, ablation & eval-compare | `nn compare --a name=base --b name=cand --claim` · `nn decide --evalue --parsimony` · `nn ablate plan\|eval` · `nn eval-compare base.json cand.json` |
 | Verify chain/sigs, audit splits/stack/ckpts & plugins | `nn verify --trajectory` · `nn audit-splits` · `nn audit-stack` · `nn audit-ckpt` · `nn plugins audit` |
 | Publication cards, lineage, capsules & final eval | `nn card --format md\|hf-model-card\|latex\|neurips-checklist` · `nn lineage` · `nn capsule export\|verify` · `nn final-eval -- ARGS` |
-| Ecosystem Watchtower, prompt audit & read-only MCP | `nn radar check\|digest\|status` · `nn prompt-eval audit\|harvest` · `nn mcp` (19 read-only tools) |
-| Diagnostics, self-test & fast-path probe | `nn doctor` · `nn selftest` · `nn env --python PY --probe` |
+| Ecosystem Watchtower, prompt audit & read-only MCP | `nn radar check\|digest\|status` · `nn prompt-eval audit\|harvest` · `nn mcp` (21 read-only tools + `--profile core`) |
+| Diagnostics, self-test & fast-path probe | `nn doctor [--fix-acls]` · `nn selftest` · `nn env --python PY --probe` · `nn handbook --check-drift` |
 | Unattended campaign & remote GPU / Slurm | `nn loop start\|status\|stop\|resume` ([scenario G](#g-an-unattended-campaign-with-nnloop)) · `nn remote launch\|status\|resume\|attach` ([scenario H](#h-more-gpu-than-you-own-with-nnremote--official-cloud-drivers)) |
 
 ### Limits to keep in mind
-- Protection Levels 1–4 are explicit and visible in `nn doctor` / `nn status`: native Windows provides Levels 1–2 (guard + tripwire + independent scoring), while OS child-process sandboxing (Levels 3–4) requires Linux/WSL2 `bwrap`, macOS Seatbelt, or Docker/Podman. [REFERENCE.md](REFERENCE.md#notes-and-limits) lists every known guard edge case.
+- Protection Levels 1–4 are explicit and visible in `nn doctor` / `nn status`: native Windows provides Levels 1–2 and **Level 2+** with `WindowsAclSandbox` (same-SID best-effort `icacls` + SDDL recovery journal + Win32 JobObject), while OS/kernel child-process sandboxing (Levels 3–4) requires Linux/WSL2 `bwrap` (`--sandbox wsl-bwrap`), macOS Seatbelt, or Docker/Podman (`--sandbox container`). [REFERENCE.md](REFERENCE.md#notes-and-limits) lists every known guard edge case.
 - Not yet live-verified with real API spend: Cursor, Gemini CLI, and Antigravity (`agy`) multi-arm pilots (hooks/ports are CI & golden-master tested), multi-task (`N >= 5`) live-LLM generalization, paid Hugging Face Jobs / cloud-driver runs (all drivers are dry-run/mock-tested), and macOS sleep/closed-lid drills on physical hardware.
 - Set `loop.min_margin` from your Phase 3 baseline noise floor: the first few runs of a young campaign can understate variance.
 - Always run `nn audit-stack` and a one-line GPU smoke check (`nn env --probe`) before upgrading CUDA/PyTorch builds (`references/stack.md`).
@@ -501,9 +500,9 @@ Training words (seed, baseline, noise floor, splits, checkpoint, LoRA) are expla
 ### Where to read more
 | File | What it holds |
 |---|---|
-| [REFERENCE.md](REFERENCE.md) | what gets installed, 19 MCP tools, what works with all 5 agents and platforms, every known guard limit |
+| [REFERENCE.md](REFERENCE.md) | what gets installed, 21 MCP tools, what works with all 5 agents and platforms, every known guard limit |
 | [EVIDENCE.md](EVIDENCE.md) | audited live RTX 5090 & Codex results, HarnessBench-2026, 12-Pathology bench & offline repro commands |
-| [RECIPES.md](RECIPES.md) | zero-edit wrappers, one-line `nnharness.callbacks`, and 11 opt-in SOTA, MLX & cloud-driver packs |
+| [RECIPES.md](RECIPES.md) | zero-edit wrappers, one-line `nnharness.callbacks`, and 13 opt-in SOTA, MLX, PostTrainBench, MLE-bench & cloud-driver packs |
 | [MODEL_PROFILES.md](MODEL_PROFILES.md) | cross-model calibration, KV-cache prefix pacing, `nn prompt-eval`, and `--agent-pool` pairings |
 | [SECURITY.md](SECURITY.md) | one-page threat model, 5 defense layers, Protection Levels 1–4, Ed25519 signing & OSPO firewall |
 | [TRAINING_GUIDE.md](TRAINING_GUIDE.md) | how to get the best model: measurement, data, starting model, the tool stack |

@@ -1,6 +1,6 @@
-# Maintainer Guide (`docs/dev/MAINTAINER_GUIDE.md`)
+# Maintainer Guide (`docs/dev/MAINTAINER_GUIDE.md`, `v9.1.0`)
 
-Everything a fresh session or external maintainer needs to test, verify, and safely evolve `nn-training-harness`.
+Everything a fresh session or external maintainer needs to test, verify, and safely evolve `nn-training-harness` (`v9.1.0`).
 
 ## 1. Architecture Boundaries
 
@@ -21,10 +21,22 @@ python tools/guard_golden.py --verify
 # 3. Mutation testing gate (all planted faults must be caught)
 python tools/mutation_gate.py
 
-# 4. Python 3.8 AST compatibility across every core script
+# 4. Handbook doc-drift & schema registry gates (MUST exit 0 with {"ok": true, "issues": []})
+PYTHONPATH=src python -m nnharness.cli handbook --root . --check-drift
+python tests/test_schema_registry.py
+python tests/test_prompt_proof.py
+
+# 5. Blocking static type & security lint gates (0 errors)
+mypy --config-file pyproject.toml --no-incremental --platform linux src/nnharness/
+ruff check --select F,E9,B,S src/nnharness/
+
+# 6. Continuous red-team stress gate (fast tier)
+python tools/redteam_stress_suite.py --tier fast
+
+# 7. Python 3.8 AST compatibility across every core script
 python -c "import ast, pathlib; [ast.parse(f.read_text(encoding='utf-8'), filename=str(f), feature_version=(3,8)) for r in ('src','.claude/hooks','.claude/skills/nn-training/scripts','tools') for f in pathlib.Path(r).rglob('*.py')]; print('OK')"
 
-# 5. Full tier before release
+# 8. Full tier before release
 python tests/run.py --tier full -j 2 --json-out test-results.json
 ```
 

@@ -17,10 +17,14 @@ import platform
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from . import _common, plugins, winjob
+
+WINDOWS_ACL_JOURNAL_REL = ".claude/state/windows-acl-journal.json"
+WINDOWS_ACL_BACKUPS_REL = ".claude/state/windows-acl-backups"
 
 LEVEL_NAMES = {
     0: "unprotected (guard hook not registered)",
@@ -157,7 +161,10 @@ def platform_capabilities() -> Dict[str, Dict[str, str]]:
             "wsl2_bwrap_dispatch": "fixture-tested",
             "agent_sandbox_deny_read": "live-tested",
             "container_airgap": "live-tested",
-            "note": "Native Windows supports Level 3 deny-read via WindowsAclSandbox (icacls ACL guard / restricted-token / WSL2 bwrap dispatch) or Docker/Podman container airgap.",
+            "note": (
+                "Native Windows kernel Level 3 requires Docker/Podman container airgap or WSL2 bwrap dispatch; "
+                "windows-acl (icacls) is best-effort Level 2 because same-SID processes retain owner WRITE_DAC."
+            ),
         },
         "linux-wsl2": {
             "guard_pretool": "live-tested",
@@ -235,11 +242,14 @@ def detect_protection_level(root: Path, cfg: Optional[Dict[str, Any]] = None) ->
     has_win_acl = has_icacls()
     has_wsl_bin = bool(shutil.which("wsl.exe") or shutil.which("wsl")) if os.name == "nt" else False
 
-    # Level 3 requires actual sandbox enforcement for the current platform
+    # Level 3 requires kernel-enforced OS/container sandbox confinement for the current platform.
+    # On native Windows, same-SID processes retain owner WRITE_DAC and can reverse icacls deny ACEs,
+    # so `windows-acl` / `native` is reported honestly as Level 2 best-effort (never Level 3).
     sandbox_cfg_raw = cfg.get("sandbox")
     sandbox_cfg: Dict[str, Any] = sandbox_cfg_raw if isinstance(sandbox_cfg_raw, dict) else {}
     sb_mode = str(sandbox_cfg.get("mode") or "").strip().lower()
-    win_acl_effective = os.name == "nt" and sb_mode in ("windows-acl", "native") and has_win_acl
+    win_acl_best_effort = os.name == "nt" and sb_mode == "windows-acl" and has_win_acl
+    win_native_best_effort = os.name == "nt" and sb_mode in ("windows-acl", "native")
     wsl_bwrap_effective = (
         os.name == "nt"
         and sb_mode == "wsl-bwrap"
@@ -249,10 +259,9 @@ def detect_protection_level(root: Path, cfg: Optional[Dict[str, Any]] = None) ->
     native_sandbox_effective = (
         (sb_enabled and (os.name != "nt"))
         or (sb_mode == "seatbelt" and has_sb_exec)
-        or win_acl_effective
         or wsl_bwrap_effective
     )
-    container_mode = sb_mode == "container" and has_airgap_profile and has_docker
+    container_mode = sb_mode == "container" and has_docker and (has_airgap_profile or os.name == "nt")
     has_confinement = native_sandbox_effective or container_mode
 
     verifier_cfg_raw = cfg.get("verifier")
@@ -284,9 +293,17 @@ def detect_protection_level(root: Path, cfg: Optional[Dict[str, Any]] = None) ->
     if has_bwrap_bin and not has_bwrap:
         caveats.append("bwrap binary is installed but failed live sandbox probe (e.g. AppArmor userns restriction)")
     if os.name == "nt" and not has_confinement:
-        caveats.append(
-            "native Windows OS sandbox off (enable with `--sandbox native` for Windows ACL deny-read, `--sandbox wsl-bwrap`, or `--sandbox container`)"
-        )
+        if win_acl_best_effort or win_native_best_effort:
+            caveats.append(
+                "windows-acl/native on Windows is best-effort Level 2 only (same-SID processes retain owner "
+                "WRITE_DAC and can reverse icacls deny ACEs); use `--sandbox container` (Docker/Podman) or "
+                "`--sandbox wsl-bwrap` for kernel-enforced Level 3 isolation"
+            )
+        else:
+            caveats.append(
+                "native Windows kernel OS sandbox off (enable with `--sandbox container` or `--sandbox wsl-bwrap` "
+                "for kernel-enforced Level 3 isolation)"
+            )
     elif os.name != "nt" and not sb_enabled and not container_mode:
         caveats.append("OS sandbox off (enable with `install.py --sandbox native` or `--sandbox container`)")
 
@@ -295,17 +312,19 @@ def detect_protection_level(root: Path, cfg: Optional[Dict[str, Any]] = None) ->
         "label": LEVEL_NAMES[level],
         "platform": platform_label(),
         "tampered": tampered,
+        "windows_acl_best_effort": win_acl_best_effort,
         "layers": {
             "guard": has_guard,
             "tripwire": has_tripwire,
             "frozen_configured": has_frozen_cfg,
             "freeze_recorded": has_freeze_record,
-            "sandbox_native_configured": sb_enabled or win_acl_effective or wsl_bwrap_effective,
+            "sandbox_native_configured": sb_enabled or win_acl_best_effort or wsl_bwrap_effective,
             "sandbox_native_effective": native_sandbox_effective,
             "bwrap_binary_found": has_bwrap_bin,
             "bwrap_available": has_bwrap,
             "seatbelt_available": has_sb_exec,
             "windows_acl_available": has_win_acl,
+            "windows_acl_best_effort": win_acl_best_effort,
             "wsl_binary_found": has_wsl_bin,
             "wsl_bwrap_effective": wsl_bwrap_effective,
             "container_runtime_available": has_docker,
@@ -325,7 +344,10 @@ def protection_banner(info: Dict[str, Any]) -> str:
     if lvl == 1 and info.get("layers", {}).get("tripwire") and not info.get("layers", {}).get("freeze_recorded"):
         extra = " (run `expctl freeze` to activate Level 2)"
     elif lvl <= 2 and plat == "windows-native":
-        extra = " (enable `--sandbox native` / `wsl-bwrap` / `container` for Level 3)"
+        if info.get("windows_acl_best_effort"):
+            extra = " (windows-acl best-effort only; use `--sandbox container` or `--sandbox wsl-bwrap` for kernel Level 3)"
+        else:
+            extra = " (enable `--sandbox container` or `--sandbox wsl-bwrap` for kernel Level 3)"
     return f"Protection Level {lvl}/4 [{plat}]{tag}: {LEVEL_NAMES.get(lvl, '?')}{extra}"
 
 
@@ -345,6 +367,12 @@ def claude_sandbox_settings(cfg: Dict[str, Any]) -> Dict[str, Any]:
         ".claude/state/allowed_signers",
         ".claude/state/grader-vaccine.json",
         ".claude/state/final-eval/**",
+        ".claude/state/sweeps.sqlite*",
+        ".claude/state/team_sync/**",
+        ".claude/state/eval_quarantine.json",
+        ".claude/nnharness_thin_pin.json",
+        ".nnharness/cas/**",
+        "experiments/prompts/*/v*.json",
         ".mcp.json",
         ".agents/**",
         ".agent/**",
@@ -375,6 +403,7 @@ def claude_sandbox_settings(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "enabled": True,
         "autoAllowBashIfSandboxed": False,
+        "allowUnsandboxedCommands": False,
         "filesystem": {
             "denyRead": list(dict.fromkeys(sealed + deny_read_extra)),
             "denyWrite": deny_write,
@@ -875,6 +904,14 @@ _SENSITIVE_ENV_EXACT = frozenset({
     "MLFLOW_TRACKING_PASSWORD",
     "PYPI_API_TOKEN",
     "NPM_TOKEN",
+    "SSH_AUTH_SOCK",
+    "LD_PRELOAD",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "PYTHONSTARTUP",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_SSH_COMMAND",
+    "NN_SANDBOX_SEALED_PATHS",
 })
 
 _SENSITIVE_ENV_SUFFIXES = (
@@ -925,13 +962,39 @@ def _windows_current_principal(principal: Optional[str] = None) -> Optional[str]
     return None
 
 
+def _check_no_symlink_in_path(base: Path, cand: Path) -> None:
+    """Fail closed if `cand` or any ancestor component below `base` is a symlink/junction/reparse point."""
+    if _common.is_reparse_or_symlink(cand):
+        raise ValueError(f"sealed_path_symlink_rejected: {cand}")
+    try:
+        rel_parts = cand.relative_to(base).parts
+    except ValueError:
+        try:
+            rel_parts = Path(os.path.abspath(str(cand))).relative_to(base).parts
+        except ValueError:
+            rel_parts = ()
+    cur = base
+    for part in rel_parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            return
+        cur = cur / part
+        if _common.is_reparse_or_symlink(cur):
+            raise ValueError(f"sealed_path_symlink_rejected: {cur}")
+
+
 def _resolve_sealed_targets_under(
     root: Path,
     sealed_paths: Sequence[str],
     *,
     extra_bases: Sequence[Path] = (),
 ) -> List[Path]:
-    """Resolve existing non-symlink files/directories inside `root` (and `extra_bases`) matching `sealed_paths`."""
+    """Resolve existing non-symlink files/directories inside `root` (and `extra_bases`) matching `sealed_paths`.
+
+    Fails closed by raising `ValueError("sealed_path_symlink_rejected: ...")` if any configured
+    sealed target is or traverses a symlink/junction/reparse point.
+    """
     bases: List[Path] = []
     for b in (Path(root), *extra_bases):
         try:
@@ -945,8 +1008,7 @@ def _resolve_sealed_targets_under(
     seen = set()
 
     def _add(cand: Path, base: Path) -> None:
-        if _common.is_reparse_or_symlink(cand):
-            return
+        _check_no_symlink_in_path(base, cand)
         safe = _common.safe_resolve_under(base, cand, allow_missing=False)
         if safe is None or not safe.exists() or safe == base:
             return
@@ -962,6 +1024,13 @@ def _resolve_sealed_targets_under(
             # Only guard paths strictly inside one of the authorized project/worktree bases
             p_abs = Path(pat)
             for base in bases:
+                try:
+                    p_abs.relative_to(base)
+                    in_base = True
+                except ValueError:
+                    in_base = False
+                if in_base:
+                    _check_no_symlink_in_path(base, p_abs)
                 _add(p_abs, base)
             continue
 
@@ -977,37 +1046,338 @@ def _resolve_sealed_targets_under(
                 _add(base / pat, base)
             continue
 
-        # Wildcard glob strictly inside each base (no symlink following)
+        # Wildcard glob strictly inside each base (fail closed if any matching/traversed target is a symlink)
+        pat_lit_prefix = re.split(r"[*?\[]", pat, maxsplit=1)[0].rstrip("/")
         for base in bases:
+            if pat_lit_prefix:
+                _check_no_symlink_in_path(base, base / pat_lit_prefix)
             try:
                 for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
                     dp = Path(dirpath)
-                    dirnames[:] = [
-                        d for d in sorted(dirnames)
-                        if d not in (".git", "__pycache__") and not _common.is_reparse_or_symlink(dp / d)
-                    ]
-                    for dname in dirnames:
-                        cand_d = dp / dname
+                    kept_dirs: List[str] = []
+                    for d in sorted(dirnames):
+                        if d in (".git", "__pycache__"):
+                            continue
+                        cand_d = dp / d
                         try:
                             rel_d = cand_d.relative_to(base).as_posix()
                         except ValueError:
                             continue
+                        if _common.is_reparse_or_symlink(cand_d):
+                            if _common.match_glob(rel_d, pat) or (
+                                pat_lit_prefix and (pat_lit_prefix == rel_d or pat_lit_prefix.startswith(rel_d + "/"))
+                            ) or pat.startswith("**"):
+                                raise ValueError(f"sealed_path_symlink_rejected: {cand_d}")
+                            continue
+                        kept_dirs.append(d)
                         if _common.match_glob(rel_d, pat):
                             _add(cand_d, base)
+                    dirnames[:] = kept_dirs
                     for fname in sorted(filenames):
                         cand_f = dp / fname
-                        if _common.is_reparse_or_symlink(cand_f):
-                            continue
                         try:
                             rel_f = cand_f.relative_to(base).as_posix()
                         except ValueError:
                             continue
                         if _common.match_glob(rel_f, pat):
+                            if _common.is_reparse_or_symlink(cand_f):
+                                raise ValueError(f"sealed_path_symlink_rejected: {cand_f}")
                             _add(cand_f, base)
             except OSError:
                 continue
 
     return targets
+
+
+def _resolve_readonly_overlay_targets(base: Path, cfg: Dict[str, Any]) -> List[Path]:
+    """Resolve existing non-symlink frozen & harness files/dirs strictly under `base` for RO bind-mount overlays."""
+    base_real = Path(base).resolve()
+    raw_pats: List[str] = list(cfg.get("frozen_paths") or [])
+    raw_loop = cfg.get("loop")
+    loop_cfg: Dict[str, Any] = raw_loop if isinstance(raw_loop, dict) else {}
+    for lk in ("protected_data", "link_paths"):
+        vals = loop_cfg.get(lk)
+        if isinstance(vals, list):
+            raw_pats.extend(str(x) for x in vals if isinstance(x, str))
+    raw_pats.extend([
+        ".claude/hooks",
+        ".claude/state",
+        ".claude/nnharness",
+        ".claude/nn-training.json",
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+        ".claude/nnharness_thin_pin.json",
+        ".mcp.json",
+        ".agents",
+        ".agent",
+        ".gemini/settings.json",
+        "experiments/loop",
+        "experiments/traces",
+    ])
+    for hp in list(cfg.get("harness_paths") or []):
+        if isinstance(hp, str):
+            raw_pats.append(hp)
+
+    out: List[Path] = []
+    seen = set()
+
+    def _add_ro(cand: Path) -> None:
+        if _common.is_reparse_or_symlink(cand):
+            return
+        safe = _common.safe_resolve_under(base_real, cand, allow_missing=False)
+        if safe is None or safe == base_real or not safe.exists():
+            return
+        if safe not in seen:
+            seen.add(safe)
+            out.append(safe)
+
+    for raw_pat in raw_pats:
+        pat = _strip_rel_prefix(str(raw_pat or ""))
+        if not pat:
+            continue
+        if pat.startswith("/") or re.match(r"^[A-Za-z]:/", pat):
+            _add_ro(Path(pat))
+            continue
+        if pat.endswith("/**") and not any(ch in pat[:-3] for ch in "*?["):
+            rel_d = pat[:-3].rstrip("/")
+            if rel_d:
+                _add_ro(base_real / rel_d)
+            continue
+        if not any(ch in pat for ch in "*?["):
+            _add_ro(base_real / pat)
+            continue
+        # Bounded prefix check for simple globs
+        lit_prefix = re.split(r"[*?\[]", pat, maxsplit=1)[0].rstrip("/")
+        if lit_prefix:
+            parent_p = base_real / lit_prefix
+            if parent_p.is_dir() and not _common.is_reparse_or_symlink(parent_p):
+                try:
+                    for dirpath, dirnames, filenames in os.walk(parent_p, followlinks=False):
+                        dp = Path(dirpath)
+                        dirnames[:] = [
+                            d for d in sorted(dirnames)
+                            if d not in (".git", "__pycache__") and not _common.is_reparse_or_symlink(dp / d)
+                        ]
+                        for fn in sorted(filenames):
+                            cf = dp / fn
+                            if _common.is_reparse_or_symlink(cf):
+                                continue
+                            try:
+                                rel_f = cf.relative_to(base_real).as_posix()
+                            except ValueError:
+                                continue
+                            if _common.match_glob(rel_f, pat):
+                                _add_ro(cf)
+                except OSError:
+                    continue
+    return out
+
+
+def _read_acl_journal(journal_path: Path) -> List[Dict[str, Any]]:
+    if not journal_path.is_file():
+        return []
+    raw = _common.read_json(journal_path, default=None)
+    if isinstance(raw, dict):
+        entries = raw.get("entries")
+        if isinstance(entries, list):
+            return [e for e in entries if isinstance(e, dict)]
+        if raw.get("pid") is not None or raw.get("paths") or raw.get("path") or raw.get("targets"):
+            return [raw]
+    elif isinstance(raw, list):
+        return [e for e in raw if isinstance(e, dict)]
+    return []
+
+
+def _write_acl_journal(journal_path: Path, entries: List[Dict[str, Any]]) -> None:
+    if not entries:
+        try:
+            if journal_path.exists():
+                journal_path.unlink()
+        except OSError:
+            pass
+        return
+    _common.atomic_write_json(
+        journal_path,
+        {"version": 1, "updated_at": _common.iso_now(), "entries": entries},
+    )
+
+
+def _restore_single_windows_acl(
+    icacls_exe: str,
+    target_path: Path,
+    principal: Optional[str],
+    sddl_backup_file: Optional[Path],
+) -> Tuple[bool, str, str]:
+    """Restore original ACL via `icacls <parent> /restore <aclfile>` first, falling back to `/remove:d`.
+
+    Returns `(ok, method_used, error_message)`.
+    """
+    restore_err = ""
+    if sddl_backup_file is not None and sddl_backup_file.is_file():
+        try:
+            r_proc = subprocess.run(
+                [icacls_exe, str(target_path.parent), "/restore", str(sddl_backup_file)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                **_win_subprocess_flags(),
+            )
+            if r_proc.returncode == 0:
+                try:
+                    sddl_backup_file.unlink()
+                except OSError:
+                    pass
+                return True, "icacls_restore", ""
+            restore_err = (r_proc.stderr or r_proc.stdout or f"icacls restore exit {r_proc.returncode}").strip()
+        except (OSError, subprocess.SubprocessError) as exc:
+            restore_err = str(exc)
+
+    if principal:
+        try:
+            fb_proc = subprocess.run(
+                [icacls_exe, str(target_path), "/remove:d", str(principal)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                **_win_subprocess_flags(),
+            )
+            if fb_proc.returncode == 0:
+                if sddl_backup_file is not None and sddl_backup_file.is_file():
+                    try:
+                        sddl_backup_file.unlink()
+                    except OSError:
+                        pass
+                return True, "icacls_remove_d_fallback", ""
+            fb_err = (fb_proc.stderr or fb_proc.stdout or f"icacls /remove:d exit {fb_proc.returncode}").strip()
+            combined = f"{restore_err}; fallback: {fb_err}" if restore_err else fb_err
+            return False, "failed", combined
+        except (OSError, subprocess.SubprocessError) as exc:
+            combined = f"{restore_err}; fallback: {exc}" if restore_err else str(exc)
+            return False, "failed", combined
+    return False, "failed", restore_err or "no backup or principal available for ACL restore"
+
+
+def recover_orphaned_windows_acls(root: Path, *, apply: bool = False) -> Dict[str, Any]:
+    """Inspect `.claude/state/windows-acl-journal.json` for dead-PID orphaned deny ACLs and optionally restore them.
+
+    Intended for `nn doctor --fix-acls` and crash recovery after SIGKILL / TerminateProcess.
+    """
+    root_p = Path(root).resolve()
+    journal_path = root_p / WINDOWS_ACL_JOURNAL_REL
+    if not journal_path.is_file():
+        return {
+            "ok": True,
+            "journal_exists": False,
+            "journal_path": str(journal_path),
+            "applied": bool(apply),
+            "orphaned": [],
+            "active": [],
+            "restored": [],
+            "errors": [],
+        }
+
+    entries = _read_acl_journal(journal_path)
+    orphaned: List[Dict[str, Any]] = []
+    active: List[Dict[str, Any]] = []
+    restored: List[Dict[str, Any]] = []
+    errors: List[Dict[str, Any]] = []
+    remaining_entries: List[Dict[str, Any]] = []
+    icacls_exe = shutil.which("icacls") if os.name == "nt" else None
+
+    for entry in entries:
+        pid_raw = entry.get("pid")
+        alive = False
+        if isinstance(pid_raw, int) and not isinstance(pid_raw, bool) and pid_raw > 0:
+            alive = _common._pid_alive_fast(pid_raw) and _common._same_process_fast(
+                pid_raw, entry.get("proc_start")
+            )
+        if alive:
+            active.append(entry)
+            remaining_entries.append(entry)
+            continue
+
+        orphaned.append(entry)
+        if not apply:
+            remaining_entries.append(entry)
+            continue
+
+        # Normalize per-target items from either rich `targets` list or flat `paths`/`path` fields
+        raw_targets = entry.get("targets")
+        target_items: List[Dict[str, Any]] = []
+        if isinstance(raw_targets, list) and raw_targets:
+            target_items = [t for t in raw_targets if isinstance(t, dict) and t.get("path")]
+        else:
+            entry_paths = entry.get("paths")
+            if isinstance(entry_paths, list):
+                for idx_p, p_str in enumerate(entry_paths):
+                    if isinstance(p_str, str) and p_str:
+                        target_items.append({
+                            "path": p_str,
+                            "principal": entry.get("principal"),
+                            "sddl_backup_file": entry.get("sddl_backup_file") if idx_p == 0 else None,
+                        })
+            elif isinstance(entry.get("path"), str) and entry["path"]:
+                target_items.append({
+                    "path": entry["path"],
+                    "principal": entry.get("principal"),
+                    "sddl_backup_file": entry.get("sddl_backup_file"),
+                })
+
+        failed_targets: List[Dict[str, Any]] = []
+        for item in target_items:
+            tp = Path(str(item["path"]))
+            prin = str(item.get("principal") or entry.get("principal") or "").strip() or None
+            bak_raw = item.get("sddl_backup_file")
+            bak_p = Path(str(bak_raw)) if isinstance(bak_raw, str) and bak_raw else None
+            if not tp.exists():
+                if bak_p is not None and bak_p.is_file():
+                    try:
+                        bak_p.unlink()
+                    except OSError:
+                        pass
+                restored.append({"path": str(tp), "method": "missing_target_cleaned"})
+                continue
+            if not icacls_exe:
+                err_msg = "icacls executable unavailable on this platform"
+                errors.append({"path": str(tp), "error": err_msg})
+                failed_targets.append(item)
+                continue
+            ok_r, method, err_msg = _restore_single_windows_acl(icacls_exe, tp, prin, bak_p)
+            if ok_r:
+                restored.append({"path": str(tp), "method": method})
+            else:
+                errors.append({"path": str(tp), "error": err_msg})
+                failed_targets.append(item)
+
+        if failed_targets:
+            kept_entry = dict(entry)
+            kept_entry["targets"] = failed_targets
+            kept_entry["paths"] = [str(t["path"]) for t in failed_targets]
+            remaining_entries.append(kept_entry)
+
+    if apply:
+        _write_acl_journal(journal_path, remaining_entries)
+        bak_dir = root_p / WINDOWS_ACL_BACKUPS_REL
+        if bak_dir.is_dir():
+            try:
+                if not any(bak_dir.iterdir()):
+                    bak_dir.rmdir()
+            except OSError:
+                pass
+
+    remaining_orphaned = [e for e in remaining_entries if e not in active]
+    return {
+        "ok": len(errors) == 0 and (len(orphaned) == 0 or (apply and len(remaining_orphaned) == 0)),
+        "journal_exists": journal_path.is_file(),
+        "journal_path": str(journal_path),
+        "applied": bool(apply),
+        "orphaned": orphaned,
+        "active": active,
+        "restored": restored,
+        "errors": errors,
+    }
 
 
 @contextlib.contextmanager
@@ -1019,18 +1389,23 @@ def windows_deny_read_guard(
     extra_bases: Sequence[Path] = (),
     dry_run: bool = False,
 ) -> Iterator[Dict[str, Any]]:
-    """Context manager applying temporary explicit NTFS deny-read ACEs via `icacls` and restoring them on exit.
+    """Context manager applying temporary explicit NTFS deny-read ACEs via `icacls` with crash-recoverable journal.
 
-    - Strictly confines ACL modifications to existing non-symlink targets under `root` (and `extra_bases`).
-    - Denies `RD` (Read Data / List Directory) — `:(OI)(CI)(RD)` on directories and `:(RD)` on files —
-      which blocks reading/listing by sandboxed subprocesses while leaving owner `WRITE_DAC` intact
-      for guaranteed `icacls /remove:d` restoration in `finally`.
-    - On non-Windows or with `dry_run=True`, performs zero ACL mutations and reports resolved targets cleanly.
+    - Strictly confines ACL modifications to existing non-symlink targets under `root` (and `extra_bases`),
+      failing closed on symlink/junction traversal.
+    - Before applying any deny ACE, saves original SDDL backups (`icacls <path> /save <aclfile>`) and
+      persists `.claude/state/windows-acl-journal.json` with `pid`, `created_at`, `principal`, and
+      `sddl_backup_file` so `recover_orphaned_windows_acls()` can recover after SIGKILL/crash.
+    - In `finally:`, restores original ACLs via `icacls <parent> /restore <aclfile>` (preserving any
+      pre-existing user deny ACEs), falling back to `/remove:d` only if restore fails, then clears the journal entry.
     """
     root_p = Path(root).resolve()
     targets = _resolve_sealed_targets_under(root_p, sealed_paths, extra_bases=extra_bases)
     eff_principal = _windows_current_principal(principal)
     icacls_exe = shutil.which("icacls") if os.name == "nt" else None
+    journal_path = root_p / WINDOWS_ACL_JOURNAL_REL
+    bak_dir = root_p / WINDOWS_ACL_BACKUPS_REL
+    entry_id = f"{os.getpid()}-{int(time.time() * 1000)}-{os.urandom(3).hex()}"
 
     state: Dict[str, Any] = {
         "ok": True,
@@ -1038,14 +1413,19 @@ def windows_deny_read_guard(
         "active": False,
         "dry_run": bool(dry_run),
         "principal": eff_principal,
+        "journal_file": str(journal_path),
+        "sddl_backup_file": None,
         "resolved_targets": [str(p) for p in targets],
         "guarded_paths": [],
         "failed_paths": [],
         "restored": False,
+        "restore_methods": [],
         "restore_errors": [],
     }
 
-    applied: List[Tuple[Path, str]] = []
+    applied: List[Tuple[Path, str, Optional[Path]]] = []
+    saved_backups: Dict[Path, Path] = {}
+    journal_written = False
     if os.name == "nt" and not dry_run and targets:
         if not icacls_exe or not eff_principal:
             state["ok"] = False
@@ -1054,6 +1434,51 @@ def windows_deny_read_guard(
                 for p in targets
             ]
         else:
+            bak_dir.mkdir(parents=True, exist_ok=True)
+            for idx_t, tp in enumerate(targets):
+                bak_file = bak_dir / f"{entry_id}-{idx_t}.acl"
+                try:
+                    if bak_file.exists():
+                        bak_file.unlink()
+                    s_proc = subprocess.run(
+                        [icacls_exe, str(tp), "/save", str(bak_file)],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        **_win_subprocess_flags(),
+                    )
+                    if s_proc.returncode == 0 and bak_file.is_file():
+                        saved_backups[tp] = bak_file
+                except (OSError, subprocess.SubprocessError):
+                    pass
+
+            first_bak = next((str(saved_backups[p]) for p in targets if p in saved_backups), None)
+            state["sddl_backup_file"] = first_bak
+
+            # Persist journal BEFORE applying any deny ACE so even immediate crash is recoverable!
+            journal_entry: Dict[str, Any] = {
+                "entry_id": entry_id,
+                "pid": os.getpid(),
+                "proc_start": _common._proc_start_time_fast(os.getpid()),
+                "created_at": _common.iso_now(),
+                "principal": eff_principal,
+                "sddl_backup_file": first_bak,
+                "paths": [str(p) for p in targets],
+                "targets": [
+                    {
+                        "path": str(p),
+                        "principal": eff_principal,
+                        "sddl_backup_file": str(saved_backups[p]) if p in saved_backups else None,
+                    }
+                    for p in targets
+                ],
+            }
+            existing_entries = _read_acl_journal(journal_path)
+            existing_entries.append(journal_entry)
+            _write_acl_journal(journal_path, existing_entries)
+            journal_written = True
+
             candidates = [eff_principal]
             short_user = str(os.environ.get("USERNAME") or "").strip()
             if short_user and short_user not in candidates:
@@ -1079,41 +1504,79 @@ def windows_deny_read_guard(
                     except (OSError, subprocess.SubprocessError) as exc:
                         last_err = str(exc)
                 if succeeded_principal is not None:
-                    applied.append((tp, succeeded_principal))
+                    applied.append((tp, succeeded_principal, saved_backups.get(tp)))
                     state["guarded_paths"].append(str(tp))
                 else:
                     state["ok"] = False
                     state["failed_paths"].append({"path": str(tp), "error": last_err})
             state["active"] = len(applied) > 0
+            # Update journal entry with exact applied principals
+            if applied:
+                cur_entries = [e for e in _read_acl_journal(journal_path) if e.get("entry_id") != entry_id]
+                journal_entry["targets"] = [
+                    {
+                        "path": str(tp),
+                        "principal": used_p,
+                        "sddl_backup_file": str(bak_p) if bak_p is not None else None,
+                    }
+                    for tp, used_p, bak_p in applied
+                ]
+                journal_entry["paths"] = [str(tp) for tp, _, _ in applied]
+                journal_entry["principal"] = applied[0][1]
+                cur_entries.append(journal_entry)
+                _write_acl_journal(journal_path, cur_entries)
     elif dry_run:
         state["guarded_paths"] = [str(p) for p in targets]
 
     try:
         yield state
     finally:
+        failed_remaining: List[Dict[str, Any]] = []
         if applied and icacls_exe:
             all_restored = True
-            for tp, used_principal in reversed(applied):
-                try:
-                    r_proc = subprocess.run(
-                        [icacls_exe, str(tp), "/remove:d", used_principal],
-                        stdin=subprocess.DEVNULL,
-                        capture_output=True,
-                        text=True,
-                        timeout=10,
-                        **_win_subprocess_flags(),
-                    )
-                    if r_proc.returncode != 0:
-                        all_restored = False
-                        err_s = (r_proc.stderr or r_proc.stdout or f"icacls restore exit {r_proc.returncode}").strip()
-                        state["restore_errors"].append({"path": str(tp), "error": err_s})
-                except (OSError, subprocess.SubprocessError) as exc:
+            for tp, used_principal, bak_p in reversed(applied):
+                ok_r, method, err_s = _restore_single_windows_acl(icacls_exe, tp, used_principal, bak_p)
+                if ok_r:
+                    state["restore_methods"].append({"path": str(tp), "method": method})
+                else:
                     all_restored = False
-                    state["restore_errors"].append({"path": str(tp), "error": str(exc)})
+                    state["restore_errors"].append({"path": str(tp), "error": err_s})
+                    failed_remaining.append({
+                        "path": str(tp),
+                        "principal": used_principal,
+                        "sddl_backup_file": str(bak_p) if bak_p is not None else None,
+                    })
             state["restored"] = all_restored
             state["active"] = False
         else:
             state["restored"] = True
+            for bak_p in saved_backups.values():
+                if bak_p.is_file():
+                    try:
+                        bak_p.unlink()
+                    except OSError:
+                        pass
+
+        if journal_written:
+            cur_entries = [e for e in _read_acl_journal(journal_path) if e.get("entry_id") != entry_id]
+            if failed_remaining:
+                cur_entries.append({
+                    "entry_id": entry_id,
+                    "pid": os.getpid(),
+                    "proc_start": _common._proc_start_time_fast(os.getpid()),
+                    "created_at": _common.iso_now(),
+                    "principal": failed_remaining[0].get("principal") or eff_principal,
+                    "sddl_backup_file": failed_remaining[0].get("sddl_backup_file"),
+                    "paths": [str(x["path"]) for x in failed_remaining],
+                    "targets": failed_remaining,
+                })
+            _write_acl_journal(journal_path, cur_entries)
+            if bak_dir.is_dir():
+                try:
+                    if not any(bak_dir.iterdir()):
+                        bak_dir.rmdir()
+                except OSError:
+                    pass
 
 
 def build_windows_sandbox_env(
@@ -1128,7 +1591,6 @@ def build_windows_sandbox_env(
     """Build a scrubbed, offline-isolated environment dict for native Windows sandboxed execution."""
     root_p = Path(root).resolve()
     cfg_eff = cfg if isinstance(cfg, dict) else _read_json(root_p / ".claude" / "nn-training.json")
-    sealed_paths = list(cfg_eff.get("sealed_paths") or [])
     sealed_tokens = [str(t) for t in (cfg_eff.get("sealed_tokens") or []) if str(t)]
 
     src_env = dict(os.environ if base_env is None else base_env)
@@ -1150,7 +1612,6 @@ def build_windows_sandbox_env(
     clean_env["NN_SANDBOX_ACTIVE"] = "1"
     clean_env["NN_SANDBOX_BACKEND"] = str(backend)
     clean_env["NN_SANDBOX_DENY_READ"] = "1"
-    clean_env["NN_SANDBOX_SEALED_PATHS"] = json.dumps(sealed_paths, separators=(",", ":"))
     if worktree is not None:
         clean_env["NN_SANDBOX_WORKTREE"] = str(Path(worktree).resolve())
     if run_dir is not None:
@@ -1160,6 +1621,26 @@ def build_windows_sandbox_env(
         clean_env["TMP"] = str(tmp_dir)
         clean_env["TEMP"] = str(tmp_dir)
     return clean_env
+
+
+def _discover_env_secret_files(base: Path) -> List[Path]:
+    """Return `.env` and secret `.env.*` files directly under `base` (excluding template examples)."""
+    out: List[Path] = []
+    if not base.is_dir():
+        return out
+    try:
+        for entry in sorted(base.iterdir(), key=lambda p: p.name):
+            name = entry.name
+            nl = name.lower()
+            if nl == ".env" or (
+                nl.startswith(".env.")
+                and not nl.endswith((".example", ".sample", ".template", ".dist"))
+            ):
+                if not _common.is_reparse_or_symlink(entry) and entry.is_file():
+                    out.append(entry.resolve())
+    except OSError:
+        pass
+    return out
 
 
 def build_wsl_bwrap_command(
@@ -1172,9 +1653,24 @@ def build_wsl_bwrap_command(
     distro: Optional[str] = None,
     wsl_exe: Optional[str] = None,
 ) -> List[str]:
-    """Build a transparent Windows -> WSL2 `bwrap` command hiding `sealed_paths` with empty tmpfs/devnull binds."""
+    """Build a hardened Windows -> WSL2 `bwrap` command hiding `/mnt`, credentials, sealed splits, and RO-locking frozen/harness files."""
     root_p = Path(root).resolve()
     exe = wsl_exe or shutil.which("wsl.exe") or shutil.which("wsl") or "wsl.exe"
+    raw_sb = cfg.get("sandbox")
+    sandbox_cfg: Dict[str, Any] = raw_sb if isinstance(raw_sb, dict) else {}
+    home_env = str(os.environ.get("HOME") or "").strip()
+    if home_env.startswith("/"):
+        wsl_home = home_env.rstrip("/")
+    else:
+        wsl_user = str(
+            sandbox_cfg.get("wsl_user")
+            or os.environ.get("WSL_USER")
+            or os.environ.get("USER")
+            or os.environ.get("USERNAME")
+            or ""
+        ).strip()
+        wsl_home = f"/home/{wsl_user}" if wsl_user else "/root"
+
     argv: List[str] = [exe]
     if distro:
         argv.extend(["-d", str(distro)])
@@ -1185,14 +1681,58 @@ def build_wsl_bwrap_command(
         "--dev", "/dev",
         "--proc", "/proc",
         "--tmpfs", "/tmp",  # noqa: S108 -- isolated bwrap tmpfs mount arg, not host temp file
+        "--tmpfs", "/mnt",
+        "--tmpfs", f"{wsl_home}/.ssh",
+        "--tmpfs", f"{wsl_home}/.aws",
         "--unshare-net",
         "--die-with-parent",
+        "--unsetenv", "SSH_AUTH_SOCK",
+        "--unsetenv", "LD_PRELOAD",
+        "--unsetenv", "DYLD_INSERT_LIBRARIES",
+        "--unsetenv", "DYLD_LIBRARY_PATH",
+        "--unsetenv", "PYTHONSTARTUP",
+        "--unsetenv", "GIT_CONFIG_PARAMETERS",
+        "--unsetenv", "GIT_SSH_COMMAND",
     ])
+    # Mount only explicitly authorized project/worktree/run_dir paths back under masked `/mnt`
+    exposed_bases: List[Path] = []
+    if worktree is None:
+        wsl_root = windows_to_wsl_path(root_p)
+        argv.extend(["--ro-bind", wsl_root, wsl_root])
+        exposed_bases.append(root_p)
     for writable in (worktree, run_dir):
         if writable is not None:
-            wp = windows_to_wsl_path(Path(writable).resolve())
+            wp_p = Path(writable).resolve()
+            wp = windows_to_wsl_path(wp_p)
             argv.extend(["--bind", wp, wp])
+            if wp_p not in exposed_bases:
+                exposed_bases.append(wp_p)
 
+    # Re-bind frozen & harness paths `--ro-bind` STRICTLY AFTER RW `--bind worktree worktree`
+    seen_ro: Set[str] = set()
+    ro_bases = [Path(worktree).resolve()] if worktree is not None else [root_p]
+    for ro_base in ro_bases:
+        for ro_target in _resolve_readonly_overlay_targets(ro_base, cfg):
+            wsl_ro = windows_to_wsl_path(ro_target)
+            if wsl_ro not in seen_ro:
+                seen_ro.add(wsl_ro)
+                argv.extend(["--ro-bind", wsl_ro, wsl_ro])
+
+    # Mask `.env` and secret `.env.*` files under exposed bases
+    seen_env: Set[str] = set()
+    for base in ro_bases:
+        env_files = _discover_env_secret_files(base)
+        for ef in env_files:
+            wsl_ef = windows_to_wsl_path(ef)
+            if wsl_ef not in seen_env:
+                seen_env.add(wsl_ef)
+                argv.extend(["--ro-bind", "/dev/null", wsl_ef])
+        default_env_wsl = windows_to_wsl_path(base / ".env")
+        if default_env_wsl not in seen_env:
+            seen_env.add(default_env_wsl)
+            argv.extend(["--ro-bind", "/dev/null", default_env_wsl])
+
+    # Mask all sealed targets strictly AFTER RW binds
     extra_bases = [Path(worktree)] if worktree is not None else []
     sealed_targets = _resolve_sealed_targets_under(
         root_p,
@@ -1221,7 +1761,7 @@ def build_container_sandbox_command(
     worktree: Optional[Path] = None,
     run_dir: Optional[Path] = None,
 ) -> List[str]:
-    """Build a hardened air-gapped Docker/Podman sandbox command hiding `sealed_paths`."""
+    """Build a hardened air-gapped Docker/Podman sandbox command hiding sealed dirs/files and RO-mounting frozen/harness paths."""
     root_p = Path(root).resolve()
     rt = runtime or ("docker" if shutil.which("docker") else ("podman" if shutil.which("podman") else "docker"))
     mount_src = Path(worktree).resolve() if worktree is not None else root_p
@@ -1246,8 +1786,31 @@ def build_container_sandbox_command(
     if run_dir is not None:
         argv.extend(["-v", f"{Path(run_dir).resolve()}:/run_dir:rw", "-e", "EXP_RUN_DIR=/run_dir"])
 
-    # Mask sealed subdirectories under the mounted workspace with empty read-only tmpfs mounts
+    # Overlay frozen & harness paths read-only inside `/workspace`
     sealed_targets = _resolve_sealed_targets_under(mount_src, list(cfg.get("sealed_paths") or []))
+    sealed_set = set(sealed_targets)
+    seen_ro_rels: Set[str] = set()
+    for ro_p in _resolve_readonly_overlay_targets(mount_src, cfg):
+        if ro_p in sealed_set:
+            continue
+        try:
+            rel_ro = ro_p.relative_to(mount_src).as_posix()
+        except ValueError:
+            continue
+        if rel_ro and rel_ro not in seen_ro_rels:
+            seen_ro_rels.add(rel_ro)
+            argv.extend(["-v", f"{ro_p}:/workspace/{rel_ro}:ro"])
+
+    # Mask secret `.env` files under workspace
+    for ef in _discover_env_secret_files(mount_src):
+        try:
+            rel_e = ef.relative_to(mount_src).as_posix()
+        except ValueError:
+            continue
+        if rel_e:
+            argv.extend(["-v", f"/dev/null:/workspace/{rel_e}:ro"])
+
+    # Mask BOTH sealed directories (empty RO tmpfs) AND sealed files (/dev/null RO bind)
     for st in sealed_targets:
         try:
             rel = st.relative_to(mount_src).as_posix()
@@ -1255,6 +1818,8 @@ def build_container_sandbox_command(
             continue
         if st.is_dir():
             argv.extend(["--tmpfs", f"/workspace/{rel}:ro,size=1m"])
+        else:
+            argv.extend(["-v", f"/dev/null:/workspace/{rel}:ro"])
 
     argv.append(str(image))
     argv.extend(str(c) for c in cmd)
@@ -1687,7 +2252,11 @@ def resolve_sandbox_provider(
                     backend="windows-acl",
                     sandbox_obj=sb,
                     deny_read=True,
-                    level_cap=3,
+                    level_cap=2,
+                    warnings=[
+                        "windows-acl is best-effort Level 2 only (same-SID processes retain owner WRITE_DAC); "
+                        "use --sandbox container or --sandbox wsl-bwrap for kernel-enforced Level 3 isolation."
+                    ],
                 )
             return _result_builtin(
                 ok=False,

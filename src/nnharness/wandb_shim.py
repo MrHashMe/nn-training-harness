@@ -28,8 +28,61 @@ import types
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Sequence, Tuple, Union
 
-from ._common import atomic_write_json, is_finite_real, is_reparse_or_symlink, iso_now
+from ._common import atomic_write_json, is_finite_real, is_reparse_or_symlink, iso_now, load_config_fast, match_glob
 from ._scrub import scrub_obj, scrub_text
+
+_SENSITIVE_FILE_RE = re.compile(
+    r"(?:^|/)(?:\.env(?:\.[^/]+)?|\.netrc|\.git-credentials|\.pypirc|\.npmrc|id_rsa|id_ed25519|[^/]+\.pem|[^/]+\.key)$"
+    r"|(?:^|/)(?:\.ssh|\.aws|\.kube|\.gnupg|\.docker)/",
+    re.I,
+)
+
+
+def _scrub_with_pii(obj: Any, cfg: Dict[str, Any], *, redact_paths: bool = True) -> Any:
+    """Scrub secrets (using project `cfg`) plus PII via `compliance.scrub_pii_and_secrets_obj` when available."""
+    try:
+        from . import compliance as _comp
+        fn = getattr(_comp, "scrub_pii_and_secrets_obj", None)
+        if callable(fn):
+            return fn(obj, cfg=cfg, redact_paths=redact_paths)
+    except Exception:  # noqa: BLE001
+        pass
+    return scrub_obj(obj, cfg=cfg, redact_paths=redact_paths)
+
+
+def _scrub_str_with_pii(text: str, cfg: Dict[str, Any], *, redact_paths: bool = True) -> str:
+    s = scrub_text(text, cfg=cfg, redact_paths=redact_paths)
+    try:
+        from . import compliance as _comp
+        fn = getattr(_comp, "scrub_pii_text", None)
+        if callable(fn):
+            res = fn(s)
+            return res if isinstance(res, str) else s
+    except Exception:  # noqa: BLE001
+        pass
+    return s
+
+
+def _is_blocked_source_path(src: Path, root: Optional[Path], cfg: Dict[str, Any]) -> bool:
+    """Return True if `src` is a symlink/reparse point, credential file, or matches `sealed_paths`."""
+    if is_reparse_or_symlink(src):
+        return True
+    try:
+        resolved = src.resolve()
+    except OSError:
+        return True
+    norm_full = resolved.as_posix()
+    if _SENSITIVE_FILE_RE.search(norm_full):
+        return True
+    if root is not None:
+        try:
+            rel = resolved.relative_to(root.resolve()).as_posix()
+        except ValueError:
+            rel = norm_full
+        for pat in cfg.get("sealed_paths") or ():
+            if isinstance(pat, str) and pat.strip() and match_glob(rel, pat.strip()):
+                return True
+    return False
 
 __version__ = "0.31.2-nnharness"
 SCHEMA_WANDB_ARTIFACT = "nnharness.wandb_artifact/v1"
@@ -572,21 +625,23 @@ class WandbRun:
         self._alerts: List[Dict[str, Any]] = []
         self._probe: Optional[Any] = None
 
-        base_cfg = scrub_obj(dict(config_dict or {}), cfg={}, redact_paths=False)
-        if not isinstance(base_cfg, dict):
-            base_cfg = {}
-        self.config = AttrDict(base_cfg, on_change=self._persist_config)
-        self.summary = AttrDict({}, on_change=self._persist_summary)
-
         # Resolve target run_dir: EXP_RUN_DIR (set by expctl launch) > NN_WANDB_SHIM_RUN_DIR > dir/runs/<id>
         env_run_dir = os.environ.get("EXP_RUN_DIR") or os.environ.get("NN_WANDB_SHIM_RUN_DIR")
         if env_run_dir:
             self.dir = Path(env_run_dir).resolve()
+            self._project_root = self.dir.parent.parent if self.dir.parent.name == "runs" else self.dir.parent
         else:
             root_base = Path(dir).resolve() if dir else Path.cwd().resolve()
+            self._project_root = root_base
             ts_tag = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
             slug = _SAFE_NAME_RE.sub("-", self.id).strip("-")[:48] or "run"
             self.dir = root_base / "runs" / f"{ts_tag}-{slug}"
+        self._proj_cfg: Dict[str, Any] = load_config_fast(self._project_root) if self._project_root.is_dir() else {}
+        base_cfg = _scrub_with_pii(dict(config_dict or {}), self._proj_cfg, redact_paths=True)
+        if not isinstance(base_cfg, dict):
+            base_cfg = {}
+        self.config = AttrDict(base_cfg, on_change=self._persist_config)
+        self.summary = AttrDict({}, on_change=self._persist_summary)
         self.url = f"file://{self.dir.as_posix()}"
 
         self._rl: Any = None
@@ -630,11 +685,11 @@ class WandbRun:
                 tags_map[f"tag_{idx}"] = t
         existing.setdefault("run_id", self.dir.name)
         existing["name"] = self.name
-        existing["tags"] = scrub_obj(tags_map, cfg={}, redact_paths=False)
+        existing["tags"] = _scrub_with_pii(tags_map, self._proj_cfg, redact_paths=True)
         existing.setdefault("created_at", iso_now())
         existing.setdefault("created_ts", round(time.time(), 3))
         if self.notes:
-            existing["notes"] = scrub_text(self.notes, cfg={}, redact_paths=False)[:512]
+            existing["notes"] = _scrub_str_with_pii(self.notes, self._proj_cfg, redact_paths=True)[:512]
         existing["wandb_shim"] = True
         atomic_write_json(mp, existing)
 
@@ -642,7 +697,7 @@ class WandbRun:
         if self.disabled or not hasattr(self, "dir"):
             return
         try:
-            atomic_write_json(self.dir / "config.json", scrub_obj(self.config.as_dict(), cfg={}, redact_paths=False))
+            atomic_write_json(self.dir / "config.json", _scrub_with_pii(self.config.as_dict(), self._proj_cfg, redact_paths=True))
         except OSError:
             pass
 
@@ -650,7 +705,7 @@ class WandbRun:
         if self.disabled or not hasattr(self, "dir"):
             return
         try:
-            atomic_write_json(self.dir / "wandb_summary.json", scrub_obj(self.summary.as_dict(), cfg={}, redact_paths=False))
+            atomic_write_json(self.dir / "wandb_summary.json", _scrub_with_pii(self.summary.as_dict(), self._proj_cfg, redact_paths=True))
         except OSError:
             pass
 
@@ -695,13 +750,15 @@ class WandbRun:
         tdir.mkdir(parents=True, exist_ok=True)
         safe_k = _SAFE_NAME_RE.sub("_", str(key)).strip("_") or "table"
         out_p = tdir / f"{safe_k}_step_{step}.jsonl"
-        recs = scrub_obj(tbl.to_records(), cfg={}, redact_paths=False)
+        recs = _scrub_with_pii(tbl.to_records(), self._proj_cfg, redact_paths=True)
         with open(out_p, "w", encoding="utf-8", newline="\n") as fh:
             for row in recs:
                 fh.write(json.dumps(row, sort_keys=True) + "\n")
 
     def _handle_image(self, key: str, img: Image, step: int) -> None:
         if self.disabled:
+            return
+        if img.path is not None and _is_blocked_source_path(img.path, self._project_root, self._proj_cfg):
             return
         vdir = self.dir / "visual_artifacts"
         vdir.mkdir(parents=True, exist_ok=True)
@@ -728,7 +785,8 @@ class WandbRun:
         hdir.mkdir(parents=True, exist_ok=True)
         safe_k = _SAFE_NAME_RE.sub("_", str(key)).strip("_") or "html"
         try:
-            (hdir / f"{safe_k}_step_{step}.html").write_text(html_obj.html, encoding="utf-8")
+            cleaned_html = _scrub_str_with_pii(html_obj.html, self._proj_cfg, redact_paths=True)
+            (hdir / f"{safe_k}_step_{step}.html").write_text(cleaned_html, encoding="utf-8")
         except OSError:
             pass
 
@@ -747,7 +805,7 @@ class WandbRun:
                 self._handle_html(full_k, v, self._step)
             elif isinstance(v, dict):
                 if depth == 0 and full_k in _RESERVED_STRUCTURED_KEYS:
-                    out[full_k] = scrub_obj(v, cfg={}, redact_paths=False)
+                    out[full_k] = _scrub_with_pii(v, self._proj_cfg, redact_paths=True)
                 else:
                     self._flatten_metrics(full_k, v, out, depth + 1)
             else:
@@ -809,8 +867,8 @@ class WandbRun:
             "at": iso_now(),
             "step": self._step,
             "level": str(level or "INFO").upper(),
-            "title": scrub_text(str(title or ""), cfg={}, redact_paths=False)[:200],
-            "text": scrub_text(str(text or ""), cfg={}, redact_paths=False)[:1000],
+            "title": _scrub_str_with_pii(str(title or ""), self._proj_cfg, redact_paths=True)[:200],
+            "text": _scrub_str_with_pii(str(text or ""), self._proj_cfg, redact_paths=True)[:1000],
         }
         self._alerts.append(rec)
         if not self.disabled:
@@ -828,7 +886,7 @@ class WandbRun:
         p = Path(glob_str)
         dest_dir = self.dir / "files"
         dest_dir.mkdir(parents=True, exist_ok=True)
-        if p.is_file() and not is_reparse_or_symlink(p):
+        if p.is_file() and not _is_blocked_source_path(p, self._project_root, self._proj_cfg):
             dest = dest_dir / p.name
             try:
                 shutil.copy2(str(p), str(dest))
@@ -852,8 +910,8 @@ class WandbRun:
             "name": art.name,
             "type": art.type,
             "aliases": [str(a) for a in (aliases or ())],
-            "description": scrub_text(art.description, cfg={}, redact_paths=False)[:400],
-            "metadata": scrub_obj(art.metadata, cfg={}, redact_paths=False),
+            "description": _scrub_str_with_pii(art.description, self._proj_cfg, redact_paths=True)[:400],
+            "metadata": _scrub_with_pii(art.metadata, self._proj_cfg, redact_paths=True),
             "files": art.files,
             "references": art.references,
             "recorded_at": iso_now(),

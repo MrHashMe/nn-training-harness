@@ -11,10 +11,12 @@ Python 3.8+, 100% standard library (optional lazy `pandas` / `polars` only insid
 from __future__ import annotations
 
 import html
+from html.parser import HTMLParser
 import importlib
 import math
+import re
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterator, List, Match, Optional, Sequence, Tuple, Union
 
 from ._common import is_finite_real, is_reparse_or_symlink, load_config_fast, safe_json_loads, safe_resolve_under
 from ._scrub import scrub_obj
@@ -24,6 +26,167 @@ _MAX_TABLE_FILE_BYTES = 8 * 1024 * 1024
 
 def _esc(val: Any) -> str:
     return html.escape(str(val), quote=True)
+
+
+_PROMPT_VAR_RE = re.compile(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}")
+
+_SAFE_SVG_TAGS = frozenset({
+    "svg", "g", "rect", "circle", "ellipse", "line", "polyline", "polygon",
+    "path", "text", "tspan", "title", "desc", "defs", "lineargradient",
+    "radialgradient", "stop", "clippath",
+})
+_SVG_TAG_CASE = {
+    "lineargradient": "linearGradient",
+    "radialgradient": "radialGradient",
+    "clippath": "clipPath",
+}
+_SVG_DROP_CONTENT_TAGS = frozenset({
+    "script", "style", "foreignobject", "iframe", "object", "embed", "noscript",
+})
+_SAFE_SVG_ATTRS = frozenset({
+    "xmlns", "viewbox", "width", "height", "x", "y", "x1", "y1", "x2", "y2",
+    "cx", "cy", "r", "rx", "ry", "d", "points", "fill", "fill-opacity",
+    "stroke", "stroke-width", "stroke-opacity", "stroke-dasharray",
+    "stroke-linecap", "stroke-linejoin", "opacity", "transform",
+    "font-family", "font-size", "font-weight", "text-anchor",
+    "dominant-baseline", "dx", "dy", "class", "id", "role", "aria-label",
+    "offset", "stop-color", "stop-opacity", "preserveaspectratio", "style",
+})
+_SVG_ATTR_CASE = {
+    "viewbox": "viewBox",
+    "preserveaspectratio": "preserveAspectRatio",
+}
+_SAFE_SVG_STYLE_PROPS = frozenset({
+    "font-family", "font-size", "font-weight", "background", "background-color",
+    "color", "border-radius", "border", "max-width", "display", "margin",
+    "padding", "opacity", "fill", "stroke", "stroke-width",
+})
+_DANGEROUS_URI_RE = re.compile(r"(javascript:|vbscript:|data:|expression\s*\(|url\s*\(|@import)", re.IGNORECASE)
+_SVG_FORBIDDEN_HEADER_RE = re.compile(r"<!\s*(doctype|entity)\b", re.IGNORECASE)
+_CTRL_WS_RE = re.compile(r"[\x00-\x20\x7f]+")
+
+
+def _sanitize_svg_style(style_val: str) -> str:
+    safe_decls: List[str] = []
+    for decl in str(style_val).split(";"):
+        if ":" not in decl:
+            continue
+        prop_raw, val_raw = decl.split(":", 1)
+        prop = prop_raw.strip().lower()
+        val = val_raw.strip()
+        if prop not in _SAFE_SVG_STYLE_PROPS or not val:
+            continue
+        compact = _CTRL_WS_RE.sub("", val)
+        if _DANGEROUS_URI_RE.search(compact) or any(ch in val for ch in ("<", ">", "{", "}", "\\", "/*")):
+            continue
+        safe_decls.append(f"{prop}:{val}")
+    return ";".join(safe_decls)
+
+
+class _SafeSvgSanitizer(HTMLParser):
+    """Strict whitelist SVG sanitizer immune to script/event/URI injection and XXE."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: List[str] = []
+        self._stack: List[str] = []
+        self._skip_depth: int = 0
+        self.saw_svg: bool = False
+
+    def _clean_attrs(self, attrs: List[Tuple[str, Optional[str]]]) -> str:
+        out: List[str] = []
+        for raw_k, raw_v in attrs:
+            k = str(raw_k or "").strip().lower()
+            if not k or k.startswith("on") or "href" in k or k not in _SAFE_SVG_ATTRS:
+                continue
+            val = "" if raw_v is None else str(raw_v)
+            if k == "xmlns":
+                if val.strip() != "http://www.w3.org/2000/svg":
+                    continue
+                out.append('xmlns="http://www.w3.org/2000/svg"')
+                continue
+            if k == "style":
+                cleaned_style = _sanitize_svg_style(val)
+                if cleaned_style:
+                    out.append(f'style="{_esc(cleaned_style)}"')
+                continue
+            compact = _CTRL_WS_RE.sub("", val)
+            if _DANGEROUS_URI_RE.search(compact):
+                continue
+            canon_k = _SVG_ATTR_CASE.get(k, k)
+            out.append(f'{canon_k}="{_esc(val)}"')
+        return (" " + " ".join(out)) if out else ""
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        t = str(tag or "").strip().lower()
+        if self._skip_depth > 0:
+            if t in _SVG_DROP_CONTENT_TAGS:
+                self._skip_depth += 1
+            return
+        if t in _SVG_DROP_CONTENT_TAGS:
+            self._skip_depth = 1
+            return
+        if t not in _SAFE_SVG_TAGS:
+            return
+        if t == "svg":
+            self.saw_svg = True
+        canon_t = _SVG_TAG_CASE.get(t, t)
+        self.parts.append(f"<{canon_t}{self._clean_attrs(attrs)}>")
+        self._stack.append(canon_t)
+
+    def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        t = str(tag or "").strip().lower()
+        if self._skip_depth > 0 or t in _SVG_DROP_CONTENT_TAGS or t not in _SAFE_SVG_TAGS:
+            return
+        if t == "svg":
+            self.saw_svg = True
+        canon_t = _SVG_TAG_CASE.get(t, t)
+        self.parts.append(f"<{canon_t}{self._clean_attrs(attrs)}/>")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = str(tag or "").strip().lower()
+        if self._skip_depth > 0:
+            if t in _SVG_DROP_CONTENT_TAGS:
+                self._skip_depth -= 1
+            return
+        if t not in _SAFE_SVG_TAGS:
+            return
+        canon_t = _SVG_TAG_CASE.get(t, t)
+        if canon_t in self._stack:
+            while self._stack:
+                top = self._stack.pop()
+                self.parts.append(f"</{top}>")
+                if top == canon_t:
+                    break
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0 or not self._stack:
+            return
+        self.parts.append(html.escape(data, quote=False))
+
+    def finish(self) -> str:
+        while self._stack:
+            self.parts.append(f"</{self._stack.pop()}>")
+        return "".join(self.parts)
+
+
+def _sanitize_svg_fragment(raw_svg: Any) -> str:
+    """Sanitize an untrusted SVG string using a strict tag/attribute whitelist or escape as `<pre>`."""
+    s = str(raw_svg or "").strip()
+    if not s:
+        return ""
+    if _SVG_FORBIDDEN_HEADER_RE.search(s):
+        return f"<pre>{_esc(s[:2000])}</pre>"
+    parser = _SafeSvgSanitizer()
+    try:
+        parser.feed(s)
+        parser.close()
+        cleaned = parser.finish().strip()
+    except Exception:  # noqa: BLE001
+        return f"<pre>{_esc(s[:2000])}</pre>"
+    if not parser.saw_svg or not cleaned:
+        return f"<pre>{_esc(s[:2000])}</pre>"
+    return cleaned
 
 
 def _fmt_num(val: Any, digits: int = 5) -> str:
@@ -550,7 +713,7 @@ class SweepHandle:
             f'trials={int(st.get("total_trials") or 0)} &middot; '
             f'feasible={int(st.get("feasible_complete") or 0)} &middot; '
             f'best {_esc(st.get("metric") or "metric")}={_esc(best_val)}</div>'
-            f"<div>{imp_svg}</div>"
+            f"<div>{_sanitize_svg_fragment(imp_svg)}</div>"
             "</div>"
         )
 
@@ -606,10 +769,17 @@ class PromptHandle:
         return key in self._data
 
     def render(self, **variables: Any) -> str:
-        rendered = self.template
-        for k, v in variables.items():
-            rendered = rendered.replace("{{" + str(k) + "}}", str(v))
-        return rendered
+        """Render template placeholders in a single regex pass (prevents sequential substitution injection)."""
+        if not variables:
+            return self.template
+
+        def _replace(match: Match[str]) -> str:
+            key = match.group(1)
+            if key in variables:
+                return str(variables[key])
+            return match.group(0)
+
+        return _PROMPT_VAR_RE.sub(_replace, self.template)
 
     def diff(self, other_ref: str) -> Dict[str, Any]:
         from .prompts import diff_prompts
@@ -708,7 +878,7 @@ class TraceHandle:
             f"spans={self.span_count} &middot; errors={self.error_count} &middot; "
             f"tokens={self.total_tokens} &middot; duration={self.duration_ms:.1f}ms &middot; "
             f"cost={_esc(cost_s)}</div>"
-            f"<div>{self.waterfall_svg}</div>"
+            f"<div>{_sanitize_svg_fragment(self.waterfall_svg)}</div>"
             "</div>"
         )
 
@@ -745,6 +915,7 @@ class Client:
         *,
         offset: int = 0,
         sync_sqlite: bool = False,
+        staleness_mode: str = "auto",
     ) -> RunCollection:
         """List/filter runs into a `RunCollection` with `.to_records()`, `.to_dataframe()`, and `_repr_html_()`."""
         from .query import query_runs
@@ -758,12 +929,85 @@ class Client:
             limit=limit,
             offset=offset,
             sync_sqlite=sync_sqlite,
+            staleness_mode=staleness_mode,
         )
         return RunCollection(
             self.root,
             res.get("runs") or [],
             cfg=eff_cfg,
             meta={k: v for k, v in res.items() if k != "runs"},
+        )
+
+    def iter_runs(
+        self,
+        where: Optional[str] = None,
+        batch_size: int = 250,
+        *,
+        sort: Optional[Any] = None,
+        sync_sqlite: bool = False,
+        staleness_mode: str = "auto",
+    ) -> Iterator[Dict[str, Any]]:
+        """Stream matching run records in bounded pages (memory-safe for 50k+ run projects)."""
+        from .query import query_runs
+
+        eff_batch = max(1, int(batch_size))
+        eff_cfg = self.cfg
+        offset = 0
+        do_sync = bool(sync_sqlite)
+        while True:
+            res = query_runs(
+                self.root,
+                where=where,
+                cfg=eff_cfg,
+                sort=sort,
+                limit=eff_batch,
+                offset=offset,
+                sync_sqlite=do_sync,
+                staleness_mode=staleness_mode,
+            )
+            do_sync = False
+            batch = res.get("runs") or []
+            if not batch:
+                break
+            for row in batch:
+                yield row
+            offset += len(batch)
+            total_matched = res.get("total_matched")
+            if isinstance(total_matched, int) and offset >= total_matched:
+                break
+            if len(batch) < eff_batch:
+                break
+
+    def start_run(
+        self,
+        name: Optional[str] = None,
+        config: Optional[Dict[str, Any]] = None,
+        *,
+        project: Optional[str] = None,
+        tags: Optional[Sequence[str]] = None,
+        group: Optional[str] = None,
+        notes: Optional[str] = None,
+        metric: Optional[str] = None,
+        mode: str = "offline",
+        reinit: bool = False,
+        **kwargs: Any,
+    ) -> Any:
+        """Start a local tracked training run under this client's project root via `wandb_shim.init`."""
+        from . import wandb_shim
+
+        target_dir = kwargs.pop("dir", self.root)
+        return wandb_shim.init(
+            project=project,
+            name=name,
+            config=config,
+            tags=tags,
+            dir=target_dir,
+            mode=mode,
+            reinit=reinit,
+            notes=notes,
+            group=group,
+            metric=metric,
+            **kwargs,
         )
 
     def query(
@@ -774,6 +1018,7 @@ class Client:
         limit: Optional[int] = None,
         offset: int = 0,
         sync_sqlite: bool = False,
+        staleness_mode: str = "auto",
     ) -> RunCollection:
         """Query runs with the safe SQL-like DSL and return a `RunCollection`."""
         from .query import query_runs
@@ -787,6 +1032,7 @@ class Client:
             limit=limit,
             offset=offset,
             sync_sqlite=sync_sqlite,
+            staleness_mode=staleness_mode,
         )
         return RunCollection(
             self.root,
@@ -960,9 +1206,25 @@ class Client:
         return list_traces(self.root, limit=limit, run_id=run_id)
 
     def trace(self, trace_id: str) -> TraceHandle:
-        """Load a GenAI trace as a `TraceHandle` with inline SVG waterfall `_repr_html_()`."""
-        from .genai_traces import load_trace
+        """Load a GenAI trace as a `TraceHandle` with inline SVG waterfall `_repr_html_()` (read-only when absent)."""
+        from .genai_traces import load_trace, render_waterfall_svg
 
+        tdir = self.root / "experiments" / "genai_traces"
+        if not tdir.is_dir() or is_reparse_or_symlink(tdir):
+            tid_s = str(trace_id)
+            return TraceHandle({
+                "trace_id": tid_s,
+                "span_count": 0,
+                "error_count": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "cost_usd": None,
+                "duration_ms": 0.0,
+                "truncated": False,
+                "spans": [],
+                "waterfall_svg": render_waterfall_svg([], title=f"Trace {tid_s[:12]}"),
+            })
         return TraceHandle(load_trace(self.root, trace_id))
 
     def reliability(self, trials: Sequence[Dict[str, Any]], *, subject: str = "agent") -> Dict[str, Any]:

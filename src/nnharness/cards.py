@@ -19,8 +19,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from ._common import is_finite_real, iso_now, load_config, read_json_dict, safe_git
-from ._scrub import scrub_text
+from . import _scrub, compliance
+from ._common import is_finite_real, iso_now, load_config_fast, read_json_dict, safe_git
 from .decide import CampaignAlphaLedger, mde_power
 from .plugins import plugin_closure_manifest
 from .search import FailureMemory
@@ -316,10 +316,135 @@ def _collect_failure_memory(root: Path, camp_dir: Optional[Path]) -> List[Dict[s
     return rows
 
 
+def _scrub_card_text(text: str, cfg: Optional[Dict[str, Any]], *, redact_paths: bool = True) -> str:
+    """Scrub BOTH secrets/sealed paths and raw PII from rendered card text."""
+    out = _scrub.scrub_text(str(text or ""), cfg, redact_paths=redact_paths)
+    pii_fn = getattr(compliance, "scrub_pii_text", None)
+    if callable(pii_fn):
+        out = str(pii_fn(out))
+    return out
+
+
+def _scrub_card_obj(obj: Any, cfg: Optional[Dict[str, Any]], *, redact_paths: bool = True) -> Any:
+    """Recursively scrub BOTH secrets/sealed paths and raw PII from nested evidence objects."""
+    comp_fn = getattr(compliance, "scrub_pii_and_secrets_obj", None)
+    base = comp_fn(obj, cfg, redact_paths=redact_paths) if callable(comp_fn) else obj
+    cleaned = _scrub.scrub_obj(base, cfg, redact_paths=redact_paths)
+    pii_fn = getattr(compliance, "scrub_pii_text", None)
+    if callable(pii_fn) and isinstance(cleaned, dict):
+        return {str(pii_fn(str(k))): v for k, v in cleaned.items()}
+    return cleaned
+
+
+def _build_assurance_vector(
+    *,
+    cfg: Dict[str, Any],
+    disclosure: Dict[str, Any],
+    base_scores: Sequence[float],
+    cand_scores: Sequence[float],
+    independently_scored: bool,
+    vaccine_state: Optional[Dict[str, Any]],
+    audit_state: Optional[Dict[str, Any]],
+    ablation: Optional[Dict[str, Any]],
+    mde_info: Optional[Dict[str, Any]],
+    eval_imports: Sequence[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Compute a concise 3-Axis Assurance Vector separating procedural, statistical, and unfrozen risk."""
+    proc_signals = {
+        "integrity_chain_anchored": bool(disclosure.get("integrity_chain_tip")),
+        "frozen_evaluator_hash": bool(disclosure.get("freeze_hash")),
+        "closure_recorded": bool(disclosure.get("closure_sha256")),
+        "independently_scored": bool(independently_scored),
+        "grader_vaccine_passed": bool(isinstance(vaccine_state, dict) and vaccine_state.get("ok")),
+    }
+    proc_score = sum(1 for v in proc_signals.values() if v)
+    proc_level = "STRONG" if proc_score >= 4 else ("PARTIAL" if proc_score >= 2 else "WEAK")
+    proc_summary = (
+        f"{proc_level} ({proc_score}/5: chain={'yes' if proc_signals['integrity_chain_anchored'] else 'no'}, "
+        f"freeze={'yes' if proc_signals['frozen_evaluator_hash'] else 'no'}, "
+        f"independent_score={'yes' if proc_signals['independently_scored'] else 'no'}, "
+        f"vaccine={'PASS' if proc_signals['grader_vaccine_passed'] else 'no'})"
+    )
+
+    total_q = int(disclosure.get("total_candidates_tried_Q") or 1)
+    mult_method = str(disclosure.get("multiplicity_method") or "holm")
+    stat_signals = {
+        "multi_seed_panel": len(base_scores) >= 2 and len(cand_scores) >= 2,
+        "significance_reported": (
+            is_finite_real(disclosure.get("adjusted_p")) or is_finite_real(disclosure.get("e_value"))
+        ),
+        "multiplicity_accounted": total_q >= 1 and bool(mult_method),
+        "power_or_mde_reported": isinstance(mde_info, dict) and bool(mde_info),
+        "causal_ablation_present": isinstance(ablation, dict) and bool(ablation),
+    }
+    stat_score = sum(1 for v in stat_signals.values() if v)
+    stat_level = "STRONG" if stat_score >= 4 else ("PARTIAL" if stat_score >= 2 else "WEAK")
+    stat_summary = (
+        f"{stat_level} ({stat_score}/5: n={len(base_scores)}v{len(cand_scores)}, Q={total_q} [{mult_method}], "
+        f"p_adj={_fmt_num(disclosure.get('adjusted_p'))}, e={_fmt_num(disclosure.get('e_value'))}, "
+        f"ablation={'yes' if stat_signals['causal_ablation_present'] else 'no'})"
+    )
+
+    unfrozen_items: List[str] = []
+    loop_cfg = cfg.get("loop") if isinstance(cfg.get("loop"), dict) else {}
+    ed_paths = list(loop_cfg.get("editable_paths") or []) if isinstance(loop_cfg, dict) else []
+    if ed_paths:
+        unfrozen_items.append(f"editable_paths={len(ed_paths)}")
+    else:
+        unfrozen_items.append("training_code_unfrozen")
+    if not disclosure.get("data_merkle_sha256"):
+        unfrozen_items.append("data_manifest_unpinned")
+    if not (isinstance(audit_state, dict) and audit_state.get("ok")):
+        unfrozen_items.append("supply_chain_unaudited")
+    if not proc_signals["independently_scored"]:
+        unfrozen_items.append("trainer_self_reported_metric")
+    if not cfg.get("sealed_paths"):
+        unfrozen_items.append("no_sealed_holdout_paths")
+    if any(not bool(imp.get("date_pinned")) for imp in eval_imports):
+        unfrozen_items.append("unpinned_external_evals")
+    unfrozen_summary = ", ".join(unfrozen_items) if unfrozen_items else "minimal (editable code/hyperparameters only)"
+
+    return {
+        "procedural_integrity": {
+            "level": proc_level,
+            "score": proc_score,
+            "max_score": 5,
+            "summary": proc_summary,
+            "signals": proc_signals,
+        },
+        "statistical_epistemic_health": {
+            "level": stat_level,
+            "score": stat_score,
+            "max_score": 5,
+            "summary": stat_summary,
+            "signals": stat_signals,
+        },
+        "unfrozen_surface": {
+            "items": unfrozen_items,
+            "summary": unfrozen_summary,
+        },
+    }
+
+
+def _render_assurance_vector_md(ev: Dict[str, Any]) -> List[str]:
+    av = ev.get("assurance_vector") or {}
+    proc_s = str((av.get("procedural_integrity") or {}).get("summary") or "UNAVAILABLE")
+    stat_s = str((av.get("statistical_epistemic_health") or {}).get("summary") or "UNAVAILABLE")
+    unfr_s = str((av.get("unfrozen_surface") or {}).get("summary") or "UNAVAILABLE")
+    return [
+        "## 3-Axis Assurance Vector",
+        "",
+        "| Procedural Integrity | Statistical / Epistemic Health | Unfrozen Surface |",
+        "|---|---|---|",
+        f"| {_md_cell(proc_s)} | {_md_cell(stat_s)} | {_md_cell(unfr_s)} |",
+        "",
+    ]
+
+
 def collect_card_evidence(root: Path, *, campaign: Optional[str] = None) -> Dict[str, Any]:
     """Collect and synthesize all provenance artifacts under `root` for card rendering."""
     root_p = Path(root).resolve()
-    cfg = load_config(root_p)
+    cfg = load_config_fast(root_p)
     camp_name, camp_dir = _resolve_campaign_dir(root_p, campaign)
 
     att = _find_latest_attestation(root_p, camp_name)
@@ -470,7 +595,20 @@ def collect_card_evidence(root: Path, *, campaign: Optional[str] = None) -> Dict
         "freeze_hash": str((freeze_state or {}).get("bundle_hash") or (att or {}).get("integrity", {}).get("freeze_hash") or ""),
     }
 
-    return {
+    assurance_vector = _build_assurance_vector(
+        cfg=cfg,
+        disclosure=disclosure,
+        base_scores=base_scores,
+        cand_scores=cand_scores,
+        independently_scored=bool(att_met.get("independently_scored")),
+        vaccine_state=vaccine_state,
+        audit_state=audit_state,
+        ablation=ablation,
+        mde_info=mde_info,
+        eval_imports=eval_imports,
+    )
+
+    raw_evidence: Dict[str, Any] = {
         "project_name": str(cfg.get("name") or (att or {}).get("repo_name") or root_p.name),
         "campaign": camp_name or (att.get("campaign") if isinstance(att, dict) else None),
         "generated_at": iso_now(),
@@ -490,6 +628,7 @@ def collect_card_evidence(root: Path, *, campaign: Optional[str] = None) -> Dict
             "independently_scored": bool(att_met.get("independently_scored")),
         },
         "disclosure": disclosure,
+        "assurance_vector": assurance_vector,
         "costs": costs,
         "attestation": att,
         "closure": closure,
@@ -501,8 +640,10 @@ def collect_card_evidence(root: Path, *, campaign: Optional[str] = None) -> Dict
         "dead_ends": dead_ends,
         "figure_audits": figure_audits,
         "plugins": plug_manifest,
-        "cfg": cfg,
     }
+    scrubbed_ev = _scrub_card_obj(raw_evidence, cfg, redact_paths=True)
+    scrubbed_ev["cfg"] = cfg
+    return scrubbed_ev
 
 
 def _render_anti_slop_banner_md(ev: Dict[str, Any]) -> List[str]:
@@ -536,8 +677,9 @@ def _render_md_card(ev: Dict[str, Any]) -> str:
         "",
     ]
     lines.extend(_render_anti_slop_banner_md(ev))
+    lines.append("")
+    lines.extend(_render_assurance_vector_md(ev))
     lines += [
-        "",
         "## Primary Metric Comparison",
         "",
         "| Metric | Direction | Baseline (mean +/- SD, n) | Candidate (mean +/- SD, n) | Delta | 95% CI | Verdict | Provenance |",
@@ -613,11 +755,11 @@ def _render_md_card(ev: Dict[str, Any]) -> str:
         lines.append("_No dead ends recorded in `FailureMemory`._")
     else:
         for row in ev["dead_ends"][:25]:
-            fc = scrub_text(str(row.get("failed_change") or "unnamed"), ev["cfg"], redact_paths=True)
-            ev_s = scrub_text(str(row.get("evidence") or ""), ev["cfg"], redact_paths=True)
+            fc = _scrub_card_text(str(row.get("failed_change") or "unnamed"), ev["cfg"], redact_paths=True)
+            ev_s = _scrub_card_text(str(row.get("evidence") or ""), ev["cfg"], redact_paths=True)
             lines.append(f"- **{fc}**: {ev_s}")
     lines.append("")
-    return "\n".join(lines)
+    return _scrub_card_text("\n".join(lines), ev["cfg"], redact_paths=True)
 
 
 def _render_hf_model_card(ev: Dict[str, Any]) -> str:
@@ -668,7 +810,7 @@ def _render_hf_model_card(ev: Dict[str, Any]) -> str:
             ]
     yaml_lines.append("---")
     yaml_lines.append("")
-    return "\n".join(yaml_lines) + _render_md_card(ev)
+    return _scrub_card_text("\n".join(yaml_lines) + _render_md_card(ev), ev["cfg"], redact_paths=True)
 
 
 def _render_latex_card(ev: Dict[str, Any]) -> str:
@@ -677,6 +819,10 @@ def _render_latex_card(ev: Dict[str, Any]) -> str:
     ci = m["ci_95"]
     ci_s = f"[{_fmt_num(ci[0], signed=True)}, {_fmt_num(ci[1], signed=True)}]" if ci else "--"
     tip = d["integrity_chain_tip"][:12] if d["integrity_chain_tip"] else "unanchored"
+    av = ev.get("assurance_vector") or {}
+    av_proc = _latex_escape((av.get("procedural_integrity") or {}).get("summary") or "-")
+    av_stat = _latex_escape((av.get("statistical_epistemic_health") or {}).get("summary") or "-")
+    av_unfr = _latex_escape((av.get("unfrozen_surface") or {}).get("summary") or "-")
     lines = [
         "% Requires \\usepackage{booktabs}",
         "\\begin{table}[t]",
@@ -699,12 +845,14 @@ def _render_latex_card(ev: Dict[str, Any]) -> str:
         f"    \\multicolumn{{5}}{{l}}{{\\footnotesize Verdict: \\texttt{{{_latex_escape(m['verdict'])}}}; "
         f"seed $r={_fmt_num(d['seed_correlation_r'])}$; MDE$_{{80\\%}}={_fmt_num(d['mde'])}$; "
         f"independent eval: {'yes' if m['independently_scored'] else 'no'}.}} \\\\",
+        f"    \\multicolumn{{5}}{{l}}{{\\footnotesize 3-Axis Assurance Vector — Procedural Integrity: {av_proc} | "
+        f"Statistical / Epistemic Health: {av_stat} | Unfrozen Surface: {av_unfr}.}} \\\\",
         "    \\bottomrule",
         "  \\end{tabular}",
         "\\end{table}",
         "",
     ]
-    return "\n".join(lines)
+    return _scrub_card_text("\n".join(lines), ev["cfg"], redact_paths=True)
 
 
 def _render_neurips_checklist(ev: Dict[str, Any]) -> str:
@@ -738,8 +886,9 @@ def _render_neurips_checklist(ev: Dict[str, Any]) -> str:
         "",
     ]
     lines.extend(_render_anti_slop_banner_md(ev))
+    lines.append("")
+    lines.extend(_render_assurance_vector_md(ev))
     lines += [
-        "",
         "## Checklist Items",
         "",
         f"1. **Claims & Multiplicity Control:** {_box(has_stats and m['independently_scored'], partial=has_stats)}",
@@ -767,7 +916,7 @@ def _render_neurips_checklist(ev: Dict[str, Any]) -> str:
         f"   - `audit-stack.json`: ok=`{ast_doc.get('ok')}`, policy=`{ast_doc.get('policy', 'not recorded')}`.",
         "",
     ]
-    return "\n".join(lines)
+    return _scrub_card_text("\n".join(lines), ev["cfg"], redact_paths=True)
 
 
 def generate_card(
@@ -792,6 +941,7 @@ def generate_card(
     else:
         content = _render_neurips_checklist(ev)
 
+    content = _scrub_card_text(content, ev["cfg"], redact_paths=True)
     written: Optional[str] = None
     if out_path is not None:
         op = Path(out_path)
@@ -806,6 +956,7 @@ def generate_card(
         "project_name": ev["project_name"],
         "campaign": ev["campaign"],
         "disclosure": ev["disclosure"],
+        "assurance_vector": ev["assurance_vector"],
         "metric": ev["metric"],
         "written_path": written,
         "content": content,

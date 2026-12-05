@@ -74,6 +74,30 @@ LOCAL = ".claude/settings.local.json"
 POINTER =("The files of this skill live in `.claude/skills/nn-training/`. Read "
            "`.claude/skills/nn-training/SKILL.md` now and follow it; the `references/` and `scripts/` paths it "
            "names are relative to that folder.\n")
+THIN_SKILL_MD = """---
+name: nn-training
+description: Operating procedure and tools for training, fine-tuning, hyperparameter tuning, monitoring, diagnosing, scoring, exporting, and evaluating neural networks in this repository. Use whenever launching, watching, stopping, resuming, scoring, verifying, or comparing runs, designing experiments, auditing splits, checking learning curves, or running final evaluation.
+---
+
+# nn-training — Thin Wheel-Backed Mode (`nn` CLI)
+
+This repository uses `nn-training-harness` in **thin mode** (wheel-backed via `.claude/nnharness_thin_pin.json`).
+Hooks live in `.claude/hooks/` (`nn_guard.py`, `nn_posttool.py`, `nn_readonly.py`, `nn_session_status.py`); run all harness commands with the installed `nn` CLI:
+
+| Need | Command |
+|---|---|
+| Self-check & diagnostics | `nn selftest` · `nn doctor` |
+| Live experiment status | `nn status --brief` (drop `--brief` for JSON) |
+| Freeze evaluator & kit hashes | `nn freeze --note "protocol v1"` |
+| Launch & watch runs | `nn launch --name <n> -- <cmd...>` · `nn watch <run\\|all>` |
+| Independent frozen scoring | `nn score <run> --isolate` |
+| Compare & verify provenance | `nn compare --a <base> --b <cand> --claim` · `nn verify` |
+| Security & OSPO/checkpoint audits | `nn audit-stack` · `nn audit-ckpt audit <file>` |
+| Full command catalog | `nn help --all` |
+
+Do not edit frozen evaluators, sealed test data, or `.claude/` guardrails without explicit human approval.
+"""
+ISOLATED_HOOKS = ("nn_guard.py", "nn_posttool.py")
 
 
 def _is_reparse_or_symlink(path: Path) -> bool:
@@ -209,11 +233,14 @@ def exe_text(py: str) -> str:
     return '"' + exe.replace('"', '\\"') + '"' if any(ch in exe for ch in ' "\'') else exe
 
 
-def with_interpreter(command: str, py: str) -> str:
-    """Swap the leading 'python3 ' of a hook command for the chosen interpreter."""
-    if py == "python3" or not command.startswith("python3 "):
+def with_interpreter(command: str, py: str, *, isolated: bool = False) -> str:
+    """Swap the leading 'python3 ' of a hook command for the chosen interpreter (optionally with `-I -S`)."""
+    if not command.startswith("python3 "):
         return command
-    return exe_text(py) + command[len("python3"):]
+    iso = " -I -S" if isolated else ""
+    if py == "python3" and not isolated:
+        return command
+    return exe_text(py) + iso + command[len("python3"):]
 
 
 def localize(text: str, py: str) -> str:
@@ -250,6 +277,32 @@ def check_python(py: str):
         sys.exit(f"install: the interpreter '{py}' does not run or is older than Python 3.8 (on Windows `python3` is "
                  f"often a Microsoft Store stub, and on a Mac without Apple's Command Line Tools it only offers to "
                  f"install them). Pass a working one with --python-cmd; nothing was changed.")
+
+
+def check_thin_nnharness(py: str) -> str:
+    """Verify `nnharness` is importable in `py` before performing a `--mode thin` install."""
+    try:
+        r = subprocess.run(
+            [py, "-c", "import nnharness; print(nnharness.__version__)"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        sys.exit(
+            f"install: --mode thin could not verify `nnharness` in interpreter '{py}' ({exc}). "
+            "Install `nnharness` into that environment (e.g. `pip install nnharness`) or use `--mode vendored`; "
+            "nothing was changed."
+        )
+    if r.returncode != 0 or not r.stdout.strip():
+        err = (r.stderr or r.stdout or "").strip()[:200]
+        sys.exit(
+            f"install: --mode thin requires `nnharness` to be installed in interpreter '{py}', "
+            f"but `import nnharness` failed ({err or f'exit {r.returncode}'}). "
+            "Install `nnharness` into that Python environment (`pip install nnharness`) or use `--mode vendored`; "
+            "nothing was changed."
+        )
+    return r.stdout.strip().splitlines()[-1].strip()
 
 
 class Plan:
@@ -481,7 +534,7 @@ def strip_hooks(out: dict, scripts=KIT_HOOKS):
             del hooks[event]
 
 
-def merge_settings(existing: dict, frag: dict, statusline: bool, py: str):
+def merge_settings(existing: dict, frag: dict, statusline: bool, py: str, *, isolated_hooks: bool = False):
     out = json.loads(json.dumps(existing))
     frag = json.loads(json.dumps(frag))
     notes = []
@@ -496,7 +549,8 @@ def merge_settings(existing: dict, frag: dict, statusline: bool, py: str):
     for groups in frag.get("hooks", {}).values():
         for g in groups:
             for h in g.get("hooks", []):
-                h["command"] = with_interpreter(h["command"], py)
+                use_iso = isolated_hooks and any(s in str(h.get("command", "")) for s in ISOLATED_HOOKS)
+                h["command"] = with_interpreter(h["command"], py, isolated=use_iso)
     merge_hooks(out, frag.get("hooks", {}), notes)
     sl = dict(frag["statusLine"], command=with_interpreter(frag["statusLine"]["command"], py))
     if "nn_statusline.py" in json.dumps(out.get("statusLine") or ""):
@@ -508,7 +562,7 @@ def merge_settings(existing: dict, frag: dict, statusline: bool, py: str):
     return out, notes
 
 
-def codex_hooks(py: str) -> dict:
+def codex_hooks(py: str, *, isolated_hooks: bool = False) -> dict:
     """Codex runs a hook from the session's directory: the POSIX form asks git for the root (as its docs do);
     the Windows form is PowerShell-compatible (prefixing `& ` when the interpreter path contains spaces)."""
     unix, win = (py, "python") if os.name != "nt" else ("python3", py)
@@ -516,38 +570,41 @@ def codex_hooks(py: str) -> dict:
     win_call = f"& {win}" if win.startswith('"') else win
 
     def h(script, extra, timeout):
+        iso = " -I -S" if (isolated_hooks and script in ISOLATED_HOOKS) else ""
         return {"type": "command", "timeout": timeout,
-                "command": f'{exe_text(unix)} "$(git rev-parse --show-toplevel)/.claude/hooks/{script}"{extra}',
-                "commandWindows": f"{win_call} .claude\\hooks\\{script}{extra}"}
+                "command": f'{exe_text(unix)}{iso} "$(git rev-parse --show-toplevel)/.claude/hooks/{script}"{extra}',
+                "commandWindows": f"{win_call}{iso} .claude\\hooks\\{script}{extra}"}
     return {"PreToolUse": [{"hooks": [h("nn_guard.py", " --agent codex", 20)]}],
             "PostToolUse": [{"hooks": [h("nn_posttool.py", "", 10)]}],
             "SessionStart": [{"hooks": [h("nn_session_status.py", "", 30)]}]}
 
 
-def cursor_hooks(py: str) -> dict:
+def cursor_hooks(py: str, *, isolated_hooks: bool = False) -> dict:
     """Cursor runs project hooks from the project root. failClosed: a crashed or timed-out guard blocks."""
-    g = {"command": f"{exe_text(py)} .claude/hooks/nn_guard.py --agent cursor", "timeout": 20, "failClosed": True}
-    pt = {"command": f"{exe_text(py)} .claude/hooks/nn_posttool.py --agent cursor", "timeout": 10}
+    iso = " -I -S" if isolated_hooks else ""
+    g = {"command": f"{exe_text(py)}{iso} .claude/hooks/nn_guard.py --agent cursor", "timeout": 20, "failClosed": True}
+    pt = {"command": f"{exe_text(py)}{iso} .claude/hooks/nn_posttool.py --agent cursor", "timeout": 10}
     return {"beforeShellExecution": [g], "beforeReadFile": [g], "preToolUse": [g],
             "afterFileEdit": [pt],
             "sessionStart": [{"command": f"{exe_text(py)} .claude/hooks/nn_session_status.py --agent cursor",
                               "timeout": 30}]}
 
 
-def agy_hooks(py: str) -> dict:
+def agy_hooks(py: str, *, isolated_hooks: bool = False) -> dict:
     """Canonical Antigravity (.agents/hooks.json) named hook object.
     Antigravity executes commands with cwd=.agents/ (so paths use ../.claude/hooks/), requires
     matcher='*' on PreToolUse/PostToolUse, and uses a flat handler array for SessionStart."""
     exe = exe_text(py)
+    iso = " -I -S" if isolated_hooks else ""
     return {
         AGY_HOOK_NAME: {
             "PreToolUse": [{
                 "matcher": "*",
-                "hooks": [{"type": "command", "command": f"{exe} ../.claude/hooks/nn_guard.py --agent agy", "timeout": 20}],
+                "hooks": [{"type": "command", "command": f"{exe}{iso} ../.claude/hooks/nn_guard.py --agent agy", "timeout": 20}],
             }],
             "PostToolUse": [{
                 "matcher": "*",
-                "hooks": [{"type": "command", "command": f"{exe} ../.claude/hooks/nn_posttool.py --agent agy", "timeout": 10}],
+                "hooks": [{"type": "command", "command": f"{exe}{iso} ../.claude/hooks/nn_posttool.py --agent agy", "timeout": 10}],
             }],
             "SessionStart": [
                 {"type": "command", "command": f"{exe} ../.claude/hooks/nn_session_status.py --agent agy", "timeout": 30},
@@ -567,17 +624,18 @@ def strip_agy_hooks(data: dict) -> None:
         data.pop(AGY_HOOK_NAME, None)
 
 
-def gemini_hooks(py: str) -> dict:
+def gemini_hooks(py: str, *, isolated_hooks: bool = False) -> dict:
     """Gemini CLI (.gemini/settings.json) hooks (BeforeTool, AfterTool, SessionStart)."""
     exe = exe_text(py)
+    iso = " -I -S" if isolated_hooks else ""
     return {
         "BeforeTool": [{
             "matcher": "*",
-            "hooks": [{"type": "command", "command": f"{exe} .claude/hooks/nn_guard.py --agent gemini", "timeout": 20000}],
+            "hooks": [{"type": "command", "command": f"{exe}{iso} .claude/hooks/nn_guard.py --agent gemini", "timeout": 20000}],
         }],
         "AfterTool": [{
             "matcher": "*",
-            "hooks": [{"type": "command", "command": f"{exe} .claude/hooks/nn_posttool.py --agent gemini", "timeout": 10000}],
+            "hooks": [{"type": "command", "command": f"{exe}{iso} .claude/hooks/nn_posttool.py --agent gemini", "timeout": 10000}],
         }],
         "SessionStart": [{
             "matcher": "*",
@@ -651,7 +709,7 @@ def elsewhere_mark(target: Path) -> str:
     return json.dumps(f"'{target.as_posix()}/.claude/hooks/nn_guard.py'")[1:-1]
 
 
-def guard_elsewhere(plan: Plan, frag: dict, py: str, every: bool):
+def guard_elsewhere(plan: Plan, frag: dict, py: str, every: bool, *, isolated_hooks: bool = False):
     """--worktrees: register the guard for Claude Code sessions in the repository's other checkouts. The entry runs
     this target's guard with this target as the project, so a session there is held to the same rules, and does
     nothing in a session whose project is the target, where .claude/settings.json runs the guard. When the kit is
@@ -664,8 +722,9 @@ def guard_elsewhere(plan: Plan, frag: dict, py: str, every: bool):
                          "Python reads as its own (a quote, $, a backtick or a backslash): no guard was registered "
                          "in the other checkouts")
     group = json.loads(json.dumps(next(g for g in frag["hooks"]["PreToolUse"] if "nn_guard.py" in json.dumps(g))))
+    iso = " -I -S" if isolated_hooks else ""
     group["hooks"][0]["command"] = (
-        f"{exe_text(py)} -c \"import os,sys,runpy;t='{t}';g='{t}/.claude/hooks/nn_guard.py';"
+        f"{exe_text(py)}{iso} -c \"import os,sys,runpy;t='{t}';g='{t}/.claude/hooks/nn_guard.py';"
         "os.path.isfile(g) or (sys.stderr.write('nn-training guard: '+g+' is missing, so tool calls are blocked here. "
         f"Put the kit back, or delete this hook entry from {LOCAL} of this checkout and of the main checkout.'),"
         "sys.exit(2));os.path.samefile(os.environ.get('CLAUDE_PROJECT_DIR') or '.',t)"
@@ -779,9 +838,15 @@ def ensure_gitignore(plan: Plan, runs_dir: str):
     plan.put(path, text + add, kind="append")
 
 
-def local_mcp_entry(py: str, *, include_type: bool = True, target: Optional[Path] = None) -> dict:
-    """Strictly read-only stdio MCP server entry (`nn mcp` via vendored `expctl.py mcp`)."""
-    if target is not None:
+def local_mcp_entry(py: str, *, include_type: bool = True, target: Optional[Path] = None, thin: bool = False) -> dict:
+    """Strictly read-only stdio MCP server entry (`nn mcp` via `nnharness.mcp_server` in thin mode or vendored `expctl.py mcp`)."""
+    if thin:
+        if target is not None:
+            t_pos = Path(target).resolve().as_posix()
+            args = ["-m", "nnharness.mcp_server", "--root", t_pos]
+        else:
+            args = ["-m", "nnharness.mcp_server"]
+    elif target is not None:
         t_pos = Path(target).resolve().as_posix()
         args = [f"{t_pos}/.claude/skills/nn-training/scripts/expctl.py", "--root", t_pos, "mcp"]
     else:
@@ -795,9 +860,15 @@ def local_mcp_entry(py: str, *, include_type: bool = True, target: Optional[Path
     return entry
 
 
-def codex_mcp_toml_block(py: str, *, target: Optional[Path] = None) -> str:
+def codex_mcp_toml_block(py: str, *, target: Optional[Path] = None, thin: bool = False) -> str:
     cmd_q = json.dumps(py.replace("\\", "/"))
-    if target is not None:
+    if thin:
+        if target is not None:
+            t_pos = Path(target).resolve().as_posix()
+            args_list = ["-m", "nnharness.mcp_server", "--root", t_pos]
+        else:
+            args_list = ["-m", "nnharness.mcp_server"]
+    elif target is not None:
         t_pos = Path(target).resolve().as_posix()
         args_list = [f"{t_pos}/.claude/skills/nn-training/scripts/expctl.py", "--root", t_pos, "mcp"]
     else:
@@ -843,20 +914,20 @@ def install(plan: Plan, a, agents, py: str, old: dict):
                                   "Codex on Windows cannot run that form. Prefer a path without either.")
 
     install_mode = str(getattr(a, "mode", None) or "vendored").lower()
-    if install_mode == "thin":
-        # Thin wheel-backed install: write only tiny delegator stubs + essential config (~12 KB instead of ~75k LOC)
+    is_thin = install_mode == "thin"
+    isolated_hooks = not is_thin
+    if is_thin:
+        # Thin wheel-backed install: write only tiny delegator hooks + concise `nn`-CLI SKILL.md + pin
         # so target ML repos stay clean and Windows PostToolUse tripwire stays < 6 ms.
         for hook_name in ("nn_guard.py", "nn_posttool.py", "nn_readonly.py", "nn_session_status.py", "nn_statusline.py"):
             src_h = KIT / ".claude" / "hooks" / hook_name
             if src_h.is_file():
                 plan.put(target / ".claude" / "hooks" / hook_name, src_h.read_bytes(), owned=True)
-        skill_md = KIT / ".claude" / "skills" / "nn-training" / "SKILL.md"
-        if skill_md.is_file():
-            plan.put(
-                target / ".claude" / "skills" / "nn-training" / "SKILL.md",
-                localize(skill_md.read_text(encoding="utf-8"), py),
-                owned=True,
-            )
+        plan.put(
+            target / ".claude" / "skills" / "nn-training" / "SKILL.md",
+            THIN_SKILL_MD,
+            owned=True,
+        )
         thin_pin = json.dumps({"mode": "thin", "nnharness_version": VERSION, "python": py.replace("\\", "/")}, indent=2) + "\n"
         plan.put(target / ".claude" / "nnharness_thin_pin.json", thin_pin.encode("utf-8"), owned=True)
     else:
@@ -915,6 +986,12 @@ def install(plan: Plan, a, agents, py: str, old: dict):
         ".claude/state/waivers.json.sig",
         ".claude/state/audit-stack.json",
         ".claude/state/mirror-drift.json",
+        ".claude/state/sweeps.sqlite*",
+        ".claude/state/team_sync/**",
+        ".claude/state/eval_quarantine.json",
+        ".claude/nnharness_thin_pin.json",
+        ".nnharness/cas/**",
+        "experiments/prompts/*/v*.json",
         "experiments/data_manifest.json",
     ]
     added = [p for p in dict.fromkeys(must_harness) if p not in cfg.get("harness_paths", [])]
@@ -933,6 +1010,8 @@ def install(plan: Plan, a, agents, py: str, old: dict):
             plan.put(target / rel, body, owned=True)
     elif sb_mode == "native":
         cfg["sandbox"] = {"mode": "native"}
+    elif sb_mode in ("wsl-bwrap", "modal"):
+        cfg["sandbox"] = {"mode": sb_mode}
     elif sb_mode in ("winjob", "none"):
         cfg["sandbox"] = {"mode": sb_mode}
     plan.put(cfg_path, dump(cfg), kind="add-missing-keys")
@@ -941,7 +1020,7 @@ def install(plan: Plan, a, agents, py: str, old: dict):
     if "claude" in agents:
         sp = target / ".claude" / "settings.json"
         with shape_of(sp):
-            merged, notes = merge_settings(load_json(sp), frag, a.statusline, py)
+            merged, notes = merge_settings(load_json(sp), frag, a.statusline, py, isolated_hooks=isolated_hooks)
         if sb_mode == "native":
             merged["sandbox"] = claude_sandbox_settings(cfg)
             notes.append("Claude Code native sandbox configured (denyRead sealed paths, denyWrite frozen/kit files)")
@@ -952,7 +1031,7 @@ def install(plan: Plan, a, agents, py: str, old: dict):
         hp = target / ".codex" / "hooks.json"
         merged, notes = load_json(hp), []
         with shape_of(hp):
-            merge_hooks(merged, codex_hooks(py), notes)
+            merge_hooks(merged, codex_hooks(py, isolated_hooks=isolated_hooks), notes)
         plan.put(hp, dump(merged), kind="merge")
         for n in notes + ["Codex runs project hooks only after you trust the project and approve each hook once "
                           "in /hooks (again whenever a hook entry changes)"]:
@@ -963,7 +1042,7 @@ def install(plan: Plan, a, agents, py: str, old: dict):
     if "cursor" in agents:
         hp = target / ".cursor" / "hooks.json"
         with shape_of(hp):
-            merged = merge_cursor_hooks(load_json(hp), cursor_hooks(py))
+            merged = merge_cursor_hooks(load_json(hp), cursor_hooks(py, isolated_hooks=isolated_hooks))
         plan.put(hp, dump(merged), kind="merge")
         cp = target / ".cursor" / "cli.json"
         cli = load_json(cp)
@@ -979,10 +1058,10 @@ def install(plan: Plan, a, agents, py: str, old: dict):
         gp = target / ".gemini" / "settings.json"
         merged, notes = load_json(gp), []
         with shape_of(gp):
-            merge_hooks(merged, gemini_hooks(py), notes)
+            merge_hooks(merged, gemini_hooks(py, isolated_hooks=isolated_hooks), notes)
         if a.mcp:
             servers = merged.setdefault("mcpServers", {})
-            g_mcp = local_mcp_entry(py, include_type=False, target=target)
+            g_mcp = local_mcp_entry(py, include_type=False, target=target, thin=is_thin)
             if servers.get(LOCAL_MCP_KEY) != g_mcp:
                 servers[LOCAL_MCP_KEY] = g_mcp
                 notes.append(f"added MCP server: {LOCAL_MCP_KEY} (strictly read-only local stdio)")
@@ -991,7 +1070,7 @@ def install(plan: Plan, a, agents, py: str, old: dict):
             plan.note("note", gp, n)
     if "agy" in agents:
         hp = target / ".agents" / "hooks.json"
-        merged = merge_agy_hooks(load_json(hp), agy_hooks(py))
+        merged = merge_agy_hooks(load_json(hp), agy_hooks(py, isolated_hooks=isolated_hooks))
         plan.put(hp, dump(merged), kind="merge")
         agy_rule = (
             "---\n"
@@ -1005,8 +1084,8 @@ def install(plan: Plan, a, agents, py: str, old: dict):
     port_agents(plan, agents, py)
 
     mcp = json.loads((KIT / "mcp.json").read_text(encoding="utf-8")).get("mcpServers", {})
-    local_mcp_stdio = local_mcp_entry(py, include_type=True, target=target)
-    local_mcp_plain = local_mcp_entry(py, include_type=False, target=target)
+    local_mcp_stdio = local_mcp_entry(py, include_type=True, target=target, thin=is_thin)
+    local_mcp_plain = local_mcp_entry(py, include_type=False, target=target, thin=is_thin)
     for name, mp, entry_val in (
         ("claude", target / ".mcp.json", local_mcp_stdio),
         ("cursor", target / ".cursor" / "mcp.json", local_mcp_stdio),
@@ -1027,7 +1106,7 @@ def install(plan: Plan, a, agents, py: str, old: dict):
     if a.mcp and "codex" in agents:
         cp = target / ".codex" / "config.toml"
         cur_toml = cp.read_text(encoding="utf-8") if cp.exists() else ""
-        blk = codex_mcp_toml_block(py, target=target)
+        blk = codex_mcp_toml_block(py, target=target, thin=is_thin)
         if MCP_TOML_BEGIN in cur_toml and MCP_TOML_END in cur_toml:
             pre, rest = cur_toml.split(MCP_TOML_BEGIN, 1)
             new_toml = pre + blk + rest.split(MCP_TOML_END, 1)[1]
@@ -1069,7 +1148,7 @@ def install(plan: Plan, a, agents, py: str, old: dict):
                                       "installed": time.strftime("%Y-%m-%d"), "python": py, "agents": agents,
                                       "blocks": hashes, "files": plan.files}))
     if "claude" in agents:
-        guard_elsewhere(plan, frag, py, a.worktrees)
+        guard_elsewhere(plan, frag, py, a.worktrees, isolated_hooks=isolated_hooks)
     elif a.worktrees:
         plan.note("warn", target, "--worktrees registers the guard for Claude Code sessions only, and --agents "
                                   "does not name claude: nothing was registered in the other checkouts")
@@ -1254,6 +1333,8 @@ def main():
         py = a.python_cmd or old.get("python") or load_json(target / ".claude/nn-training.json").get("python") \
             or legacy_python(target) or ("python" if os.name == "nt" else "python3")
         check_python(py)
+        if str(getattr(a, "mode", "vendored") or "vendored").lower() == "thin":
+            check_thin_nnharness(py)
 
         def run(p):
             install(p, a, agents, py, old)
@@ -1291,13 +1372,18 @@ def main():
         durable_kickoff = ".claude/skills/nn-training/KICKOFF_PROMPT.md"
         pinfo = detect_protection_level(target)
         print(f"\n{protection_banner(pinfo)}")
-        if is_ephemeral_kit:
-            kick_hint = f"`{durable_kickoff}` (or run `nn kickoff`; fill in the Project card first)"
+        if str(getattr(a, "mode", "vendored") or "vendored").lower() == "thin":
+            print(f"Installed nn-training-harness v{VERSION} (thin mode) for: {', '.join(agents)} (interpreter: {py}). "
+                  f"Next: restart the agent in this repository, run `nn selftest` and `nn doctor`, "
+                  f"then run `nn kickoff` (or inspect `nn help`).")
         else:
-            kickoff = (KIT / "KICKOFF_PROMPT.md").as_posix()
-            kick_hint = f"`{durable_kickoff}` (or kit copy `{kickoff}` — it stays in the kit folder; fill in the Project card first)"
-        print(f"Installed nn-training-harness v{VERSION} for: {', '.join(agents)} (interpreter: {py}). Next: restart the agent in this repository, "
-              f"run `{exe_text(py)} .claude/skills/nn-training/scripts/expctl.py selftest`, then paste {kick_hint}.")
+            if is_ephemeral_kit:
+                kick_hint = f"`{durable_kickoff}` (or run `nn kickoff`; fill in the Project card first)"
+            else:
+                kickoff = (KIT / "KICKOFF_PROMPT.md").as_posix()
+                kick_hint = f"`{durable_kickoff}` (or kit copy `{kickoff}` — it stays in the kit folder; fill in the Project card first)"
+            print(f"Installed nn-training-harness v{VERSION} for: {', '.join(agents)} (interpreter: {py}). Next: restart the agent in this repository, "
+                  f"run `{exe_text(py)} .claude/skills/nn-training/scripts/expctl.py selftest`, then paste {kick_hint}.")
     return 0
 
 

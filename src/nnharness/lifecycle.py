@@ -10,6 +10,7 @@ import datetime
 import hashlib
 import html
 import importlib.util
+import inspect
 import json
 import math
 import os
@@ -23,7 +24,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from ._common import is_finite_real, is_reparse_or_symlink
+from ._common import is_finite_real, is_reparse_or_symlink, load_config
+from . import protection as _protection_mod
 from .decide import mde_power, optimal_seed_panel
 from .integrity import append_integrity_event, sha256_file, verify_integrity
 from .protection import detect_protection_level, platform_capabilities, protection_banner
@@ -1150,9 +1152,234 @@ def detect_accelerators() -> Dict[str, Any]:
     return acc
 
 
-def run_doctor(root: Path, cfg: Dict[str, Any], lock_fn=None) -> Dict[str, Any]:
-    """Diagnose Python, agents, hooks, sandbox, accelerators, git, disk, file locks, and clock."""
+def _percentile_sorted(sorted_vals: List[float], q: float) -> Optional[float]:
+    if not sorted_vals:
+        return None
+    if len(sorted_vals) == 1:
+        return float(sorted_vals[0])
+    pos = max(0.0, min(1.0, float(q))) * float(len(sorted_vals) - 1)
+    lo = int(math.floor(pos))
+    hi = min(len(sorted_vals) - 1, lo + 1)
+    frac = pos - float(lo)
+    return float(sorted_vals[lo]) * (1.0 - frac) + float(sorted_vals[hi]) * frac
+
+
+def _summarize_guard_telemetry(root: Path, *, max_lines: int = 500, max_bytes: int = 262144) -> Dict[str, Any]:
+    """Read tail of `.claude/state/guard.log` for Watchman Hook Meta-Telemetry (`p50_ms`, `p95_ms`, asks, blocks)."""
+    log_p = root / ".claude" / "state" / "guard.log"
+    if not log_p.is_file():
+        return {
+            "present": False,
+            "ok": True,
+            "events": 0,
+            "p50_ms": None,
+            "p95_ms": None,
+            "ask_count": 0,
+            "block_count": 0,
+            "allow_count": 0,
+            "override_count": 0,
+            "high_latency": False,
+            "alert_fatigue": False,
+            "warnings": [],
+        }
+    try:
+        sz = log_p.stat().st_size
+        with open(log_p, "rb") as fh:
+            if sz > max_bytes:
+                fh.seek(sz - max_bytes)
+                fh.readline()  # discard partial leading line
+            raw = fh.read().decode("utf-8", errors="replace")
+    except OSError as exc:
+        return {
+            "present": True,
+            "ok": False,
+            "error": str(exc),
+            "events": 0,
+            "p50_ms": None,
+            "p95_ms": None,
+            "ask_count": 0,
+            "block_count": 0,
+            "allow_count": 0,
+            "override_count": 0,
+            "high_latency": False,
+            "alert_fatigue": False,
+            "warnings": [f"unreadable guard.log: {exc}"],
+        }
+
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()][-max_lines:]
+    latencies: List[float] = []
+    ask_count = 0
+    block_count = 0
+    allow_count = 0
+    override_count = 0
+    events = 0
+    for ln in lines:
+        try:
+            obj = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        events += 1
+        ems = obj.get("elapsed_ms")
+        if ems is not None and is_finite_real(ems) and float(ems) >= 0.0:
+            latencies.append(float(ems))
+        dec = str(obj.get("decision") or "").strip().lower()
+        if dec == "ask":
+            ask_count += 1
+        elif dec in ("deny", "block"):
+            block_count += 1
+        elif dec == "allow":
+            allow_count += 1
+        if obj.get("override") or obj.get("user_override") or "override" in dec:
+            override_count += 1
+
+    latencies.sort()
+    p50_raw = _percentile_sorted(latencies, 0.50)
+    p95_raw = _percentile_sorted(latencies, 0.95)
+    p50_ms = round(p50_raw, 2) if p50_raw is not None else None
+    p95_ms = round(p95_raw, 2) if p95_raw is not None else None
+    high_latency = bool(p95_ms is not None and p95_ms > 50.0)
+    ask_ratio = round(ask_count / float(events), 4) if events > 0 else 0.0
+    alert_fatigue = bool((ask_count >= 20 and ask_ratio >= 0.5) or override_count >= 5)
+    warnings: List[str] = []
+    if high_latency:
+        warnings.append(f"guard hook p95 latency {p95_ms} ms exceeds 50 ms threshold")
+    if alert_fatigue:
+        warnings.append(
+            f"alert-fatigue risk: ask_count={ask_count}/{events} (ratio={ask_ratio:.2f}), overrides={override_count}"
+        )
+    return {
+        "present": True,
+        "ok": not (high_latency or alert_fatigue),
+        "events": events,
+        "p50_ms": p50_ms,
+        "p95_ms": p95_ms,
+        "ask_count": ask_count,
+        "block_count": block_count,
+        "allow_count": allow_count,
+        "override_count": override_count,
+        "ask_ratio": ask_ratio,
+        "high_latency": high_latency,
+        "alert_fatigue": alert_fatigue,
+        "warnings": warnings,
+    }
+
+
+def _check_windows_acl_recovery(root: Path, *, fix_acls: bool = False) -> Dict[str, Any]:
+    """Check for (and optionally restore via `fix_acls=True`) orphaned Windows NTFS ACL deny rules."""
+    recover_fn = getattr(_protection_mod, "recover_orphaned_windows_acls", None)
+    if callable(recover_fn):
+        try:
+            sig = inspect.signature(recover_fn)
+            params = sig.parameters
+            kwargs: Dict[str, Any] = {}
+            if "fix_acls" in params:
+                kwargs["fix_acls"] = bool(fix_acls)
+            elif "fix" in params:
+                kwargs["fix"] = bool(fix_acls)
+            elif "apply" in params:
+                kwargs["apply"] = bool(fix_acls)
+            elif "restore" in params:
+                kwargs["restore"] = bool(fix_acls)
+            elif "dry_run" in params:
+                kwargs["dry_run"] = not bool(fix_acls)
+            res = recover_fn(root, **kwargs)
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "supported": True,
+                "ok": False,
+                "orphaned_count": 0,
+                "restored_count": 0,
+                "remaining_count": 0,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        if isinstance(res, dict):
+            orph_raw = res.get("orphaned_count")
+            if orph_raw is None:
+                for key in ("orphaned", "orphaned_entries", "pending", "entries"):
+                    val = res.get(key)
+                    if isinstance(val, list):
+                        orph_raw = len(val)
+                        break
+            orphaned_cnt = int(orph_raw or 0)
+            rest_raw = res.get("restored_count")
+            if rest_raw is None and isinstance(res.get("restored"), list):
+                rest_raw = len(res["restored"])
+            restored_cnt = int(rest_raw or 0)
+            fail_raw = res.get("failed_count")
+            if fail_raw is None:
+                for fkey in ("failed", "errors"):
+                    fval = res.get(fkey)
+                    if isinstance(fval, list):
+                        fail_raw = len(fval)
+                        break
+            failed_cnt = int(fail_raw or 0)
+            rem_raw = res.get("remaining_count")
+            remaining_cnt = int(rem_raw) if rem_raw is not None else max(0, orphaned_cnt - restored_cnt)
+            ok_flag = bool(res.get("ok", True)) and remaining_cnt == 0 and failed_cnt == 0
+            return {
+                "supported": True,
+                "ok": ok_flag,
+                "fix_acls": bool(fix_acls),
+                "orphaned_count": orphaned_cnt,
+                "restored_count": restored_cnt,
+                "failed_count": failed_cnt,
+                "remaining_count": remaining_cnt,
+                "raw": res,
+            }
+
+    # Fallback probe when `recover_orphaned_windows_acls` is not present in installed protection module
+    for rel in (".claude/state/windows-acl-journal.json", ".claude/state/acl-journal.json"):
+        jp = root / rel
+        if jp.is_file():
+            try:
+                jdoc = json.loads(jp.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return {
+                    "supported": False,
+                    "ok": False,
+                    "orphaned_count": 1,
+                    "restored_count": 0,
+                    "remaining_count": 1,
+                    "journal": rel,
+                    "error": f"unreadable ACL journal {rel}",
+                }
+            entries = (
+                jdoc.get("entries")
+                if isinstance(jdoc, dict) and isinstance(jdoc.get("entries"), list)
+                else (jdoc if isinstance(jdoc, list) else [])
+            )
+            if entries:
+                return {
+                    "supported": False,
+                    "ok": False,
+                    "fix_acls": bool(fix_acls),
+                    "orphaned_count": len(entries),
+                    "restored_count": 0,
+                    "remaining_count": len(entries),
+                    "journal": rel,
+                }
+    return {
+        "supported": callable(recover_fn),
+        "ok": True,
+        "fix_acls": bool(fix_acls),
+        "orphaned_count": 0,
+        "restored_count": 0,
+        "remaining_count": 0,
+    }
+
+
+def run_doctor(
+    root: Path,
+    cfg: Optional[Dict[str, Any]] = None,
+    lock_fn=None,
+    *,
+    fix_acls: bool = False,
+) -> Dict[str, Any]:
+    """Diagnose Python, agents, hooks, sandbox, accelerators, git, disk, file locks, ACLs, telemetry, thin-pin & clock."""
     root = Path(root).resolve()
+    cfg = cfg if isinstance(cfg, dict) else load_config(root)
     checks: List[Dict[str, Any]] = []
 
     def add(name: str, ok: bool, detail: str, fix: str = "") -> None:
@@ -1370,6 +1597,99 @@ def run_doctor(root: Path, cfg: Dict[str, Any], lock_fn=None) -> Dict[str, Any]:
         plugin_info = {"ok": False, "error": str(e)}
         add("plugins", False, f"plugin audit error: {e}", "Inspect allowed_plugins in .claude/nn-training.json")
 
+    # 14. Orphaned Windows ACL recovery check (restores when `fix_acls=True`)
+    acl_info = _check_windows_acl_recovery(root, fix_acls=fix_acls)
+    if acl_info.get("ok"):
+        if acl_info.get("restored_count", 0) > 0:
+            acl_detail = f"restored {acl_info['restored_count']} orphaned Windows ACL entry(ies)"
+        else:
+            acl_detail = "no orphaned Windows NTFS ACL deny rules detected"
+    elif acl_info.get("error"):
+        acl_detail = str(acl_info["error"])
+    else:
+        acl_detail = (
+            f"orphaned Windows ACL entries detected: {acl_info.get('remaining_count', 0)} remaining "
+            f"(restored={acl_info.get('restored_count', 0)})"
+        )
+    add(
+        "windows_acl_recovery",
+        bool(acl_info.get("ok")),
+        acl_detail,
+        "Run `nn doctor --fix-acls` to recover orphaned Windows NTFS ACL deny rules",
+    )
+
+    # 15. Watchman Hook Meta-Telemetry summary (`.claude/state/guard.log`)
+    guard_tel = _summarize_guard_telemetry(root)
+    if not guard_tel.get("present"):
+        gt_detail = "no .claude/state/guard.log events yet"
+    elif guard_tel.get("error"):
+        gt_detail = str(guard_tel["error"])
+    else:
+        gt_detail = (
+            f"events={guard_tel['events']}, p50={guard_tel['p50_ms']}ms, p95={guard_tel['p95_ms']}ms, "
+            f"asks={guard_tel['ask_count']}, blocks={guard_tel['block_count']}"
+        )
+        if guard_tel.get("warnings"):
+            gt_detail += " [" + "; ".join(guard_tel["warnings"]) + "]"
+    add(
+        "guard_telemetry",
+        bool(guard_tel.get("ok")),
+        gt_detail,
+        "Inspect slow guard hook latency (>50ms) or alert-fatigue ask spikes in .claude/state/guard.log",
+    )
+
+    # 16. Thin-Mode Pin Verification (`.claude/nnharness_thin_pin.json`)
+    thin_pin_info: Dict[str, Any] = {
+        "present": False,
+        "ok": True,
+        "pinned_version": None,
+        "installed_version": VERSION,
+        "drift": False,
+    }
+    pin_path = root / ".claude" / "nnharness_thin_pin.json"
+    if pin_path.is_file():
+        try:
+            pin_doc = json.loads(pin_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pin_doc = None
+        if not isinstance(pin_doc, dict):
+            thin_pin_info = {
+                "present": True,
+                "ok": False,
+                "pinned_version": None,
+                "installed_version": VERSION,
+                "drift": True,
+                "error": "unreadable .claude/nnharness_thin_pin.json",
+            }
+            add(
+                "thin_mode_pin",
+                False,
+                ".claude/nnharness_thin_pin.json unreadable",
+                "Re-run `python install.py --target . --mode thin` to regenerate pin",
+            )
+        else:
+            pinned_ver = str(pin_doc.get("nnharness_version") or pin_doc.get("version") or "").strip()
+            pin_ok = bool(pinned_ver and pinned_ver == VERSION)
+            thin_pin_info = {
+                "present": True,
+                "ok": pin_ok,
+                "pinned_version": pinned_ver or None,
+                "installed_version": VERSION,
+                "drift": not pin_ok,
+            }
+            add(
+                "thin_mode_pin",
+                pin_ok,
+                (
+                    f"thin-mode pin matches installed nnharness v{VERSION}"
+                    if pin_ok
+                    else f"THIN_PIN_DRIFT: pinned={pinned_ver!r} != installed={VERSION!r}"
+                ),
+                "Upgrade nnharness or re-run `python install.py --target . --mode thin` to reconcile pin",
+            )
+    else:
+        add("thin_mode_pin", True, "standard/vendored install (no .claude/nnharness_thin_pin.json)")
+
     acc = detect_accelerators()
     ok_all = all(c["ok"] for c in checks)
     return {
@@ -1383,5 +1703,8 @@ def run_doctor(root: Path, cfg: Dict[str, Any], lock_fn=None) -> Dict[str, Any]:
         "audit_stack": audit_state_info,
         "mirror_drift": mirror_drift_info,
         "plugins": plugin_info,
+        "windows_acl_recovery": acl_info,
+        "guard_telemetry": guard_tel,
+        "thin_mode_pin": thin_pin_info,
         "checks": checks,
     }

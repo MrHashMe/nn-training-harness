@@ -23,20 +23,16 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from ._common import (
-    atomic_write_json as _atomic_write_json,
-    is_finite_num as _is_finite_num,
-    is_reparse_or_symlink as _is_reparse_or_symlink,
-    iso_now as _iso,
-    load_config,
-    read_json_dict as _read_json_dict,
-    safe_resolve_under as _safe_resolve_under,
-    sha256_file as _sha256_file,
-)
-from ._scrub import (
-    is_sensitive_path as _is_sensitive_path,
-    path_or_suffix_sensitive as _path_or_suffix_sensitive,
-)
+from ._common import atomic_write_json as _atomic_write_json
+from ._common import is_finite_num as _is_finite_num
+from ._common import is_reparse_or_symlink as _is_reparse_or_symlink
+from ._common import iso_now as _iso
+from ._common import load_config
+from ._common import read_json_dict as _read_json_dict
+from ._common import safe_resolve_under as _safe_resolve_under
+from ._common import sha256_file as _sha256_file
+from ._scrub import is_sensitive_path as _is_sensitive_path
+from ._scrub import path_or_suffix_sensitive as _path_or_suffix_sensitive
 
 # Built-in DENSE base-clock Tensor Core / Matrix / MXU / Metal peak TFLOPS catalog (NEVER 2:4 sparse specs).
 DENSE_PEAK_TFLOPS: Dict[str, Dict[str, float]] = {
@@ -2284,15 +2280,99 @@ _CRITICAL_XID_CATALOG: Dict[int, str] = {
 }
 
 
-def parse_flight_recorder_dump(dump_or_path: Any) -> Dict[str, Any]:
+def _load_torchft_events(run_dir: Optional[Path]) -> Dict[str, Any]:
+    """Read optional `torchft_events.jsonl` emitted by `recipes/cluster/torchft_bridge.py`."""
+    empty: Dict[str, Any] = {
+        "present": False,
+        "events_count": 0,
+        "quorum_updates": 0,
+        "peer_recoveries": 0,
+        "ejected_ranks": [],
+        "xid_events": [],
+    }
+    if run_dir is None:
+        return empty
+    rdir = Path(run_dir)
+    p = rdir / "torchft_events.jsonl"
+    if _is_reparse_or_symlink(rdir) or _is_reparse_or_symlink(p) or not p.is_file():
+        return empty
+    events: List[Dict[str, Any]] = []
+    quorum_updates = 0
+    peer_recoveries = 0
+    ejected_ranks: List[int] = []
+    xid_events: List[Dict[str, Any]] = []
+    try:
+        for ln in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            try:
+                row = json.loads(s)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            events.append(row)
+            ev_kind = str(row.get("event") or "").strip().lower()
+            if ev_kind == "quorum_update":
+                quorum_updates += 1
+            elif ev_kind == "peer_recovery":
+                peer_recoveries += 1
+            elif ev_kind == "rank_ejected":
+                rk = row.get("rank")
+                if isinstance(rk, int) and not isinstance(rk, bool) and rk not in ejected_ranks:
+                    ejected_ranks.append(rk)
+                xid_raw = row.get("xid")
+                if isinstance(xid_raw, int) and not isinstance(xid_raw, bool):
+                    xid_events.append({
+                        "xid": xid_raw,
+                        "critical": xid_raw in _CRITICAL_XID_CATALOG,
+                        "description": _CRITICAL_XID_CATALOG.get(xid_raw, f"NVIDIA XID {xid_raw}"),
+                        "node": str(row["node"]) if row.get("node") else None,
+                        "rank": rk,
+                        "step": row.get("step"),
+                        "source": "torchft_events.jsonl",
+                        "line": str(row.get("reason") or f"TorchFT rank {rk} ejected (XID {xid_raw})")[:220],
+                    })
+    except OSError:
+        return empty
+    return {
+        "present": True,
+        "path": str(p),
+        "events_count": len(events),
+        "quorum_updates": quorum_updates,
+        "peer_recoveries": peer_recoveries,
+        "ejected_ranks": sorted(ejected_ranks),
+        "xid_events": xid_events,
+    }
+
+
+def parse_flight_recorder_dump(
+    dump_or_path: Any,
+    *,
+    run_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
     """Parse a PyTorch Flight Recorder JSON dump to pinpoint stalled ranks & divergent collectives.
 
-    Accepts either a parsed dict (`{"entries": [...], "ranks": {...}}` or list of entries) or a file path.
-    Distinguishes genuine NCCL collective hang/desync (`infra_collective_hang`) from healthy completion.
+    Accepts either a parsed dict (`{"entries": [...], "ranks": {...}}` or list of entries), a file path,
+    or a `run_dir` directory (automatically ingesting `torchft_events.jsonl` when present so elastic
+    quorum recoveries are cleanly distinguished from unrecovered collective hangs).
     """
+    eff_run_dir: Optional[Path] = Path(run_dir) if run_dir is not None else None
     raw: Any = dump_or_path
     if isinstance(dump_or_path, (str, Path)):
-        raw = json.loads(Path(dump_or_path).read_text(encoding="utf-8"))
+        dp = Path(dump_or_path)
+        if dp.is_dir():
+            if eff_run_dir is None:
+                eff_run_dir = dp
+            raw = []
+            for cand_name in ("flight_recorder.json", "fr_dump.json", "flight_recorder_dump.json"):
+                fp = dp / cand_name
+                if fp.is_file() and not _is_reparse_or_symlink(fp):
+                    raw = json.loads(fp.read_text(encoding="utf-8"))
+                    break
+        else:
+            raw = json.loads(dp.read_text(encoding="utf-8"))
     entries: List[Dict[str, Any]] = []
     if isinstance(raw, list):
         entries = [e for e in raw if isinstance(e, dict)]
@@ -2346,25 +2426,45 @@ def parse_flight_recorder_dump(dump_or_path: Any) -> Dict[str, Any]:
             missing_ranks.update(missing)
 
     hang_detected = bool(divergent_collectives or unfinished)
-    return {
+    tft = _load_torchft_events(eff_run_dir)
+    faulty_ranks = stalled_ranks | missing_ranks
+    ejected_set = set(tft.get("ejected_ranks") or [])
+    elastic_recovered = bool(
+        tft.get("present")
+        and (int(tft.get("quorum_updates") or 0) > 0 or int(tft.get("peer_recoveries") or 0) > 0)
+        and (not faulty_ranks or faulty_ranks.issubset(ejected_set))
+    )
+    if hang_detected and elastic_recovered:
+        failure_class = "infra_elastic_recovered"
+    elif hang_detected:
+        failure_class = "infra_collective_hang"
+    else:
+        failure_class = "healthy"
+
+    out: Dict[str, Any] = {
         "ok": True,
         "schema": SCHEMA_FLIGHT_RECORDER,
         "entries_analyzed": len(entries),
         "world_ranks_seen": sorted(all_ranks, key=str),
         "hang_detected": hang_detected,
-        "failure_class": "infra_collective_hang" if hang_detected else "healthy",
+        "failure_class": failure_class,
         "stalled_ranks": sorted(stalled_ranks, key=str),
         "missing_ranks": sorted(missing_ranks, key=str),
         "divergent_collectives": divergent_collectives[:20],
     }
+    if eff_run_dir is not None or tft.get("present"):
+        out["torchft"] = tft
+        out["elastic_quorum_recovered"] = elastic_recovered
+    return out
 
 
 def parse_nvidia_hardware_faults(
     log_text: str,
     *,
     host_map: Optional[Dict[str, str]] = None,
+    run_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Parse dmesg / Slurm / DCGM / stderr logs for NVIDIA XID, ECC DBE, and NCCL fabric errors.
+    """Parse dmesg / Slurm / DCGM / stderr logs (and optional `run_dir/torchft_events.jsonl`) for NVIDIA XID, ECC DBE, and NCCL fabric errors.
 
     Cleanly classifies `infra_hardware_fault` apart from `model_fail` and emits Slurm `--exclude` hints.
     """
@@ -2400,15 +2500,35 @@ def parse_nvidia_hardware_faults(
         if ("uncorrectable ecc" in ll) or ("double bit ecc" in ll) or ("dbe" in ll and "ecc" in ll):
             ecc_uncorrectable = True
             nm = node_re.search(line)
-            if nm and nm.group(1) not in affected_nodes:
-                affected_nodes.append(nm.group(1))
+            if nm:
+                enode = host_map[nm.group(1)] if (host_map and nm.group(1) in host_map) else nm.group(1)
+                if enode not in affected_nodes:
+                    affected_nodes.append(enode)
         if ("watchdog caught collective operation timeout" in ll) or ("nccl" in ll and "timeout" in ll):
             nccl_timeout = True
+
+    tft = _load_torchft_events(Path(run_dir) if run_dir is not None else None)
+    if tft.get("present"):
+        for tx in (tft.get("xid_events") or []):
+            tnode = tx.get("node")
+            if tnode and host_map and tnode in host_map:
+                tnode = host_map[tnode]
+            if tnode and tnode not in affected_nodes:
+                affected_nodes.append(tnode)
+            xid_hits.append({
+                "xid": int(tx["xid"]),
+                "critical": bool(tx.get("critical")),
+                "description": str(tx.get("description") or f"NVIDIA XID {tx['xid']}"),
+                "node": tnode,
+                "rank": tx.get("rank"),
+                "source": "torchft_events.jsonl",
+                "line": str(tx.get("line") or "")[:220],
+            })
 
     is_hw_fault = bool(xid_hits or ecc_uncorrectable)
     failure_class = "infra_hardware_fault" if is_hw_fault else ("infra_collective_hang" if nccl_timeout else "none")
     slurm_exclude = f"--exclude={','.join(sorted(affected_nodes))}" if affected_nodes else None
-    return {
+    out: Dict[str, Any] = {
         "ok": True,
         "schema": SCHEMA_HARDWARE_FAULT,
         "hardware_fault_detected": is_hw_fault,
@@ -2418,6 +2538,99 @@ def parse_nvidia_hardware_faults(
         "xid_events": xid_hits,
         "affected_nodes": sorted(affected_nodes),
         "slurm_exclude_hint": slurm_exclude,
+    }
+    if run_dir is not None or tft.get("present"):
+        out["torchft"] = tft
+    return out
+
+
+def classify_spike_batch_vs_sdc(
+    original_spike_step: int,
+    replay_result: Dict[str, Any],
+    *,
+    hardware_faults: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Distinguish a toxic training batch from Blackwell NVFP4/FP8 Silent Data Corruption (SDC) via deterministic replay.
+
+    - If deterministic replay of the same batch reproduces the spike -> `toxic_data_batch` (quarantine batch & rollback).
+    - If the spike vanishes on deterministic replay -> `hardware_sdc_suspect` (quarantine GPU node for RMA + Slurm `--exclude` hint).
+    """
+    rep = dict(replay_result) if isinstance(replay_result, dict) else {}
+    reproduced: bool
+    if rep.get("spike_reproduced") is not None:
+        reproduced = bool(rep["spike_reproduced"])
+    elif _is_finite_num(rep.get("replayed_grad_norm")) and _is_finite_num(rep.get("threshold")):
+        reproduced = float(rep["replayed_grad_norm"]) >= float(rep["threshold"])
+    elif _is_finite_num(rep.get("replayed_grad_norm")) and _is_finite_num(rep.get("original_grad_norm")):
+        reproduced = float(rep["replayed_grad_norm"]) >= 0.5 * float(rep["original_grad_norm"])
+    elif isinstance(rep.get("grad_norms"), list) and rep["grad_norms"]:
+        reproduced = bool(detect_grad_norm_spike(rep["grad_norms"]).get("spiked"))
+    else:
+        reproduced = False
+
+    hw_info: Optional[Dict[str, Any]] = None
+    if isinstance(hardware_faults, str):
+        hw_info = parse_nvidia_hardware_faults(hardware_faults)
+    elif isinstance(hardware_faults, dict):
+        hw_info = hardware_faults
+
+    nodes: List[str] = []
+    for raw_n in (
+        list((hw_info or {}).get("affected_nodes") or [])
+        + ([rep.get("node")] if rep.get("node") else [])
+        + ([rep.get("hostname")] if rep.get("hostname") else [])
+    ):
+        ns = str(raw_n or "").strip()
+        if ns and ns not in nodes:
+            nodes.append(ns)
+    nodes.sort()
+
+    hw_corroborated = bool(
+        isinstance(hw_info, dict) and (hw_info.get("hardware_fault_detected") or hw_info.get("ecc_uncorrectable"))
+    )
+
+    if reproduced:
+        classification = "toxic_data_batch"
+        action = "quarantine_batch_and_rollback"
+        quarantine_batch = True
+        quarantine_node = False
+        rma_recommended = False
+        slurm_exclude: Optional[str] = None
+        recommendations = [
+            "Quarantine offending batch_id into quarantined_batches.jsonl so future resumes skip it.",
+            "Roll back to the latest verified-healthy checkpoint strictly before original_spike_step.",
+        ]
+    else:
+        classification = "hardware_sdc_suspect"
+        action = "quarantine_gpu_node_for_rma"
+        quarantine_batch = False
+        quarantine_node = True
+        rma_recommended = True
+        slurm_exclude = f"--exclude={','.join(nodes)}" if nodes else None
+        recommendations = [
+            "Drain and quarantine suspect GPU node for DCGM Level-4 diagnostic / RMA (NVFP4/FP8 Silent Data Corruption suspected).",
+            "Do NOT quarantine the training batch — deterministic replay completed cleanly; resume from pre-spike checkpoint on healthy nodes.",
+        ]
+        if slurm_exclude:
+            recommendations.append(f"Resubmit Slurm allocation with {slurm_exclude}.")
+
+    return {
+        "ok": True,
+        "schema": SCHEMA_HARDWARE_FAULT,
+        "kind": "spike_batch_vs_sdc",
+        "original_spike_step": int(original_spike_step),
+        "spike_reproduced": reproduced,
+        "classification": classification,
+        "action": action,
+        "quarantine_batch": quarantine_batch,
+        "quarantine_node": quarantine_node,
+        "rma_recommended": rma_recommended,
+        "hardware_fault_corroborated": hw_corroborated,
+        "batch_id": rep.get("batch_id"),
+        "precision": rep.get("precision"),
+        "affected_nodes": nodes,
+        "slurm_exclude_hint": slurm_exclude,
+        "recommendations": recommendations,
     }
 
 

@@ -13,9 +13,40 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+
+def _is_harness_source_checkout(base_root: Path) -> bool:
+    """True ONLY when `base_root` is the nnharness project's own source checkout (never a target repo)."""
+    if (base_root / ".claude" / "nnharness_thin_pin.json").exists():
+        return False
+    pp = base_root / "pyproject.toml"
+    if not pp.is_file():
+        return False
+    try:
+        txt = pp.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(re.search(r'^\s*name\s*=\s*["\']nnharness["\']\s*$', txt, re.M))
+
+
+def _bootstrap_nnharness(here: Path) -> None:
+    """Locate `nnharness` strictly from the hook's own vendored dir or harness source checkout (never target repo src/)."""
+    if len(here.parents) > 1 and (here.parents[1] / "nnharness").is_dir():
+        s = str(here.parents[1])
+        if s not in sys.path:
+            sys.path.insert(0, s)
+        return
+    if len(here.parents) > 2 and _is_harness_source_checkout(here.parents[2]):
+        src_base = here.parents[2] / "src"
+        if (src_base / "nnharness").is_dir():
+            s = str(src_base)
+            if s not in sys.path:
+                sys.path.insert(0, s)
+            return
 
 
 def _detect_agent(argv: list, payload: dict) -> str:
@@ -150,49 +181,93 @@ def main(argv=None):
     source = payload.get("source") or payload.get("matcher") or "startup"
     is_compact = str(source).strip().lower() == "compact"
     # the hook is installed at <project>/.claude/hooks/, which also holds inside a worktree of the project
-    root = _find_root(payload, Path(__file__).resolve())
+    here = Path(__file__).resolve()
+    root = _find_root(payload, here)
     scripts = root / ".claude" / "skills" / "nn-training" / "scripts"
+    thin_pin = root / ".claude" / "nnharness_thin_pin.json"
+    use_vendored_expctl = (scripts / "expctl.py").is_file() and not thin_pin.is_file()
     static_lines: List[str] = []
     volatile_lines: List[str] = []
     try:
-        sys.path.insert(0, str(scripts))
-        import expctl  # type: ignore
+        if use_vendored_expctl:
+            sys.path.insert(0, str(scripts))
+            import expctl  # type: ignore
 
-        cfg = expctl.load_config(root)
-        st = expctl.build_status(root, cfg, with_gpu=True)
+            cfg = expctl.load_config(root)
+            st = expctl.build_status(root, cfg, with_gpu=True)
 
-        # Static guidance FIRST (KV-cache prefix stability across turns/resumes)
-        static_lines.append("nn-training harness - live experiment status (authoritative; do not rely on memory of runs):")
-        prot = []
-        if cfg.get("sealed_paths"):
-            prot.append("sealed=" + ",".join(cfg["sealed_paths"][:4]))
-        if cfg.get("frozen_paths"):
-            prot.append("frozen=" + ",".join(cfg["frozen_paths"][:4]))
-        if prot:
-            static_lines.append("Protocol guards: " + "; ".join(prot))
+            # Static guidance FIRST (KV-cache prefix stability across turns/resumes)
+            static_lines.append("nn-training harness - live experiment status (authoritative; do not rely on memory of runs):")
+            prot = []
+            if cfg.get("sealed_paths"):
+                prot.append("sealed=" + ",".join(cfg["sealed_paths"][:4]))
+            if cfg.get("frozen_paths"):
+                prot.append("frozen=" + ",".join(cfg["frozen_paths"][:4]))
+            if prot:
+                static_lines.append("Protocol guards: " + "; ".join(prot))
+            else:
+                static_lines.append("Protocol guards not configured yet: set sealed_paths/frozen_paths/metric in .claude/nn-training.json (Phase 2).")
+            rel = os.path.relpath(scripts / "expctl.py", root).replace("\\", "/")
+            static_lines.append(f"Refresh with: {expctl.py_cmd(cfg)} {rel} status --brief  (JSON: drop --brief). Use the nn-training skill.")
+            if is_compact:
+                static_lines.append("Context was just compacted: re-read the latest entry of the experiment journal before acting on runs.")
+
+            # Volatile live state strictly AFTER static guidance
+            try:
+                _bootstrap_nnharness(here)
+                from nnharness.protection import detect_protection_level, protection_banner
+                volatile_lines.append(protection_banner(detect_protection_level(root, cfg)))
+            except Exception:  # noqa: BLE001
+                pass
+            volatile_lines.extend(_briefing_summary_lines(root, is_compact=is_compact))
+            volatile_lines.append(expctl.brief_text(st))
+            lines = static_lines + volatile_lines
         else:
-            static_lines.append("Protocol guards not configured yet: set sealed_paths/frozen_paths/metric in .claude/nn-training.json (Phase 2).")
-        rel = os.path.relpath(scripts / "expctl.py", root).replace("\\", "/")
-        static_lines.append(f"Refresh with: {expctl.py_cmd(cfg)} {rel} status --brief  (JSON: drop --brief). Use the nn-training skill.")
-        if is_compact:
-            static_lines.append("Context was just compacted: re-read the latest entry of the experiment journal before acting on runs.")
-
-        # Volatile live state strictly AFTER static guidance
-        try:
-            for cand in (Path(__file__).resolve().parents[1], Path(__file__).resolve().parents[2] / "src", root / ".claude", root / "src"):
-                if (cand / "nnharness").is_dir() and str(cand) not in sys.path:
-                    sys.path.insert(0, str(cand))
-                    break
+            # Thin-mode / wheel-backed fallback (zero dependency on vendored expctl.py)
+            _bootstrap_nnharness(here)
+            from nnharness._common import load_config_fast, scan_active_runs_fast
+            from nnharness.integrity import read_tamper, tripwire_check
             from nnharness.protection import detect_protection_level, protection_banner
+
+            cfg = load_config_fast(root)
+
+            # Static guidance FIRST (KV-cache prefix stability)
+            static_lines.append("nn-training harness (thin mode) - live experiment status (authoritative; do not rely on memory of runs):")
+            prot = []
+            if cfg.get("sealed_paths"):
+                prot.append("sealed=" + ",".join(str(x) for x in cfg["sealed_paths"][:4]))
+            if cfg.get("frozen_paths"):
+                prot.append("frozen=" + ",".join(str(x) for x in cfg["frozen_paths"][:4]))
+            if prot:
+                static_lines.append("Protocol guards: " + "; ".join(prot))
+            else:
+                static_lines.append("Protocol guards not configured yet: set sealed_paths/frozen_paths/metric in .claude/nn-training.json (Phase 2).")
+            static_lines.append("Refresh with: nn status --brief  (JSON: drop --brief). Use `nn doctor` / `nn verify`.")
+            if is_compact:
+                static_lines.append("Context was just compacted: re-read the latest entry of the experiment journal before acting on runs.")
+
+            # Volatile live state strictly AFTER static guidance
             volatile_lines.append(protection_banner(detect_protection_level(root, cfg)))
-        except Exception:  # noqa: BLE001
-            pass
-        volatile_lines.extend(_briefing_summary_lines(root, is_compact=is_compact))
-        volatile_lines.append(expctl.brief_text(st))
-        lines = static_lines + volatile_lines
+            volatile_lines.extend(_briefing_summary_lines(root, is_compact=is_compact))
+            tamper = read_tamper(root)
+            tw = tripwire_check(root, cfg, record_tamper=False, full_hash=False)
+            if tamper is not None or tw.get("tampered"):
+                volatile_lines.append("Integrity: TAMPERED — inspect diffs and run `nn freeze` after review.")
+            elif tw.get("frozen"):
+                volatile_lines.append(f"Integrity: frozen baseline intact ({tw.get('checked', 0)} tracked files).")
+            else:
+                volatile_lines.append("Integrity: not frozen yet (run `nn freeze` after configuring protocol).")
+            active = scan_active_runs_fast(root, cfg)
+            if active:
+                desc = ", ".join(f"{r['run_id']}({r['state']},pid={r.get('pid')})" for r in active[:5])
+                volatile_lines.append(f"Active runs ({len(active)}): {desc}")
+            else:
+                volatile_lines.append("Active runs: 0")
+            lines = static_lines + volatile_lines
     except Exception as e:  # noqa: BLE001
+        cmd_hint = "nn status" if thin_pin.is_file() else "expctl status"
         lines = [f"nn-training harness: status unavailable ({type(e).__name__}: {str(e)[:160]}). "
-                 f"Run the expctl status command manually."]
+                 f"Run `{cmd_hint}` manually."]
     text = "\n".join(lines)
     if len(text) > 2400:
         text = text[:2350] + "\n... (truncated; run expctl status for the full view)"

@@ -31,6 +31,8 @@ __INLINE_CSS__
   <button class="tab-btn" role="tab" id="tab-btn-models" data-tab="models" aria-selected="false" aria-controls="tab-models" type="button">Logged Models</button>
   <button class="tab-btn" role="tab" id="tab-btn-compliance" data-tab="compliance" aria-selected="false" aria-controls="tab-compliance" type="button">Security &amp; Compliance</button>
   <button class="tab-btn" role="tab" id="tab-btn-radar" data-tab="radar" aria-selected="false" aria-controls="tab-radar" type="button">Ecosystem Radar</button>
+  <button class="tab-btn" role="tab" id="tab-btn-tables" data-tab="tables" aria-selected="false" aria-controls="tab-tables" type="button">Tables &amp; Sweeps</button>
+  <button class="tab-btn" role="tab" id="tab-btn-traces" data-tab="traces" aria-selected="false" aria-controls="tab-traces" type="button">GenAI Traces &amp; SysMetrics</button>
 </nav>
 
 <main>
@@ -96,6 +98,7 @@ __INLINE_CSS__
           </label>
           <button class="btn" id="curve-xaxis-toggle" type="button" aria-pressed="false" title="Toggle Step vs. Wall-Time X-Axis">Wall-Time</button>
           <button class="btn" id="curve-log-toggle" type="button" aria-pressed="false" title="Toggle Log-Y scale">Log-Y</button>
+          <button class="btn" id="curve-group-toggle" type="button" aria-pressed="false" title="Group multi-seed runs by base name or group tag (Mean ± 95% CI)">Group Seeds (95% CI)</button>
           <button class="btn" id="curve-mode-toggle" type="button" aria-pressed="false" title="Switch Curves / Pareto Scatter">Pareto</button>
           <button class="btn" id="curve-mode-pcoords" type="button" aria-pressed="false" title="Switch to Hyperparameter Parallel-Coordinates Plot">Parallel Coords</button>
         </span>
@@ -290,7 +293,7 @@ __INLINE_CSS__
     </section>
   </div>
 
-  <!-- TAB 5: Ecosystem Radar -->
+  <!-- TAB 6: Ecosystem Radar -->
   <div class="tab-panel" id="tab-radar" role="tabpanel" aria-labelledby="tab-btn-radar" hidden>
     <section class="card">
       <h2>
@@ -299,6 +302,150 @@ __INLINE_CSS__
       </h2>
       <div class="muted" id="radar-summary" style="margin-bottom:10px">No Ecosystem Radar brief generated yet. Run `nn radar check` to scan.</div>
       <div class="dead-list" id="radar-items"></div>
+    </section>
+  </div>
+
+  <!-- TAB 7: Eval Tables, Paired Row Diff, Histograms & HPO Sweeps -->
+  <div class="tab-panel" id="tab-tables" role="tabpanel" aria-labelledby="tab-btn-tables" hidden>
+    <section class="card">
+      <h2>
+        <span>Eval Tables &amp; Paired Item-ID Row Diff</span>
+        <span class="muted" id="tables-meta">Select a run to inspect eval tables &amp; alerts</span>
+      </h2>
+      <div class="controls">
+        <label class="muted" for="tables-run-select">Run:</label>
+        <select id="tables-run-select" aria-label="Select run for eval tables"></select>
+        <label class="muted" for="tables-compare-select">Compare (Paired ID Diff):</label>
+        <select id="tables-compare-select" aria-label="Select baseline/candidate run for paired row diff">
+          <option value="">(none)</option>
+        </select>
+        <label class="muted" for="tables-name-select">Table:</label>
+        <select id="tables-name-select" aria-label="Select eval table"></select>
+        <input id="tables-filter-input" type="text" placeholder="Filter by item ID or text" aria-label="Filter eval table rows" style="min-width:180px">
+        <select id="tables-status-filter" aria-label="Filter diff status">
+          <option value="">All rows</option>
+          <option value="regression">Regressions</option>
+          <option value="improvement">Improvements</option>
+          <option value="changed">Changed</option>
+          <option value="unchanged">Unchanged</option>
+          <option value="unmatched">Unmatched IDs</option>
+        </select>
+        <button class="btn" id="btn-tables-refresh" type="button">Refresh</button>
+      </div>
+      <div class="compare-box" id="tables-alerts-banner" style="display:none"></div>
+      <div class="compare-box" id="tables-diff-summary" style="display:none"></div>
+      <div style="overflow-x:auto;max-height:380px;overflow-y:auto">
+        <table id="tables-grid">
+          <thead id="tables-thead"></thead>
+          <tbody id="tables-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>
+        <span>Logged Histograms</span>
+        <span class="muted" id="histograms-meta">0 histogram(s)</span>
+      </h2>
+      <div class="grid-2" id="tables-histograms-box">
+        <div class="muted">No histograms recorded for this run yet.</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>
+        <span>HPO Sweeps &amp; condPED-ANOVA Importance</span>
+        <span class="muted" id="sweeps-meta">0 sweep(s)</span>
+      </h2>
+      <div class="controls">
+        <label class="muted" for="sweeps-select">Sweep:</label>
+        <select id="sweeps-select" aria-label="Select HPO sweep"></select>
+        <button class="btn" id="btn-sweeps-refresh" type="button">Refresh Sweeps</button>
+        <span class="muted" id="sweeps-best-badge"></span>
+      </div>
+      <div class="grid-2">
+        <div>
+          <div class="svg-box" id="sweeps-svg-box">
+            <div class="tooltip" id="sweeps-tip"></div>
+            <svg id="sweeps-importance-svg" viewBox="0 0 560 220" width="100%" height="220" role="img" aria-label="condPED-ANOVA hyperparameter importance chart"></svg>
+          </div>
+        </div>
+        <div style="overflow-x:auto;max-height:260px;overflow-y:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Trial</th>
+                <th>State</th>
+                <th>Feasible</th>
+                <th>Value</th>
+                <th>Pareto</th>
+                <th>Params</th>
+              </tr>
+            </thead>
+            <tbody id="sweeps-trials-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- TAB 8: GenAI Trace Waterfall & Live System Metrics -->
+  <div class="tab-panel" id="tab-traces" role="tabpanel" aria-labelledby="tab-btn-traces" hidden>
+    <section class="card">
+      <h2>
+        <span>GenAI Trace Waterfall (OTel GenAI v0.1.0)</span>
+        <span class="muted" id="genai-meta">0 trace(s)</span>
+      </h2>
+      <div class="controls">
+        <label class="muted" for="genai-trace-select">Trace:</label>
+        <select id="genai-trace-select" aria-label="Select GenAI trace"></select>
+        <input id="genai-run-filter" type="text" placeholder="Filter by run_id (optional)" aria-label="Filter GenAI traces by run ID" style="min-width:170px">
+        <button class="btn" id="btn-genai-refresh" type="button">Refresh Traces</button>
+      </div>
+      <div class="grid-4" style="margin-bottom:12px">
+        <div class="card">
+          <h2><span>Spans &amp; Errors</span></h2>
+          <div class="kpi" id="genai-kpi-spans">-</div>
+          <div class="muted" id="genai-kpi-spans-sub">No trace selected</div>
+        </div>
+        <div class="card">
+          <h2><span>Trace Latency</span></h2>
+          <div class="kpi" id="genai-kpi-latency">-</div>
+          <div class="muted" id="genai-kpi-latency-sub">End-to-end wall span</div>
+        </div>
+        <div class="card">
+          <h2><span>Tokens (In / Out)</span></h2>
+          <div class="kpi" id="genai-kpi-tokens">-</div>
+          <div class="muted" id="genai-kpi-tokens-sub">OTel GenAI usage rollup</div>
+        </div>
+        <div class="card">
+          <h2><span>Estimated Cost</span></h2>
+          <div class="kpi" id="genai-kpi-cost">-</div>
+          <div class="muted" id="genai-kpi-cost-sub">Offline model pricing USD</div>
+        </div>
+      </div>
+      <div class="svg-box" id="genai-waterfall-box">
+        <div class="tooltip" id="genai-tip"></div>
+        <svg id="genai-waterfall-svg" viewBox="0 0 680 220" width="100%" height="220" role="img" aria-label="GenAI trace waterfall"></svg>
+      </div>
+      <pre class="drawer-pre" id="genai-span-detail" style="display:none;margin-top:8px"></pre>
+      <div class="dead-list" id="genai-traces-list" style="margin-top:10px"></div>
+    </section>
+
+    <section class="card">
+      <h2>
+        <span>Live System Metrics (GPU / VRAM / Power / Energy)</span>
+        <span class="muted" id="sysmetrics-meta">Select a run to view hardware sparklines</span>
+      </h2>
+      <div class="controls">
+        <label class="muted" for="sysmetrics-run-select">Run:</label>
+        <select id="sysmetrics-run-select" aria-label="Select run for system metrics"></select>
+        <button class="btn" id="btn-sysmetrics-refresh" type="button">Refresh Metrics</button>
+      </div>
+      <div class="compare-box" id="sysmetrics-summary" style="display:none"></div>
+      <div class="grid-2" id="sysmetrics-charts">
+        <div class="muted">No system_metrics.jsonl telemetry recorded yet.</div>
+      </div>
     </section>
   </div>
 

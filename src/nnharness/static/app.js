@@ -21,7 +21,14 @@
   let logScaleY = false;
   let xAxisMode = "step"; // "step" | "time"
   let emaWeight = 0.0;
-  let chartMode = "curves"; // "curves" | "pareto"
+  let groupBySeed = false;
+  let chartMode = "curves"; // "curves" | "pareto" | "pcoords"
+  let curTables = null;
+  let curSweeps = null;
+  let curSweepDetail = null;
+  let curGenAiList = null;
+  let curGenAiTrace = null;
+  let curSysMetrics = null;
   const hiddenSeries = new Set();
   const extraCurves = {}; // uncapped per-run curves from /api/curve/<id>
   const timeCurves = {}; // wall-time curves from /api/curve/<id>
@@ -79,6 +86,12 @@
       refreshRadar();
     } else if (tabName === "models" && !STATIC_SNAPSHOT) {
       refreshModels();
+    } else if (tabName === "tables" && !STATIC_SNAPSHOT) {
+      refreshTables();
+      refreshSweeps();
+    } else if (tabName === "traces" && !STATIC_SNAPSHOT) {
+      refreshGenAiTraces();
+      refreshSysMetrics();
     }
   }
 
@@ -590,6 +603,102 @@
     legend.appendChild(note);
   }
 
+  function deriveRunGroupKey(runId, runMeta) {
+    if (runMeta && typeof runMeta === "object") {
+      if (runMeta.tags && typeof runMeta.tags.group === "string" && runMeta.tags.group.trim()) {
+        return runMeta.tags.group.trim();
+      }
+      if (typeof runMeta.group === "string" && runMeta.group.trim()) {
+        return runMeta.group.trim();
+      }
+    }
+    let raw = (runMeta && typeof runMeta.name === "string" && runMeta.name.trim()) ? runMeta.name.trim() : String(runId || "");
+    if (!runMeta || !runMeta.name) {
+      raw = raw.replace(/^\d{8}-\d{6}-/, "");
+    }
+    const stripped = raw
+      .replace(/(?:[_-]s(?:eed)?[_=-]?\d+)+$/i, "")
+      .replace(/[_-]+$/, "")
+      .trim();
+    return stripped || raw || String(runId || "run");
+  }
+
+  function interpolateSeriesAt(pts, targetX) {
+    if (!Array.isArray(pts) || pts.length === 0) return null;
+    const first = pts[0], last = pts[pts.length - 1];
+    if (targetX < first[0] || targetX > last[0]) return null;
+    if (pts.length === 1) return targetX === first[0] ? first[1] : null;
+    let lo = 0, hi = pts.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const mx = pts[mid][0];
+      if (mx === targetX) return pts[mid][1];
+      if (mx < targetX) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    const i1 = Math.min(pts.length - 1, Math.max(1, lo));
+    const p0 = pts[i1 - 1], p1 = pts[i1];
+    const span = p1[0] - p0[0];
+    if (span <= 0) return p0[1];
+    const frac = (targetX - p0[0]) / span;
+    return p0[1] + frac * (p1[1] - p0[1]);
+  }
+
+  function buildGroupedSeedSeries(allPlotted, runsById, weight) {
+    const groupsMap = new Map();
+    for (const item of allPlotted) {
+      const gk = deriveRunGroupKey(item.run_id, runsById[item.run_id]);
+      if (!groupsMap.has(gk)) groupsMap.set(gk, []);
+      const smooth = computeEma(item.pts, weight).slice().sort((a, b) => a[0] - b[0]);
+      groupsMap.get(gk).push({run_id: item.run_id, pts: smooth});
+    }
+    const out = [];
+    for (const [groupKey, members] of groupsMap.entries()) {
+      const xSet = new Set();
+      for (const m of members) {
+        for (const [x] of m.pts) {
+          if (Number.isFinite(x)) xSet.add(x);
+        }
+      }
+      let xs = Array.from(xSet).sort((a, b) => a - b);
+      if (xs.length > 90) {
+        const sampled = [];
+        const step = (xs.length - 1) / 89;
+        for (let i = 0; i < 90; i++) {
+          sampled.push(xs[Math.min(xs.length - 1, Math.round(i * step))]);
+        }
+        xs = sampled;
+      }
+      const aggPts = [];
+      for (const x of xs) {
+        const ys = [];
+        for (const m of members) {
+          const yv = interpolateSeriesAt(m.pts, x);
+          if (yv !== null && Number.isFinite(yv)) ys.push(yv);
+        }
+        if (ys.length === 0) continue;
+        const n = ys.length;
+        const mean = ys.reduce((acc, v) => acc + v, 0) / n;
+        let halfCi = 0;
+        if (n >= 2) {
+          const s2 = ys.reduce((acc, v) => acc + (v - mean) * (v - mean), 0) / (n - 1);
+          halfCi = 1.96 * Math.sqrt(Math.max(0, s2) / n);
+        }
+        aggPts.push({x: x, mean: mean, lo: mean - halfCi, hi: mean + halfCi, halfCi: halfCi, n: n});
+      }
+      if (aggPts.length > 0) {
+        out.push({
+          groupKey: groupKey,
+          seriesKey: "group:" + groupKey,
+          runIds: members.map((m) => m.run_id),
+          count: members.length,
+          pts: aggPts,
+        });
+      }
+    }
+    return out;
+  }
+
   function renderCurves(runsPayload) {
     if (chartMode === "pareto") {
       renderParetoChart(runsPayload);
@@ -599,7 +708,11 @@
       renderParallelCoords(runsPayload);
       return;
     }
-    $("chart-title").textContent = "Live Training Curves (" + (xAxisMode === "time" ? "Wall-Time s" : "Step") + (emaWeight > 0 ? ", EMA=" + emaWeight.toFixed(2) : "") + ")";
+    $("chart-title").textContent =
+      "Live Training Curves"
+      + (groupBySeed ? " — Grouped Mean ± 95% CI" : "")
+      + " (" + (xAxisMode === "time" ? "Wall-Time s" : "Step")
+      + (emaWeight > 0 ? ", EMA=" + emaWeight.toFixed(2) : "") + ")";
     const svg = $("curve-svg");
     const legend = $("curve-legend");
     const sel = $("curve-metric-select");
@@ -641,12 +754,129 @@
     }
     if (allPlotted.length === 0) return;
 
+    const yTransform = (v) => logScaleY ? Math.log10(Math.max(1e-9, v)) : v;
+    const padL = 56, padR = 18, padT = 18, padB = 34, W = 640, H = 290;
+    const tip = $("curve-tip");
+
+    if (groupBySeed) {
+      const runsById = {};
+      for (const r of (runsPayload.runs || [])) {
+        if (r && r.run_id) runsById[r.run_id] = r;
+      }
+      const allGroups = buildGroupedSeedSeries(allPlotted, runsById, emaWeight);
+      const visibleGroups = allGroups.filter((g) => !hiddenSeries.has(g.seriesKey));
+
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const g of visibleGroups) {
+        for (const p of g.pts) {
+          const tLo = yTransform(p.lo);
+          const tHi = yTransform(p.hi);
+          if (!Number.isFinite(tLo) || !Number.isFinite(tHi)) continue;
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (tLo < minY) minY = tLo;
+          if (tHi > maxY) maxY = tHi;
+        }
+      }
+      if (!Number.isFinite(minX)) { minX = 0; maxX = 1; minY = 0; maxY = 1; }
+      if (maxX === minX) maxX = minX + 1;
+      if (maxY === minY) { maxY = minY + 1; minY = minY - 1; }
+      const sx = (x) => padL + ((x - minX) / (maxX - minX)) * (W - padL - padR);
+      const sy = (y) => H - padB - ((yTransform(y) - minY) / (maxY - minY)) * (H - padT - padB);
+
+      for (let i = 0; i <= 4; i++) {
+        const gy = padT + (i / 4) * (H - padT - padB);
+        const rawVal = maxY - (i / 4) * (maxY - minY);
+        const dispVal = logScaleY ? Math.pow(10, rawVal) : rawVal;
+        svg.appendChild(svgEl("line", {x1: padL, y1: gy, x2: W - padR, y2: gy, class: "svg-grid"}));
+        const lbl = svgEl("text", {x: padL - 6, y: gy + 4, "text-anchor": "end", "font-size": 10, class: "svg-muted"});
+        lbl.textContent = fmtNum(dispVal, 4);
+        svg.appendChild(lbl);
+
+        const gx = padL + (i / 4) * (W - padL - padR);
+        const stepV = minX + (i / 4) * (maxX - minX);
+        const xlbl = svgEl("text", {x: gx, y: H - 10, "text-anchor": "middle", "font-size": 10, class: "svg-muted"});
+        xlbl.textContent = xAxisMode === "time" ? (fmtNum(stepV, 3) + "s") : String(Math.round(stepV));
+        svg.appendChild(xlbl);
+      }
+      svg.appendChild(svgEl("line", {x1: padL, y1: H - padB, x2: W - padR, y2: H - padB, class: "svg-axis"}));
+      svg.appendChild(svgEl("line", {x1: padL, y1: padT, x2: padL, y2: H - padB, class: "svg-axis"}));
+
+      const crosshair = svgEl("line", {x1: padL, y1: padT, x2: padL, y2: H - padB, class: "svg-crosshair", style: "display:none"});
+      svg.appendChild(crosshair);
+
+      allGroups.forEach((g, idx) => {
+        const col = COLORS[idx % COLORS.length];
+        const isHidden = hiddenSeries.has(g.seriesKey);
+        const last = g.pts[g.pts.length - 1];
+        if (!isHidden) {
+          if (g.count >= 2 && g.pts.length >= 2) {
+            const upper = g.pts.map((p) => sx(p.x).toFixed(1) + "," + sy(p.hi).toFixed(1));
+            const lower = g.pts.slice().reverse().map((p) => sx(p.x).toFixed(1) + "," + sy(p.lo).toFixed(1));
+            svg.appendChild(svgEl("polygon", {
+              points: upper.concat(lower).join(" "),
+              fill: col,
+              "fill-opacity": 0.22,
+              stroke: "none",
+            }));
+          }
+          const meanPoly = g.pts.map((p) => sx(p.x).toFixed(1) + "," + sy(p.mean).toFixed(1)).join(" ");
+          svg.appendChild(svgEl("polyline", {fill: "none", stroke: col, "stroke-width": 2.2, points: meanPoly}));
+          svg.appendChild(svgEl("circle", {cx: sx(last.x).toFixed(1), cy: sy(last.mean).toFixed(1), r: 3.5, fill: col}));
+        }
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "legend-chip" + (isHidden ? " hidden-series" : "");
+        chip.style.color = col;
+        const ciTxt = g.count >= 2 ? (" ± " + fmtNum(last.halfCi, 3)) : "";
+        chip.textContent = "● " + g.groupKey + " (n=" + g.count + ", " + fmtNum(last.mean, 4) + ciTxt + ")";
+        chip.addEventListener("click", () => {
+          if (hiddenSeries.has(g.seriesKey)) hiddenSeries.delete(g.seriesKey);
+          else hiddenSeries.add(g.seriesKey);
+          renderCurves(curRuns);
+        });
+        legend.appendChild(chip);
+      });
+
+      const hitRect = svgEl("rect", {x: padL, y: padT, width: W - padL - padR, height: H - padT - padB, fill: "transparent"});
+      hitRect.addEventListener("mousemove", (ev) => {
+        if (visibleGroups.length === 0) return;
+        const rect = svg.getBoundingClientRect();
+        const relX = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * W;
+        const clampedX = Math.max(padL, Math.min(W - padR, relX));
+        const hoverX = minX + ((clampedX - padL) / (W - padL - padR)) * (maxX - minX);
+        crosshair.setAttribute("x1", clampedX.toFixed(1));
+        crosshair.setAttribute("x2", clampedX.toFixed(1));
+        crosshair.style.display = "block";
+        const xLbl = xAxisMode === "time" ? (fmtNum(hoverX, 4) + "s") : ("step ~" + Math.round(hoverX));
+        const lines = [activeKey + " @ " + xLbl + " (95% CI)"];
+        for (const g of visibleGroups.slice(0, 6)) {
+          let bestPt = g.pts[0], bestDist = Math.abs(g.pts[0].x - hoverX);
+          for (const pt of g.pts) {
+            const d = Math.abs(pt.x - hoverX);
+            if (d < bestDist) { bestDist = d; bestPt = pt; }
+          }
+          const ciS = bestPt.n >= 2 ? (" ± " + fmtNum(bestPt.halfCi, 4)) : "";
+          lines.push(g.groupKey + " (n=" + bestPt.n + "): " + fmtNum(bestPt.mean, 5) + ciS);
+        }
+        tip.textContent = lines.join("\n");
+        tip.style.display = "block";
+        tip.style.left = Math.min(rect.width - 220, Math.max(8, ev.clientX - rect.left + 12)) + "px";
+        tip.style.top = "12px";
+      });
+      hitRect.addEventListener("mouseleave", () => {
+        crosshair.style.display = "none";
+        tip.style.display = "none";
+      });
+      svg.appendChild(hitRect);
+      return;
+    }
+
     const plotted = allPlotted.filter((item) => !hiddenSeries.has(item.run_id)).map((item) => ({
       run_id: item.run_id,
       rawPts: item.pts,
       pts: computeEma(item.pts, emaWeight),
     }));
-    const yTransform = (v) => logScaleY ? Math.log10(Math.max(1e-9, v)) : v;
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (const item of plotted) {
       for (const [x, y] of item.pts) {
@@ -661,7 +891,6 @@
     if (!Number.isFinite(minX)) { minX = 0; maxX = 1; minY = 0; maxY = 1; }
     if (maxX === minX) maxX = minX + 1;
     if (maxY === minY) { maxY = minY + 1; minY = minY - 1; }
-    const padL = 56, padR = 18, padT = 18, padB = 34, W = 640, H = 290;
     const sx = (x) => padL + ((x - minX) / (maxX - minX)) * (W - padL - padR);
     const sy = (y) => H - padB - ((yTransform(y) - minY) / (maxY - minY)) * (H - padT - padB);
 
@@ -686,7 +915,6 @@
     const crosshair = svgEl("line", {x1: padL, y1: padT, x2: padL, y2: H - padB, class: "svg-crosshair", style: "display:none"});
     svg.appendChild(crosshair);
 
-    const tip = $("curve-tip");
     allPlotted.forEach((item, idx) => {
       const col = COLORS[idx % COLORS.length];
       const isHidden = hiddenSeries.has(item.run_id);
@@ -766,6 +994,13 @@
     $("curve-log-toggle").setAttribute("aria-pressed", logScaleY ? "true" : "false");
     renderCurves(curRuns);
   });
+  if ($("curve-group-toggle")) {
+    $("curve-group-toggle").addEventListener("click", () => {
+      groupBySeed = !groupBySeed;
+      $("curve-group-toggle").setAttribute("aria-pressed", groupBySeed ? "true" : "false");
+      renderCurves(curRuns);
+    });
+  }
   function syncChartModeControls() {
     $("curve-mode-toggle").setAttribute("aria-pressed", chartMode === "pareto" ? "true" : "false");
     if ($("curve-mode-pcoords")) {
@@ -774,6 +1009,9 @@
     const showCurveCtls = chartMode === "curves" ? "inline-flex" : "none";
     $("curve-log-toggle").style.display = chartMode === "curves" ? "inline-block" : "none";
     $("curve-xaxis-toggle").style.display = chartMode === "curves" ? "inline-block" : "none";
+    if ($("curve-group-toggle")) {
+      $("curve-group-toggle").style.display = chartMode === "curves" ? "inline-block" : "none";
+    }
     $("curve-metric-select").style.display = chartMode === "curves" ? "inline-block" : "none";
     const emaWrap = $("curve-ema-slider") && $("curve-ema-slider").parentElement;
     if (emaWrap) emaWrap.style.display = showCurveCtls;
@@ -1682,6 +1920,829 @@
     } catch (_) {}
   }
 
+  // ------------------------------------------------------------------ Tab 7: Eval Tables, Paired Row Diff, Histograms & Sweeps
+
+  function formatCellValue(v) {
+    if (v === null || v === undefined) return "-";
+    if (typeof v === "number") return fmtNum(v, 5);
+    if (typeof v === "boolean") return v ? "true" : "false";
+    if (typeof v === "object") return JSON.stringify(v).slice(0, 120);
+    return String(v).slice(0, 160);
+  }
+
+  function renderTablesView(data) {
+    if (!data) return;
+    curTables = data;
+    const runSel = $("tables-run-select");
+    const cmpSel = $("tables-compare-select");
+    const nameSel = $("tables-name-select");
+    const alertsBox = $("tables-alerts-banner");
+    const diffBox = $("tables-diff-summary");
+    const thead = $("tables-thead");
+    const tbody = $("tables-tbody");
+    const meta = $("tables-meta");
+    if (!runSel || !thead || !tbody) return;
+
+    const avail = Array.isArray(data.available_runs) ? data.available_runs : [];
+    const prevRun = runSel.value;
+    const prevCmp = cmpSel ? cmpSel.value : "";
+    clearEl(runSel);
+    if (cmpSel) {
+      clearEl(cmpSel);
+      const noneOpt = document.createElement("option");
+      noneOpt.value = "";
+      noneOpt.textContent = "(none)";
+      cmpSel.appendChild(noneOpt);
+    }
+    for (const item of avail) {
+      const rid = String(item.run_id || "");
+      const tags = [];
+      if (item.has_tables) tags.push("T");
+      if (item.has_histograms) tags.push("H");
+      if (item.has_alerts) tags.push("A");
+      const lbl = rid + (tags.length ? (" [" + tags.join(",") + "]") : "");
+      const o1 = document.createElement("option");
+      o1.value = rid; o1.textContent = lbl;
+      runSel.appendChild(o1);
+      if (cmpSel) {
+        const o2 = document.createElement("option");
+        o2.value = rid; o2.textContent = lbl;
+        cmpSel.appendChild(o2);
+      }
+    }
+    if (data.run_id && avail.some((x) => x.run_id === data.run_id)) runSel.value = data.run_id;
+    else if (prevRun && avail.some((x) => x.run_id === prevRun)) runSel.value = prevRun;
+    if (cmpSel) {
+      if (data.compare_run_id && avail.some((x) => x.run_id === data.compare_run_id)) cmpSel.value = data.compare_run_id;
+      else if (prevCmp && avail.some((x) => x.run_id === prevCmp)) cmpSel.value = prevCmp;
+    }
+
+    // wandb_alerts banner
+    const alerts = Array.isArray(data.alerts) ? data.alerts : [];
+    clearEl(alertsBox);
+    if (alerts.length > 0) {
+      alertsBox.style.display = "grid";
+      const hdr = document.createElement("div");
+      hdr.style.fontWeight = "700";
+      hdr.textContent = "Run Alerts (wandb_alerts.jsonl: " + alerts.length + ")";
+      alertsBox.appendChild(hdr);
+      for (const al of alerts.slice(-6).reverse()) {
+        const row = document.createElement("div");
+        const lvl = String(al.level || "INFO").toUpperCase();
+        const b = document.createElement("span");
+        b.className = "badge " + (lvl === "ERROR" || lvl === "CRITICAL" ? "crit" : (lvl === "WARN" || lvl === "WARNING" ? "warn" : "info"));
+        b.textContent = lvl;
+        row.appendChild(b);
+        row.appendChild(document.createTextNode(
+          " [step " + String(al.step != null ? al.step : "-") + "] "
+          + String(al.title || "Alert") + ": " + String(al.text || "")
+        ));
+        alertsBox.appendChild(row);
+      }
+    } else {
+      alertsBox.style.display = "none";
+    }
+
+    const tables = Array.isArray(data.tables) ? data.tables : [];
+    const prevTbl = nameSel ? nameSel.value : "";
+    if (nameSel) {
+      clearEl(nameSel);
+      for (const t of tables) {
+        const opt = document.createElement("option");
+        opt.value = String(t.name);
+        opt.textContent = String(t.name) + " (" + String(t.row_count || 0) + " rows)";
+        nameSel.appendChild(opt);
+      }
+      if (prevTbl && tables.some((t) => t.name === prevTbl)) nameSel.value = prevTbl;
+      else if (tables.length > 0) nameSel.value = tables[0].name;
+    }
+
+    const q = (($("tables-filter-input") && $("tables-filter-input").value) || "").trim().toLowerCase();
+    const stFilt = (($("tables-status-filter") && $("tables-status-filter").value) || "").trim().toLowerCase();
+
+    clearEl(thead);
+    clearEl(tbody);
+    clearEl(diffBox);
+
+    if (data.diff && data.compare_run_id) {
+      const diffTables = Array.isArray(data.diff.tables) ? data.diff.tables : [];
+      const chosenTblName = nameSel ? nameSel.value : "";
+      const activeDiff = diffTables.find((d) => d.table_a === chosenTblName) || diffTables[0] || data.diff;
+      const sum = (activeDiff && activeDiff.summary) ? activeDiff.summary : {};
+
+      diffBox.style.display = "grid";
+      const top = document.createElement("div");
+      const bM = document.createElement("span"); bM.className = "badge info"; bM.textContent = "MATCHED: " + String(sum.matched_count || 0);
+      const bI = document.createElement("span"); bI.className = "badge ok"; bI.style.marginLeft = "6px"; bI.textContent = "IMPROVEMENTS: " + String(sum.improvement_count || 0);
+      const bR = document.createElement("span"); bR.className = "badge crit"; bR.style.marginLeft = "6px"; bR.textContent = "REGRESSIONS: " + String(sum.regression_count || 0);
+      const bU = document.createElement("span"); bU.className = "badge warn"; bU.style.marginLeft = "6px"; bU.textContent = "UNMATCHED A/B: " + String(sum.unmatched_a_count || 0) + "/" + String(sum.unmatched_b_count || 0);
+      top.appendChild(bM); top.appendChild(bI); top.appendChild(bR); top.appendChild(bU);
+      diffBox.appendChild(top);
+
+      const sub = document.createElement("div");
+      sub.className = "muted";
+      sub.textContent =
+        "Paired by ID column: " + String(sum.id_column || "(none — index pairing disabled)")
+        + " | Primary metric: " + String(sum.primary_metric || "-")
+        + (sum.mean_delta != null ? (" | Mean delta (B - A): " + (sum.mean_delta >= 0 ? "+" : "") + fmtNum(sum.mean_delta, 5)) : "")
+        + (sum.unmatched_reason ? (" | Note: " + String(sum.unmatched_reason)) : "");
+      diffBox.appendChild(sub);
+
+      if (meta) {
+        meta.textContent = "Diff " + String(data.run_id) + " vs " + String(data.compare_run_id) + " (" + String(sum.matched_count || 0) + " paired)";
+      }
+
+      const hdrRow = document.createElement("tr");
+      ["Item ID", "Status", "Score A", "Score B", "Delta", "Field Changes / Details"].forEach((col) => {
+        const th = document.createElement("th");
+        th.textContent = col;
+        hdrRow.appendChild(th);
+      });
+      thead.appendChild(hdrRow);
+
+      if (stFilt === "unmatched") {
+        const ua = Array.isArray(activeDiff.unmatched_a) ? activeDiff.unmatched_a : [];
+        const ub = Array.isArray(activeDiff.unmatched_b) ? activeDiff.unmatched_b : [];
+        const combined = ua.map((x) => ({side: "ONLY_IN_A", id: x.item_id != null ? String(x.item_id) : ("#" + x.index), row: x.row}))
+          .concat(ub.map((x) => ({side: "ONLY_IN_B", id: x.item_id != null ? String(x.item_id) : ("#" + x.index), row: x.row})));
+        const filtU = combined.filter((x) => !q || (x.id + " " + JSON.stringify(x.row || {})).toLowerCase().includes(q));
+        if (filtU.length === 0) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td"); td.colSpan = 6; td.className = "muted"; td.textContent = "No unmatched item IDs.";
+          tr.appendChild(td); tbody.appendChild(tr);
+        } else {
+          for (const u of filtU.slice(0, 200)) {
+            const tr = document.createElement("tr");
+            const tdId = document.createElement("td"); const c = document.createElement("code"); c.textContent = u.id; tdId.appendChild(c); tr.appendChild(tdId);
+            const tdSt = document.createElement("td"); const b = document.createElement("span"); b.className = "badge warn"; b.textContent = u.side; tdSt.appendChild(b); tr.appendChild(tdSt);
+            for (let k = 0; k < 3; k++) { const td = document.createElement("td"); td.textContent = "-"; tr.appendChild(td); }
+            const tdDet = document.createElement("td"); tdDet.textContent = formatCellValue(u.row); tr.appendChild(tdDet);
+            tbody.appendChild(tr);
+          }
+        }
+      } else {
+        const rows = Array.isArray(activeDiff.matched_rows) ? activeDiff.matched_rows : [];
+        const filtered = rows.filter((r) => {
+          if (stFilt && String(r.status || "").toLowerCase() !== stFilt) return false;
+          if (q) {
+            const hay = (String(r.item_id || "") + " " + JSON.stringify(r.row_a || {}) + " " + JSON.stringify(r.row_b || {})).toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+        if (filtered.length === 0) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td"); td.colSpan = 6; td.className = "muted"; td.textContent = "No paired rows match current filters.";
+          tr.appendChild(td); tbody.appendChild(tr);
+        } else {
+          for (const r of filtered.slice(0, 200)) {
+            const tr = document.createElement("tr");
+            const tdId = document.createElement("td"); const c = document.createElement("code"); c.textContent = String(r.item_id || ""); tdId.appendChild(c); tr.appendChild(tdId);
+            const tdSt = document.createElement("td");
+            const b = document.createElement("span");
+            const st = String(r.status || "unchanged");
+            b.className = "badge " + (st === "improvement" ? "ok" : (st === "regression" ? "crit" : (st === "changed" ? "warn" : "info")));
+            b.textContent = st.toUpperCase();
+            tdSt.appendChild(b);
+            tr.appendChild(tdSt);
+            const tdA = document.createElement("td"); tdA.textContent = r.score_a != null ? fmtNum(r.score_a, 5) : "-"; tr.appendChild(tdA);
+            const tdB = document.createElement("td"); tdB.textContent = r.score_b != null ? fmtNum(r.score_b, 5) : "-"; tr.appendChild(tdB);
+            const tdD = document.createElement("td"); tdD.textContent = r.delta != null ? ((r.delta >= 0 ? "+" : "") + fmtNum(r.delta, 5)) : "-"; tr.appendChild(tdD);
+            const tdDet = document.createElement("td");
+            const deltaKeys = r.deltas && typeof r.deltas === "object" ? Object.entries(r.deltas) : [];
+            if (deltaKeys.length > 0) {
+              tdDet.textContent = deltaKeys.map(([k, v]) => k + ": " + (v >= 0 ? "+" : "") + fmtNum(v, 4)).join(" | ");
+            } else {
+              tdDet.textContent = formatCellValue(r.row_b || r.row_a);
+            }
+            tr.appendChild(tdDet);
+            tbody.appendChild(tr);
+          }
+        }
+      }
+    } else {
+      diffBox.style.display = "none";
+      const chosenTbl = tables.find((t) => nameSel && t.name === nameSel.value) || tables[0] || null;
+      if (meta) {
+        meta.textContent = data.run_id
+          ? (String(data.run_id) + " | " + tables.length + " table(s), " + (data.histograms || []).length + " histogram(s), " + alerts.length + " alert(s)")
+          : "No runs found";
+      }
+      if (!chosenTbl) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td"); td.className = "muted"; td.textContent = "No eval tables (runs/<id>/tables/*.jsonl) logged for this run.";
+        tr.appendChild(td); tbody.appendChild(tr);
+      } else {
+        const cols = (Array.isArray(chosenTbl.columns) ? chosenTbl.columns : []).slice(0, 12);
+        const hdrRow = document.createElement("tr");
+        for (const col of cols) {
+          const th = document.createElement("th"); th.textContent = col; hdrRow.appendChild(th);
+        }
+        thead.appendChild(hdrRow);
+        const rows = (Array.isArray(chosenTbl.rows) ? chosenTbl.rows : []).filter((row) => {
+          if (!q) return true;
+          return JSON.stringify(row).toLowerCase().includes(q);
+        });
+        if (rows.length === 0) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td"); td.colSpan = Math.max(1, cols.length); td.className = "muted"; td.textContent = "No table rows match filter.";
+          tr.appendChild(td); tbody.appendChild(tr);
+        } else {
+          for (const row of rows.slice(0, 200)) {
+            const tr = document.createElement("tr");
+            for (const col of cols) {
+              const td = document.createElement("td");
+              td.textContent = formatCellValue(row[col]);
+              tr.appendChild(td);
+            }
+            tbody.appendChild(tr);
+          }
+        }
+      }
+    }
+
+    renderHistograms(data.histograms || []);
+  }
+
+  function renderHistograms(hists) {
+    const box = $("tables-histograms-box");
+    const meta = $("histograms-meta");
+    if (!box) return;
+    clearEl(box);
+    const list = Array.isArray(hists) ? hists : [];
+    if (meta) meta.textContent = list.length + " histogram(s)";
+    if (list.length === 0) {
+      const m = document.createElement("div");
+      m.className = "muted";
+      m.textContent = "No histograms (runs/<id>/histograms/*.jsonl) recorded for this run.";
+      box.appendChild(m);
+      return;
+    }
+    list.slice(0, 8).forEach((h, hIdx) => {
+      const card = document.createElement("div");
+      card.className = "dead-item";
+      const latest = h.latest || {};
+      const counts = Array.isArray(latest.counts) ? latest.counts : [];
+      const bins = Array.isArray(latest.bins) ? latest.bins : [];
+      const hdr = document.createElement("div");
+      hdr.style.display = "flex";
+      hdr.style.justifyContent = "space-between";
+      hdr.style.marginBottom = "6px";
+      const nm = document.createElement("strong");
+      nm.textContent = String(latest.key || h.name || "histogram");
+      const info = document.createElement("span");
+      info.className = "muted";
+      info.textContent =
+        "step=" + String(latest.step != null ? latest.step : "-")
+        + " | n=" + String(latest.count != null ? latest.count : counts.reduce((a, b) => a + b, 0))
+        + (latest.mean != null ? (" | mean=" + fmtNum(latest.mean, 4)) : "");
+      hdr.appendChild(nm); hdr.appendChild(info);
+      card.appendChild(hdr);
+
+      const W = 320, H = 110, padL = 24, padR = 10, padT = 8, padB = 22;
+      const svg = svgEl("svg", {viewBox: "0 0 " + W + " " + H, width: "100%", height: H, role: "img", "aria-label": String(h.name || "histogram")});
+      const maxC = Math.max(1, counts.reduce((a, b) => Math.max(a, Number(b) || 0), 0));
+      const col = COLORS[hIdx % COLORS.length];
+      if (counts.length > 0) {
+        const bw = (W - padL - padR) / counts.length;
+        counts.forEach((cnt, i) => {
+          const bh = ((Number(cnt) || 0) / maxC) * (H - padT - padB);
+          const x = padL + i * bw;
+          const y = H - padB - bh;
+          svg.appendChild(svgEl("rect", {
+            x: x.toFixed(1),
+            y: y.toFixed(1),
+            width: Math.max(1.5, bw - 1).toFixed(1),
+            height: Math.max(0.5, bh).toFixed(1),
+            fill: col,
+            "fill-opacity": 0.78,
+          }));
+        });
+      }
+      svg.appendChild(svgEl("line", {x1: padL, y1: H - padB, x2: W - padR, y2: H - padB, class: "svg-axis"}));
+      if (bins.length >= 2) {
+        const loLbl = svgEl("text", {x: padL, y: H - 6, "font-size": 9, class: "svg-muted"});
+        loLbl.textContent = fmtNum(Number(bins[0]), 3);
+        svg.appendChild(loLbl);
+        const hiLbl = svgEl("text", {x: W - padR, y: H - 6, "text-anchor": "end", "font-size": 9, class: "svg-muted"});
+        hiLbl.textContent = fmtNum(Number(bins[bins.length - 1]), 3);
+        svg.appendChild(hiLbl);
+      }
+      card.appendChild(svg);
+      box.appendChild(card);
+    });
+  }
+
+  async function refreshTables(explicitRun, explicitCompare) {
+    if (STATIC_SNAPSHOT) return;
+    const rSel = $("tables-run-select");
+    const cSel = $("tables-compare-select");
+    const rid = explicitRun !== undefined ? explicitRun : (rSel ? rSel.value : "");
+    const cid = explicitCompare !== undefined ? explicitCompare : (cSel ? cSel.value : "");
+    const params = [];
+    if (rid) params.push("run=" + encodeURIComponent(rid));
+    if (cid && cid !== rid) params.push("compare=" + encodeURIComponent(cid));
+    const url = "/api/tables" + (params.length ? ("?" + params.join("&")) : "");
+    try {
+      const resp = await fetch(apiUrl(url));
+      if (resp.ok) renderTablesView(await resp.json());
+    } catch (_) {}
+  }
+
+  if ($("tables-run-select")) $("tables-run-select").addEventListener("change", () => refreshTables());
+  if ($("tables-compare-select")) $("tables-compare-select").addEventListener("change", () => refreshTables());
+  if ($("tables-name-select")) $("tables-name-select").addEventListener("change", () => renderTablesView(curTables));
+  if ($("tables-filter-input")) $("tables-filter-input").addEventListener("input", () => renderTablesView(curTables));
+  if ($("tables-status-filter")) $("tables-status-filter").addEventListener("change", () => renderTablesView(curTables));
+  if ($("btn-tables-refresh")) $("btn-tables-refresh").addEventListener("click", () => refreshTables());
+
+  function renderSweepDetail(detail) {
+    curSweepDetail = detail;
+    const svg = $("sweeps-importance-svg");
+    const tip = $("sweeps-tip");
+    const tbody = $("sweeps-trials-tbody");
+    const bestEl = $("sweeps-best-badge");
+    if (!svg || !tbody) return;
+    clearEl(svg);
+    clearEl(tbody);
+
+    if (!detail || !detail.ok || !detail.status) {
+      svg.setAttribute("viewBox", "0 0 560 120");
+      svg.setAttribute("height", "120");
+      const t = svgEl("text", {x: 280, y: 64, "text-anchor": "middle", "font-size": 12, class: "svg-muted"});
+      t.textContent = "No HPO sweeps found. Run `nn sweep init` or `wandb.sweep()` to create one.";
+      svg.appendChild(t);
+      if (bestEl) bestEl.textContent = "";
+      const tr = document.createElement("tr");
+      const td = document.createElement("td"); td.colSpan = 6; td.className = "muted"; td.textContent = "No trials yet.";
+      tr.appendChild(td); tbody.appendChild(tr);
+      return;
+    }
+
+    const st = detail.status;
+    const imp = detail.importance || {};
+    const items = Array.isArray(imp.importances) ? imp.importances : [];
+    const bt = st.best_trial;
+    if (bestEl) {
+      bestEl.textContent =
+        "sampler=" + String(st.sampler || "tpe")
+        + " | metric=" + String(st.metric || "-")
+        + " | trials=" + String(st.total_trials || 0)
+        + " (" + String(st.feasible_complete || 0) + " feasible)"
+        + (bt && bt.value != null ? (" | best=#" + String(bt.trial_number) + " (" + fmtNum(bt.value, 5) + ")") : "");
+    }
+
+    // Render condPED-ANOVA horizontal bar chart via DOM SVG nodes (XSS-safe, theme-aware)
+    const rows = items.slice(0, 12);
+    const W = 560, rowH = 26, topPad = 32;
+    const H = topPad + Math.max(2, rows.length) * rowH + 14;
+    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    svg.setAttribute("height", String(H));
+
+    const hdr = svgEl("text", {x: 12, y: 20, "font-size": 12, "font-weight": "700", class: "svg-label"});
+    hdr.textContent = "condPED-ANOVA Importance (" + String(st.name || st.sweep_id) + ", feasible=" + String(imp.feasible_trials || 0) + ")";
+    svg.appendChild(hdr);
+
+    if (rows.length === 0 || (imp.feasible_trials || 0) < 4) {
+      const note = svgEl("text", {x: 12, y: 54, "font-size": 11, class: "svg-muted"});
+      note.textContent = "Need >= 4 completed feasible trials for condPED-ANOVA importance.";
+      svg.appendChild(note);
+    } else {
+      rows.forEach((it, idx) => {
+        const y = topPad + idx * rowH;
+        const val = Math.max(0, Math.min(1, Number(it.importance) || 0));
+        const barW = Math.round(val * 240);
+        const sp = it.spearman;
+        const col = sp == null ? "#38bdf8" : (sp < 0 ? "#22c55e" : "#f59e0b");
+        const pLbl = svgEl("text", {x: 12, y: y + 15, "font-size": 11, class: "svg-label"});
+        pLbl.textContent = String(it.param || "").slice(0, 20) + (it.conditional ? " *" : "");
+        svg.appendChild(pLbl);
+
+        svg.appendChild(svgEl("rect", {x: 175, y: y + 4, width: 240, height: 14, rx: 3, fill: "var(--surface2)", stroke: "var(--border)"}));
+        const bar = svgEl("rect", {x: 175, y: y + 4, width: Math.max(2, barW), height: 14, rx: 3, fill: col, style: "cursor:pointer"});
+        bar.addEventListener("mouseenter", () => {
+          if (!tip) return;
+          tip.textContent =
+            String(it.param) + (it.conditional ? " [conditional]" : "")
+            + "\nimportance: " + (val * 100).toFixed(1) + "%"
+            + "\nraw divergence: " + fmtNum(Number(it.raw_divergence || 0), 4)
+            + (sp != null ? ("\nSpearman r: " + (sp >= 0 ? "+" : "") + sp.toFixed(3)) : "")
+            + "\nactive trials: " + String(it.active_trials || 0);
+          tip.style.display = "block";
+          tip.style.left = "185px";
+          tip.style.top = Math.max(4, y - 6) + "px";
+        });
+        bar.addEventListener("mouseleave", () => { if (tip) tip.style.display = "none"; });
+        svg.appendChild(bar);
+
+        const vLbl = svgEl("text", {x: 424, y: y + 15, "font-size": 11, class: "svg-muted"});
+        const spTxt = (typeof sp === "number" && Number.isFinite(sp)) ? (" r=" + (sp >= 0 ? "+" : "") + sp.toFixed(2)) : "";
+        vLbl.textContent = (val * 100).toFixed(1) + "%" + spTxt;
+        svg.appendChild(vLbl);
+      });
+    }
+
+    const paretoSet = new Set((st.pareto_front || []).map((p) => p.trial_number));
+    const trials = Array.isArray(st.trials) ? st.trials : [];
+    if (trials.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td"); td.colSpan = 6; td.className = "muted"; td.textContent = "No trials recorded yet.";
+      tr.appendChild(td); tbody.appendChild(tr);
+    } else {
+      for (const t of trials.slice().reverse().slice(0, 100)) {
+        const tr = document.createElement("tr");
+        const tdN = document.createElement("td"); tdN.textContent = "#" + String(t.trial_number); tr.appendChild(tdN);
+        const tdS = document.createElement("td");
+        const bS = document.createElement("span");
+        bS.className = "badge " + (t.state === "complete" ? "ok" : (t.state === "failed" ? "crit" : "info"));
+        bS.textContent = String(t.state || "?");
+        tdS.appendChild(bS); tr.appendChild(tdS);
+        const tdF = document.createElement("td"); tdF.textContent = t.feasible ? "YES" : "NO"; tr.appendChild(tdF);
+        const tdV = document.createElement("td");
+        tdV.textContent = Array.isArray(t.values) && t.values.length > 1
+          ? t.values.map((v) => fmtNum(v, 4)).join(", ")
+          : (t.value != null ? fmtNum(t.value, 5) : "-");
+        tr.appendChild(tdV);
+        const tdP = document.createElement("td"); tdP.textContent = paretoSet.has(t.trial_number) ? "PARETO" : "-"; tr.appendChild(tdP);
+        const tdPm = document.createElement("td");
+        const code = document.createElement("code");
+        code.textContent = JSON.stringify(t.params || {}).slice(0, 100);
+        tdPm.appendChild(code); tr.appendChild(tdPm);
+        tbody.appendChild(tr);
+      }
+    }
+  }
+
+  async function refreshSweeps(selectedId) {
+    if (STATIC_SNAPSHOT) return;
+    const sel = $("sweeps-select");
+    const meta = $("sweeps-meta");
+    try {
+      const resp = await fetch(apiUrl("/api/sweeps"));
+      if (!resp.ok) return;
+      const listData = await resp.json();
+      curSweeps = listData;
+      const sweeps = Array.isArray(listData.sweeps) ? listData.sweeps : [];
+      if (meta) meta.textContent = sweeps.length + " sweep(s)";
+      if (sel) {
+        const prev = selectedId || sel.value;
+        clearEl(sel);
+        for (const sw of sweeps) {
+          const opt = document.createElement("option");
+          opt.value = String(sw.sweep_id);
+          opt.textContent = String(sw.name || sw.sweep_id) + " [" + String(sw.sampler || "tpe") + "] (" + String(sw.sweep_id) + ")";
+          sel.appendChild(opt);
+        }
+        if (prev && sweeps.some((s) => s.sweep_id === prev)) sel.value = prev;
+        else if (sweeps.length > 0) sel.value = sweeps[0].sweep_id;
+      }
+      const chosen = sel ? sel.value : (sweeps[0] && sweeps[0].sweep_id);
+      if (!chosen) {
+        renderSweepDetail(null);
+        return;
+      }
+      const dResp = await fetch(apiUrl("/api/sweeps?id=" + encodeURIComponent(chosen)));
+      if (dResp.ok) renderSweepDetail(await dResp.json());
+    } catch (_) {}
+  }
+
+  if ($("sweeps-select")) $("sweeps-select").addEventListener("change", () => refreshSweeps($("sweeps-select").value));
+  if ($("btn-sweeps-refresh")) $("btn-sweeps-refresh").addEventListener("click", () => refreshSweeps());
+
+  // ------------------------------------------------------------------ Tab 8: GenAI Trace Waterfall & Live System Metrics
+
+  function renderGenAiTrace(tr) {
+    curGenAiTrace = tr;
+    const svg = $("genai-waterfall-svg");
+    const tip = $("genai-tip");
+    const det = $("genai-span-detail");
+    if (!svg) return;
+    clearEl(svg);
+    if (det) det.style.display = "none";
+
+    if (!tr || !tr.ok || !Array.isArray(tr.spans) || tr.spans.length === 0) {
+      if ($("genai-kpi-spans")) $("genai-kpi-spans").textContent = "-";
+      if ($("genai-kpi-spans-sub")) $("genai-kpi-spans-sub").textContent = "No trace selected";
+      if ($("genai-kpi-latency")) $("genai-kpi-latency").textContent = "-";
+      if ($("genai-kpi-tokens")) $("genai-kpi-tokens").textContent = "-";
+      if ($("genai-kpi-cost")) $("genai-kpi-cost").textContent = "-";
+      svg.setAttribute("viewBox", "0 0 680 110");
+      svg.setAttribute("height", "110");
+      const t = svgEl("text", {x: 340, y: 58, "text-anchor": "middle", "font-size": 12, class: "svg-muted"});
+      t.textContent = "No GenAI traces recorded yet. Log via GenAiTracer or launch with `nn ui --collect-traces` for POST /v1/traces.";
+      svg.appendChild(t);
+      return;
+    }
+
+    if ($("genai-kpi-spans")) $("genai-kpi-spans").textContent = String(tr.span_count || tr.spans.length);
+    if ($("genai-kpi-spans-sub")) $("genai-kpi-spans-sub").textContent = String(tr.error_count || 0) + " error span(s)";
+    if ($("genai-kpi-latency")) $("genai-kpi-latency").textContent = fmtNum(Number(tr.duration_ms || 0), 5) + " ms";
+    if ($("genai-kpi-tokens")) $("genai-kpi-tokens").textContent = String(tr.total_tokens || 0);
+    if ($("genai-kpi-tokens-sub")) $("genai-kpi-tokens-sub").textContent = "in=" + String(tr.input_tokens || 0) + " / out=" + String(tr.output_tokens || 0);
+    if ($("genai-kpi-cost")) $("genai-kpi-cost").textContent = tr.cost_usd != null ? ("$" + Number(tr.cost_usd).toFixed(5)) : "-";
+
+    const rows = tr.spans.slice(0, 50);
+    const byId = {};
+    for (const sp of rows) byId[String(sp.span_id || "")] = sp;
+    function spanDepth(sp) {
+      let d = 0, cur = sp.parent_span_id;
+      const seen = new Set();
+      while (cur && byId[cur] && !seen.has(cur) && d < 6) {
+        seen.add(cur);
+        d++;
+        cur = byId[cur].parent_span_id;
+      }
+      return d;
+    }
+
+    let tMin = Infinity, tMax = -Infinity;
+    for (const sp of rows) {
+      const s0 = Number(sp.start_ts || 0), s1 = Number(sp.end_ts || s0);
+      if (s0 < tMin) tMin = s0;
+      if (s1 > tMax) tMax = s1;
+    }
+    if (!Number.isFinite(tMin)) { tMin = 0; tMax = 1; }
+    const spanT = Math.max(1e-6, tMax - tMin);
+
+    const W = 680, rowH = 26, topPad = 30, barX0 = 230, barW = 330;
+    const H = topPad + rows.length * rowH + 14;
+    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    svg.setAttribute("height", String(H));
+
+    const hdr = svgEl("text", {x: 12, y: 19, "font-size": 12, "font-weight": "700", class: "svg-label"});
+    hdr.textContent = "Trace " + String(tr.trace_id || "").slice(0, 24) + " — Click any span bar to inspect";
+    svg.appendChild(hdr);
+
+    rows.forEach((sp, idx) => {
+      const y = topPad + idx * rowH;
+      const indent = spanDepth(sp) * 12;
+      const s0 = Number(sp.start_ts || tMin);
+      const s1 = Number(sp.end_ts || s0);
+      const x = barX0 + Math.round(((s0 - tMin) / spanT) * barW);
+      const w = Math.max(4, Math.min(barX0 + barW - x, Math.round(((s1 - s0) / spanT) * barW)));
+      const op = String(sp.operation || "span").toLowerCase();
+      const fill = sp.status === "error" ? "#ef4444"
+        : (op === "tool" ? "#a78bfa" : ((op === "retrieval" || op === "rag" || op === "search") ? "#2dd4bf" : "#38bdf8"));
+
+      const lbl = svgEl("text", {x: 12 + indent, y: y + 15, "font-size": 11, class: "svg-label"});
+      lbl.textContent = String(sp.name || op).slice(0, Math.max(10, 26 - Math.floor(indent / 6)));
+      svg.appendChild(lbl);
+
+      svg.appendChild(svgEl("rect", {x: barX0, y: y + 4, width: barW, height: 14, rx: 3, fill: "var(--surface2)", stroke: "var(--border)"}));
+      const bar = svgEl("rect", {x: x, y: y + 4, width: w, height: 14, rx: 3, fill: fill, style: "cursor:pointer"});
+      const toks = (Number(sp.input_tokens || 0) + Number(sp.output_tokens || 0));
+      const dur = Number(sp.duration_ms || 0);
+      bar.addEventListener("mouseenter", () => {
+        if (!tip) return;
+        const lines = [
+          String(sp.name || "span") + " [" + String(sp.operation || "span") + " / " + String(sp.status || "ok") + "]",
+          "model: " + String(sp.model || "-"),
+          "duration: " + dur.toFixed(1) + " ms | tokens: " + String(sp.input_tokens || 0) + " in / " + String(sp.output_tokens || 0) + " out",
+        ];
+        if (sp.cost_usd != null) lines.push("cost: $" + Number(sp.cost_usd).toFixed(6));
+        if (sp.error) lines.push("error: " + String(sp.error));
+        tip.textContent = lines.join("\n");
+        tip.style.display = "block";
+        tip.style.left = Math.min(350, Math.max(12, x + 8)) + "px";
+        tip.style.top = Math.max(4, y - 6) + "px";
+      });
+      bar.addEventListener("mouseleave", () => { if (tip) tip.style.display = "none"; });
+      bar.addEventListener("click", () => {
+        if (!det) return;
+        det.style.display = "block";
+        det.textContent = JSON.stringify(sp, null, 2);
+      });
+      svg.appendChild(bar);
+
+      const metaLbl = svgEl("text", {x: barX0 + barW + 8, y: y + 15, "font-size": 10, class: "svg-muted"});
+      metaLbl.textContent = dur.toFixed(0) + "ms " + toks + "t" + (sp.cost_usd != null ? (" $" + Number(sp.cost_usd).toFixed(4)) : "");
+      svg.appendChild(metaLbl);
+    });
+  }
+
+  async function refreshGenAiTraces(selectedTraceId) {
+    if (STATIC_SNAPSHOT) return;
+    const sel = $("genai-trace-select");
+    const meta = $("genai-meta");
+    const listBox = $("genai-traces-list");
+    const runFilt = ($("genai-run-filter") && $("genai-run-filter").value || "").trim();
+    const url = "/api/genai-traces" + (runFilt ? ("?run=" + encodeURIComponent(runFilt)) : "");
+    try {
+      const resp = await fetch(apiUrl(url));
+      if (!resp.ok) return;
+      const data = await resp.json();
+      curGenAiList = data;
+      const traces = Array.isArray(data.traces) ? data.traces : [];
+      if (meta) meta.textContent = traces.length + " trace(s)";
+      if (sel) {
+        const prev = selectedTraceId || sel.value;
+        clearEl(sel);
+        for (const tr of traces) {
+          const o = document.createElement("option");
+          o.value = String(tr.trace_id);
+          o.textContent =
+            String(tr.trace_id).slice(0, 16) + " (" + String(tr.span_count || 0) + " spans, "
+            + Number(tr.duration_ms || 0).toFixed(0) + "ms, " + String(tr.total_tokens || 0) + "t)";
+          sel.appendChild(o);
+        }
+        if (prev && traces.some((x) => x.trace_id === prev)) sel.value = prev;
+        else if (traces.length > 0) sel.value = traces[0].trace_id;
+      }
+      if (listBox) {
+        clearEl(listBox);
+        for (const tr of traces.slice(0, 20)) {
+          const item = document.createElement("div");
+          item.className = "dead-item";
+          item.style.cursor = "pointer";
+          const b = document.createElement("span");
+          b.className = "badge " + ((tr.error_count || 0) > 0 ? "crit" : "ok");
+          b.textContent = (tr.error_count || 0) > 0 ? (String(tr.error_count) + " ERR") : "OK";
+          item.appendChild(b);
+          item.appendChild(document.createTextNode(
+            " " + String(tr.trace_id)
+            + " | " + String(tr.span_count || 0) + " span(s)"
+            + " | " + Number(tr.duration_ms || 0).toFixed(1) + " ms"
+            + " | " + String(tr.total_tokens || 0) + " tok"
+            + (tr.cost_usd != null ? (" | $" + Number(tr.cost_usd).toFixed(5)) : "")
+          ));
+          item.addEventListener("click", () => {
+            if (sel) sel.value = String(tr.trace_id);
+            refreshGenAiTraces(String(tr.trace_id));
+          });
+          listBox.appendChild(item);
+        }
+      }
+      const chosen = sel ? sel.value : (traces[0] && traces[0].trace_id);
+      if (!chosen) {
+        renderGenAiTrace(null);
+        return;
+      }
+      const dResp = await fetch(apiUrl("/api/genai-traces?id=" + encodeURIComponent(chosen)));
+      if (dResp.ok) renderGenAiTrace(await dResp.json());
+    } catch (_) {}
+  }
+
+  if ($("genai-trace-select")) $("genai-trace-select").addEventListener("change", () => refreshGenAiTraces($("genai-trace-select").value));
+  if ($("btn-genai-refresh")) $("btn-genai-refresh").addEventListener("click", () => refreshGenAiTraces());
+  if ($("genai-run-filter")) {
+    $("genai-run-filter").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") refreshGenAiTraces();
+    });
+  }
+
+  function renderSysMetrics(data) {
+    if (!data) return;
+    curSysMetrics = data;
+    const sel = $("sysmetrics-run-select");
+    const meta = $("sysmetrics-meta");
+    const sumBox = $("sysmetrics-summary");
+    const chartsBox = $("sysmetrics-charts");
+    if (!chartsBox) return;
+
+    const avail = Array.isArray(data.available_runs) ? data.available_runs : [];
+    if (sel) {
+      const prev = sel.value;
+      clearEl(sel);
+      for (const r of avail) {
+        const o = document.createElement("option");
+        o.value = String(r.run_id);
+        o.textContent = String(r.run_id) + (r.has_sysmetrics ? " [hw]" : "");
+        sel.appendChild(o);
+      }
+      if (data.run_id && avail.some((x) => x.run_id === data.run_id)) sel.value = data.run_id;
+      else if (prev && avail.some((x) => x.run_id === prev)) sel.value = prev;
+    }
+
+    const pts = Array.isArray(data.points) ? data.points : [];
+    const sum = data.summary || {};
+    if (meta) {
+      meta.textContent = data.run_id
+        ? (String(data.run_id) + " | " + String(data.count || pts.length) + " sample(s)")
+        : "No runs found";
+    }
+
+    clearEl(sumBox);
+    if (pts.length > 0 && sumBox) {
+      sumBox.style.display = "grid";
+      const parts = ["Samples: " + String(sum.samples || pts.length)];
+      if (sum.gpu_util_mean_pct != null) parts.push("Mean GPU Util: " + sum.gpu_util_mean_pct + "%");
+      if (sum.gpu_vram_peak_mb != null) parts.push("Peak VRAM: " + sum.gpu_vram_peak_mb + " MB");
+      if (sum.gpu_power_mean_w != null) parts.push("Mean Power: " + sum.gpu_power_mean_w + " W");
+      if (sum.gpu_energy_j != null) parts.push("Energy: " + sum.gpu_energy_j + " J (" + String(sum.gpu_energy_kwh || 0) + " kWh)");
+      if (sum.ram_peak_mb != null) parts.push("Peak RAM: " + sum.ram_peak_mb + " MB");
+      const line = document.createElement("div");
+      line.textContent = parts.join(" | ");
+      sumBox.appendChild(line);
+    } else if (sumBox) {
+      sumBox.style.display = "none";
+    }
+
+    clearEl(chartsBox);
+    if (pts.length === 0) {
+      const m = document.createElement("div");
+      m.className = "muted";
+      m.textContent = "No system_metrics.jsonl recorded for this run yet.";
+      chartsBox.appendChild(m);
+      return;
+    }
+
+    const t0 = Number(pts[0].t || 0);
+    const specs = [
+      {key: "gpu_util_pct", title: "GPU Utilization", unit: "%", color: "#38bdf8"},
+      {key: "gpu_vram_used_mb", title: "GPU VRAM Used", unit: " MB", color: "#a78bfa"},
+      {key: "gpu_power_w", title: "GPU Power Draw", unit: " W", color: "#f59e0b"},
+      {key: "gpu_energy_j", title: "Cumulative GPU Energy", unit: " J", color: "#22c55e"},
+      {key: "ram_used_mb", title: "Host RAM Used", unit: " MB", color: "#2dd4bf"},
+      {key: "cpu_load_pct", title: "Host CPU Load", unit: "%", color: "#f472b6"},
+    ];
+
+    let renderedCount = 0;
+    for (const sp of specs) {
+      const series = [];
+      for (let i = 0; i < pts.length; i++) {
+        const v = pts[i][sp.key];
+        if (typeof v === "number" && Number.isFinite(v)) {
+          const elapsed = typeof pts[i].t === "number" ? Math.max(0, pts[i].t - t0) : i;
+          series.push([elapsed, v]);
+        }
+      }
+      if (series.length === 0) continue;
+      renderedCount++;
+
+      const card = document.createElement("div");
+      card.className = "dead-item";
+      const latestVal = series[series.length - 1][1];
+      let minV = Infinity, maxV = -Infinity;
+      for (const [, y] of series) { if (y < minV) minV = y; if (y > maxV) maxV = y; }
+      const hdr = document.createElement("div");
+      hdr.style.display = "flex";
+      hdr.style.justifyContent = "space-between";
+      hdr.style.marginBottom = "4px";
+      const nm = document.createElement("strong"); nm.textContent = sp.title;
+      const valBadge = document.createElement("span");
+      valBadge.className = "badge info";
+      valBadge.textContent = fmtNum(latestVal, 4) + sp.unit;
+      hdr.appendChild(nm); hdr.appendChild(valBadge);
+      card.appendChild(hdr);
+
+      const W = 320, H = 96, padL = 42, padR = 10, padT = 8, padB = 18;
+      const minX = series[0][0];
+      const maxX = Math.max(minX + 1e-6, series[series.length - 1][0]);
+      let loY = minV, hiY = maxV;
+      if (hiY === loY) { loY = Math.max(0, loY - 1); hiY = hiY + 1; }
+      const sx = (x) => padL + ((x - minX) / (maxX - minX)) * (W - padL - padR);
+      const sy = (y) => H - padB - ((y - loY) / (hiY - loY)) * (H - padT - padB);
+
+      const svg = svgEl("svg", {viewBox: "0 0 " + W + " " + H, width: "100%", height: H, role: "img", "aria-label": sp.title});
+      svg.appendChild(svgEl("line", {x1: padL, y1: padT, x2: W - padR, y2: padT, class: "svg-grid"}));
+      svg.appendChild(svgEl("line", {x1: padL, y1: H - padB, x2: W - padR, y2: H - padB, class: "svg-axis"}));
+      const hiLbl = svgEl("text", {x: padL - 4, y: padT + 6, "text-anchor": "end", "font-size": 9, class: "svg-muted"});
+      hiLbl.textContent = fmtNum(maxV, 3);
+      svg.appendChild(hiLbl);
+      const loLbl = svgEl("text", {x: padL - 4, y: H - padB, "text-anchor": "end", "font-size": 9, class: "svg-muted"});
+      loLbl.textContent = fmtNum(minV, 3);
+      svg.appendChild(loLbl);
+
+      const coords = series.map(([x, y]) => sx(x).toFixed(1) + "," + sy(y).toFixed(1));
+      if (series.length >= 2) {
+        const area = coords.concat([
+          sx(series[series.length - 1][0]).toFixed(1) + "," + (H - padB).toFixed(1),
+          sx(series[0][0]).toFixed(1) + "," + (H - padB).toFixed(1),
+        ]).join(" ");
+        svg.appendChild(svgEl("polygon", {points: area, fill: sp.color, "fill-opacity": 0.18, stroke: "none"}));
+        svg.appendChild(svgEl("polyline", {points: coords.join(" "), fill: "none", stroke: sp.color, "stroke-width": 2}));
+      } else {
+        svg.appendChild(svgEl("circle", {cx: sx(series[0][0]).toFixed(1), cy: sy(series[0][1]).toFixed(1), r: 3.5, fill: sp.color}));
+      }
+      const tEndLbl = svgEl("text", {x: W - padR, y: H - 4, "text-anchor": "end", "font-size": 9, class: "svg-muted"});
+      tEndLbl.textContent = fmtNum(series[series.length - 1][0], 3) + "s";
+      svg.appendChild(tEndLbl);
+      card.appendChild(svg);
+      chartsBox.appendChild(card);
+    }
+
+    if (renderedCount === 0) {
+      const m = document.createElement("div");
+      m.className = "muted";
+      m.textContent = "System metrics recorded, but no finite GPU/RAM/CPU fields found.";
+      chartsBox.appendChild(m);
+    }
+  }
+
+  async function refreshSysMetrics(explicitRun) {
+    if (STATIC_SNAPSHOT) return;
+    const sel = $("sysmetrics-run-select");
+    const rid = explicitRun !== undefined ? explicitRun : (sel ? sel.value : "");
+    const url = "/api/sysmetrics" + (rid ? ("?run=" + encodeURIComponent(rid)) : "");
+    try {
+      const resp = await fetch(apiUrl(url));
+      if (resp.ok) renderSysMetrics(await resp.json());
+    } catch (_) {}
+  }
+
+  if ($("sysmetrics-run-select")) $("sysmetrics-run-select").addEventListener("change", () => refreshSysMetrics());
+  if ($("btn-sysmetrics-refresh")) $("btn-sysmetrics-refresh").addEventListener("click", () => refreshSysMetrics());
+
   async function refreshAll() {
     try {
       const [sR, rR, lR] = await Promise.all([
@@ -1700,6 +2761,8 @@
       if (activeTab === "compliance") refreshCompliance();
       if (activeTab === "radar") refreshRadar();
       if (activeTab === "models") refreshModels();
+      if (activeTab === "tables") { refreshTables(); refreshSweeps(); }
+      if (activeTab === "traces") { refreshGenAiTraces(); refreshSysMetrics(); }
     } catch (_) {}
   }
 
@@ -1718,6 +2781,8 @@
         if (st.runs_rev && st.runs_rev !== lastRunsRev) {
           lastRunsRev = st.runs_rev;
           refreshRuns();
+          if (activeTab === "tables") refreshTables();
+          if (activeTab === "traces") refreshSysMetrics();
         }
         if (st.lineage_rev && st.lineage_rev !== lastLineageRev) {
           lastLineageRev = st.lineage_rev;

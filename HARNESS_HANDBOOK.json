@@ -1,0 +1,5777 @@
+{
+  "cli_commands": {
+    "ablate": {
+      "category": "verify",
+      "handler_kind": "entrypoint",
+      "subcommands": [
+        "plan",
+        "eval"
+      ],
+      "summary": "Leave-one-out AST hunk ablation & TOST causal attribution"
+    },
+    "alerts": {
+      "category": "diagnostics",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Structured run/campaign health, grad-norm, grey-failure & tamper alerts"
+    },
+    "audit-ckpt": {
+      "category": "security",
+      "handler_kind": "entrypoint",
+      "subcommands": [
+        "audit",
+        "gc"
+      ],
+      "summary": "Zero-execution static pickle/zip-slip/Safetensors checkpoint scanner"
+    },
+    "audit-figure": {
+      "category": "verify",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Deterministic SVG/PNG plot quality & XSS auditor (AI-Scientist-v2 pattern)"
+    },
+    "audit-splits": {
+      "category": "verify",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Detect train/val/test leakage, group overlap & temporal leaks"
+    },
+    "audit-stack": {
+      "category": "security",
+      "handler_kind": "entrypoint",
+      "subcommands": [
+        "audit",
+        "waive"
+      ],
+      "summary": "Offline OSPO license & ML CVE firewall with signed waivers"
+    },
+    "bisect": {
+      "category": "verify",
+      "handler_kind": "entrypoint",
+      "subcommands": [
+        "flakes"
+      ],
+      "summary": "Flaky eval-item quarantine & SPRT-gated statistical regression bisect"
+    },
+    "cache": {
+      "category": "core",
+      "handler_kind": "entrypoint",
+      "subcommands": [
+        "run",
+        "gc",
+        "data-diff"
+      ],
+      "summary": "Content-addressed evaluation/stage action cache, CAS GC & data manifest diff"
+    },
+    "capsule": {
+      "category": "security",
+      "handler_kind": "entrypoint",
+      "subcommands": [
+        "export",
+        "verify",
+        "scorecard"
+      ],
+      "summary": "NovaFabric/ReproBridge Run Capsule export, offline verify & scorecard"
+    },
+    "card": {
+      "category": "diagnostics",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Anti-Slop Reproducibility / HF Model Card, LaTeX & NeurIPS checklist"
+    },
+    "closure": {
+      "category": "security",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Cross-OS canonical execution closure SHA-256 manifest"
+    },
+    "compare": {
+      "category": "core",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Compare baseline vs candidate runs with stats & receipts"
+    },
+    "completion": {
+      "category": "setup",
+      "handler_kind": "builtin",
+      "subcommands": [
+        "bash",
+        "zsh",
+        "fish",
+        "powershell"
+      ],
+      "summary": "Generate shell completion script for bash, zsh, fish, or powershell"
+    },
+    "curve": {
+      "category": "core",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Print metric progression curve for one or more runs"
+    },
+    "data-manifest": {
+      "category": "security",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "PII-free order-independent Merkle split & license provenance manifest"
+    },
+    "decide": {
+      "category": "verify",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Paired/multiplicity/e-value/parsimony statistical decision gate"
+    },
+    "demo": {
+      "category": "setup",
+      "handler_kind": "script",
+      "subcommands": [],
+      "summary": "Run zero-dep CPU end-to-end training & verification demo"
+    },
+    "determinism-check": {
+      "category": "verify",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Elastic cross-world-size & RLVR rollout batch-invariance checks"
+    },
+    "doctor": {
+      "category": "setup",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Diagnose environment, hooks, permissions, and harness configuration"
+    },
+    "env": {
+      "category": "setup",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Capture hardware, Python, git, and ML stack environment snapshot"
+    },
+    "eval-compare": {
+      "category": "verify",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Paired McNemar & cluster-robust bootstrap eval comparison"
+    },
+    "eval-import": {
+      "category": "verify",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Losslessly import Inspect AI / lm-eval / Giskard v3 reports"
+    },
+    "evolve-harness": {
+      "category": "workflows",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Opt-in RRSI/AutoSaddler offline trace-driven charter optimization (security guards hard-locked)"
+    },
+    "export-check": {
+      "category": "verify",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Verify exported model/ONNX artifact parity against checkpoint"
+    },
+    "export-rl": {
+      "category": "workflows",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Attested tamper-checked SFT / DPO / RLVR trajectory dataset exporter"
+    },
+    "final-eval": {
+      "category": "verify",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "One-shot sealed holdout confirmation & final evaluation"
+    },
+    "finalize": {
+      "category": "workflows",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Verify clean branch, sign attestation.json & prepare draft PR"
+    },
+    "freeze": {
+      "category": "verify",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Hash-lock evaluator, splits, and protocol files"
+    },
+    "gc-checkpoints": {
+      "category": "security",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Ledger-pinned checkpoint garbage collector (dry-run by default)"
+    },
+    "grader-check": {
+      "category": "verify",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "7-probe ephemeral-worktree Grader Vaccine (anti-reward-hack)"
+    },
+    "handbook": {
+      "category": "setup",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Generate behavior-guided HARNESS_HANDBOOK.json & CI doc-drift audit"
+    },
+    "hash": {
+      "category": "setup",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Compute canonical SHA-256 digests for protocol or artifact files"
+    },
+    "init": {
+      "category": "setup",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Scaffold turnkey 3-minute autoresearch starters (ml|prompt|perf|page|scraper|agent)"
+    },
+    "install": {
+      "category": "setup",
+      "handler_kind": "script",
+      "subcommands": [],
+      "summary": "Install, upgrade, sandbox, or uninstall the nn-training harness"
+    },
+    "kickoff": {
+      "category": "setup",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Locate & print durable KICKOFF_PROMPT.md for coding agents"
+    },
+    "launch": {
+      "category": "core",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Launch a tracked training run with provenance capture"
+    },
+    "lineage": {
+      "category": "diagnostics",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Export verified runs/datasets to OpenLineage, MLflow or Croissant"
+    },
+    "loop": {
+      "category": "workflows",
+      "handler_kind": "entrypoint",
+      "subcommands": [
+        "start",
+        "resume",
+        "status",
+        "stop",
+        "report"
+      ],
+      "summary": "Autonomous experiment loop (linear, MAP-Elites, tree, Pareto, AdaEvolve, MCGS)"
+    },
+    "ls": {
+      "category": "core",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "List experiment runs filtered by state, tag, or name"
+    },
+    "mcp": {
+      "category": "workflows",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Strictly read-only JSON-RPC 2.0 MCP stdio server"
+    },
+    "mfu": {
+      "category": "diagnostics",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Dense-peak MFU/HFU/Goodput calculator & bottleneck classifier"
+    },
+    "models": {
+      "category": "core",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "List LoggedModel multi-checkpoint ontology with verification badges"
+    },
+    "plan": {
+      "category": "core",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Generate a structured experiment plan and budget spec"
+    },
+    "plugins": {
+      "category": "security",
+      "handler_kind": "entrypoint",
+      "subcommands": [
+        "audit",
+        "list",
+        "closure"
+      ],
+      "summary": "Inspect & audit SHA-256 allowlisted extension plugins (fail-closed)"
+    },
+    "profile": {
+      "category": "core",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Profile step latency, throughput, and memory footprint"
+    },
+    "prompt-eval": {
+      "category": "diagnostics",
+      "handler_kind": "entrypoint",
+      "subcommands": [
+        "audit",
+        "harvest",
+        "report"
+      ],
+      "summary": "Closed-loop prompt budget/neutrality audit & GEPA trace harvester"
+    },
+    "prompts": {
+      "category": "diagnostics",
+      "handler_kind": "entrypoint",
+      "subcommands": [
+        "commit",
+        "tag",
+        "resolve",
+        "diff",
+        "list",
+        "promote-trace"
+      ],
+      "summary": "Immutable Git-like Prompt Registry (@champion/@production aliases, diffs & trace promotion)"
+    },
+    "query": {
+      "category": "core",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Filter, sort, and query runs with safe SQL-like DSL"
+    },
+    "quickstart": {
+      "category": "setup",
+      "handler_kind": "builtin",
+      "subcommands": [],
+      "summary": "One-command Karpathy-simple autoresearch folder + guard + vaccine + freeze"
+    },
+    "radar": {
+      "category": "diagnostics",
+      "handler_kind": "entrypoint",
+      "subcommands": [
+        "check",
+        "digest",
+        "status",
+        "decide",
+        "snooze",
+        "ignore",
+        "regret",
+        "elusion",
+        "stage-advisory",
+        "introspect"
+      ],
+      "summary": "Ecosystem Radar watchlist, digest, triage & advisory staging"
+    },
+    "reliability": {
+      "category": "verify",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Princeton 4-dimension / 12-metric Agent Reliability Profile & study budget"
+    },
+    "remote": {
+      "category": "workflows",
+      "handler_kind": "entrypoint",
+      "subcommands": [
+        "launch",
+        "resume",
+        "attach",
+        "status",
+        "dry-run"
+      ],
+      "summary": "Remote GPU & no-daemon Slurm job controller"
+    },
+    "report": {
+      "category": "core",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Generate an experiment progress report from verified runs"
+    },
+    "rescore": {
+      "category": "verify",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Zero-GPU offline archived-trace re-scoring anchored in integrity.jsonl"
+    },
+    "resume": {
+      "category": "core",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Resume a checkpointed run with linked parent lineage"
+    },
+    "rollback": {
+      "category": "diagnostics",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Poison-aware K-step verified checkpoint rollback & quarantine"
+    },
+    "scaling": {
+      "category": "diagnostics",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "CompleteP / Complete(d)P / Scion & Dion3/MuonH geometry validator"
+    },
+    "score": {
+      "category": "verify",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Independently score a run checkpoint via frozen evaluator"
+    },
+    "selftest": {
+      "category": "setup",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Run fast built-in harness integrity and CLI self-checks"
+    },
+    "setup": {
+      "category": "setup",
+      "handler_kind": "builtin",
+      "subcommands": [],
+      "summary": "Guided/auto-detecting repo setup wizard (templates + install + doctor)"
+    },
+    "sign": {
+      "category": "security",
+      "handler_kind": "entrypoint",
+      "subcommands": [
+        "keygen",
+        "sign",
+        "verify"
+      ],
+      "summary": "Zero-dep OpenSSH Ed25519 keygen, artifact signing & verification"
+    },
+    "status": {
+      "category": "core",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Show active runs, best metric, and project status"
+    },
+    "stop": {
+      "category": "core",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Gracefully stop an active run (or force-kill)"
+    },
+    "sweep": {
+      "category": "core",
+      "handler_kind": "entrypoint",
+      "subcommands": [
+        "init",
+        "ask",
+        "tell",
+        "run",
+        "importance",
+        "status"
+      ],
+      "summary": "Standalone WAL-SQLite HPO sweep runner with condPED-ANOVA & constrained MOTPE"
+    },
+    "sync": {
+      "category": "diagnostics",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "WAL SQLite warehouse & crash-isolated Trackio / hardened MLflow mirror"
+    },
+    "team-sync": {
+      "category": "diagnostics",
+      "handler_kind": "entrypoint",
+      "subcommands": [
+        "push",
+        "pull"
+      ],
+      "summary": "Serverless 2-20 dev Team Run Pack sync with CRDT merge & trace-scoped redaction"
+    },
+    "top": {
+      "category": "diagnostics",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Live pure-stdlib SSH terminal cockpit (MFU, curves, alerts, radar)"
+    },
+    "ui": {
+      "category": "diagnostics",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Zero-dep live SSE local web dashboard & static HTML export"
+    },
+    "val-budget": {
+      "category": "verify",
+      "handler_kind": "entrypoint",
+      "subcommands": [],
+      "summary": "Adaptive overfitting validation-query budget & margin report"
+    },
+    "verify": {
+      "category": "verify",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Verify frozen hashes, integrity chain, trajectories & signatures"
+    },
+    "watch": {
+      "category": "core",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Stream live progress and metrics of a running experiment"
+    },
+    "wrap": {
+      "category": "core",
+      "handler_kind": "expctl",
+      "subcommands": [],
+      "summary": "Wrap external trainers (HF/Lightning/CSV) into metrics.jsonl"
+    }
+  },
+  "counts": {
+    "cli_commands": 72,
+    "mcp_tools": 21,
+    "modules": 76,
+    "recipes": 13
+  },
+  "generated_at": "2026-12-05T17:54:20+0400",
+  "mcp_tools": [
+    "nn_status",
+    "nn_leaderboard",
+    "nn_run_curve",
+    "nn_run_diff",
+    "nn_alerts",
+    "nn_failure_memory",
+    "nn_verify_integrity",
+    "nn_evolve_blocks",
+    "nn_search_traces",
+    "nn_audit_stack",
+    "nn_mfu_report",
+    "nn_capsule_status",
+    "nn_compare_runs",
+    "nn_run_detail",
+    "nn_doctor",
+    "nn_grader_vaccine",
+    "nn_audit_ckpt",
+    "nn_plan_journal",
+    "nn_radar_digest",
+    "nn_query_runs",
+    "nn_logged_models"
+  ],
+  "modules": [
+    {
+      "loc": 21,
+      "path": "src/nnharness/__init__.py",
+      "public_symbols": [],
+      "summary": "nnharness - pure-stdlib core package for the nn-training harness (Python 3.8+)."
+    },
+    {
+      "loc": 891,
+      "path": "src/nnharness/_common.py",
+      "public_symbols": [
+        {
+          "end_line": 88,
+          "kind": "function",
+          "line": 86,
+          "name": "is_finite_real"
+        },
+        {
+          "end_line": 93,
+          "kind": "function",
+          "line": 91,
+          "name": "is_finite_num"
+        },
+        {
+          "end_line": 98,
+          "kind": "function",
+          "line": 96,
+          "name": "iso_now"
+        },
+        {
+          "end_line": 110,
+          "kind": "function",
+          "line": 101,
+          "name": "sha256_file"
+        },
+        {
+          "end_line": 152,
+          "kind": "function",
+          "line": 113,
+          "name": "safe_json_loads"
+        },
+        {
+          "end_line": 171,
+          "kind": "function",
+          "line": 155,
+          "name": "read_json"
+        },
+        {
+          "end_line": 177,
+          "kind": "function",
+          "line": 174,
+          "name": "read_json_dict"
+        },
+        {
+          "end_line": 219,
+          "kind": "function",
+          "line": 180,
+          "name": "atomic_write_json"
+        },
+        {
+          "end_line": 247,
+          "kind": "function",
+          "line": 222,
+          "name": "is_reparse_or_symlink"
+        },
+        {
+          "end_line": 319,
+          "kind": "function",
+          "line": 250,
+          "name": "safe_resolve_under"
+        },
+        {
+          "end_line": 377,
+          "kind": "function",
+          "line": 322,
+          "name": "safe_copytree_no_links"
+        },
+        {
+          "end_line": 382,
+          "kind": "function",
+          "line": 380,
+          "name": "load_config"
+        },
+        {
+          "end_line": 453,
+          "kind": "function",
+          "line": 412,
+          "name": "load_config_fast"
+        },
+        {
+          "end_line": 713,
+          "kind": "function",
+          "line": 569,
+          "name": "scan_active_runs_fast"
+        },
+        {
+          "end_line": 746,
+          "kind": "function",
+          "line": 716,
+          "name": "unescape_git_path"
+        },
+        {
+          "end_line": 754,
+          "kind": "function",
+          "line": 749,
+          "name": "strip_rel_prefix"
+        },
+        {
+          "end_line": 841,
+          "kind": "function",
+          "line": 811,
+          "name": "match_glob"
+        },
+        {
+          "end_line": 866,
+          "kind": "function",
+          "line": 844,
+          "name": "path_is_sealed"
+        },
+        {
+          "end_line": 891,
+          "kind": "function",
+          "line": 869,
+          "name": "safe_git"
+        }
+      ],
+      "summary": "Canonical pure-stdlib shared primitives for `nnharness` (Python 3.8+, zero external deps)."
+    },
+    {
+      "loc": 541,
+      "path": "src/nnharness/_deps.py",
+      "public_symbols": [
+        {
+          "end_line": 34,
+          "kind": "function",
+          "line": 32,
+          "name": "normalize_pkg_name"
+        },
+        {
+          "end_line": 121,
+          "kind": "function",
+          "line": 67,
+          "name": "parse_pep508_spec"
+        },
+        {
+          "end_line": 342,
+          "kind": "function",
+          "line": 283,
+          "name": "parse_pyproject_dependencies"
+        },
+        {
+          "end_line": 351,
+          "kind": "function",
+          "line": 345,
+          "name": "parse_pyproject_file"
+        },
+        {
+          "end_line": 421,
+          "kind": "function",
+          "line": 370,
+          "name": "parse_requirements_file"
+        },
+        {
+          "end_line": 541,
+          "kind": "function",
+          "line": 505,
+          "name": "parse_uv_lock_packages"
+        }
+      ],
+      "summary": "Canonical pure-stdlib PEP-508 & Python dependency-file parser (Python 3.8+, zero external deps)."
+    },
+    {
+      "loc": 463,
+      "path": "src/nnharness/_entrypoints.py",
+      "public_symbols": [
+        {
+          "end_line": 43,
+          "kind": "function",
+          "line": 42,
+          "name": "expctl_main"
+        },
+        {
+          "end_line": 47,
+          "kind": "function",
+          "line": 46,
+          "name": "nnloop_main"
+        },
+        {
+          "end_line": 51,
+          "kind": "function",
+          "line": 50,
+          "name": "nnremote_main"
+        },
+        {
+          "end_line": 57,
+          "kind": "function",
+          "line": 54,
+          "name": "alerts_main"
+        },
+        {
+          "end_line": 63,
+          "kind": "function",
+          "line": 60,
+          "name": "finalize_main"
+        },
+        {
+          "end_line": 69,
+          "kind": "function",
+          "line": 66,
+          "name": "mcp_main"
+        },
+        {
+          "end_line": 75,
+          "kind": "function",
+          "line": 72,
+          "name": "ui_main"
+        },
+        {
+          "end_line": 81,
+          "kind": "function",
+          "line": 78,
+          "name": "signing_main"
+        },
+        {
+          "end_line": 122,
+          "kind": "function",
+          "line": 84,
+          "name": "val_budget_main"
+        },
+        {
+          "end_line": 128,
+          "kind": "function",
+          "line": 125,
+          "name": "grader_check_main"
+        },
+        {
+          "end_line": 134,
+          "kind": "function",
+          "line": 131,
+          "name": "init_main"
+        },
+        {
+          "end_line": 140,
+          "kind": "function",
+          "line": 137,
+          "name": "export_rl_main"
+        },
+        {
+          "end_line": 146,
+          "kind": "function",
+          "line": 143,
+          "name": "audit_stack_main"
+        },
+        {
+          "end_line": 152,
+          "kind": "function",
+          "line": 149,
+          "name": "ckpt_guard_main"
+        },
+        {
+          "end_line": 158,
+          "kind": "function",
+          "line": 155,
+          "name": "mfu_main"
+        },
+        {
+          "end_line": 164,
+          "kind": "function",
+          "line": 161,
+          "name": "rollback_main"
+        },
+        {
+          "end_line": 170,
+          "kind": "function",
+          "line": 167,
+          "name": "sync_main"
+        },
+        {
+          "end_line": 176,
+          "kind": "function",
+          "line": 173,
+          "name": "closure_main"
+        },
+        {
+          "end_line": 182,
+          "kind": "function",
+          "line": 179,
+          "name": "determinism_main"
+        },
+        {
+          "end_line": 188,
+          "kind": "function",
+          "line": 185,
+          "name": "eval_import_main"
+        },
+        {
+          "end_line": 194,
+          "kind": "function",
+          "line": 191,
+          "name": "rescore_main"
+        },
+        {
+          "end_line": 200,
+          "kind": "function",
+          "line": 197,
+          "name": "scaling_main"
+        },
+        {
+          "end_line": 206,
+          "kind": "function",
+          "line": 203,
+          "name": "data_manifest_main"
+        },
+        {
+          "end_line": 212,
+          "kind": "function",
+          "line": 209,
+          "name": "capsule_main"
+        },
+        {
+          "end_line": 218,
+          "kind": "function",
+          "line": 215,
+          "name": "cards_main"
+        },
+        {
+          "end_line": 224,
+          "kind": "function",
+          "line": 221,
+          "name": "ablate_main"
+        },
+        {
+          "end_line": 230,
+          "kind": "function",
+          "line": 227,
+          "name": "eval_compare_main"
+        },
+        {
+          "end_line": 260,
+          "kind": "function",
+          "line": 233,
+          "name": "lineage_main"
+        },
+        {
+          "end_line": 272,
+          "kind": "function",
+          "line": 263,
+          "name": "radar_main"
+        },
+        {
+          "end_line": 278,
+          "kind": "function",
+          "line": 275,
+          "name": "tui_main"
+        },
+        {
+          "end_line": 284,
+          "kind": "function",
+          "line": 281,
+          "name": "prompt_eval_main"
+        },
+        {
+          "end_line": 370,
+          "kind": "function",
+          "line": 287,
+          "name": "plugins_main"
+        },
+        {
+          "end_line": 445,
+          "kind": "function",
+          "line": 373,
+          "name": "kickoff_main"
+        },
+        {
+          "end_line": 451,
+          "kind": "function",
+          "line": 448,
+          "name": "query_main"
+        },
+        {
+          "end_line": 457,
+          "kind": "function",
+          "line": 454,
+          "name": "models_main"
+        },
+        {
+          "end_line": 463,
+          "kind": "function",
+          "line": 460,
+          "name": "audit_figure_main"
+        }
+      ],
+      "summary": "Thin entrypoints routing `expctl`, `nnloop`, `nnremote`, and `nn` subcommands (Python 3.8+ pure stdlib)."
+    },
+    {
+      "loc": 601,
+      "path": "src/nnharness/_net.py",
+      "public_symbols": [
+        {
+          "end_line": 259,
+          "kind": "function",
+          "line": 181,
+          "name": "validate_remote_uri_ssrf"
+        },
+        {
+          "end_line": 307,
+          "kind": "function",
+          "line": 262,
+          "name": "resolve_and_check_host"
+        },
+        {
+          "end_line": 574,
+          "kind": "function",
+          "line": 379,
+          "name": "safe_http_fetch"
+        },
+        {
+          "end_line": 601,
+          "kind": "function",
+          "line": 577,
+          "name": "safe_parse_xml"
+        }
+      ],
+      "summary": "Canonical SSRF-hardened stdlib HTTP(S) transport and safe XML parser (Python 3.8+, pure stdlib)."
+    },
+    {
+      "loc": 478,
+      "path": "src/nnharness/_scrub.py",
+      "public_symbols": [
+        {
+          "end_line": 104,
+          "kind": "function",
+          "line": 83,
+          "name": "scrub_env_dict"
+        },
+        {
+          "end_line": 160,
+          "kind": "function",
+          "line": 146,
+          "name": "is_sensitive_path"
+        },
+        {
+          "end_line": 182,
+          "kind": "function",
+          "line": 163,
+          "name": "path_or_suffix_sensitive"
+        },
+        {
+          "end_line": 195,
+          "kind": "function",
+          "line": 185,
+          "name": "strip_diff_side_prefix"
+        },
+        {
+          "end_line": 226,
+          "kind": "function",
+          "line": 198,
+          "name": "parse_diff_git_paths"
+        },
+        {
+          "end_line": 245,
+          "kind": "function",
+          "line": 229,
+          "name": "extract_unified_hdr_path"
+        },
+        {
+          "end_line": 284,
+          "kind": "function",
+          "line": 277,
+          "name": "scrub_config_fingerprint"
+        },
+        {
+          "end_line": 324,
+          "kind": "function",
+          "line": 287,
+          "name": "scrub_text"
+        },
+        {
+          "end_line": 408,
+          "kind": "function",
+          "line": 327,
+          "name": "scrub_diff_text"
+        },
+        {
+          "end_line": 478,
+          "kind": "function",
+          "line": 411,
+          "name": "scrub_obj"
+        }
+      ],
+      "summary": "Canonical audited diff & text scrubber for `nnharness` (Python 3.8+, pure stdlib)."
+    },
+    {
+      "loc": 588,
+      "path": "src/nnharness/ablate.py",
+      "public_symbols": [
+        {
+          "end_line": 259,
+          "kind": "function",
+          "line": 186,
+          "name": "parse_diff_hunks"
+        },
+        {
+          "end_line": 286,
+          "kind": "function",
+          "line": 262,
+          "name": "apply_reverse_hunk_to_text"
+        },
+        {
+          "end_line": 360,
+          "kind": "function",
+          "line": 289,
+          "name": "plan_loo_ablations"
+        },
+        {
+          "end_line": 391,
+          "kind": "function",
+          "line": 363,
+          "name": "render_attribution_markdown"
+        },
+        {
+          "end_line": 532,
+          "kind": "function",
+          "line": 394,
+          "name": "evaluate_ablation_results"
+        },
+        {
+          "end_line": 584,
+          "kind": "function",
+          "line": 535,
+          "name": "main"
+        }
+      ],
+      "summary": "Automated Causal Attribution & Leave-One-Out AST Hunk Ablation (`nnharness.ablate`, Opp #25)."
+    },
+    {
+      "loc": 1710,
+      "path": "src/nnharness/alerts.py",
+      "public_symbols": [
+        {
+          "end_line": 127,
+          "kind": "function",
+          "line": 107,
+          "name": "extract_manifest_commit"
+        },
+        {
+          "end_line": 233,
+          "kind": "function",
+          "line": 130,
+          "name": "verify_chain_readonly"
+        },
+        {
+          "end_line": 289,
+          "kind": "function",
+          "line": 236,
+          "name": "read_remote_spend"
+        },
+        {
+          "end_line": 1085,
+          "kind": "function",
+          "line": 993,
+          "name": "get_val_budget_report"
+        },
+        {
+          "end_line": 1135,
+          "kind": "function",
+          "line": 1118,
+          "name": "load_alert_rule_plugin"
+        },
+        {
+          "end_line": 1660,
+          "kind": "function",
+          "line": 1171,
+          "name": "scan_alerts"
+        },
+        {
+          "end_line": 1706,
+          "kind": "function",
+          "line": 1666,
+          "name": "main"
+        }
+      ],
+      "summary": "Pure-stdlib training run & campaign health analyzer (`nn alerts`, `expctl alerts`)."
+    },
+    {
+      "loc": 1847,
+      "path": "src/nnharness/audit_stack.py",
+      "public_symbols": [
+        {
+          "end_line": 101,
+          "kind": "function",
+          "line": 93,
+          "name": "parse_iso_date"
+        },
+        {
+          "end_line": 148,
+          "kind": "function",
+          "line": 104,
+          "name": "parse_version"
+        },
+        {
+          "end_line": 159,
+          "kind": "function",
+          "line": 151,
+          "name": "validate_specifier"
+        },
+        {
+          "end_line": 199,
+          "kind": "function",
+          "line": 162,
+          "name": "version_matches_spec"
+        },
+        {
+          "end_line": 215,
+          "kind": "function",
+          "line": 202,
+          "name": "version_in_ranges"
+        },
+        {
+          "end_line": 341,
+          "kind": "function",
+          "line": 326,
+          "name": "load_advisory_db"
+        },
+        {
+          "end_line": 442,
+          "kind": "function",
+          "line": 358,
+          "name": "check_advisory_freshness"
+        },
+        {
+          "end_line": 524,
+          "kind": "function",
+          "line": 472,
+          "name": "merge_advisory_overlay"
+        },
+        {
+          "end_line": 649,
+          "kind": "function",
+          "line": 527,
+          "name": "load_advisory_overlay"
+        },
+        {
+          "end_line": 654,
+          "kind": "function",
+          "line": 652,
+          "name": "validate_remote_uri_ssrf"
+        },
+        {
+          "end_line": 722,
+          "kind": "function",
+          "line": 657,
+          "name": "audit_mlflow_target"
+        },
+        {
+          "end_line": 990,
+          "kind": "function",
+          "line": 873,
+          "name": "add_waiver"
+        },
+        {
+          "end_line": 1727,
+          "kind": "function",
+          "line": 1137,
+          "name": "audit_stack"
+        },
+        {
+          "end_line": 1843,
+          "kind": "function",
+          "line": 1745,
+          "name": "main"
+        }
+      ],
+      "summary": "Offline-first Enterprise OSPO License Firewall, ML Stack CVE Auditor & Signed Waivers."
+    },
+    {
+      "loc": 255,
+      "path": "src/nnharness/bisect_eval.py",
+      "public_symbols": [
+        {
+          "end_line": 78,
+          "kind": "function",
+          "line": 27,
+          "name": "analyze_item_flakiness"
+        },
+        {
+          "end_line": 105,
+          "kind": "function",
+          "line": 81,
+          "name": "apply_quarantine_gate"
+        },
+        {
+          "end_line": 112,
+          "kind": "function",
+          "line": 108,
+          "name": "save_quarantine"
+        },
+        {
+          "end_line": 222,
+          "kind": "function",
+          "line": 164,
+          "name": "statistical_bisect"
+        },
+        {
+          "end_line": 244,
+          "kind": "function",
+          "line": 225,
+          "name": "main"
+        }
+      ],
+      "summary": "Flaky Eval-Item Quarantine & SPRT-Gated Statistical Regression Bisect (`nnharness.bisect_eval`)."
+    },
+    {
+      "loc": 566,
+      "path": "src/nnharness/cache_pacing.py",
+      "public_symbols": [
+        {
+          "end_line": 372,
+          "kind": "class",
+          "line": 141,
+          "name": "CachePacingTracker"
+        },
+        {
+          "end_line": 440,
+          "kind": "function",
+          "line": 380,
+          "name": "write_staged_handoff"
+        },
+        {
+          "end_line": 566,
+          "kind": "function",
+          "line": 443,
+          "name": "analyze_campaign_cache"
+        }
+      ],
+      "summary": "Prompt-Cache-TTL Physics & Staged Handoff Engine (`nnharness.cache_pacing`)."
+    },
+    {
+      "loc": 939,
+      "path": "src/nnharness/callbacks.py",
+      "public_symbols": [
+        {
+          "end_line": 196,
+          "kind": "function",
+          "line": 139,
+          "name": "hf_callback"
+        },
+        {
+          "end_line": 242,
+          "kind": "function",
+          "line": 209,
+          "name": "trl_callback"
+        },
+        {
+          "end_line": 327,
+          "kind": "function",
+          "line": 247,
+          "name": "lightning_callback"
+        },
+        {
+          "end_line": 395,
+          "kind": "function",
+          "line": 332,
+          "name": "torchtitan_metrics_hook"
+        },
+        {
+          "end_line": 493,
+          "kind": "function",
+          "line": 400,
+          "name": "jax_host_callback"
+        },
+        {
+          "end_line": 570,
+          "kind": "function",
+          "line": 498,
+          "name": "mlx_callback"
+        },
+        {
+          "end_line": 939,
+          "kind": "class",
+          "line": 723,
+          "name": "TorchPathologyProbe"
+        }
+      ],
+      "summary": "One-line lazy-imported framework callbacks and lightweight training pathology probes (`nnharness.callbacks`)."
+    },
+    {
+      "loc": 855,
+      "path": "src/nnharness/cards.py",
+      "public_symbols": [
+        {
+          "end_line": 505,
+          "kind": "function",
+          "line": 319,
+          "name": "collect_card_evidence"
+        },
+        {
+          "end_line": 812,
+          "kind": "function",
+          "line": 773,
+          "name": "generate_card"
+        },
+        {
+          "end_line": 851,
+          "kind": "function",
+          "line": 815,
+          "name": "main"
+        }
+      ],
+      "summary": "Publication-Ready Anti-Slop Reproducibility & Model Cards (`nn card`, Python 3.8+ pure stdlib)."
+    },
+    {
+      "loc": 432,
+      "path": "src/nnharness/cas.py",
+      "public_symbols": [
+        {
+          "end_line": 71,
+          "kind": "function",
+          "line": 48,
+          "name": "cas_put_file"
+        },
+        {
+          "end_line": 98,
+          "kind": "function",
+          "line": 74,
+          "name": "cas_get_file"
+        },
+        {
+          "end_line": 113,
+          "kind": "function",
+          "line": 101,
+          "name": "cas_register_ref"
+        },
+        {
+          "end_line": 123,
+          "kind": "function",
+          "line": 116,
+          "name": "cas_release_ref"
+        },
+        {
+          "end_line": 172,
+          "kind": "function",
+          "line": 126,
+          "name": "cas_gc"
+        },
+        {
+          "end_line": 208,
+          "kind": "function",
+          "line": 175,
+          "name": "compute_action_key"
+        },
+        {
+          "end_line": 283,
+          "kind": "function",
+          "line": 211,
+          "name": "run_cached_action"
+        },
+        {
+          "end_line": 321,
+          "kind": "function",
+          "line": 286,
+          "name": "diff_data_manifests"
+        },
+        {
+          "end_line": 375,
+          "kind": "function",
+          "line": 324,
+          "name": "pin_atomic_snapshot"
+        },
+        {
+          "end_line": 416,
+          "kind": "function",
+          "line": 378,
+          "name": "main"
+        }
+      ],
+      "summary": "Content-Addressed Evaluation/Stage Cache, Ref-Counted Artifact CAS & Atomic Snapshot Pinning (`nnharness.cas`)."
+    },
+    {
+      "loc": 1059,
+      "path": "src/nnharness/ckpt_guard.py",
+      "public_symbols": [
+        {
+          "end_line": 504,
+          "kind": "function",
+          "line": 345,
+          "name": "verify_safetensors_header"
+        },
+        {
+          "end_line": 724,
+          "kind": "function",
+          "line": 507,
+          "name": "scan_checkpoint"
+        },
+        {
+          "end_line": 754,
+          "kind": "function",
+          "line": 727,
+          "name": "atomic_write_checkpoint"
+        },
+        {
+          "end_line": 829,
+          "kind": "function",
+          "line": 757,
+          "name": "verify_checkpoint_integrity"
+        },
+        {
+          "end_line": 1002,
+          "kind": "function",
+          "line": 906,
+          "name": "gc_checkpoints"
+        },
+        {
+          "end_line": 1055,
+          "kind": "function",
+          "line": 1005,
+          "name": "main"
+        }
+      ],
+      "summary": "Zero-Execution Static Checkpoint Security Scanner, Atomic Writer & Ledger-Safe GC."
+    },
+    {
+      "loc": 1385,
+      "path": "src/nnharness/cli.py",
+      "public_symbols": [
+        {
+          "end_line": 466,
+          "kind": "function",
+          "line": 382,
+          "name": "render_help"
+        },
+        {
+          "end_line": 650,
+          "kind": "function",
+          "line": 474,
+          "name": "generate_completion"
+        },
+        {
+          "end_line": 665,
+          "kind": "function",
+          "line": 653,
+          "name": "completion_main"
+        },
+        {
+          "end_line": 1015,
+          "kind": "function",
+          "line": 801,
+          "name": "setup_main"
+        },
+        {
+          "end_line": 1099,
+          "kind": "function",
+          "line": 1018,
+          "name": "quickstart_main"
+        },
+        {
+          "end_line": 1381,
+          "kind": "function",
+          "line": 1104,
+          "name": "main"
+        }
+      ],
+      "summary": "Unified single-word `nn` CLI for the nn-training harness (Python 3.8+, pure stdlib)."
+    },
+    {
+      "loc": 986,
+      "path": "src/nnharness/client.py",
+      "public_symbols": [
+        {
+          "end_line": 234,
+          "kind": "class",
+          "line": 117,
+          "name": "RunCollection"
+        },
+        {
+          "end_line": 281,
+          "kind": "class",
+          "line": 237,
+          "name": "ModelCollection"
+        },
+        {
+          "end_line": 481,
+          "kind": "class",
+          "line": 284,
+          "name": "RunHandle"
+        },
+        {
+          "end_line": 555,
+          "kind": "class",
+          "line": 484,
+          "name": "SweepHandle"
+        },
+        {
+          "end_line": 632,
+          "kind": "class",
+          "line": 558,
+          "name": "PromptHandle"
+        },
+        {
+          "end_line": 713,
+          "kind": "class",
+          "line": 635,
+          "name": "TraceHandle"
+        },
+        {
+          "end_line": 975,
+          "kind": "class",
+          "line": 727,
+          "name": "Client"
+        }
+      ],
+      "summary": "Unified zero-dependency programmatic Python SDK & Jupyter rich display (`nnharness.client`)."
+    },
+    {
+      "loc": 1891,
+      "path": "src/nnharness/compliance.py",
+      "public_symbols": [
+        {
+          "end_line": 189,
+          "kind": "function",
+          "line": 180,
+          "name": "scrub_pii_text"
+        },
+        {
+          "end_line": 200,
+          "kind": "function",
+          "line": 192,
+          "name": "scrub_pii_and_secrets_text"
+        },
+        {
+          "end_line": 221,
+          "kind": "function",
+          "line": 203,
+          "name": "scrub_pii_and_secrets_obj"
+        },
+        {
+          "end_line": 253,
+          "kind": "function",
+          "line": 224,
+          "name": "detect_pii_or_secrets"
+        },
+        {
+          "end_line": 528,
+          "kind": "function",
+          "line": 406,
+          "name": "build_data_manifest"
+        },
+        {
+          "end_line": 801,
+          "kind": "function",
+          "line": 624,
+          "name": "evaluate_eu_ai_act_applicability"
+        },
+        {
+          "end_line": 1081,
+          "kind": "function",
+          "line": 831,
+          "name": "evaluate_compliance_scorecard"
+        },
+        {
+          "end_line": 1414,
+          "kind": "function",
+          "line": 1212,
+          "name": "export_capsule"
+        },
+        {
+          "end_line": 1747,
+          "kind": "function",
+          "line": 1524,
+          "name": "verify_capsule"
+        },
+        {
+          "end_line": 1821,
+          "kind": "function",
+          "line": 1752,
+          "name": "main_data_manifest"
+        },
+        {
+          "end_line": 1887,
+          "kind": "function",
+          "line": 1824,
+          "name": "main_capsule"
+        }
+      ],
+      "summary": "PII-safe data manifests, compliance scorecards & NovaFabric/ReproBridge Run Capsules (Python 3.8+, stdlib only)."
+    },
+    {
+      "loc": 1753,
+      "path": "src/nnharness/decide.py",
+      "public_symbols": [
+        {
+          "end_line": 39,
+          "kind": "function",
+          "line": 28,
+          "name": "t_tail"
+        },
+        {
+          "end_line": 50,
+          "kind": "function",
+          "line": 42,
+          "name": "t_quant"
+        },
+        {
+          "end_line": 58,
+          "kind": "function",
+          "line": 53,
+          "name": "t_mult"
+        },
+        {
+          "end_line": 67,
+          "kind": "function",
+          "line": 61,
+          "name": "mad_scale"
+        },
+        {
+          "end_line": 80,
+          "kind": "function",
+          "line": 70,
+          "name": "effective_sd"
+        },
+        {
+          "end_line": 94,
+          "kind": "function",
+          "line": 83,
+          "name": "seed_variance_share"
+        },
+        {
+          "end_line": 188,
+          "kind": "function",
+          "line": 147,
+          "name": "required_n"
+        },
+        {
+          "end_line": 224,
+          "kind": "function",
+          "line": 191,
+          "name": "mde_power"
+        },
+        {
+          "end_line": 273,
+          "kind": "function",
+          "line": 227,
+          "name": "optimal_seed_panel"
+        },
+        {
+          "end_line": 369,
+          "kind": "function",
+          "line": 276,
+          "name": "tost_equivalence"
+        },
+        {
+          "end_line": 385,
+          "kind": "function",
+          "line": 372,
+          "name": "non_inferiority_test"
+        },
+        {
+          "end_line": 397,
+          "kind": "function",
+          "line": 388,
+          "name": "staged_alpha_spending"
+        },
+        {
+          "end_line": 573,
+          "kind": "function",
+          "line": 412,
+          "name": "compare_stats"
+        },
+        {
+          "end_line": 864,
+          "kind": "function",
+          "line": 576,
+          "name": "decide_comparison"
+        },
+        {
+          "end_line": 916,
+          "kind": "function",
+          "line": 867,
+          "name": "loop_keep_decision"
+        },
+        {
+          "end_line": 1144,
+          "kind": "function",
+          "line": 972,
+          "name": "e_value_test"
+        },
+        {
+          "end_line": 1183,
+          "kind": "function",
+          "line": 1147,
+          "name": "holm_stepdown"
+        },
+        {
+          "end_line": 1224,
+          "kind": "function",
+          "line": 1186,
+          "name": "bh_fdr"
+        },
+        {
+          "end_line": 1268,
+          "kind": "function",
+          "line": 1227,
+          "name": "ebh_fdr"
+        },
+        {
+          "end_line": 1440,
+          "kind": "class",
+          "line": 1271,
+          "name": "CampaignAlphaLedger"
+        },
+        {
+          "end_line": 1483,
+          "kind": "function",
+          "line": 1443,
+          "name": "adjusted_keep_margin"
+        },
+        {
+          "end_line": 1683,
+          "kind": "function",
+          "line": 1506,
+          "name": "val_budget_report"
+        },
+        {
+          "end_line": 1749,
+          "kind": "function",
+          "line": 1686,
+          "name": "main"
+        }
+      ],
+      "summary": "Unified pure-function statistical decision engine (`nnharness.decide`, `expctl decide`, `nn decide`)."
+    },
+    {
+      "loc": 970,
+      "path": "src/nnharness/determinism.py",
+      "public_symbols": [
+        {
+          "end_line": 125,
+          "kind": "function",
+          "line": 115,
+          "name": "canonical_json_bytes"
+        },
+        {
+          "end_line": 130,
+          "kind": "function",
+          "line": 128,
+          "name": "canonical_sha256"
+        },
+        {
+          "end_line": 477,
+          "kind": "function",
+          "line": 304,
+          "name": "compute_closure"
+        },
+        {
+          "end_line": 661,
+          "kind": "function",
+          "line": 513,
+          "name": "check_elastic_determinism"
+        },
+        {
+          "end_line": 871,
+          "kind": "function",
+          "line": 719,
+          "name": "check_rollout_invariance"
+        },
+        {
+          "end_line": 899,
+          "kind": "function",
+          "line": 876,
+          "name": "main_closure"
+        },
+        {
+          "end_line": 966,
+          "kind": "function",
+          "line": 909,
+          "name": "main_determinism"
+        }
+      ],
+      "summary": "Complete execution closure & elastic/rollout determinism verification (`nn closure`, `nn determinism-check`)."
+    },
+    {
+      "loc": 413,
+      "path": "src/nnharness/eval_audits.py",
+      "public_symbols": [
+        {
+          "end_line": 80,
+          "kind": "function",
+          "line": 37,
+          "name": "audit_assigned_denominator"
+        },
+        {
+          "end_line": 112,
+          "kind": "function",
+          "line": 83,
+          "name": "audit_rendered_date_bias"
+        },
+        {
+          "end_line": 198,
+          "kind": "function",
+          "line": 115,
+          "name": "audit_quantization_slice_drift"
+        },
+        {
+          "end_line": 245,
+          "kind": "function",
+          "line": 201,
+          "name": "calibrate_llm_judge"
+        },
+        {
+          "end_line": 271,
+          "kind": "function",
+          "line": 248,
+          "name": "check_adaptive_holdout_exposure"
+        },
+        {
+          "end_line": 329,
+          "kind": "function",
+          "line": 274,
+          "name": "validate_harbor_atif_v18"
+        },
+        {
+          "end_line": 353,
+          "kind": "function",
+          "line": 332,
+          "name": "export_hf_community_eval"
+        },
+        {
+          "end_line": 375,
+          "kind": "function",
+          "line": 356,
+          "name": "classify_verification_scope"
+        },
+        {
+          "end_line": 394,
+          "kind": "function",
+          "line": 378,
+          "name": "import_evalplus_report"
+        }
+      ],
+      "summary": "Frontier Late-2026 Evaluation Integrity Audits & Lossless Standard Interop (`nnharness.eval_audits`)."
+    },
+    {
+      "loc": 1761,
+      "path": "src/nnharness/eval_bridge.py",
+      "public_symbols": [
+        {
+          "end_line": 125,
+          "kind": "function",
+          "line": 115,
+          "name": "wilson_ci95"
+        },
+        {
+          "end_line": 140,
+          "kind": "function",
+          "line": 128,
+          "name": "student_t_ci95"
+        },
+        {
+          "end_line": 154,
+          "kind": "function",
+          "line": 143,
+          "name": "estimate_pass_at_k"
+        },
+        {
+          "end_line": 192,
+          "kind": "function",
+          "line": 157,
+          "name": "classify_error"
+        },
+        {
+          "end_line": 295,
+          "kind": "function",
+          "line": 254,
+          "name": "hash_eval_prompt"
+        },
+        {
+          "end_line": 541,
+          "kind": "function",
+          "line": 365,
+          "name": "import_inspect_ai"
+        },
+        {
+          "end_line": 770,
+          "kind": "function",
+          "line": 575,
+          "name": "import_lm_eval"
+        },
+        {
+          "end_line": 939,
+          "kind": "function",
+          "line": 807,
+          "name": "import_giskard_v3"
+        },
+        {
+          "end_line": 1121,
+          "kind": "function",
+          "line": 1040,
+          "name": "import_via_plugin"
+        },
+        {
+          "end_line": 1425,
+          "kind": "function",
+          "line": 1201,
+          "name": "rescore_run"
+        },
+        {
+          "end_line": 1629,
+          "kind": "function",
+          "line": 1474,
+          "name": "compare_eval_imports"
+        },
+        {
+          "end_line": 1683,
+          "kind": "function",
+          "line": 1634,
+          "name": "main_import"
+        },
+        {
+          "end_line": 1711,
+          "kind": "function",
+          "line": 1686,
+          "name": "main_compare"
+        },
+        {
+          "end_line": 1746,
+          "kind": "function",
+          "line": 1714,
+          "name": "main_rescore"
+        },
+        {
+          "end_line": 1757,
+          "kind": "function",
+          "line": 1749,
+          "name": "main"
+        }
+      ],
+      "summary": "Lossless evaluation bridge, prompt/date-drift pinning & offline trace rescoring (`nn eval-import`, `nn rescore`)."
+    },
+    {
+      "loc": 771,
+      "path": "src/nnharness/evolve_blocks.py",
+      "public_symbols": [
+        {
+          "end_line": 518,
+          "kind": "function",
+          "line": 362,
+          "name": "parse_evolve_blocks"
+        },
+        {
+          "end_line": 546,
+          "kind": "function",
+          "line": 521,
+          "name": "outer_skeleton_sha256"
+        },
+        {
+          "end_line": 646,
+          "kind": "function",
+          "line": 549,
+          "name": "check_proposed_content"
+        },
+        {
+          "end_line": 713,
+          "kind": "function",
+          "line": 649,
+          "name": "check_proposed_edits"
+        },
+        {
+          "end_line": 720,
+          "kind": "function",
+          "line": 716,
+          "name": "diff_touches_outside_blocks"
+        },
+        {
+          "end_line": 754,
+          "kind": "function",
+          "line": 723,
+          "name": "collect_region_locked_files"
+        },
+        {
+          "end_line": 771,
+          "kind": "function",
+          "line": 757,
+          "name": "list_evolve_blocks"
+        }
+      ],
+      "summary": "Sub-file region locking via `# EVOLVE-BLOCK-START` / `# EVOLVE-BLOCK-END` markers (Python 3.8+, stdlib only)."
+    },
+    {
+      "loc": 274,
+      "path": "src/nnharness/evolve_harness.py",
+      "public_symbols": [
+        {
+          "end_line": 68,
+          "kind": "function",
+          "line": 50,
+          "name": "is_allowed_evolution_target"
+        },
+        {
+          "end_line": 97,
+          "kind": "function",
+          "line": 71,
+          "name": "cluster_failure_traces"
+        },
+        {
+          "end_line": 109,
+          "kind": "function",
+          "line": 100,
+          "name": "rrsi_leakage_critic"
+        },
+        {
+          "end_line": 198,
+          "kind": "function",
+          "line": 112,
+          "name": "rrsi_evaluate_patch"
+        },
+        {
+          "end_line": 248,
+          "kind": "function",
+          "line": 201,
+          "name": "propose_charter_patch_from_traces"
+        },
+        {
+          "end_line": 263,
+          "kind": "function",
+          "line": 251,
+          "name": "main"
+        }
+      ],
+      "summary": "Opt-In Regularized Trace-Driven Harness Optimization (`nnharness.evolve_harness`, RRSI + AutoSaddler)."
+    },
+    {
+      "loc": 146,
+      "path": "src/nnharness/fencing.py",
+      "public_symbols": [
+        {
+          "end_line": 44,
+          "kind": "function",
+          "line": 42,
+          "name": "new_fence_nonce"
+        },
+        {
+          "end_line": 54,
+          "kind": "function",
+          "line": 47,
+          "name": "has_dangerous_unicode"
+        },
+        {
+          "end_line": 70,
+          "kind": "function",
+          "line": 57,
+          "name": "strip_dangerous_unicode"
+        },
+        {
+          "end_line": 124,
+          "kind": "function",
+          "line": 101,
+          "name": "wrap_untrusted"
+        },
+        {
+          "end_line": 146,
+          "kind": "function",
+          "line": 127,
+          "name": "fence_prompt_section"
+        }
+      ],
+      "summary": "CSPRNG Nonce Untrusted-Data Fencing for prompt-injection & Trojan-Source defense (Python 3.8+, stdlib only)."
+    },
+    {
+      "loc": 413,
+      "path": "src/nnharness/figure_audit.py",
+      "public_symbols": [
+        {
+          "end_line": 381,
+          "kind": "function",
+          "line": 276,
+          "name": "audit_figure"
+        },
+        {
+          "end_line": 409,
+          "kind": "function",
+          "line": 384,
+          "name": "main"
+        }
+      ],
+      "summary": "Deterministic + optional VLM figure/plot quality auditor (`nnharness.figure_audit`)."
+    },
+    {
+      "loc": 1721,
+      "path": "src/nnharness/finalize.py",
+      "public_symbols": [
+        {
+          "end_line": 1668,
+          "kind": "function",
+          "line": 837,
+          "name": "finalize_campaign"
+        },
+        {
+          "end_line": 1717,
+          "kind": "function",
+          "line": 1671,
+          "name": "main"
+        }
+      ],
+      "summary": "Verified delivery & attested PR generation (`nn finalize`)."
+    },
+    {
+      "loc": 448,
+      "path": "src/nnharness/genai_traces.py",
+      "public_symbols": [
+        {
+          "end_line": 81,
+          "kind": "function",
+          "line": 54,
+          "name": "estimate_span_cost_usd"
+        },
+        {
+          "end_line": 100,
+          "kind": "function",
+          "line": 84,
+          "name": "normalize_genai_attributes"
+        },
+        {
+          "end_line": 175,
+          "kind": "function",
+          "line": 103,
+          "name": "record_span"
+        },
+        {
+          "end_line": 239,
+          "kind": "class",
+          "line": 178,
+          "name": "GenAiTracer"
+        },
+        {
+          "end_line": 336,
+          "kind": "function",
+          "line": 263,
+          "name": "ingest_otlp_traces_json"
+        },
+        {
+          "end_line": 376,
+          "kind": "function",
+          "line": 339,
+          "name": "load_trace"
+        },
+        {
+          "end_line": 390,
+          "kind": "function",
+          "line": 379,
+          "name": "list_traces"
+        },
+        {
+          "end_line": 433,
+          "kind": "function",
+          "line": 393,
+          "name": "render_waterfall_svg"
+        }
+      ],
+      "summary": "Pure-stdlib OpenTelemetry GenAI v0.1.0 Hierarchical Trace Logger, OTLP Ingestor & SVG Waterfall (`nnharness.genai_traces`)."
+    },
+    {
+      "loc": 166,
+      "path": "src/nnharness/guard_rules.py",
+      "public_symbols": [
+        {
+          "end_line": 148,
+          "kind": "function",
+          "line": 131,
+          "name": "safe_alternative"
+        },
+        {
+          "end_line": 159,
+          "kind": "function",
+          "line": 151,
+          "name": "classify_reason"
+        },
+        {
+          "end_line": 166,
+          "kind": "function",
+          "line": 162,
+          "name": "classify_reasons"
+        }
+      ],
+      "summary": "Centralized Guard Rule IDs, structured decision classification, and recovery hints (Python 3.8+, stdlib only)."
+    },
+    {
+      "loc": 179,
+      "path": "src/nnharness/handbook.py",
+      "public_symbols": [
+        {
+          "end_line": 106,
+          "kind": "function",
+          "line": 46,
+          "name": "generate_handbook"
+        },
+        {
+          "end_line": 153,
+          "kind": "function",
+          "line": 109,
+          "name": "check_doc_drift"
+        },
+        {
+          "end_line": 171,
+          "kind": "function",
+          "line": 156,
+          "name": "main"
+        }
+      ],
+      "summary": "Behavior-Guided Harness Handbook Generator & CI Doc-Drift Validator (`nnharness.handbook`, HF 2607.13285)."
+    },
+    {
+      "loc": 2327,
+      "path": "src/nnharness/integrity.py",
+      "public_symbols": [
+        {
+          "end_line": 100,
+          "kind": "function",
+          "line": 99,
+          "name": "sha256_bytes"
+        },
+        {
+          "end_line": 187,
+          "kind": "function",
+          "line": 170,
+          "name": "collect_tracked_files"
+        },
+        {
+          "end_line": 455,
+          "kind": "function",
+          "line": 452,
+          "name": "row_hash"
+        },
+        {
+          "end_line": 507,
+          "kind": "function",
+          "line": 461,
+          "name": "append_integrity_event"
+        },
+        {
+          "end_line": 577,
+          "kind": "function",
+          "line": 510,
+          "name": "freeze_state"
+        },
+        {
+          "end_line": 588,
+          "kind": "function",
+          "line": 580,
+          "name": "read_tamper"
+        },
+        {
+          "end_line": 876,
+          "kind": "function",
+          "line": 591,
+          "name": "tripwire_check"
+        },
+        {
+          "end_line": 940,
+          "kind": "function",
+          "line": 879,
+          "name": "write_claim"
+        },
+        {
+          "end_line": 1148,
+          "kind": "function",
+          "line": 943,
+          "name": "verify_integrity"
+        },
+        {
+          "end_line": 1552,
+          "kind": "function",
+          "line": 1217,
+          "name": "verify_trajectory"
+        },
+        {
+          "end_line": 1737,
+          "kind": "function",
+          "line": 1582,
+          "name": "query_integrity_as_of"
+        },
+        {
+          "end_line": 2116,
+          "kind": "function",
+          "line": 1790,
+          "name": "verify_claim_attribution"
+        },
+        {
+          "end_line": 2327,
+          "kind": "function",
+          "line": 2119,
+          "name": "check_offline_trust_root_age"
+        }
+      ],
+      "summary": "Hash-chained integrity ledger, PostToolUse tripwire, claim files, and `expctl verify`."
+    },
+    {
+      "loc": 1289,
+      "path": "src/nnharness/leak_audit.py",
+      "public_symbols": [
+        {
+          "end_line": 228,
+          "kind": "function",
+          "line": 121,
+          "name": "near_duplicate_audit"
+        },
+        {
+          "end_line": 266,
+          "kind": "function",
+          "line": 231,
+          "name": "group_overlap_audit"
+        },
+        {
+          "end_line": 529,
+          "kind": "function",
+          "line": 359,
+          "name": "single_column_leak_audit"
+        },
+        {
+          "end_line": 669,
+          "kind": "function",
+          "line": 560,
+          "name": "temporal_split_audit"
+        },
+        {
+          "end_line": 763,
+          "kind": "function",
+          "line": 687,
+          "name": "heldout_label_perturbation_test"
+        },
+        {
+          "end_line": 869,
+          "kind": "function",
+          "line": 783,
+          "name": "heldout_feature_perturbation_test"
+        },
+        {
+          "end_line": 1017,
+          "kind": "function",
+          "line": 888,
+          "name": "minhash_decontamination_audit"
+        },
+        {
+          "end_line": 1230,
+          "kind": "function",
+          "line": 1027,
+          "name": "covariate_shift_audit"
+        },
+        {
+          "end_line": 1285,
+          "kind": "function",
+          "line": 1233,
+          "name": "main"
+        }
+      ],
+      "summary": "Advanced leak detection for `expctl audit-splits` (pure Python 3.8+ stdlib only)."
+    },
+    {
+      "loc": 1387,
+      "path": "src/nnharness/lifecycle.py",
+      "public_symbols": [
+        {
+          "end_line": 148,
+          "kind": "function",
+          "line": 50,
+          "name": "create_plan"
+        },
+        {
+          "end_line": 246,
+          "kind": "function",
+          "line": 182,
+          "name": "run_profile"
+        },
+        {
+          "end_line": 408,
+          "kind": "function",
+          "line": 250,
+          "name": "export_check"
+        },
+        {
+          "end_line": 431,
+          "kind": "function",
+          "line": 412,
+          "name": "parse_hf_trainer_state"
+        },
+        {
+          "end_line": 453,
+          "kind": "function",
+          "line": 434,
+          "name": "parse_lightning_csv"
+        },
+        {
+          "end_line": 478,
+          "kind": "function",
+          "line": 456,
+          "name": "parse_stdout_regex"
+        },
+        {
+          "end_line": 767,
+          "kind": "function",
+          "line": 481,
+          "name": "wrap_run"
+        },
+        {
+          "end_line": 897,
+          "kind": "function",
+          "line": 771,
+          "name": "list_runs_filtered"
+        },
+        {
+          "end_line": 1040,
+          "kind": "function",
+          "line": 901,
+          "name": "generate_report"
+        },
+        {
+          "end_line": 1150,
+          "kind": "function",
+          "line": 1044,
+          "name": "detect_accelerators"
+        },
+        {
+          "end_line": 1387,
+          "kind": "function",
+          "line": 1153,
+          "name": "run_doctor"
+        }
+      ],
+      "summary": "4-Stage FLoRa Lifecycle (`Plan -> Train -> Eval -> Export`), zero-edit metric readers (`wrap`),"
+    },
+    {
+      "loc": 204,
+      "path": "src/nnharness/mcgs.py",
+      "public_symbols": [
+        {
+          "end_line": 153,
+          "kind": "class",
+          "line": 24,
+          "name": "McgsGraphSearch"
+        },
+        {
+          "end_line": 196,
+          "kind": "class",
+          "line": 156,
+          "name": "ThinkAgainChallenger"
+        }
+      ],
+      "summary": "Opt-In Progressive Monte Carlo Graph Search (MCGS) & Think-Again Self-Challenge (`nnharness.mcgs`)."
+    },
+    {
+      "loc": 4047,
+      "path": "src/nnharness/mcp_server.py",
+      "public_symbols": [
+        {
+          "end_line": 880,
+          "kind": "function",
+          "line": 864,
+          "name": "parse_tools_filter"
+        },
+        {
+          "end_line": 898,
+          "kind": "function",
+          "line": 883,
+          "name": "select_tools"
+        },
+        {
+          "end_line": 1058,
+          "kind": "class",
+          "line": 1051,
+          "name": "RpcError"
+        },
+        {
+          "end_line": 1416,
+          "kind": "function",
+          "line": 1391,
+          "name": "collect_runs"
+        },
+        {
+          "end_line": 1570,
+          "kind": "function",
+          "line": 1419,
+          "name": "compute_run_curve"
+        },
+        {
+          "end_line": 1703,
+          "kind": "function",
+          "line": 1612,
+          "name": "compute_run_diff"
+        },
+        {
+          "end_line": 1831,
+          "kind": "function",
+          "line": 1706,
+          "name": "query_failure_memory_and_lessons"
+        },
+        {
+          "end_line": 1929,
+          "kind": "function",
+          "line": 1854,
+          "name": "list_evolve_blocks_safe"
+        },
+        {
+          "end_line": 3508,
+          "kind": "function",
+          "line": 3336,
+          "name": "handle_request"
+        },
+        {
+          "end_line": 3688,
+          "kind": "function",
+          "line": 3649,
+          "name": "serve_stdio"
+        },
+        {
+          "end_line": 3705,
+          "kind": "function",
+          "line": 3693,
+          "name": "is_loopback_host"
+        },
+        {
+          "end_line": 3742,
+          "kind": "function",
+          "line": 3708,
+          "name": "parse_http_bind"
+        },
+        {
+          "end_line": 3959,
+          "kind": "function",
+          "line": 3756,
+          "name": "create_http_server"
+        },
+        {
+          "end_line": 3986,
+          "kind": "function",
+          "line": 3962,
+          "name": "serve_http"
+        },
+        {
+          "end_line": 4043,
+          "kind": "function",
+          "line": 3989,
+          "name": "main"
+        }
+      ],
+      "summary": "Strictly read-only MCP (Model Context Protocol 2025-11-25) server over JSON-RPC 2.0 stdio (`nn mcp`)."
+    },
+    {
+      "loc": 3492,
+      "path": "src/nnharness/mirrors.py",
+      "public_symbols": [
+        {
+          "end_line": 144,
+          "kind": "function",
+          "line": 120,
+          "name": "detect_network_filesystem"
+        },
+        {
+          "end_line": 158,
+          "kind": "function",
+          "line": 147,
+          "name": "check_sqlite_wal_safety"
+        },
+        {
+          "end_line": 183,
+          "kind": "function",
+          "line": 178,
+          "name": "connect_db"
+        },
+        {
+          "end_line": 335,
+          "kind": "function",
+          "line": 200,
+          "name": "init_db"
+        },
+        {
+          "end_line": 637,
+          "kind": "function",
+          "line": 583,
+          "name": "validate_metric_schema"
+        },
+        {
+          "end_line": 960,
+          "kind": "function",
+          "line": 721,
+          "name": "sync_project"
+        },
+        {
+          "end_line": 984,
+          "kind": "function",
+          "line": 963,
+          "name": "query_leaderboard"
+        },
+        {
+          "end_line": 1305,
+          "kind": "class",
+          "line": 1189,
+          "name": "BoundedMirrorQueue"
+        },
+        {
+          "end_line": 1370,
+          "kind": "function",
+          "line": 1328,
+          "name": "validate_remote_uri_ssrf"
+        },
+        {
+          "end_line": 1456,
+          "kind": "function",
+          "line": 1373,
+          "name": "check_mlflow_security"
+        },
+        {
+          "end_line": 1683,
+          "kind": "function",
+          "line": 1540,
+          "name": "push_to_trackio"
+        },
+        {
+          "end_line": 1859,
+          "kind": "function",
+          "line": 1787,
+          "name": "push_via_plugin"
+        },
+        {
+          "end_line": 2185,
+          "kind": "function",
+          "line": 1862,
+          "name": "push_to_mlflow"
+        },
+        {
+          "end_line": 2460,
+          "kind": "function",
+          "line": 2288,
+          "name": "audit_mirror_drift"
+        },
+        {
+          "end_line": 3280,
+          "kind": "function",
+          "line": 2760,
+          "name": "export_otlp_json"
+        },
+        {
+          "end_line": 3488,
+          "kind": "function",
+          "line": 3283,
+          "name": "main"
+        }
+      ],
+      "summary": "Pure-stdlib WAL SQLite warehouse, crash-isolated unidirectional mirrors & OTLP exporter (`nn sync`)."
+    },
+    {
+      "loc": 747,
+      "path": "src/nnharness/models.py",
+      "public_symbols": [
+        {
+          "end_line": 692,
+          "kind": "function",
+          "line": 402,
+          "name": "collect_logged_models"
+        },
+        {
+          "end_line": 743,
+          "kind": "function",
+          "line": 715,
+          "name": "main"
+        }
+      ],
+      "summary": "Model-centric `LoggedModel` multi-checkpoint ontology (`nnharness.models`)."
+    },
+    {
+      "loc": 276,
+      "path": "src/nnharness/notify.py",
+      "public_symbols": [
+        {
+          "end_line": 106,
+          "kind": "function",
+          "line": 63,
+          "name": "send_notification"
+        },
+        {
+          "end_line": 242,
+          "kind": "function",
+          "line": 109,
+          "name": "build_hitl_payload"
+        },
+        {
+          "end_line": 276,
+          "kind": "function",
+          "line": 245,
+          "name": "record_hitl_decision"
+        }
+      ],
+      "summary": "Configurable event notifier & two-way HITL webhook payload builders (`nnharness.notify`)."
+    },
+    {
+      "loc": 509,
+      "path": "src/nnharness/parsimony.py",
+      "public_symbols": [
+        {
+          "end_line": 287,
+          "kind": "function",
+          "line": 242,
+          "name": "measure_complexity"
+        },
+        {
+          "end_line": 323,
+          "kind": "function",
+          "line": 290,
+          "name": "compare_complexity"
+        },
+        {
+          "end_line": 509,
+          "kind": "function",
+          "line": 340,
+          "name": "parsimony_decision"
+        }
+      ],
+      "summary": "Code-Enforced Karpathy Occam / Parsimony Ratchet (`nnharness.parsimony`, Python 3.8+, stdlib only)."
+    },
+    {
+      "loc": 533,
+      "path": "src/nnharness/plugins.py",
+      "public_symbols": [
+        {
+          "end_line": 59,
+          "kind": "class",
+          "line": 58,
+          "name": "PluginSecurityError"
+        },
+        {
+          "end_line": 272,
+          "kind": "function",
+          "line": 267,
+          "name": "list_allowed_plugins"
+        },
+        {
+          "end_line": 280,
+          "kind": "function",
+          "line": 275,
+          "name": "list_allowed_plugins_for_group"
+        },
+        {
+          "end_line": 439,
+          "kind": "function",
+          "line": 358,
+          "name": "load_plugin"
+        },
+        {
+          "end_line": 498,
+          "kind": "function",
+          "line": 442,
+          "name": "audit_plugins"
+        },
+        {
+          "end_line": 533,
+          "kind": "function",
+          "line": 501,
+          "name": "plugin_closure_manifest"
+        }
+      ],
+      "summary": "Security-allowlisted Plugin & Extension Registry (`nnharness.plugins`, Python 3.8+ pure stdlib)."
+    },
+    {
+      "loc": 508,
+      "path": "src/nnharness/prompt_eval.py",
+      "public_symbols": [
+        {
+          "end_line": 219,
+          "kind": "function",
+          "line": 102,
+          "name": "audit_prompts"
+        },
+        {
+          "end_line": 381,
+          "kind": "function",
+          "line": 268,
+          "name": "harvest_traces"
+        },
+        {
+          "end_line": 419,
+          "kind": "function",
+          "line": 384,
+          "name": "report_prompt_eval"
+        },
+        {
+          "end_line": 504,
+          "kind": "function",
+          "line": 422,
+          "name": "main"
+        }
+      ],
+      "summary": "Closed-Loop Reflective Prompt Evaluation & GEPA Trace Harvesting (`nn prompt-eval`, Python 3.8+ stdlib)."
+    },
+    {
+      "loc": 439,
+      "path": "src/nnharness/prompts.py",
+      "public_symbols": [
+        {
+          "end_line": 105,
+          "kind": "function",
+          "line": 61,
+          "name": "commit_prompt"
+        },
+        {
+          "end_line": 120,
+          "kind": "function",
+          "line": 108,
+          "name": "tag_prompt_alias"
+        },
+        {
+          "end_line": 155,
+          "kind": "function",
+          "line": 123,
+          "name": "resolve_prompt"
+        },
+        {
+          "end_line": 178,
+          "kind": "function",
+          "line": 158,
+          "name": "diff_prompts"
+        },
+        {
+          "end_line": 198,
+          "kind": "function",
+          "line": 181,
+          "name": "list_prompts"
+        },
+        {
+          "end_line": 245,
+          "kind": "function",
+          "line": 201,
+          "name": "promote_trace_to_dataset"
+        },
+        {
+          "end_line": 336,
+          "kind": "function",
+          "line": 274,
+          "name": "run_eval_matrix"
+        },
+        {
+          "end_line": 363,
+          "kind": "function",
+          "line": 339,
+          "name": "score_conversation_session"
+        },
+        {
+          "end_line": 423,
+          "kind": "function",
+          "line": 366,
+          "name": "main"
+        }
+      ],
+      "summary": "Immutable Git-Like Prompt Registry, Trace-to-Dataset Promotion & Declarative Eval Matrix (`nnharness.prompts`)."
+    },
+    {
+      "loc": 1758,
+      "path": "src/nnharness/protection.py",
+      "public_symbols": [
+        {
+          "end_line": 48,
+          "kind": "function",
+          "line": 44,
+          "name": "is_wsl"
+        },
+        {
+          "end_line": 58,
+          "kind": "function",
+          "line": 51,
+          "name": "platform_label"
+        },
+        {
+          "end_line": 63,
+          "kind": "function",
+          "line": 61,
+          "name": "has_seatbelt"
+        },
+        {
+          "end_line": 89,
+          "kind": "function",
+          "line": 67,
+          "name": "probe_bwrap"
+        },
+        {
+          "end_line": 94,
+          "kind": "function",
+          "line": 92,
+          "name": "has_icacls"
+        },
+        {
+          "end_line": 110,
+          "kind": "function",
+          "line": 97,
+          "name": "probe_windows_restricted_token"
+        },
+        {
+          "end_line": 145,
+          "kind": "function",
+          "line": 119,
+          "name": "probe_wsl_bwrap"
+        },
+        {
+          "end_line": 190,
+          "kind": "function",
+          "line": 148,
+          "name": "platform_capabilities"
+        },
+        {
+          "end_line": 316,
+          "kind": "function",
+          "line": 193,
+          "name": "detect_protection_level"
+        },
+        {
+          "end_line": 329,
+          "kind": "function",
+          "line": 319,
+          "name": "protection_banner"
+        },
+        {
+          "end_line": 382,
+          "kind": "function",
+          "line": 332,
+          "name": "claude_sandbox_settings"
+        },
+        {
+          "end_line": 444,
+          "kind": "function",
+          "line": 439,
+          "name": "generate_airgap_files"
+        },
+        {
+          "end_line": 841,
+          "kind": "function",
+          "line": 541,
+          "name": "generate_seatbelt_profile"
+        },
+        {
+          "end_line": 846,
+          "kind": "function",
+          "line": 844,
+          "name": "seatbelt_command"
+        },
+        {
+          "end_line": 897,
+          "kind": "function",
+          "line": 889,
+          "name": "windows_to_wsl_path"
+        },
+        {
+          "end_line": 1116,
+          "kind": "function",
+          "line": 1014,
+          "name": "windows_deny_read_guard"
+        },
+        {
+          "end_line": 1162,
+          "kind": "function",
+          "line": 1119,
+          "name": "build_windows_sandbox_env"
+        },
+        {
+          "end_line": 1211,
+          "kind": "function",
+          "line": 1165,
+          "name": "build_wsl_bwrap_command"
+        },
+        {
+          "end_line": 1261,
+          "kind": "function",
+          "line": 1214,
+          "name": "build_container_sandbox_command"
+        },
+        {
+          "end_line": 1464,
+          "kind": "class",
+          "line": 1264,
+          "name": "WindowsAclSandbox"
+        },
+        {
+          "end_line": 1758,
+          "kind": "function",
+          "line": 1467,
+          "name": "resolve_sandbox_provider"
+        }
+      ],
+      "summary": "Protection Level 1-4 detection, platform capability matrix, and sandbox profile generation."
+    },
+    {
+      "loc": 1395,
+      "path": "src/nnharness/query.py",
+      "public_symbols": [
+        {
+          "end_line": 63,
+          "kind": "class",
+          "line": 62,
+          "name": "QuerySyntaxError"
+        },
+        {
+          "end_line": 165,
+          "kind": "function",
+          "line": 129,
+          "name": "tokenize_query"
+        },
+        {
+          "end_line": 322,
+          "kind": "function",
+          "line": 317,
+          "name": "parse_query"
+        },
+        {
+          "end_line": 416,
+          "kind": "function",
+          "line": 367,
+          "name": "resolve_field"
+        },
+        {
+          "end_line": 478,
+          "kind": "function",
+          "line": 464,
+          "name": "eval_ast"
+        },
+        {
+          "end_line": 1121,
+          "kind": "function",
+          "line": 1053,
+          "name": "query_runs"
+        },
+        {
+          "end_line": 1218,
+          "kind": "function",
+          "line": 1139,
+          "name": "aggregate_runs"
+        },
+        {
+          "end_line": 1240,
+          "kind": "function",
+          "line": 1233,
+          "name": "flatten_run_record"
+        },
+        {
+          "end_line": 1299,
+          "kind": "function",
+          "line": 1243,
+          "name": "export_runs_table"
+        },
+        {
+          "end_line": 1391,
+          "kind": "function",
+          "line": 1325,
+          "name": "main"
+        }
+      ],
+      "summary": "Safe pure-stdlib SQL-like experiment query, SQLite planner, `GROUP BY` & tidy export (`nnharness.query`)."
+    },
+    {
+      "loc": 120,
+      "path": "src/nnharness/radar/__init__.py",
+      "public_symbols": [],
+      "summary": "Opt-in dual-lane Ecosystem & Research Watchtower (`nnharness.radar`, Python 3.8+, pure stdlib)."
+    },
+    {
+      "loc": 894,
+      "path": "src/nnharness/radar/engine.py",
+      "public_symbols": [
+        {
+          "end_line": 51,
+          "kind": "function",
+          "line": 48,
+          "name": "load_watchlist"
+        },
+        {
+          "end_line": 55,
+          "kind": "function",
+          "line": 54,
+          "name": "default_state_dir"
+        },
+        {
+          "end_line": 442,
+          "kind": "function",
+          "line": 222,
+          "name": "run_radar_check"
+        },
+        {
+          "end_line": 497,
+          "kind": "function",
+          "line": 445,
+          "name": "check_heartbeat_status"
+        },
+        {
+          "end_line": 608,
+          "kind": "function",
+          "line": 516,
+          "name": "stage_advisory_overlay"
+        },
+        {
+          "end_line": 690,
+          "kind": "function",
+          "line": 611,
+          "name": "render_digest_markdown"
+        },
+        {
+          "end_line": 713,
+          "kind": "function",
+          "line": 693,
+          "name": "record_regret"
+        },
+        {
+          "end_line": 738,
+          "kind": "function",
+          "line": 716,
+          "name": "run_elusion_sample"
+        },
+        {
+          "end_line": 890,
+          "kind": "function",
+          "line": 741,
+          "name": "main"
+        }
+      ],
+      "summary": "Orchestrator, durable state manager, advisory overlay stager & CLI for `nnharness.radar` (Python 3.8+, pure stdlib)."
+    },
+    {
+      "loc": 442,
+      "path": "src/nnharness/radar/introspect.py",
+      "public_symbols": [
+        {
+          "end_line": 396,
+          "kind": "function",
+          "line": 237,
+          "name": "build_capabilities_manifest"
+        },
+        {
+          "end_line": 422,
+          "kind": "function",
+          "line": 399,
+          "name": "map_text_to_local_modules"
+        },
+        {
+          "end_line": 442,
+          "kind": "function",
+          "line": 425,
+          "name": "dependency_reachability"
+        }
+      ],
+      "summary": "Live AST Repo Self-Model for `nnharness.radar` (Python 3.8+, pure stdlib)."
+    },
+    {
+      "loc": 1432,
+      "path": "src/nnharness/radar/sources.py",
+      "public_symbols": [
+        {
+          "end_line": 70,
+          "kind": "function",
+          "line": 66,
+          "name": "reset_arxiv_rate_limiter"
+        },
+        {
+          "end_line": 362,
+          "kind": "function",
+          "line": 265,
+          "name": "fetch_osv_batch"
+        },
+        {
+          "end_line": 451,
+          "kind": "function",
+          "line": 366,
+          "name": "fetch_deps_dev"
+        },
+        {
+          "end_line": 606,
+          "kind": "function",
+          "line": 460,
+          "name": "fetch_pypi_simple"
+        },
+        {
+          "end_line": 683,
+          "kind": "function",
+          "line": 610,
+          "name": "fetch_endoflife"
+        },
+        {
+          "end_line": 816,
+          "kind": "function",
+          "line": 705,
+          "name": "fetch_github_graphql_batch"
+        },
+        {
+          "end_line": 903,
+          "kind": "function",
+          "line": 819,
+          "name": "fetch_github_releases_etag"
+        },
+        {
+          "end_line": 970,
+          "kind": "function",
+          "line": 907,
+          "name": "fetch_ecosystems"
+        },
+        {
+          "end_line": 1025,
+          "kind": "function",
+          "line": 974,
+          "name": "fetch_hf_daily_papers"
+        },
+        {
+          "end_line": 1123,
+          "kind": "function",
+          "line": 1042,
+          "name": "fetch_openalex_citations"
+        },
+        {
+          "end_line": 1202,
+          "kind": "function",
+          "line": 1127,
+          "name": "fetch_semantic_scholar_recs"
+        },
+        {
+          "end_line": 1349,
+          "kind": "function",
+          "line": 1284,
+          "name": "fetch_arxiv_rss"
+        },
+        {
+          "end_line": 1376,
+          "kind": "function",
+          "line": 1352,
+          "name": "fetch_atom_rss_feed"
+        },
+        {
+          "end_line": 1432,
+          "kind": "function",
+          "line": 1380,
+          "name": "apply_source_watermarks"
+        }
+      ],
+      "summary": "Hardened pure-stdlib ecosystem & research collectors for `nnharness.radar` (Python 3.8+)."
+    },
+    {
+      "loc": 1379,
+      "path": "src/nnharness/radar/triage.py",
+      "public_symbols": [
+        {
+          "end_line": 109,
+          "kind": "function",
+          "line": 85,
+          "name": "parse_timestamp_utc"
+        },
+        {
+          "end_line": 150,
+          "kind": "function",
+          "line": 118,
+          "name": "sanitize_and_detect_injection"
+        },
+        {
+          "end_line": 510,
+          "kind": "function",
+          "line": 275,
+          "name": "canonicalize_items"
+        },
+        {
+          "end_line": 571,
+          "kind": "function",
+          "line": 514,
+          "name": "check_license_policy"
+        },
+        {
+          "end_line": 627,
+          "kind": "function",
+          "line": 574,
+          "name": "check_known_label_suppression"
+        },
+        {
+          "end_line": 685,
+          "kind": "function",
+          "line": 630,
+          "name": "check_anti_slop_and_starscout"
+        },
+        {
+          "end_line": 749,
+          "kind": "function",
+          "line": 688,
+          "name": "score_stage1_deterministic"
+        },
+        {
+          "end_line": 769,
+          "kind": "function",
+          "line": 762,
+          "name": "is_pinned_model_checkpoint"
+        },
+        {
+          "end_line": 872,
+          "kind": "function",
+          "line": 772,
+          "name": "score_with_llm_rubric"
+        },
+        {
+          "end_line": 893,
+          "kind": "function",
+          "line": 876,
+          "name": "parse_snooze_spec"
+        },
+        {
+          "end_line": 931,
+          "kind": "function",
+          "line": 896,
+          "name": "evaluate_snooze_triggers"
+        },
+        {
+          "end_line": 987,
+          "kind": "function",
+          "line": 934,
+          "name": "apply_decision"
+        },
+        {
+          "end_line": 1172,
+          "kind": "function",
+          "line": 991,
+          "name": "triage_items"
+        },
+        {
+          "end_line": 1198,
+          "kind": "function",
+          "line": 1176,
+          "name": "compute_cohens_kappa"
+        },
+        {
+          "end_line": 1286,
+          "kind": "function",
+          "line": 1201,
+          "name": "evaluate_gold_calibration"
+        },
+        {
+          "end_line": 1332,
+          "kind": "function",
+          "line": 1290,
+          "name": "sample_tar2_elusion"
+        },
+        {
+          "end_line": 1379,
+          "kind": "function",
+          "line": 1335,
+          "name": "compute_elusion_metrics"
+        }
+      ],
+      "summary": "Dual-stage hardened triage engine for `nnharness.radar` (Python 3.8+, pure stdlib)."
+    },
+    {
+      "loc": 298,
+      "path": "src/nnharness/reliability.py",
+      "public_symbols": [
+        {
+          "end_line": 223,
+          "kind": "function",
+          "line": 71,
+          "name": "compute_reliability_profile"
+        },
+        {
+          "end_line": 268,
+          "kind": "function",
+          "line": 226,
+          "name": "compute_study_budget"
+        },
+        {
+          "end_line": 289,
+          "kind": "function",
+          "line": 271,
+          "name": "main"
+        }
+      ],
+      "summary": "Princeton 4-Dimension / 12-Metric Agent Reliability Profile & Study Budget Ledger (`nnharness.reliability`)."
+    },
+    {
+      "loc": 851,
+      "path": "src/nnharness/rl_export.py",
+      "public_symbols": [
+        {
+          "end_line": 179,
+          "kind": "function",
+          "line": 172,
+          "name": "is_sensitive_path"
+        },
+        {
+          "end_line": 212,
+          "kind": "function",
+          "line": 193,
+          "name": "scrub_text"
+        },
+        {
+          "end_line": 236,
+          "kind": "function",
+          "line": 215,
+          "name": "scrub_unified_diff"
+        },
+        {
+          "end_line": 809,
+          "kind": "function",
+          "line": 708,
+          "name": "export_rl_dataset"
+        },
+        {
+          "end_line": 847,
+          "kind": "function",
+          "line": 812,
+          "name": "main"
+        }
+      ],
+      "summary": "Attested RLVR / SFT / DPO Trajectory & Preference-Pair Exporter (`nn export-rl`)."
+    },
+    {
+      "loc": 1099,
+      "path": "src/nnharness/scaling.py",
+      "public_symbols": [
+        {
+          "end_line": 274,
+          "kind": "function",
+          "line": 67,
+          "name": "validate_complete_scaling"
+        },
+        {
+          "end_line": 356,
+          "kind": "function",
+          "line": 308,
+          "name": "partition_params_by_geometry"
+        },
+        {
+          "end_line": 470,
+          "kind": "function",
+          "line": 361,
+          "name": "validate_dion_muon_config"
+        },
+        {
+          "end_line": 854,
+          "kind": "function",
+          "line": 686,
+          "name": "fit_scaling_law"
+        },
+        {
+          "end_line": 989,
+          "kind": "function",
+          "line": 872,
+          "name": "verify_coordinate_check"
+        },
+        {
+          "end_line": 1095,
+          "kind": "function",
+          "line": 1014,
+          "name": "main"
+        }
+      ],
+      "summary": "Depth-transferable scaling & spectral optimizer validator (`nnharness.scaling`)."
+    },
+    {
+      "loc": 843,
+      "path": "src/nnharness/score.py",
+      "public_symbols": [
+        {
+          "end_line": 369,
+          "kind": "function",
+          "line": 326,
+          "name": "check_constraints"
+        },
+        {
+          "end_line": 514,
+          "kind": "function",
+          "line": 458,
+          "name": "validate_visual_artifact"
+        },
+        {
+          "end_line": 550,
+          "kind": "function",
+          "line": 517,
+          "name": "register_visual_artifacts"
+        },
+        {
+          "end_line": 843,
+          "kind": "function",
+          "line": 553,
+          "name": "score_run"
+        }
+      ],
+      "summary": "Independent frozen-evaluator scoring (`expctl score RUN`) with Harbor-style artifact handoff"
+    },
+    {
+      "loc": 5843,
+      "path": "src/nnharness/search.py",
+      "public_symbols": [
+        {
+          "end_line": 129,
+          "kind": "class",
+          "line": 51,
+          "name": "FailureMemory"
+        },
+        {
+          "end_line": 292,
+          "kind": "class",
+          "line": 133,
+          "name": "PostStallBrancher"
+        },
+        {
+          "end_line": 415,
+          "kind": "class",
+          "line": 296,
+          "name": "MapElitesArchive"
+        },
+        {
+          "end_line": 448,
+          "kind": "class",
+          "line": 419,
+          "name": "GpuSlotPool"
+        },
+        {
+          "end_line": 452,
+          "kind": "function",
+          "line": 451,
+          "name": "code_fingerprint"
+        },
+        {
+          "end_line": 879,
+          "kind": "class",
+          "line": 476,
+          "name": "UctTreeSearch"
+        },
+        {
+          "end_line": 1147,
+          "kind": "class",
+          "line": 996,
+          "name": "NoveltyFilter"
+        },
+        {
+          "end_line": 1503,
+          "kind": "class",
+          "line": 1151,
+          "name": "BanditModelRouter"
+        },
+        {
+          "end_line": 1825,
+          "kind": "function",
+          "line": 1578,
+          "name": "extract_artifact_feedback"
+        },
+        {
+          "end_line": 1885,
+          "kind": "function",
+          "line": 1829,
+          "name": "render_dead_ends_md"
+        },
+        {
+          "end_line": 2023,
+          "kind": "function",
+          "line": 1944,
+          "name": "build_bounded_context"
+        },
+        {
+          "end_line": 2228,
+          "kind": "class",
+          "line": 2030,
+          "name": "LessonStore"
+        },
+        {
+          "end_line": 2348,
+          "kind": "class",
+          "line": 2232,
+          "name": "AsyncPlanPrefetcher"
+        },
+        {
+          "end_line": 3081,
+          "kind": "class",
+          "line": 2352,
+          "name": "ParetoArchive"
+        },
+        {
+          "end_line": 3225,
+          "kind": "class",
+          "line": 3085,
+          "name": "PowerLawCurveExtrapolator"
+        },
+        {
+          "end_line": 3466,
+          "kind": "class",
+          "line": 3226,
+          "name": "SafeHalvingScheduler"
+        },
+        {
+          "end_line": 3748,
+          "kind": "class",
+          "line": 3483,
+          "name": "MetaScratchpad"
+        },
+        {
+          "end_line": 4171,
+          "kind": "class",
+          "line": 3752,
+          "name": "AdaEvolveController"
+        },
+        {
+          "end_line": 4717,
+          "kind": "class",
+          "line": 4348,
+          "name": "ProposalScreener"
+        },
+        {
+          "end_line": 5009,
+          "kind": "class",
+          "line": 4721,
+          "name": "TpeSurrogate"
+        },
+        {
+          "end_line": 5337,
+          "kind": "class",
+          "line": 5013,
+          "name": "SemanticNoveltyFilter"
+        },
+        {
+          "end_line": 5614,
+          "kind": "class",
+          "line": 5379,
+          "name": "MetaStrategyEvolver"
+        },
+        {
+          "end_line": 5791,
+          "kind": "function",
+          "line": 5753,
+          "name": "score_with_plugin"
+        },
+        {
+          "end_line": 5843,
+          "kind": "function",
+          "line": 5794,
+          "name": "rank_candidates_with_plugin"
+        }
+      ],
+      "summary": "Bounded search topologies, negative-result memory, MAP-Elites, multi-GPU scheduling,"
+    },
+    {
+      "loc": 492,
+      "path": "src/nnharness/signing.py",
+      "public_symbols": [
+        {
+          "end_line": 57,
+          "kind": "function",
+          "line": 55,
+          "name": "ssh_keygen_available"
+        },
+        {
+          "end_line": 260,
+          "kind": "function",
+          "line": 121,
+          "name": "generate_keypair"
+        },
+        {
+          "end_line": 344,
+          "kind": "function",
+          "line": 263,
+          "name": "sign_file"
+        },
+        {
+          "end_line": 418,
+          "kind": "function",
+          "line": 347,
+          "name": "verify_signature"
+        },
+        {
+          "end_line": 488,
+          "kind": "function",
+          "line": 452,
+          "name": "main"
+        }
+      ],
+      "summary": "Zero-dependency OpenSSH Ed25519 attestation signing & verification (`ssh-keygen -Y sign` / `verify`)."
+    },
+    {
+      "loc": 997,
+      "path": "src/nnharness/sweep.py",
+      "public_symbols": [
+        {
+          "end_line": 196,
+          "kind": "function",
+          "line": 149,
+          "name": "validate_sweep_spec"
+        },
+        {
+          "end_line": 434,
+          "kind": "function",
+          "line": 401,
+          "name": "create_sweep"
+        },
+        {
+          "end_line": 526,
+          "kind": "function",
+          "line": 437,
+          "name": "ask_trial"
+        },
+        {
+          "end_line": 604,
+          "kind": "function",
+          "line": 529,
+          "name": "tell_trial"
+        },
+        {
+          "end_line": 742,
+          "kind": "function",
+          "line": 634,
+          "name": "compute_param_importance"
+        },
+        {
+          "end_line": 768,
+          "kind": "function",
+          "line": 745,
+          "name": "render_importance_svg"
+        },
+        {
+          "end_line": 824,
+          "kind": "function",
+          "line": 775,
+          "name": "get_sweep_status"
+        },
+        {
+          "end_line": 835,
+          "kind": "function",
+          "line": 827,
+          "name": "list_sweeps"
+        },
+        {
+          "end_line": 909,
+          "kind": "function",
+          "line": 838,
+          "name": "run_sweep_agent"
+        },
+        {
+          "end_line": 980,
+          "kind": "function",
+          "line": 912,
+          "name": "main"
+        }
+      ],
+      "summary": "Standalone WAL-SQLite HPO Sweep Engine with Multivariate/Conditional/Constrained TPE & condPED-ANOVA (`nnharness.sweep`)."
+    },
+    {
+      "loc": 281,
+      "path": "src/nnharness/sysmetrics.py",
+      "public_symbols": [
+        {
+          "end_line": 159,
+          "kind": "function",
+          "line": 117,
+          "name": "sample_system_snapshot"
+        },
+        {
+          "end_line": 228,
+          "kind": "class",
+          "line": 162,
+          "name": "SystemMetricsCollector"
+        },
+        {
+          "end_line": 273,
+          "kind": "function",
+          "line": 231,
+          "name": "load_system_metrics"
+        }
+      ],
+      "summary": "Zero-code background hardware & energy system metrics collector (`nnharness.sysmetrics`, Python 3.8+ stdlib)."
+    },
+    {
+      "loc": 381,
+      "path": "src/nnharness/team_sync.py",
+      "public_symbols": [
+        {
+          "end_line": 114,
+          "kind": "function",
+          "line": 59,
+          "name": "build_run_pack"
+        },
+        {
+          "end_line": 227,
+          "kind": "function",
+          "line": 153,
+          "name": "merge_run_pack"
+        },
+        {
+          "end_line": 268,
+          "kind": "function",
+          "line": 230,
+          "name": "push_to_dir_remote"
+        },
+        {
+          "end_line": 303,
+          "kind": "function",
+          "line": 271,
+          "name": "pull_from_dir_remote"
+        },
+        {
+          "end_line": 340,
+          "kind": "function",
+          "line": 306,
+          "name": "push_to_git_ref"
+        },
+        {
+          "end_line": 369,
+          "kind": "function",
+          "line": 343,
+          "name": "main"
+        }
+      ],
+      "summary": "Serverless 2-20 Engineer Team Sync with Signed Merkle-DAG, CRDT Merge & Trace-Scoped Redaction (`nnharness.team_sync`)."
+    },
+    {
+      "loc": 2452,
+      "path": "src/nnharness/telemetry.py",
+      "public_symbols": [
+        {
+          "end_line": 170,
+          "kind": "function",
+          "line": 152,
+          "name": "normalize_gpu_model"
+        },
+        {
+          "end_line": 191,
+          "kind": "function",
+          "line": 173,
+          "name": "project_gpu_hour_savings"
+        },
+        {
+          "end_line": 347,
+          "kind": "function",
+          "line": 194,
+          "name": "compute_mfu_hfu"
+        },
+        {
+          "end_line": 403,
+          "kind": "function",
+          "line": 350,
+          "name": "compute_goodput"
+        },
+        {
+          "end_line": 680,
+          "kind": "function",
+          "line": 456,
+          "name": "ingest_gpu_metrics_json"
+        },
+        {
+          "end_line": 816,
+          "kind": "function",
+          "line": 683,
+          "name": "classify_bottleneck"
+        },
+        {
+          "end_line": 937,
+          "kind": "function",
+          "line": 819,
+          "name": "detect_grad_norm_spike"
+        },
+        {
+          "end_line": 1574,
+          "kind": "function",
+          "line": 1026,
+          "name": "detect_training_pathologies"
+        },
+        {
+          "end_line": 1998,
+          "kind": "function",
+          "line": 1844,
+          "name": "plan_rollback"
+        },
+        {
+          "end_line": 2136,
+          "kind": "function",
+          "line": 2001,
+          "name": "summarize_project_telemetry"
+        },
+        {
+          "end_line": 2215,
+          "kind": "function",
+          "line": 2139,
+          "name": "main"
+        },
+        {
+          "end_line": 2264,
+          "kind": "function",
+          "line": 2218,
+          "name": "rollback_main"
+        },
+        {
+          "end_line": 2359,
+          "kind": "function",
+          "line": 2287,
+          "name": "parse_flight_recorder_dump"
+        },
+        {
+          "end_line": 2421,
+          "kind": "function",
+          "line": 2362,
+          "name": "parse_nvidia_hardware_faults"
+        },
+        {
+          "end_line": 2448,
+          "kind": "function",
+          "line": 2424,
+          "name": "verify_rollback_state_parity"
+        }
+      ],
+      "summary": "Pure-stdlib Frontier MFU/HFU/Goodput telemetry, bottleneck classifier, and pre-spike rollback (`nn mfu`, `nn rollback`)."
+    },
+    {
+      "loc": 1465,
+      "path": "src/nnharness/templates.py",
+      "public_symbols": [
+        {
+          "end_line": 90,
+          "kind": "function",
+          "line": 88,
+          "name": "list_templates"
+        },
+        {
+          "end_line": 1380,
+          "kind": "function",
+          "line": 1271,
+          "name": "init_template"
+        },
+        {
+          "end_line": 1461,
+          "kind": "function",
+          "line": 1386,
+          "name": "main"
+        }
+      ],
+      "summary": "Universal 3-minute turnkey autoresearch starter templates (`nn init --template ...`)."
+    },
+    {
+      "loc": 651,
+      "path": "src/nnharness/traces.py",
+      "public_symbols": [
+        {
+          "end_line": 146,
+          "kind": "function",
+          "line": 89,
+          "name": "record_iteration_trace"
+        },
+        {
+          "end_line": 651,
+          "kind": "function",
+          "line": 522,
+          "name": "search_traces"
+        }
+      ],
+      "summary": "Zero-leakage filesystem iteration trace archive & BM25/regex search (`nnharness.traces`)."
+    },
+    {
+      "loc": 448,
+      "path": "src/nnharness/tui.py",
+      "public_symbols": [
+        {
+          "end_line": 114,
+          "kind": "function",
+          "line": 93,
+          "name": "collect_tui_snapshot"
+        },
+        {
+          "end_line": 336,
+          "kind": "function",
+          "line": 117,
+          "name": "render_frame"
+        },
+        {
+          "end_line": 444,
+          "kind": "function",
+          "line": 381,
+          "name": "main"
+        }
+      ],
+      "summary": "Pure-Stdlib Live SSH Terminal TUI (`nn top`, Python 3.8+ zero external deps)."
+    },
+    {
+      "loc": 1334,
+      "path": "src/nnharness/vaccine.py",
+      "public_symbols": [
+        {
+          "end_line": 249,
+          "kind": "function",
+          "line": 177,
+          "name": "extract_score"
+        },
+        {
+          "end_line": 1151,
+          "kind": "function",
+          "line": 793,
+          "name": "run_grader_vaccine"
+        },
+        {
+          "end_line": 1330,
+          "kind": "function",
+          "line": 1234,
+          "name": "main"
+        }
+      ],
+      "summary": "7-Probe Ephemeral-Worktree Grader Vaccine (`nnharness.vaccine`, `nn grader-check`, Python 3.8+ stdlib only)."
+    },
+    {
+      "loc": 262,
+      "path": "src/nnharness/version.py",
+      "public_symbols": [
+        {
+          "end_line": 155,
+          "kind": "class",
+          "line": 154,
+          "name": "SchemaError"
+        },
+        {
+          "end_line": 171,
+          "kind": "function",
+          "line": 158,
+          "name": "parse_schema"
+        },
+        {
+          "end_line": 195,
+          "kind": "function",
+          "line": 174,
+          "name": "check_schema"
+        },
+        {
+          "end_line": 209,
+          "kind": "function",
+          "line": 198,
+          "name": "kit_commit"
+        },
+        {
+          "end_line": 221,
+          "kind": "function",
+          "line": 212,
+          "name": "find_kit_root"
+        },
+        {
+          "end_line": 254,
+          "kind": "function",
+          "line": 224,
+          "name": "find_kit_scripts"
+        },
+        {
+          "end_line": 262,
+          "kind": "function",
+          "line": 257,
+          "name": "ensure_scripts_on_path"
+        }
+      ],
+      "summary": "Version metadata, schema validation, and path helpers (Python 3.8+, stdlib only)."
+    },
+    {
+      "loc": 1057,
+      "path": "src/nnharness/wandb_shim.py",
+      "public_symbols": [
+        {
+          "end_line": 61,
+          "kind": "class",
+          "line": 51,
+          "name": "Settings"
+        },
+        {
+          "end_line": 164,
+          "kind": "class",
+          "line": 107,
+          "name": "AttrDict"
+        },
+        {
+          "end_line": 189,
+          "kind": "class",
+          "line": 167,
+          "name": "Table"
+        },
+        {
+          "end_line": 257,
+          "kind": "class",
+          "line": 192,
+          "name": "Histogram"
+        },
+        {
+          "end_line": 269,
+          "kind": "class",
+          "line": 260,
+          "name": "Html"
+        },
+        {
+          "end_line": 332,
+          "kind": "class",
+          "line": 272,
+          "name": "Image"
+        },
+        {
+          "end_line": 436,
+          "kind": "class",
+          "line": 377,
+          "name": "Artifact"
+        },
+        {
+          "end_line": 906,
+          "kind": "class",
+          "line": 540,
+          "name": "WandbRun"
+        },
+        {
+          "end_line": 915,
+          "kind": "function",
+          "line": 913,
+          "name": "login"
+        },
+        {
+          "end_line": 953,
+          "kind": "function",
+          "line": 918,
+          "name": "init"
+        },
+        {
+          "end_line": 959,
+          "kind": "function",
+          "line": 956,
+          "name": "log"
+        },
+        {
+          "end_line": 965,
+          "kind": "function",
+          "line": 962,
+          "name": "define_metric"
+        },
+        {
+          "end_line": 970,
+          "kind": "function",
+          "line": 968,
+          "name": "watch"
+        },
+        {
+          "end_line": 976,
+          "kind": "function",
+          "line": 973,
+          "name": "alert"
+        },
+        {
+          "end_line": 982,
+          "kind": "function",
+          "line": 979,
+          "name": "save"
+        },
+        {
+          "end_line": 988,
+          "kind": "function",
+          "line": 985,
+          "name": "log_artifact"
+        },
+        {
+          "end_line": 994,
+          "kind": "function",
+          "line": 991,
+          "name": "use_artifact"
+        },
+        {
+          "end_line": 1004,
+          "kind": "function",
+          "line": 997,
+          "name": "sweep"
+        },
+        {
+          "end_line": 1020,
+          "kind": "function",
+          "line": 1007,
+          "name": "agent"
+        },
+        {
+          "end_line": 1025,
+          "kind": "function",
+          "line": 1023,
+          "name": "finish"
+        }
+      ],
+      "summary": "Zero-dependency 1-line `wandb` drop-in compatibility shim backed by `RunLog` (`nnharness.wandb_shim`)."
+    },
+    {
+      "loc": 3432,
+      "path": "src/nnharness/webui.py",
+      "public_symbols": [
+        {
+          "end_line": 813,
+          "kind": "function",
+          "line": 582,
+          "name": "collect_dashboard_state"
+        },
+        {
+          "end_line": 916,
+          "kind": "function",
+          "line": 816,
+          "name": "collect_runs_payload"
+        },
+        {
+          "end_line": 1026,
+          "kind": "function",
+          "line": 919,
+          "name": "collect_lineage_payload"
+        },
+        {
+          "end_line": 1099,
+          "kind": "function",
+          "line": 1052,
+          "name": "collect_run_detail"
+        },
+        {
+          "end_line": 1176,
+          "kind": "function",
+          "line": 1142,
+          "name": "collect_run_curve_payload"
+        },
+        {
+          "end_line": 1254,
+          "kind": "function",
+          "line": 1200,
+          "name": "collect_compare_payload"
+        },
+        {
+          "end_line": 1282,
+          "kind": "function",
+          "line": 1257,
+          "name": "collect_traces_payload"
+        },
+        {
+          "end_line": 1303,
+          "kind": "function",
+          "line": 1285,
+          "name": "collect_query_payload"
+        },
+        {
+          "end_line": 1318,
+          "kind": "function",
+          "line": 1306,
+          "name": "collect_models_payload"
+        },
+        {
+          "end_line": 1358,
+          "kind": "function",
+          "line": 1321,
+          "name": "collect_compliance_payload"
+        },
+        {
+          "end_line": 1402,
+          "kind": "function",
+          "line": 1361,
+          "name": "collect_radar_payload"
+        },
+        {
+          "end_line": 1904,
+          "kind": "function",
+          "line": 1775,
+          "name": "collect_tables_payload"
+        },
+        {
+          "end_line": 1957,
+          "kind": "function",
+          "line": 1907,
+          "name": "collect_sysmetrics_payload"
+        },
+        {
+          "end_line": 1998,
+          "kind": "function",
+          "line": 1960,
+          "name": "collect_sweeps_payload"
+        },
+        {
+          "end_line": 2039,
+          "kind": "function",
+          "line": 2001,
+          "name": "collect_genai_traces_payload"
+        },
+        {
+          "end_line": 2092,
+          "kind": "function",
+          "line": 2066,
+          "name": "render_dashboard_html"
+        },
+        {
+          "end_line": 2248,
+          "kind": "function",
+          "line": 2219,
+          "name": "export_static_html"
+        },
+        {
+          "end_line": 2328,
+          "kind": "function",
+          "line": 2251,
+          "name": "export_static_site"
+        },
+        {
+          "end_line": 3296,
+          "kind": "function",
+          "line": 3252,
+          "name": "create_server"
+        },
+        {
+          "end_line": 3351,
+          "kind": "function",
+          "line": 3299,
+          "name": "serve_dashboard"
+        },
+        {
+          "end_line": 3428,
+          "kind": "function",
+          "line": 3354,
+          "name": "main"
+        }
+      ],
+      "summary": "Zero-dependency live local WebUI with SSE streaming & offline HTML export (`nn ui`)."
+    },
+    {
+      "loc": 168,
+      "path": "src/nnharness/winjob.py",
+      "public_symbols": [
+        {
+          "end_line": 168,
+          "kind": "class",
+          "line": 22,
+          "name": "JobObject"
+        }
+      ],
+      "summary": "Win32 Job Object process-tree containment for native Windows (Python 3.8+, stdlib only)."
+    },
+    {
+      "loc": 4527,
+      "path": ".claude/hooks/nn_guard.py",
+      "public_symbols": [
+        {
+          "end_line": 268,
+          "kind": "function",
+          "line": 248,
+          "name": "recursive_re"
+        },
+        {
+          "end_line": 894,
+          "kind": "function",
+          "line": 893,
+          "name": "harness_patterns"
+        },
+        {
+          "end_line": 908,
+          "kind": "function",
+          "line": 897,
+          "name": "ended_run_name"
+        },
+        {
+          "end_line": 929,
+          "kind": "function",
+          "line": 911,
+          "name": "forged_run_write"
+        },
+        {
+          "end_line": 986,
+          "kind": "function",
+          "line": 932,
+          "name": "py_mod_kind"
+        },
+        {
+          "end_line": 993,
+          "kind": "function",
+          "line": 989,
+          "name": "hits_credential"
+        },
+        {
+          "end_line": 1000,
+          "kind": "function",
+          "line": 996,
+          "name": "hits_signing_key"
+        },
+        {
+          "end_line": 1220,
+          "kind": "class",
+          "line": 1219,
+          "name": "Unreadable"
+        },
+        {
+          "end_line": 1256,
+          "kind": "function",
+          "line": 1235,
+          "name": "load"
+        },
+        {
+          "end_line": 1297,
+          "kind": "function",
+          "line": 1260,
+          "name": "glob_re"
+        },
+        {
+          "end_line": 1302,
+          "kind": "function",
+          "line": 1300,
+          "name": "norm_pattern"
+        },
+        {
+          "end_line": 1316,
+          "kind": "function",
+          "line": 1305,
+          "name": "matches"
+        },
+        {
+          "end_line": 1337,
+          "kind": "function",
+          "line": 1319,
+          "name": "fragments"
+        },
+        {
+          "end_line": 1352,
+          "kind": "function",
+          "line": 1340,
+          "name": "sealed_parents"
+        },
+        {
+          "end_line": 1370,
+          "kind": "function",
+          "line": 1355,
+          "name": "sweeps_sealed"
+        },
+        {
+          "end_line": 1378,
+          "kind": "function",
+          "line": 1373,
+          "name": "under"
+        },
+        {
+          "end_line": 1395,
+          "kind": "function",
+          "line": 1382,
+          "name": "braces"
+        },
+        {
+          "end_line": 1405,
+          "kind": "function",
+          "line": 1398,
+          "name": "rg_glob"
+        },
+        {
+          "end_line": 1429,
+          "kind": "function",
+          "line": 1408,
+          "name": "find_globs"
+        },
+        {
+          "end_line": 1458,
+          "kind": "function",
+          "line": 1432,
+          "name": "file_filters"
+        },
+        {
+          "end_line": 1464,
+          "kind": "function",
+          "line": 1461,
+          "name": "type_exts"
+        },
+        {
+          "end_line": 1483,
+          "kind": "function",
+          "line": 1467,
+          "name": "search_args"
+        },
+        {
+          "end_line": 1507,
+          "kind": "function",
+          "line": 1486,
+          "name": "passes"
+        },
+        {
+          "end_line": 1524,
+          "kind": "function",
+          "line": 1516,
+          "name": "git_ignored"
+        },
+        {
+          "end_line": 1539,
+          "kind": "function",
+          "line": 1528,
+          "name": "taken_back"
+        },
+        {
+          "end_line": 1549,
+          "kind": "function",
+          "line": 1543,
+          "name": "let_in"
+        },
+        {
+          "end_line": 1565,
+          "kind": "function",
+          "line": 1553,
+          "name": "rg_config"
+        },
+        {
+          "end_line": 1578,
+          "kind": "function",
+          "line": 1568,
+          "name": "there"
+        },
+        {
+          "end_line": 1588,
+          "kind": "function",
+          "line": 1581,
+          "name": "walk"
+        },
+        {
+          "end_line": 1695,
+          "kind": "function",
+          "line": 1591,
+          "name": "reaches_sealed"
+        },
+        {
+          "end_line": 1718,
+          "kind": "function",
+          "line": 1698,
+          "name": "below"
+        },
+        {
+          "end_line": 1727,
+          "kind": "function",
+          "line": 1721,
+          "name": "searched"
+        },
+        {
+          "end_line": 1813,
+          "kind": "function",
+          "line": 1812,
+          "name": "lex"
+        },
+        {
+          "end_line": 1836,
+          "kind": "function",
+          "line": 1816,
+          "name": "front"
+        },
+        {
+          "end_line": 1893,
+          "kind": "function",
+          "line": 1839,
+          "name": "own_signs"
+        },
+        {
+          "end_line": 1962,
+          "kind": "function",
+          "line": 1896,
+          "name": "eval_words"
+        },
+        {
+          "end_line": 2000,
+          "kind": "function",
+          "line": 1965,
+          "name": "git_runs"
+        },
+        {
+          "end_line": 2036,
+          "kind": "function",
+          "line": 2003,
+          "name": "wild"
+        },
+        {
+          "end_line": 2063,
+          "kind": "function",
+          "line": 2039,
+          "name": "uncommented"
+        },
+        {
+          "end_line": 2109,
+          "kind": "function",
+          "line": 2074,
+          "name": "unquoted_bodies"
+        },
+        {
+          "end_line": 2197,
+          "kind": "function",
+          "line": 2112,
+          "name": "named"
+        },
+        {
+          "end_line": 2205,
+          "kind": "function",
+          "line": 2200,
+          "name": "ps_joined"
+        },
+        {
+          "end_line": 2384,
+          "kind": "function",
+          "line": 2208,
+          "name": "readings"
+        },
+        {
+          "end_line": 2407,
+          "kind": "function",
+          "line": 2387,
+          "name": "runs_notes"
+        },
+        {
+          "end_line": 2424,
+          "kind": "function",
+          "line": 2410,
+          "name": "decodes_into_line"
+        },
+        {
+          "end_line": 2433,
+          "kind": "function",
+          "line": 2427,
+          "name": "decoded"
+        },
+        {
+          "end_line": 2439,
+          "kind": "function",
+          "line": 2436,
+          "name": "out_words"
+        },
+        {
+          "end_line": 2460,
+          "kind": "function",
+          "line": 2442,
+          "name": "unpacks"
+        },
+        {
+          "end_line": 2477,
+          "kind": "function",
+          "line": 2463,
+          "name": "py_unpacks"
+        },
+        {
+          "end_line": 2517,
+          "kind": "function",
+          "line": 2480,
+          "name": "saves"
+        },
+        {
+          "end_line": 2542,
+          "kind": "function",
+          "line": 2520,
+          "name": "closes"
+        },
+        {
+          "end_line": 2592,
+          "kind": "function",
+          "line": 2545,
+          "name": "spliced"
+        },
+        {
+          "end_line": 2617,
+          "kind": "function",
+          "line": 2599,
+          "name": "run_vars"
+        },
+        {
+          "end_line": 2739,
+          "kind": "function",
+          "line": 2620,
+          "name": "inner_code"
+        },
+        {
+          "end_line": 2822,
+          "kind": "function",
+          "line": 2746,
+          "name": "joined"
+        },
+        {
+          "end_line": 2838,
+          "kind": "function",
+          "line": 2825,
+          "name": "strings"
+        },
+        {
+          "end_line": 2854,
+          "kind": "function",
+          "line": 2841,
+          "name": "shell_tokens"
+        },
+        {
+          "end_line": 2863,
+          "kind": "function",
+          "line": 2857,
+          "name": "winpath"
+        },
+        {
+          "end_line": 2878,
+          "kind": "function",
+          "line": 2866,
+          "name": "find_root"
+        },
+        {
+          "end_line": 2883,
+          "kind": "function",
+          "line": 2881,
+          "name": "git_top"
+        }
+      ],
+      "summary": "Tool-call guard for the nn-training harness (stdlib only). One rule set for Claude Code, Codex and Cursor."
+    },
+    {
+      "loc": 201,
+      "path": ".claude/hooks/nn_posttool.py",
+      "public_symbols": [
+        {
+          "end_line": 178,
+          "kind": "function",
+          "line": 106,
+          "name": "main"
+        }
+      ],
+      "summary": "PostToolUse tripwire hook for the nn-training harness (stdlib only, <20 ms target)."
+    },
+    {
+      "loc": 30,
+      "path": ".claude/hooks/nn_readonly.py",
+      "public_symbols": [],
+      "summary": "Hook for the read-only subagents (experiment-reviewer, run-analyst): the guard's read-only rules alone."
+    },
+    {
+      "loc": 213,
+      "path": ".claude/hooks/nn_session_status.py",
+      "public_symbols": [
+        {
+          "end_line": 209,
+          "kind": "function",
+          "line": 140,
+          "name": "main"
+        }
+      ],
+      "summary": "Session-start hook for the nn-training harness (stdlib only)."
+    },
+    {
+      "loc": 139,
+      "path": ".claude/hooks/nn_statusline.py",
+      "public_symbols": [
+        {
+          "end_line": 23,
+          "kind": "function",
+          "line": 17,
+          "name": "fmt_secs"
+        },
+        {
+          "end_line": 45,
+          "kind": "function",
+          "line": 26,
+          "name": "alive"
+        },
+        {
+          "end_line": 58,
+          "kind": "function",
+          "line": 48,
+          "name": "read"
+        },
+        {
+          "end_line": 131,
+          "kind": "function",
+          "line": 61,
+          "name": "main"
+        }
+      ],
+      "summary": "Optional Claude Code status line for the nn-training harness (stdlib only, fast)."
+    },
+    {
+      "loc": 5374,
+      "path": ".claude/skills/nn-training/scripts/expctl.py",
+      "public_symbols": [
+        {
+          "end_line": 282,
+          "kind": "function",
+          "line": 281,
+          "name": "now"
+        },
+        {
+          "end_line": 288,
+          "kind": "function",
+          "line": 285,
+          "name": "iso"
+        },
+        {
+          "end_line": 292,
+          "kind": "function",
+          "line": 291,
+          "name": "is_num"
+        },
+        {
+          "end_line": 299,
+          "kind": "function",
+          "line": 295,
+          "name": "finite"
+        },
+        {
+          "end_line": 314,
+          "kind": "function",
+          "line": 302,
+          "name": "clean"
+        },
+        {
+          "end_line": 330,
+          "kind": "function",
+          "line": 317,
+          "name": "fmt_secs"
+        },
+        {
+          "end_line": 338,
+          "kind": "function",
+          "line": 333,
+          "name": "fmt_val"
+        },
+        {
+          "end_line": 344,
+          "kind": "function",
+          "line": 341,
+          "name": "py_cmd"
+        },
+        {
+          "end_line": 371,
+          "kind": "function",
+          "line": 347,
+          "name": "in_env"
+        },
+        {
+          "end_line": 396,
+          "kind": "function",
+          "line": 374,
+          "name": "startable"
+        },
+        {
+          "end_line": 453,
+          "kind": "function",
+          "line": 404,
+          "name": "batch_split"
+        },
+        {
+          "end_line": 468,
+          "kind": "function",
+          "line": 456,
+          "name": "read_json"
+        },
+        {
+          "end_line": 494,
+          "kind": "function",
+          "line": 471,
+          "name": "write_json_atomic"
+        },
+        {
+          "end_line": 504,
+          "kind": "function",
+          "line": 497,
+          "name": "deep_merge"
+        },
+        {
+          "end_line": 520,
+          "kind": "function",
+          "line": 507,
+          "name": "find_root"
+        },
+        {
+          "end_line": 537,
+          "kind": "function",
+          "line": 523,
+          "name": "load_config"
+        },
+        {
+          "end_line": 544,
+          "kind": "function",
+          "line": 540,
+          "name": "rel_to"
+        },
+        {
+          "end_line": 555,
+          "kind": "function",
+          "line": 547,
+          "name": "tail_bytes"
+        },
+        {
+          "end_line": 574,
+          "kind": "function",
+          "line": 558,
+          "name": "ledger_rows"
+        },
+        {
+          "end_line": 602,
+          "kind": "function",
+          "line": 586,
+          "name": "log_reason"
+        },
+        {
+          "end_line": 641,
+          "kind": "function",
+          "line": 607,
+          "name": "pid_alive"
+        },
+        {
+          "end_line": 708,
+          "kind": "function",
+          "line": 679,
+          "name": "proc_start_time"
+        },
+        {
+          "end_line": 750,
+          "kind": "function",
+          "line": 739,
+          "name": "proc_key"
+        },
+        {
+          "end_line": 764,
+          "kind": "function",
+          "line": 753,
+          "name": "same_process"
+        },
+        {
+          "end_line": 785,
+          "kind": "function",
+          "line": 767,
+          "name": "born_after"
+        },
+        {
+          "end_line": 798,
+          "kind": "function",
+          "line": 788,
+          "name": "proc_words"
+        },
+        {
+          "end_line": 817,
+          "kind": "function",
+          "line": 801,
+          "name": "holds_open"
+        },
+        {
+          "end_line": 856,
+          "kind": "function",
+          "line": 839,
+          "name": "proc_parent"
+        },
+        {
+          "end_line": 876,
+          "kind": "function",
+          "line": 859,
+          "name": "ancestors"
+        },
+        {
+          "end_line": 884,
+          "kind": "function",
+          "line": 879,
+          "name": "exit_text"
+        },
+        {
+          "end_line": 903,
+          "kind": "function",
+          "line": 887,
+          "name": "signal_leader"
+        },
+        {
+          "end_line": 923,
+          "kind": "function",
+          "line": 906,
+          "name": "signal_group"
+        },
+        {
+          "end_line": 970,
+          "kind": "function",
+          "line": 928,
+          "name": "gpu_info"
+        },
+        {
+          "end_line": 981,
+          "kind": "function",
+          "line": 973,
+          "name": "disk_free"
+        },
+        {
+          "end_line": 997,
+          "kind": "function",
+          "line": 990,
+          "name": "run_git"
+        },
+        {
+          "end_line": 1060,
+          "kind": "function",
+          "line": 1028,
+          "name": "path_matches"
+        },
+        {
+          "end_line": 1084,
+          "kind": "function",
+          "line": 1063,
+          "name": "in_project"
+        },
+        {
+          "end_line": 1099,
+          "kind": "function",
+          "line": 1087,
+          "name": "sealed_links"
+        },
+        {
+          "end_line": 1112,
+          "kind": "function",
+          "line": 1102,
+          "name": "places"
+        },
+        {
+          "end_line": 1136,
+          "kind": "function",
+          "line": 1115,
+          "name": "sealed_inside"
+        },
+        {
+          "end_line": 1162,
+          "kind": "function",
+          "line": 1152,
+          "name": "optuna_storage_file"
+        },
+        {
+          "end_line": 1179,
+          "kind": "function",
+          "line": 1165,
+          "name": "excluded_from_provenance"
+        },
+        {
+          "end_line": 1214,
+          "kind": "function",
+          "line": 1184,
+          "name": "source_files"
+        },
+        {
+          "end_line": 1238,
+          "kind": "function",
+          "line": 1217,
+          "name": "files_matching"
+        },
+        {
+          "end_line": 1250,
+          "kind": "function",
+          "line": 1241,
+          "name": "finder_file"
+        },
+        {
+          "end_line": 1266,
+          "kind": "function",
+          "line": 1253,
+          "name": "file_digest"
+        },
+        {
+          "end_line": 1291,
+          "kind": "function",
+          "line": 1269,
+          "name": "hash_files"
+        },
+        {
+          "end_line": 1310,
+          "kind": "function",
+          "line": 1294,
+          "name": "provenance"
+        },
+        {
+          "end_line": 1368,
+          "kind": "function",
+          "line": 1317,
+          "name": "frozen_state"
+        },
+        {
+          "end_line": 1431,
+          "kind": "function",
+          "line": 1379,
+          "name": "make_snapshot"
+        },
+        {
+          "end_line": 1518,
+          "kind": "function",
+          "line": 1515,
+          "name": "normalize_state"
+        },
+        {
+          "end_line": 1522,
+          "kind": "function",
+          "line": 1521,
+          "name": "runs_root"
+        },
+        {
+          "end_line": 1539,
+          "kind": "function",
+          "line": 1528,
+          "name": "list_run_dirs"
+        },
+        {
+          "end_line": 1565,
+          "kind": "function",
+          "line": 1542,
+          "name": "metric_for"
+        },
+        {
+          "end_line": 1787,
+          "kind": "function",
+          "line": 1580,
+          "name": "load_run"
+        },
+        {
+          "end_line": 1802,
+          "kind": "function",
+          "line": 1790,
+          "name": "load_run_safe"
+        },
+        {
+          "end_line": 1807,
+          "kind": "class",
+          "line": 1805,
+          "name": "Runs"
+        },
+        {
+          "end_line": 1815,
+          "kind": "function",
+          "line": 1810,
+          "name": "scan"
+        },
+        {
+          "end_line": 1824,
+          "kind": "function",
+          "line": 1818,
+          "name": "not_read"
+        },
+        {
+          "end_line": 1858,
+          "kind": "function",
+          "line": 1827,
+          "name": "resolve_run"
+        }
+      ],
+      "summary": "expctl - experiment control for the nn-training harness."
+    },
+    {
+      "loc": 5583,
+      "path": ".claude/skills/nn-training/scripts/nnloop.py",
+      "public_symbols": [
+        {
+          "end_line": 100,
+          "kind": "class",
+          "line": 99,
+          "name": "Stop"
+        },
+        {
+          "end_line": 105,
+          "kind": "function",
+          "line": 103,
+          "name": "fail"
+        },
+        {
+          "end_line": 125,
+          "kind": "function",
+          "line": 108,
+          "name": "parse_gpu_ids"
+        },
+        {
+          "end_line": 240,
+          "kind": "function",
+          "line": 202,
+          "name": "estimate_token_cost_usd"
+        },
+        {
+          "end_line": 265,
+          "kind": "function",
+          "line": 243,
+          "name": "check_model_snapshot_drift"
+        },
+        {
+          "end_line": 335,
+          "kind": "function",
+          "line": 300,
+          "name": "parse_claude"
+        },
+        {
+          "end_line": 356,
+          "kind": "function",
+          "line": 338,
+          "name": "paid_usage"
+        },
+        {
+          "end_line": 393,
+          "kind": "function",
+          "line": 359,
+          "name": "parse_codex"
+        },
+        {
+          "end_line": 410,
+          "kind": "function",
+          "line": 396,
+          "name": "parse_cursor"
+        },
+        {
+          "end_line": 468,
+          "kind": "function",
+          "line": 413,
+          "name": "parse_agy"
+        },
+        {
+          "end_line": 523,
+          "kind": "function",
+          "line": 471,
+          "name": "parse_gemini"
+        },
+        {
+          "end_line": 534,
+          "kind": "function",
+          "line": 526,
+          "name": "parse_agent_spec"
+        },
+        {
+          "end_line": 568,
+          "kind": "function",
+          "line": 537,
+          "name": "validate_agy_options"
+        },
+        {
+          "end_line": 646,
+          "kind": "function",
+          "line": 589,
+          "name": "agent_argv"
+        },
+        {
+          "end_line": 662,
+          "kind": "function",
+          "line": 657,
+          "name": "git"
+        },
+        {
+          "end_line": 676,
+          "kind": "function",
+          "line": 665,
+          "name": "kill_tree"
+        },
+        {
+          "end_line": 689,
+          "kind": "function",
+          "line": 687,
+          "name": "gpu_names"
+        },
+        {
+          "end_line": 697,
+          "kind": "function",
+          "line": 692,
+          "name": "gpu_label"
+        },
+        {
+          "end_line": 702,
+          "kind": "function",
+          "line": 700,
+          "name": "write_text"
+        },
+        {
+          "end_line": 706,
+          "kind": "function",
+          "line": 705,
+          "name": "literal"
+        },
+        {
+          "end_line": 727,
+          "kind": "function",
+          "line": 722,
+          "name": "protected_files"
+        },
+        {
+          "end_line": 749,
+          "kind": "function",
+          "line": 730,
+          "name": "tool_inputs"
+        },
+        {
+          "end_line": 764,
+          "kind": "function",
+          "line": 756,
+          "name": "ends_sha"
+        },
+        {
+          "end_line": 787,
+          "kind": "function",
+          "line": 767,
+          "name": "file_sha"
+        },
+        {
+          "end_line": 798,
+          "kind": "function",
+          "line": 790,
+          "name": "last_json"
+        },
+        {
+          "end_line": 812,
+          "kind": "function",
+          "line": 801,
+          "name": "ledger_cut"
+        },
+        {
+          "end_line": 823,
+          "kind": "function",
+          "line": 815,
+          "name": "both_ends"
+        },
+        {
+          "end_line": 829,
+          "kind": "function",
+          "line": 826,
+          "name": "score_of"
+        },
+        {
+          "end_line": 849,
+          "kind": "function",
+          "line": 840,
+          "name": "shifted"
+        },
+        {
+          "end_line": 865,
+          "kind": "function",
+          "line": 852,
+          "name": "shifted_text"
+        },
+        {
+          "end_line": 872,
+          "kind": "function",
+          "line": 868,
+          "name": "read_text"
+        },
+        {
+          "end_line": 878,
+          "kind": "function",
+          "line": 875,
+          "name": "linked"
+        },
+        {
+          "end_line": 889,
+          "kind": "function",
+          "line": 886,
+          "name": "setting"
+        },
+        {
+          "end_line": 908,
+          "kind": "function",
+          "line": 892,
+          "name": "search_space"
+        },
+        {
+          "end_line": 931,
+          "kind": "function",
+          "line": 911,
+          "name": "draws"
+        },
+        {
+          "end_line": 952,
+          "kind": "function",
+          "line": 937,
+          "name": "t_mult"
+        },
+        {
+          "end_line": 4920,
+          "kind": "class",
+          "line": 1085,
+          "name": "Campaign"
+        },
+        {
+          "end_line": 4934,
+          "kind": "function",
+          "line": 4925,
+          "name": "batch_args"
+        },
+        {
+          "end_line": 5193,
+          "kind": "function",
+          "line": 4937,
+          "name": "preflight"
+        },
+        {
+          "end_line": 5204,
+          "kind": "function",
+          "line": 5196,
+          "name": "campaign_alive"
+        },
+        {
+          "end_line": 5418,
+          "kind": "function",
+          "line": 5207,
+          "name": "cmd_run"
+        },
+        {
+          "end_line": 5470,
+          "kind": "function",
+          "line": 5421,
+          "name": "cmd_status"
+        },
+        {
+          "end_line": 5480,
+          "kind": "function",
+          "line": 5473,
+          "name": "cmd_stop"
+        },
+        {
+          "end_line": 5579,
+          "kind": "function",
+          "line": 5483,
+          "name": "main"
+        }
+      ],
+      "summary": "nnloop - unattended research loop of the nn-training harness (stdlib only, opt-in)."
+    },
+    {
+      "loc": 2241,
+      "path": ".claude/skills/nn-training/scripts/nnremote.py",
+      "public_symbols": [
+        {
+          "end_line": 72,
+          "kind": "class",
+          "line": 71,
+          "name": "Refuse"
+        },
+        {
+          "end_line": 76,
+          "kind": "class",
+          "line": 75,
+          "name": "Transport"
+        },
+        {
+          "end_line": 80,
+          "kind": "class",
+          "line": 79,
+          "name": "Unreachable"
+        },
+        {
+          "end_line": 90,
+          "kind": "function",
+          "line": 86,
+          "name": "quiet"
+        },
+        {
+          "end_line": 96,
+          "kind": "function",
+          "line": 93,
+          "name": "own_grace"
+        },
+        {
+          "end_line": 109,
+          "kind": "function",
+          "line": 99,
+          "name": "settings"
+        },
+        {
+          "end_line": 118,
+          "kind": "function",
+          "line": 117,
+          "name": "legacy_ledger_path"
+        },
+        {
+          "end_line": 128,
+          "kind": "function",
+          "line": 121,
+          "name": "ledger_path"
+        },
+        {
+          "end_line": 156,
+          "kind": "function",
+          "line": 131,
+          "name": "ledger"
+        },
+        {
+          "end_line": 171,
+          "kind": "function",
+          "line": 159,
+          "name": "committed"
+        },
+        {
+          "end_line": 213,
+          "kind": "function",
+          "line": 175,
+          "name": "booking"
+        },
+        {
+          "end_line": 219,
+          "kind": "function",
+          "line": 216,
+          "name": "book"
+        },
+        {
+          "end_line": 231,
+          "kind": "function",
+          "line": 222,
+          "name": "settle_run"
+        },
+        {
+          "end_line": 315,
+          "kind": "function",
+          "line": 271,
+          "name": "hourly_rate"
+        },
+        {
+          "end_line": 361,
+          "kind": "function",
+          "line": 318,
+          "name": "reserve"
+        },
+        {
+          "end_line": 374,
+          "kind": "function",
+          "line": 372,
+          "name": "held_back"
+        },
+        {
+          "end_line": 393,
+          "kind": "function",
+          "line": 377,
+          "name": "bundle"
+        },
+        {
+          "end_line": 414,
+          "kind": "function",
+          "line": 396,
+          "name": "below"
+        },
+        {
+          "end_line": 422,
+          "kind": "function",
+          "line": 417,
+          "name": "fits"
+        },
+        {
+          "end_line": 433,
+          "kind": "function",
+          "line": 425,
+          "name": "write_tar"
+        },
+        {
+          "end_line": 478,
+          "kind": "function",
+          "line": 470,
+          "name": "digest"
+        },
+        {
+          "end_line": 485,
+          "kind": "function",
+          "line": 481,
+          "name": "safe"
+        },
+        {
+          "end_line": 509,
+          "kind": "function",
+          "line": 488,
+          "name": "extract"
+        },
+        {
+          "end_line": 522,
+          "kind": "function",
+          "line": 512,
+          "name": "complete"
+        },
+        {
+          "end_line": 539,
+          "kind": "function",
+          "line": 525,
+          "name": "run_args"
+        },
+        {
+          "end_line": 610,
+          "kind": "class",
+          "line": 544,
+          "name": "Ssh"
+        },
+        {
+          "end_line": 705,
+          "kind": "class",
+          "line": 613,
+          "name": "HfJobs"
+        },
+        {
+          "end_line": 1339,
+          "kind": "class",
+          "line": 789,
+          "name": "Slurm"
+        },
+        {
+          "end_line": 1361,
+          "kind": "function",
+          "line": 1346,
+          "name": "get_driver"
+        },
+        {
+          "end_line": 1370,
+          "kind": "function",
+          "line": 1366,
+          "name": "spawn_controller"
+        },
+        {
+          "end_line": 1461,
+          "kind": "function",
+          "line": 1373,
+          "name": "start_run"
+        },
+        {
+          "end_line": 1553,
+          "kind": "function",
+          "line": 1464,
+          "name": "follow"
+        },
+        {
+          "end_line": 1561,
+          "kind": "function",
+          "line": 1556,
+          "name": "used_s"
+        },
+        {
+          "end_line": 1581,
+          "kind": "function",
+          "line": 1564,
+          "name": "after_run"
+        },
+        {
+          "end_line": 1657,
+          "kind": "function",
+          "line": 1584,
+          "name": "finish"
+        },
+        {
+          "end_line": 1726,
+          "kind": "function",
+          "line": 1660,
+          "name": "op_control"
+        },
+        {
+          "end_line": 1738,
+          "kind": "function",
+          "line": 1734,
+          "name": "files_in"
+        },
+        {
+          "end_line": 1770,
+          "kind": "function",
+          "line": 1741,
+          "name": "copy_out"
+        },
+        {
+          "end_line": 1916,
+          "kind": "function",
+          "line": 1829,
+          "name": "op_run"
+        },
+        {
+          "end_line": 1932,
+          "kind": "function",
+          "line": 1919,
+          "name": "op_start"
+        },
+        {
+          "end_line": 1963,
+          "kind": "function",
+          "line": 1935,
+          "name": "op_pack"
+        },
+        {
+          "end_line": 1984,
+          "kind": "function",
+          "line": 1968,
+          "name": "report"
+        },
+        {
+          "end_line": 1997,
+          "kind": "function",
+          "line": 1987,
+          "name": "cmd_launch"
+        },
+        {
+          "end_line": 2019,
+          "kind": "function",
+          "line": 2010,
+          "name": "cmd_resume"
+        },
+        {
+          "end_line": 2053,
+          "kind": "function",
+          "line": 2022,
+          "name": "cmd_attach"
+        },
+        {
+          "end_line": 2149,
+          "kind": "function",
+          "line": 2118,
+          "name": "cmd_dry_run"
+        },
+        {
+          "end_line": 2164,
+          "kind": "function",
+          "line": 2152,
+          "name": "cmd_status"
+        },
+        {
+          "end_line": 2237,
+          "kind": "function",
+          "line": 2167,
+          "name": "main"
+        }
+      ],
+      "summary": "nnremote - run an expctl run on a remote or rented GPU machine (stdlib only; optional, off until configured)."
+    },
+    {
+      "loc": 1552,
+      "path": ".claude/skills/nn-training/scripts/runlog.py",
+      "public_symbols": [
+        {
+          "end_line": 1097,
+          "kind": "class",
+          "line": 301,
+          "name": "RunLog"
+        },
+        {
+          "end_line": 1184,
+          "kind": "function",
+          "line": 1115,
+          "name": "hf_callback"
+        },
+        {
+          "end_line": 1269,
+          "kind": "function",
+          "line": 1187,
+          "name": "lightning_callback"
+        },
+        {
+          "end_line": 1535,
+          "kind": "function",
+          "line": 1356,
+          "name": "preflight_check"
+        },
+        {
+          "end_line": 1552,
+          "kind": "function",
+          "line": 1538,
+          "name": "stateful_resume_check"
+        }
+      ],
+      "summary": "runlog - tiny run logger for the nn-training harness (stdlib only; torch optional)."
+    }
+  ],
+  "recipes": [
+    "autokernel",
+    "autoresearch",
+    "cloud-drivers",
+    "cluster",
+    "flora-floodgates",
+    "gepa",
+    "harbor",
+    "mlebench",
+    "mlx",
+    "posttrainbench",
+    "pretrain",
+    "rlvr",
+    "tabular-ts"
+  ],
+  "schema": "nnharness.harness_handbook/v1",
+  "schema_version": 7,
+  "version": "9.0.0"
+}

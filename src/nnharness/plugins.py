@@ -1,12 +1,13 @@
 """Security-allowlisted Plugin & Extension Registry (`nnharness.plugins`, Python 3.8+ pure stdlib).
 
-Supports 6 extension groups via `importlib.metadata.entry_points` (with a Python 3.8-3.12 shim):
+Supports 7 extension groups via `importlib.metadata.entry_points` (with a Python 3.8-3.12 shim):
   - `nnharness.drivers`
   - `nnharness.mirrors`
   - `nnharness.eval_importers`
   - `nnharness.alert_rules`
   - `nnharness.search_scorers`
   - `nnharness.lineage_exporters`
+  - `nnharness.sandbox_providers`
 
 Fail-Closed Security Invariant:
   1. NEVER auto-imports or executes files from the project workspace (`root`).
@@ -32,7 +33,7 @@ from .version import VERSION
 
 SCHEMA_PLUGINS = "nnharness.plugin/v1"
 
-PLUGIN_GROUPS: Tuple[str, ...] = (
+CORE_PLUGIN_GROUPS: Tuple[str, ...] = (
     "nnharness.drivers",
     "nnharness.mirrors",
     "nnharness.eval_importers",
@@ -40,6 +41,13 @@ PLUGIN_GROUPS: Tuple[str, ...] = (
     "nnharness.search_scorers",
     "nnharness.lineage_exporters",
 )
+
+PLUGIN_GROUPS: Tuple[str, ...] = CORE_PLUGIN_GROUPS + (
+    "nnharness.sandbox_providers",
+)
+
+CORE_EXTENSION_GROUPS: Tuple[str, ...] = CORE_PLUGIN_GROUPS
+EXTENSION_GROUPS: Tuple[str, ...] = PLUGIN_GROUPS
 
 _PLUGIN_GROUP_SET = frozenset(PLUGIN_GROUPS)
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -264,6 +272,14 @@ def list_allowed_plugins(root: Path) -> List[Dict[str, Any]]:
     return [dict(e) for e in entries]
 
 
+def list_allowed_plugins_for_group(root: Path, group: str) -> List[Dict[str, Any]]:
+    """Return valid allowlisted plugin descriptors in `group` from `.claude/nn-training.json` (zero imports)."""
+    g = str(group or "").strip()
+    if g not in _PLUGIN_GROUP_SET:
+        raise PluginSecurityError(f"Unsupported plugin group {g!r}; allowed: {', '.join(PLUGIN_GROUPS)}")
+    return [e for e in list_allowed_plugins(root) if e.get("group") == g and e.get("valid")]
+
+
 def _verify_plugin_entry(
     root_p: Path,
     entry: Dict[str, Any],
@@ -429,7 +445,7 @@ def audit_plugins(
     entry_points_override: Optional[Dict[str, Sequence[Any]]] = None,
     search_paths: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    """Audit all allowlisted and installed plugin entry points across the 6 groups (zero execution)."""
+    """Audit all allowlisted and installed plugin entry points across all 7 groups (zero execution)."""
     root_p = Path(root).resolve()
     cfg = load_config(root_p)
     entries, parse_errs = _normalize_allowlist(cfg.get("allowed_plugins"))

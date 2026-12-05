@@ -444,7 +444,8 @@ def analyze_campaign_cache(root: Path, cfg: Optional[Dict[str, Any]] = None) -> 
     """Scan campaign `cache-pacing.json` / `state.json` / `ledger.jsonl` for cache TTL & compaction health."""
     root = Path(root).resolve()
     cfg_eff = cfg if isinstance(cfg, dict) else load_config(root)
-    lcfg = cfg_eff.get("loop") if isinstance(cfg_eff.get("loop"), dict) else {}
+    lcfg_raw = cfg_eff.get("loop")
+    lcfg: Dict[str, Any] = lcfg_raw if isinstance(lcfg_raw, dict) else {}
     default_ttl = _finite_float(cfg_eff.get("cache_ttl_s") or lcfg.get("cache_ttl_s") or 280.0, 280.0, min_val=1.0, max_val=86400.0)
     default_rotate = _safe_int(cfg_eff.get("handoff_every") or lcfg.get("handoff_every") or 18, 18, min_val=1)
 
@@ -485,7 +486,8 @@ def analyze_campaign_cache(root: Path, cfg: Optional[Dict[str, Any]] = None) -> 
                         summary = dict(cp_st)
                 else:
                     # Lightweight inference from state.json counters / ledger.jsonl when no cache-pacing.json exists
-                    counters = st.get("counters") if isinstance(st.get("counters"), dict) else {}
+                    counters_raw = st.get("counters")
+                    counters: Dict[str, Any] = counters_raw if isinstance(counters_raw, dict) else {}
                     sessions = _safe_int(counters.get("sessions"), 0, min_val=0)
                     if sessions > 0:
                         rot_lim = _safe_int(st.get("handoff_every") or default_rotate, default_rotate, min_val=1)
@@ -526,7 +528,7 @@ def analyze_campaign_cache(root: Path, cfg: Optional[Dict[str, Any]] = None) -> 
             pen = _finite_float(summary.get("total_miss_penalty_usd"), 0.0, min_val=0.0)
             p_breaks = _safe_int(summary.get("prefix_breaks"), 0, min_val=0)
             m_psr = summary.get("mean_prefix_stable_ratio")
-            if _is_finite_num(m_psr):
+            if m_psr is not None and _is_finite_num(m_psr):
                 psr_means.append(max(0.0, min(1.0, float(m_psr))))
             comp_risk = bool(summary.get("compaction_risk") or summary.get("should_rotate"))
 

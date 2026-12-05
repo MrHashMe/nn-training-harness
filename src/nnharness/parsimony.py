@@ -76,9 +76,9 @@ def _python_ast_metrics(text: str) -> Dict[str, Any]:
             and node.names[0].name == "annotations"
         ):
             skip_node_ids.add(id(node))
-            ln = getattr(node, "lineno", None)
-            if ln is not None:
-                skip_lines.add(ln)
+            imp_ln = getattr(node, "lineno", None)
+            if imp_ln is not None:
+                skip_lines.add(imp_ln)
         # Skip type annotations on arguments, return values, and annotated assignments
         if isinstance(node, ast.arg) and node.annotation is not None:
             skip_node_ids.add(id(node.annotation))

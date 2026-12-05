@@ -135,7 +135,7 @@ def _validate_svg_safety(text: str) -> Optional[str]:
         cur = nxt
 
     try:
-        root_el = ET.fromstring(text)
+        root_el = ET.fromstring(text)  # noqa: S314 -- pre-parse DOCTYPE/ENTITY/DTD guard rejects XXE/entity expansion
     except ET.ParseError as e:
         return f"SVG rejected: malformed XML ({e})"
 
@@ -303,9 +303,9 @@ def _parse_evaluator_output(stdout: str, metric_name: Optional[str] = None) -> T
     if metric_name:
         pat_exact = re.compile(re.escape(metric_name) + r"\s*[:=]\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)")
         for line in reversed(lines):
-            m = pat_exact.search(line)
-            if m:
-                fv = float(m.group(1))
+            m_exact = pat_exact.search(line)
+            if m_exact:
+                fv = float(m_exact.group(1))
                 if math.isfinite(fv):
                     return fv, {}
     for line in reversed(lines):
@@ -581,7 +581,8 @@ def score_run(
     direction = metric_cfg.get("direction")
 
     # Resolve evaluator command: CLI override -> cfg.evaluator.command -> cfg.loop.eval_command
-    ev_cfg = cfg.get("evaluator") if isinstance(cfg.get("evaluator"), dict) else {}
+    ev_raw = cfg.get("evaluator")
+    ev_cfg: Dict[str, Any] = ev_raw if isinstance(ev_raw, dict) else {}
     cmd_tpl = eval_cmd or ev_cfg.get("command") or (cfg.get("loop") or {}).get("eval_command")
     if isinstance(cmd_tpl, str):
         cmd_tpl = _split_cmd(cmd_tpl)

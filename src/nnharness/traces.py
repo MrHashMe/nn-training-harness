@@ -131,7 +131,7 @@ def record_iteration_trace(
         "commit": str(commit or "").strip()[:64],
         "verdict": str(verdict or "unknown").strip().lower(),
         "score": score,
-        "delta": round(float(delta), 8) if is_finite_num(delta) else None,
+        "delta": round(float(delta), 8) if (delta is not None and is_finite_num(delta)) else None,
         "failure_class": str(failure_class or "clean").strip().lower(),
         "hypothesis": clean_hyp,
         "diff": clean_diff[:24000],
@@ -216,7 +216,7 @@ def _compile_safe_regex(pattern: str) -> Any:
     try:
         compiled = re.compile(pattern, re.I)
     except re.error as e:
-        raise ValueError(f"invalid regex pattern {pattern!r}: {e}")
+        raise ValueError(f"invalid regex pattern {pattern!r}: {e}") from e
 
     n = len(pattern)
     stats = {"total_quants": 0, "wildcard_unbounded": 0}
@@ -609,11 +609,11 @@ def search_traces(
                 dl = float(len(tl))
                 bm25 = 0.0
                 for t in q_toks:
-                    tf = tf_map.get(t, 0)
-                    if tf <= 0:
+                    term_freq = tf_map.get(t, 0)
+                    if term_freq <= 0:
                         continue
                     idf = math.log(1.0 + (n_docs - df.get(t, 0) + 0.5) / (df.get(t, 0) + 0.5))
-                    bm25 += idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / avgdl))
+                    bm25 += idf * (term_freq * (k1 + 1.0)) / (term_freq + k1 * (1.0 - b + b * dl / avgdl))
                 if bm25 > 0.0:
                     low = d["searchable"].lower()
                     first_pos = -1

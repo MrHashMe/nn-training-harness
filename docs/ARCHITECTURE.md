@@ -1,8 +1,9 @@
-# How the kit works (`v7.0.0`)
+# How the kit works (`v9.0.0`)
 
 For an AI or a person who will read, change, or extend `nn-training-harness`. It describes the live
-`v7.0.0` architecture (`feat/v7-control-plane`, December 2026). Where this page and the code disagree, the
-code is right: correct the page in the same commit.
+`v9.0.0` architecture (`main`, December 2026). Where this page and the code disagree, the
+code is right: correct the page in the same commit. Use `nn handbook` (`HARNESS_HANDBOOK.json`) for
+an exact machine-generated behavior-to-code index.
 
 To use the kit, read the [front page](../README.md) and the [guide](GUIDE.md). For threat-model
 boundaries read [SECURITY.md](SECURITY.md), for measured evidence read [EVIDENCE.md](EVIDENCE.md),
@@ -62,17 +63,16 @@ gives coding agents (Claude Code, Codex, Cursor, or Gemini):
   `nn capsule` (`nnharness.compliance` zero-PII salted Merkle manifests & signed ISO/IEC 42001 / OWASP AISVS /
   HarnessRisk / RH-Detect audit capsules), `nn sign` (`nnharness.signing`), `nn alerts` (incl. `GRAD_NORM_SPIKE`,
   `GOODPUT_COLLAPSE`, `GREY_FAILURE_HANG`, `SPLIT_BRAIN_DRIFT`), `nn finalize` (fail-closed on tamper,
-  failed/dev-fast/expired-waiver `audit-stack.json`, or broken chains), strictly read-only **12-tool**
-  `nn mcp` (adding `nn_audit_stack`, `nn_mfu_report`, `nn_capsule_status`), zero-dep `nn ui` (`127.0.0.1`
-  SSE + telemetry/OSPO/drift cards + opt-in `--interactive` human Bearer controls), reusable GitHub Action
+  failed/dev-fast/expired-waiver `audit-stack.json`, or broken chains), strictly read-only **21-tool MCP**
+  `nn mcp` (MCP `2026-07-28` + `--profile core` + loopback Streamable HTTP), zero-dep `nn ui` (`127.0.0.1`
+  SSE + multi-seed 95% CI bands + paired Eval Tables + `condPED-ANOVA` sweeps + GenAI waterfall + live System Metrics), reusable GitHub Action
   `.github/actions/verify-ml-pr`, PyPI Trusted Publishing, and `.claude-plugin/` marketplace manifests.
 - **Remote & HPC Execution (`nnremote`)**: SSH, Hugging Face Jobs, and no-daemon **Slurm** HPC
   (`sbatch`/`squeue`/`scancel`/`sacct` with `--dependency=afterany` segment chaining) under a shared
   cross-worktree spending cap (`<git-common-dir>/nn-training-remote-ledger.jsonl`), idempotent
   settlement, and `dry-run` pre-upload secret scanning.
-- **Opt-In Isolated `uv` SOTA ML, Interop & Cluster IaC Packs (`recipes/`)**: 9 framework-specific packs
-  (incl. bidirectional OpenEnv 0.13.0 / Harbor 0.26.0 `recipes/harbor/` and Kueue 0.21.0 / OpenTofu 1.13.5 /
-  Apptainer 1.6.0 `recipes/cluster/`), keeping core 100% **Python 3.8+ standard library only**.
+- **Opt-In Isolated `uv` SOTA ML, Interop, Benchmarks & Cluster IaC Packs (`recipes/`)**: 13 framework-specific packs
+  (incl. `harbor`, `cluster` + `torchft_bridge.py`, `cloud-drivers`, `mlx`, `posttrainbench` v1.2, and `mlebench`), keeping core 100% **Python 3.8+ standard library only**.
 
 ## 2. Repository Layout and an Installed Project
 

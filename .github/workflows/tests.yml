@@ -1,5 +1,5 @@
 # CI workflow for nn-training-harness (Python 3.8+, stdlib only, no network/accounts/GPU required).
-# Includes concurrency cancellation, full 9-recipe Python 3.8 AST & red-team gates, parallel test
+# Includes concurrency cancellation, auto-discovered recipe & benchmark Python 3.8 AST & red-team gates, parallel test
 # execution (-j 4), guard golden master & latency reporting, saved JSON results, and mutation gate.
 name: tests
 
@@ -27,7 +27,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.11"
-      - name: Python 3.8 AST compatibility check (all core scripts & all 9 recipe packs)
+      - name: Python 3.8 AST compatibility check (core scripts, benchmarks, fuzzers & all recipes/*/)
         run: |
           python -c "
           import ast, pathlib
@@ -36,28 +36,21 @@ jobs:
               '.claude/hooks',
               '.claude/skills/nn-training/scripts',
               'tools',
-              'recipes/autokernel',
-              'recipes/autoresearch',
-              'recipes/cluster',
-              'recipes/flora-floodgates',
-              'recipes/gepa',
-              'recipes/harbor',
-              'recipes/pretrain',
-              'recipes/rlvr',
-              'recipes/tabular-ts',
+              'benchmarks',
+              '.clusterfuzzlite',
           ]
-          files = [
-              pathlib.Path('install.py'),
-              pathlib.Path('benchmarks/run_v3_gpu_bench.py'),
-              pathlib.Path('benchmarks/run_live_pilot.py'),
-              pathlib.Path('benchmarks/demo_cpu.py'),
-              pathlib.Path('benchmarks/compare_protocol.py'),
-          ]
+          recipes_dir = pathlib.Path('recipes')
+          if recipes_dir.is_dir():
+              roots.extend(
+                  str(p) for p in sorted(recipes_dir.iterdir())
+                  if p.is_dir() and not p.name.startswith('.')
+              )
+          files = [pathlib.Path('install.py')]
           for r in roots:
               rp = pathlib.Path(r)
               if rp.is_dir():
                   for p in rp.rglob('*.py'):
-                      if '_kit_data' in p.parts:
+                      if '_kit_data' in p.parts or '__pycache__' in p.parts:
                           continue
                       files.append(p)
           uniq = sorted(set(p for p in files if p.is_file()))
@@ -67,6 +60,8 @@ jobs:
           "
       - name: Verify vendored wheel _kit_data mirror is in sync
         run: python tools/sync_kit_data.py --check
+      - name: Verify Behavior-Guided Harness Handbook has zero doc drift
+        run: PYTHONPATH=src python -m nnharness.cli handbook --root . --check-drift
       - name: Standalone wheel-layout cold-start smoke (empty temp dir, zero repo fallback)
         run: |
           python -c "

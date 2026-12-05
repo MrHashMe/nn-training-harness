@@ -321,7 +321,7 @@ def tost_equivalence(
             se_s = 0.0
             df = 0
         elif va_s is None or vb_s is None:
-            v_use = va_s if vb_s is None else vb_s
+            v_use = va_s if va_s is not None else (vb_s if vb_s is not None else 0.0)
             se_s = math.sqrt(float(v_use) / float(na) + float(v_use) / float(nb))
             df = max(na, nb) - 1
         else:
@@ -492,14 +492,18 @@ def compare_stats(
     else:
         diff_s = statistics.fmean(xb_s) - statistics.fmean(xa_s)
         diff = diff_s * scale_mag
-        va_s = ((effective_sd(xa_s, robust=True) ** 2) if robust_scale else statistics.variance(xa_s)) if na > 1 else None
-        vb_s = ((effective_sd(xb_s, robust=True) ** 2) if robust_scale else statistics.variance(xb_s)) if nb > 1 else None
-        if va_s is None or vb_s is None:
-            va_s = vb_s = va_s if vb_s is None else vb_s
+        va_opt = ((effective_sd(xa_s, robust=True) ** 2) if robust_scale else statistics.variance(xa_s)) if na > 1 else None
+        vb_opt = ((effective_sd(xb_s, robust=True) ** 2) if robust_scale else statistics.variance(xb_s)) if nb > 1 else None
+        if va_opt is None or vb_opt is None:
+            v_single = va_opt if va_opt is not None else (vb_opt if vb_opt is not None else 0.0)
+            va_val: float = v_single
+            vb_val: float = v_single
             df = max(na, nb) - 1
             how_kind = "single_vs_group"
         else:
-            wa, wb = va_s / float(na), vb_s / float(nb)
+            va_val = va_opt
+            vb_val = vb_opt
+            wa, wb = va_val / float(na), vb_val / float(nb)
             w_max = max(wa, wb)
             if w_max > 0.0:
                 ua, ub = wa / w_max, wb / w_max
@@ -507,9 +511,9 @@ def compare_stats(
             else:
                 df = na + nb - 2
             how_kind = "welch"
-        se_s = math.sqrt(va_s / float(na) + vb_s / float(nb))
+        se_s = math.sqrt(va_val / float(na) + vb_val / float(nb))
         se = se_s * scale_mag
-        var_s = va_s + vb_s
+        var_s = va_val + vb_val
         comb_count = math.comb(na + nb, na)
         if comb_count <= 50000:
             total_s = sum(xa_s) + sum(xb_s)
@@ -1044,19 +1048,23 @@ def e_value_test(
     else:
         mean_gain = sign * (statistics.fmean(xb) - statistics.fmean(xa))
         n_eff = (na * nb) / float(na + nb)
-        va = statistics.variance(xa) if na > 1 else None
-        vb = statistics.variance(xb) if nb > 1 else None
-        if va is not None or vb is not None:
-            if va is None or vb is None:
-                va = vb = va if vb is None else vb
+        va_opt2: Optional[float] = statistics.variance(xa) if na > 1 else None
+        vb_opt2: Optional[float] = statistics.variance(xb) if nb > 1 else None
+        if va_opt2 is not None or vb_opt2 is not None:
+            if va_opt2 is None or vb_opt2 is None:
+                v_s2 = va_opt2 if va_opt2 is not None else (vb_opt2 if vb_opt2 is not None else 0.0)
+                va_u = v_s2
+                vb_u = v_s2
                 df = max(na, nb) - 1
             else:
-                wa, wb = va / na, vb / nb
+                va_u = va_opt2
+                vb_u = vb_opt2
+                wa, wb = va_u / na, vb_u / nb
                 df = (
                     max(1, int((wa + wb) ** 2 / (wa ** 2 / (na - 1) + wb ** 2 / (nb - 1)) + 1e-9))
                     if (wa + wb) > 0 else (na + nb - 2)
                 )
-            se_u_sq = va / na + vb / nb
+            se_u_sq = va_u / na + vb_u / nb
             if se_u_sq > (1e-12 * scale_mag) ** 2:
                 se = math.sqrt(se_u_sq + var_floor)
                 sigma_hat = se * math.sqrt(n_eff)
@@ -1513,7 +1521,8 @@ def val_budget_report(
                 cfg = {}
         else:
             cfg = {}
-    vb_cfg = cfg.get("val_budget") if isinstance(cfg.get("val_budget"), dict) else {}
+    vb_raw = cfg.get("val_budget")
+    vb_cfg: Dict[str, Any] = vb_raw if isinstance(vb_raw, dict) else {}
     eff_n_val = n_val if n_val is not None else vb_cfg.get("n_val")
     if eff_n_val is not None:
         eff_n_val = max(1, int(eff_n_val))

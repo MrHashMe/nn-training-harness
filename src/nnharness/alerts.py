@@ -108,9 +108,12 @@ def extract_manifest_commit(man: Optional[Dict[str, Any]]) -> Optional[str]:
     """Extract recorded git commit SHA from a run `manifest.json` (`snapshot.git.commit` preferred)."""
     if not isinstance(man, dict):
         return None
-    snap = man.get("snapshot") if isinstance(man.get("snapshot"), dict) else {}
-    snap_git = snap.get("git") if isinstance(snap.get("git"), dict) else {}
-    git_info = man.get("git") if isinstance(man.get("git"), dict) else {}
+    _snap = man.get("snapshot")
+    snap: Dict[str, Any] = _snap if isinstance(_snap, dict) else {}
+    _snap_git = snap.get("git")
+    snap_git: Dict[str, Any] = _snap_git if isinstance(_snap_git, dict) else {}
+    _git_info = man.get("git")
+    git_info: Dict[str, Any] = _git_info if isinstance(_git_info, dict) else {}
     for cand in (
         snap_git.get("commit"),
         snap_git.get("head"),
@@ -138,8 +141,10 @@ def verify_chain_readonly(
     gracefully falling back to `verify_chain` or `verify_integrity`.
     """
     root = Path(root).resolve()
+    _intmod: Any = None
     try:
-        from . import integrity as _intmod  # type: ignore
+        from . import integrity as _intmod_imp  # type: ignore
+        _intmod = _intmod_imp
     except (ImportError, AttributeError) as exc:
         _LOG.warning("integrity module unavailable during verify_chain_readonly: %s", exc)
         _intmod = None
@@ -231,9 +236,10 @@ def verify_chain_readonly(
 def read_remote_spend(root: Path, cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Read remote spending ledger (git common dir or `.claude/state/remote-ledger.jsonl`)."""
     root = Path(root).resolve()
-    remote_cfg = cfg.get("remote") if isinstance(cfg.get("remote"), dict) else {}
+    _remote_cfg = cfg.get("remote")
+    remote_cfg: Dict[str, Any] = _remote_cfg if isinstance(_remote_cfg, dict) else {}
     cap_raw = remote_cfg.get("cap_usd")
-    cap_usd = float(cap_raw) if _is_finite_num(cap_raw) and float(cap_raw) > 0 else None
+    cap_usd = float(cap_raw) if (cap_raw is not None and _is_finite_num(cap_raw) and float(cap_raw) > 0) else None
 
     candidates: List[Path] = []
     common_dir = _find_git_common_dir(root)
@@ -417,13 +423,17 @@ def _extract_run_goodput(
     hb_obj: Dict[str, Any],
 ) -> Optional[Dict[str, Any]]:
     """Extract effective Goodput ratio from run records if reported."""
+    _res_extra = res_obj.get("extra")
+    _res_metrics = res_obj.get("metrics")
+    _hb_extra = hb_obj.get("extra")
+    _hb_latest = hb_obj.get("latest")
     containers: List[Tuple[str, Dict[str, Any]]] = [
         ("result.json", res_obj),
-        ("result.json:extra", res_obj.get("extra") if isinstance(res_obj.get("extra"), dict) else {}),
-        ("result.json:metrics", res_obj.get("metrics") if isinstance(res_obj.get("metrics"), dict) else {}),
+        ("result.json:extra", _res_extra if isinstance(_res_extra, dict) else {}),
+        ("result.json:metrics", _res_metrics if isinstance(_res_metrics, dict) else {}),
         ("heartbeat.json", hb_obj),
-        ("heartbeat.json:extra", hb_obj.get("extra") if isinstance(hb_obj.get("extra"), dict) else {}),
-        ("heartbeat.json:latest", hb_obj.get("latest") if isinstance(hb_obj.get("latest"), dict) else {}),
+        ("heartbeat.json:extra", _hb_extra if isinstance(_hb_extra, dict) else {}),
+        ("heartbeat.json:latest", _hb_latest if isinstance(_hb_latest, dict) else {}),
     ]
     for src, c in containers:
         if not c:
@@ -460,7 +470,8 @@ def _check_grey_failure_hang(
     straggler rank (>2x median step), or stalled step progress with active GPU."""
     # 1. Per-rank straggler detection (>2x median rank step ms)
     for src, obj in (("heartbeat.json", hb_obj), ("result.json", res_obj)):
-        extra = obj.get("extra") if isinstance(obj.get("extra"), dict) else {}
+        _extra = obj.get("extra")
+        extra: Dict[str, Any] = _extra if isinstance(_extra, dict) else {}
         ranks = obj.get("per_rank_step_ms") if obj.get("per_rank_step_ms") is not None else extra.get("per_rank_step_ms")
         if ranks is not None:
             bn = classify_bottleneck(obj.get("timing_split") or extra.get("timing_split"), per_rank_step_ms=ranks)
@@ -494,7 +505,7 @@ def _check_grey_failure_hang(
     for row in rows[-64:]:
         gu = row.get("gpu_util_pct")
         ta = row.get("tensor_active_pct")
-        if _is_finite_num(gu) and _is_finite_num(ta) and float(gu) >= 80.0 and float(ta) <= 15.0:
+        if gu is not None and ta is not None and _is_finite_num(gu) and _is_finite_num(ta) and float(gu) >= 80.0 and float(ta) <= 15.0:
             low_tensor_hits.append({"step": row.get("step"), "gpu_util_pct": float(gu), "tensor_active_pct": float(ta)})
     if len(low_tensor_hits) >= 2:
         last = low_tensor_hits[-1]
@@ -507,11 +518,14 @@ def _check_grey_failure_hang(
             "step": last["step"],
         }
     for src, obj in (("heartbeat.json", hb_obj), ("result.json", res_obj)):
-        extra = obj.get("extra") if isinstance(obj.get("extra"), dict) else {}
-        latest = obj.get("latest") if isinstance(obj.get("latest"), dict) else (obj.get("metrics") if isinstance(obj.get("metrics"), dict) else {})
+        _extra = obj.get("extra")
+        extra = _extra if isinstance(_extra, dict) else {}
+        _latest = obj.get("latest")
+        _metrics = obj.get("metrics")
+        latest: Dict[str, Any] = _latest if isinstance(_latest, dict) else (_metrics if isinstance(_metrics, dict) else {})
         gu = obj.get("gpu_util_pct") if obj.get("gpu_util_pct") is not None else (extra.get("gpu_util_pct") if extra.get("gpu_util_pct") is not None else latest.get("gpu_util_pct"))
         ta = obj.get("tensor_active_pct") if obj.get("tensor_active_pct") is not None else (extra.get("tensor_active_pct") if extra.get("tensor_active_pct") is not None else latest.get("tensor_active_pct"))
-        if _is_finite_num(gu) and _is_finite_num(ta) and float(gu) >= 80.0 and float(ta) <= 15.0:
+        if gu is not None and ta is not None and _is_finite_num(gu) and _is_finite_num(ta) and float(gu) >= 80.0 and float(ta) <= 15.0:
             return {
                 "mode": "active_gpu_idle_tensor",
                 "source": src,
@@ -523,6 +537,7 @@ def _check_grey_failure_hang(
         if (
             src == "heartbeat.json"
             and str(obj.get("phase") or "") == "train"
+            and gu is not None
             and _is_finite_num(gu)
             and float(gu) >= 80.0
             and _is_finite_num(obj.get("throughput_steps_per_s"))
@@ -539,22 +554,28 @@ def _check_grey_failure_hang(
     # 3. Stalled step progress across >= 4 consecutive metric rows with active GPU (>=80%) and >= 60s elapsed
     if len(rows) >= 4:
         tail = rows[-4:]
-        steps = [r.get("step") for r in tail]
-        gpus = [r.get("gpu_util_pct") for r in tail]
-        ts_list = [r.get("t") if r.get("t") is not None else r.get("ts") for r in tail]
+        steps_f = [int(st) for r in tail for st in (r.get("step"),) if st is not None and _is_finite_num(st)]
+        gpus_f = [float(g) for r in tail for g in (r.get("gpu_util_pct"),) if g is not None and _is_finite_num(g)]
+        ts_f = [
+            float(tv)
+            for r in tail
+            for tv in (r.get("t") if r.get("t") is not None else r.get("ts"),)
+            if tv is not None and _is_finite_num(tv)
+        ]
         if (
-            all(_is_finite_num(st) for st in steps)
-            and len({int(st) for st in steps}) == 1
-            and all(_is_finite_num(g) and float(g) >= 80.0 for g in gpus)
-            and all(_is_finite_num(tv) for tv in ts_list)
-            and (float(ts_list[-1]) - float(ts_list[0])) >= 60.0
+            len(steps_f) == 4
+            and len(set(steps_f)) == 1
+            and len(gpus_f) == 4
+            and all(g >= 80.0 for g in gpus_f)
+            and len(ts_f) == 4
+            and (ts_f[-1] - ts_f[0]) >= 60.0
         ):
             return {
                 "mode": "stalled_step_active_gpu",
                 "source": "metrics.jsonl",
-                "stalled_step": int(steps[-1]),
-                "elapsed_s": round(float(ts_list[-1]) - float(ts_list[0]), 2),
-                "gpu_util_pct": float(gpus[-1]),
+                "stalled_step": steps_f[-1],
+                "elapsed_s": round(ts_f[-1] - ts_f[0], 2),
+                "gpu_util_pct": gpus_f[-1],
             }
     return None
 
@@ -784,7 +805,7 @@ def _extract_series(rows: Sequence[Dict[str, Any]]) -> Dict[str, List[Tuple[floa
     series: Dict[str, List[Tuple[float, float]]] = {}
     for idx, row in enumerate(rows):
         raw_step = row.get("step")
-        step = float(raw_step) if _is_finite_num(raw_step) else float(idx)
+        step = float(raw_step) if (raw_step is not None and _is_finite_num(raw_step)) else float(idx)
         for k, v in row.items():
             if k in ("step", "t", "ts", "time", "at", "epoch"):
                 continue
@@ -794,7 +815,8 @@ def _extract_series(rows: Sequence[Dict[str, Any]]) -> Dict[str, List[Tuple[floa
 
 
 def _is_loss_metric(name: str, cfg: Dict[str, Any]) -> bool:
-    mcfg = cfg.get("metric") if isinstance(cfg.get("metric"), dict) else {}
+    _mcfg = cfg.get("metric")
+    mcfg: Dict[str, Any] = _mcfg if isinstance(_mcfg, dict) else {}
     if mcfg.get("name") == name and mcfg.get("direction") == "minimize":
         return True
     return bool(LOSS_KEY_RE.search(name))
@@ -911,7 +933,8 @@ def _check_run_stagnation(
     flat_rel_tol: float = 1e-3,
 ) -> Optional[Dict[str, Any]]:
     """Detect flat metric slope / long no-improvement plateau inside a single run."""
-    mcfg = cfg.get("metric") if isinstance(cfg.get("metric"), dict) else {}
+    _mcfg = cfg.get("metric")
+    mcfg: Dict[str, Any] = _mcfg if isinstance(_mcfg, dict) else {}
     pref_name = mcfg.get("name")
     pref_dir = mcfg.get("direction")
 
@@ -984,7 +1007,8 @@ def get_val_budget_report(root: Path, cfg: Optional[Dict[str, Any]] = None) -> D
     except (ImportError, AttributeError, OSError, ValueError, TypeError) as exc:
         _LOG.warning("decide.val_budget_report unavailable; using built-in fallback: %s", exc)
 
-    vb_cfg = cfg_eff.get("val_budget") if isinstance(cfg_eff.get("val_budget"), dict) else {}
+    _vb_cfg = cfg_eff.get("val_budget")
+    vb_cfg: Dict[str, Any] = _vb_cfg if isinstance(_vb_cfg, dict) else {}
     soft_limit = max(1, int(vb_cfg.get("soft_limit", 30)))
     hard_limit = max(soft_limit, int(vb_cfg.get("hard_limit", 80)))
     alpha = float(vb_cfg.get("alpha", 0.05))
@@ -1078,6 +1102,39 @@ def _make_alert(
     }
 
 
+def _resolve_alert_rule_callable(plugin_obj: Any, name: str) -> Callable[..., Any]:
+    target = plugin_obj
+    if isinstance(target, type):
+        target = target()
+    if callable(target):
+        return target
+    for meth in ("evaluate", "check", "scan", "run"):
+        fn = getattr(target, meth, None)
+        if callable(fn):
+            return fn
+    raise TypeError(f"Plugin nnharness.alert_rules:{name} is not callable and has no evaluate/check method")
+
+
+def load_alert_rule_plugin(
+    root: Path,
+    plugin_name: str,
+    *,
+    entry_points_override: Optional[Dict[str, Sequence[Any]]] = None,
+    search_paths: Optional[Sequence[str]] = None,
+) -> Callable[..., Any]:
+    """Load a fail-closed SHA-256 allowlisted `nnharness.alert_rules` plugin callable."""
+    from .plugins import load_plugin
+
+    obj = load_plugin(
+        Path(root).resolve(),
+        "nnharness.alert_rules",
+        plugin_name,
+        entry_points_override=entry_points_override,
+        search_paths=search_paths,
+    )
+    return _resolve_alert_rule_callable(obj, plugin_name)
+
+
 def _invoke_extra_rule(
     rule: Callable[..., Any],
     root: Path,
@@ -1119,11 +1176,16 @@ def scan_alerts(
     verify_checkpoints: bool = True,
     precomputed_integrity: Optional[Dict[str, Any]] = None,
     extra_rules: Optional[Sequence[Callable[..., Any]]] = None,
+    plugin_rules: Optional[Sequence[Any]] = None,
+    auto_load_plugins: bool = True,
+    entry_points_override: Optional[Dict[str, Sequence[Any]]] = None,
+    search_paths: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Scan a project (or a single run) for health, integrity, throughput, stagnation, pathology, and budget alerts."""
     root = Path(root).resolve()
     cfg = cfg if isinstance(cfg, dict) else load_config(root)
-    acfg = cfg.get("alerts") if isinstance(cfg.get("alerts"), dict) else {}
+    _acfg = cfg.get("alerts")
+    acfg: Dict[str, Any] = _acfg if isinstance(_acfg, dict) else {}
     diagnostics: List[Dict[str, Any]] = []
 
     div_ratio = float(acfg.get("divergence_ratio", 2.5))
@@ -1186,7 +1248,8 @@ def scan_alerts(
     # Collect per-run metrics & throughput for cross-run comparison
     run_throughputs: List[Tuple[str, str, float]] = []  # (run_id, metric_name, median_tp)
     run_scores_chronological: List[Tuple[str, float]] = []
-    mcfg = cfg.get("metric") if isinstance(cfg.get("metric"), dict) else {}
+    _mcfg = cfg.get("metric")
+    mcfg: Dict[str, Any] = _mcfg if isinstance(_mcfg, dict) else {}
     m_name = mcfg.get("name")
     m_dir = mcfg.get("direction") or "minimize"
 
@@ -1287,8 +1350,10 @@ def scan_alerts(
                 ))
 
             # Campaign budget limits check (> 80%)
-            limits = st.get("limits") if isinstance(st.get("limits"), dict) else {}
-            counters = st.get("counters") if isinstance(st.get("counters"), dict) else {}
+            _limits = st.get("limits")
+            limits: Dict[str, Any] = _limits if isinstance(_limits, dict) else {}
+            _counters = st.get("counters")
+            counters: Dict[str, Any] = _counters if isinstance(_counters, dict) else {}
             used_map = {
                 "runs": counters.get("runs"),
                 "hours": (float(counters["elapsed_s"]) / 3600.0) if _is_finite_num(counters.get("elapsed_s")) else None,
@@ -1300,7 +1365,7 @@ def scan_alerts(
                 if not (_is_finite_num(lim_v) and float(lim_v) > 0):
                     continue
                 uv = used_map.get(lk)
-                if not _is_finite_num(uv):
+                if uv is None or not _is_finite_num(uv):
                     continue
                 ratio = float(uv) / float(lim_v)
                 if ratio >= budget_warn_ratio:
@@ -1486,9 +1551,61 @@ def scan_alerts(
                 },
             ))
 
-    # 8. Optional Plugin Rules (`extra_rules` — crash-isolated with logged warning + diagnostics)
+    # 8. Optional Plugin Rules (`extra_rules` + SHA-256 allowlisted `nnharness.alert_rules` plugins)
+    combined_rules: List[Tuple[str, Any]] = []
     for idx, rule in enumerate(extra_rules or ()):
-        rname = getattr(rule, "__name__", f"rule_{idx}")
+        combined_rules.append((getattr(rule, "__name__", f"rule_{idx}"), rule))
+
+    loaded_plugin_rules: List[str] = []
+    if plugin_rules is not None:
+        # Explicit plugin_rules: fail-closed (PluginSecurityError propagates before any untrusted code runs)
+        for idx, item in enumerate(plugin_rules):
+            if callable(item):
+                combined_rules.append((getattr(item, "__name__", f"plugin_rule_{idx}"), item))
+                continue
+            pname = str(item or "").strip()
+            fn = load_alert_rule_plugin(
+                root,
+                pname,
+                entry_points_override=entry_points_override,
+                search_paths=search_paths,
+            )
+            loaded_plugin_rules.append(pname)
+            combined_rules.append((f"plugin:{pname}", fn))
+    elif auto_load_plugins and cfg.get("allowed_plugins"):
+        from .plugins import PluginSecurityError, list_allowed_plugins_for_group
+
+        allowed_alert_plugins = list_allowed_plugins_for_group(root, "nnharness.alert_rules")
+        for entry in allowed_alert_plugins:
+            pname = str(entry.get("name") or "").strip()
+            if not pname:
+                continue
+            try:
+                fn = load_alert_rule_plugin(
+                    root,
+                    pname,
+                    entry_points_override=entry_points_override,
+                    search_paths=search_paths,
+                )
+            except PluginSecurityError as exc:
+                _LOG.warning("Allowlisted alert rule plugin %r failed verification: %s", pname, exc)
+                diagnostics.append({"source": f"plugin_rule:{pname}", "error": f"PluginSecurityError: {exc}"})
+                alerts.append(_make_alert(
+                    "PLUGIN_VERIFICATION_FAILED",
+                    "warning",
+                    None,
+                    f"Allowlisted alert rule plugin 'nnharness.alert_rules:{pname}' blocked fail-closed: {exc}",
+                    {"group": "nnharness.alert_rules", "plugin": pname, "error": str(exc)},
+                ))
+                continue
+            except TypeError as exc:
+                _LOG.warning("Alert rule plugin %r is invalid: %s", pname, exc)
+                diagnostics.append({"source": f"plugin_rule:{pname}", "error": f"{type(exc).__name__}: {exc}"})
+                continue
+            loaded_plugin_rules.append(pname)
+            combined_rules.append((f"plugin:{pname}", fn))
+
+    for idx, (rname, rule) in enumerate(combined_rules):
         if not callable(rule):
             msg = f"extra_rules[{idx}] is not callable ({type(rule).__name__})"
             _LOG.warning("Skipping invalid alert rule: %s", msg)
@@ -1502,8 +1619,8 @@ def scan_alerts(
             continue
         if produced is None:
             continue
-        items = [produced] if isinstance(produced, dict) else (list(produced) if isinstance(produced, (list, tuple)) else [])
-        for item in items:
+        produced_items: List[Any] = [produced] if isinstance(produced, dict) else (list(produced) if isinstance(produced, (list, tuple)) else [])
+        for item in produced_items:
             if not isinstance(item, dict) or not item.get("code"):
                 continue
             item_rid = item.get("run_id")
@@ -1534,6 +1651,7 @@ def scan_alerts(
         "counts_by_code": counts_code,
         "alerts": alerts,
         "diagnostics": diagnostics,
+        "plugin_rules_loaded": loaded_plugin_rules,
         "scanned_runs": len(target_dirs),
         "remote_spend": spend,
         "val_budget": val_budget,
@@ -1542,15 +1660,40 @@ def scan_alerts(
     }
 
 
+evaluate_alerts = scan_alerts
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="nn alerts", description="Scan runs, campaigns, integrity, and spend caps for alerts.")
     ap.add_argument("--root", default=".", help="Project root directory (default: .)")
     ap.add_argument("--run", dest="run_id", default=None, help="Limit scan to a specific run ID")
+    ap.add_argument(
+        "--plugin-rule",
+        action="append",
+        default=None,
+        help="Optional SHA-256 allowlisted nnharness.alert_rules plugin name (repeatable)",
+    )
+    ap.add_argument(
+        "--no-auto-plugins",
+        action="store_true",
+        help="Disable automatic loading of allowlisted nnharness.alert_rules plugins",
+    )
     ap.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON")
     ap.add_argument("--fail-on-critical", action="store_true", help="Exit with code 1 if any critical alert is present")
     args = ap.parse_args(argv)
 
-    res = scan_alerts(Path(args.root), run_id=args.run_id)
+    from .plugins import PluginSecurityError
+
+    try:
+        res = scan_alerts(
+            Path(args.root),
+            run_id=args.run_id,
+            plugin_rules=args.plugin_rule,
+            auto_load_plugins=not args.no_auto_plugins,
+        )
+    except PluginSecurityError as exc:
+        sys.stderr.write(f"nn alerts: {exc}\n")
+        return 2
     if args.as_json:
         print(json.dumps(res, indent=2, sort_keys=True))
     else:

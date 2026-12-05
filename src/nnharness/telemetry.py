@@ -301,7 +301,7 @@ def compute_mfu_hfu(
     mfu = achieved_model_tflops / cluster_dense_peak_tflops
     hfu = achieved_hw_tflops / cluster_dense_peak_tflops
 
-    tgt = float(target_mfu) if (_is_finite_num(target_mfu) and float(target_mfu) > 0.0) else (
+    tgt = float(target_mfu) if (target_mfu is not None and _is_finite_num(target_mfu) and float(target_mfu) > 0.0) else (
         0.45 if mfu < 0.45 else min(0.65, round(mfu + 0.10, 4))
     )
     proj = project_gpu_hour_savings(mfu, tgt) if mfu > 0.0 else {"ok": False}
@@ -512,8 +512,10 @@ def ingest_gpu_metrics_json(payload: Any) -> Dict[str, Any]:
             break
 
     # 2. AMD `amd-smi metric --json` and `rocm-smi --json`
-    usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
-    mem_usage = payload.get("mem_usage") if isinstance(payload.get("mem_usage"), dict) else {}
+    _usage = payload.get("usage")
+    usage: Dict[str, Any] = _usage if isinstance(_usage, dict) else {}
+    _mem_usage = payload.get("mem_usage")
+    mem_usage: Dict[str, Any] = _mem_usage if isinstance(_mem_usage, dict) else {}
     if usage or mem_usage or any(k in payload for k in ("GPU use (%)", "GPU memory use (%)", "gfx_activity", "umc_activity", "GPU Memory Allocated (VRAM%)")):
         backend = "amd"
     if out["gpu_util_pct"] is None:
@@ -698,7 +700,7 @@ def classify_bottleneck(
     def _pick_ms(*keys: str) -> float:
         for k in keys:
             v = ts.get(k)
-            if _is_finite_num(v) and float(v) >= 0.0:
+            if v is not None and _is_finite_num(v) and float(v) >= 0.0:
                 return float(v)
         return 0.0
 
@@ -745,8 +747,8 @@ def classify_bottleneck(
             if straggler_ratio > 2.0:
                 straggler_rank = worst_rk
 
-    gpu_u = float(gpu_util_pct) if _is_finite_num(gpu_util_pct) else None
-    ten_a = float(tensor_active_pct) if _is_finite_num(tensor_active_pct) else None
+    gpu_u = float(gpu_util_pct) if (gpu_util_pct is not None and _is_finite_num(gpu_util_pct)) else None
+    ten_a = float(tensor_active_pct) if (tensor_active_pct is not None and _is_finite_num(tensor_active_pct)) else None
 
     findings: List[str] = []
     is_comm_hang = (
@@ -1039,7 +1041,8 @@ def detect_training_pathologies(
       - `RLVR_LENGTH_HACKING`
     """
     cfg_eff = cfg if isinstance(cfg, dict) else {}
-    pcfg = cfg_eff.get("pathologies") if isinstance(cfg_eff.get("pathologies"), dict) else {}
+    _pcfg = cfg_eff.get("pathologies")
+    pcfg: Dict[str, Any] = _pcfg if isinstance(_pcfg, dict) else {}
     if not pcfg and isinstance(cfg_eff.get("alerts"), dict):
         pcfg = cfg_eff["alerts"]
 
@@ -1094,7 +1097,8 @@ def detect_training_pathologies(
         step = row.get("step", idx)
 
         # 1 & 2. MoE Router Collapse & Dead Experts
-        moe = row.get("moe") if isinstance(row.get("moe"), dict) else {}
+        _moe = row.get("moe")
+        moe: Dict[str, Any] = _moe if isinstance(_moe, dict) else {}
         if moe or any(
             k in row
             for k in (
@@ -1107,13 +1111,13 @@ def detect_training_pathologies(
             cv_val: Optional[float] = None
             for k in ("router_cv", "load_cv", "cv"):
                 v = moe.get(k) if k in moe else row.get(k)
-                if _is_finite_num(v) and float(v) >= 0.0:
+                if v is not None and _is_finite_num(v) and float(v) >= 0.0:
                     cv_val = float(v)
                     break
             gini_val: Optional[float] = None
             for k in ("router_gini", "gini"):
                 v = moe.get(k) if k in moe else row.get(k)
-                if _is_finite_num(v) and float(v) >= 0.0:
+                if v is not None and _is_finite_num(v) and float(v) >= 0.0:
                     gini_val = float(v)
                     break
             drop_val: Optional[float] = None
@@ -1124,19 +1128,19 @@ def detect_training_pathologies(
                 ("token_drop_pct", 0.01),
             ):
                 v = moe.get(k) if k in moe else row.get(k)
-                if _is_finite_num(v) and float(v) >= 0.0:
+                if v is not None and _is_finite_num(v) and float(v) >= 0.0:
                     drop_val = float(v) * scale
                     break
             router_ent_val: Optional[float] = None
             for k in ("router_entropy", "probe/router_entropy"):
                 v = moe.get(k) if k in moe else row.get(k)
-                if _is_finite_num(v) and float(v) >= 0.0:
+                if v is not None and _is_finite_num(v) and float(v) >= 0.0:
                     router_ent_val = float(v)
                     break
             router_max_load_val: Optional[float] = None
             for k in ("router_max_load", "probe/router_max_load"):
                 v = moe.get(k) if k in moe else row.get(k)
-                if _is_finite_num(v) and float(v) >= 0.0:
+                if v is not None and _is_finite_num(v) and float(v) >= 0.0:
                     router_max_load_val = float(v)
                     break
 
@@ -1234,12 +1238,12 @@ def detect_training_pathologies(
                         ds = str(did)
                         if ds not in dead_ids:
                             dead_ids.append(ds)
-                elif _is_finite_num(dv) and int(dv) > 0:
+                elif dv is not None and _is_finite_num(dv) and int(dv) > 0:
                     dead_count = max(dead_count, int(dv))
 
             for fk in ("dead_expert_frac", "probe/dead_expert_frac"):
                 fv = moe.get(fk) if fk in moe else row.get(fk)
-                if _is_finite_num(fv) and float(fv) > 0.0:
+                if fv is not None and _is_finite_num(fv) and float(fv) > 0.0:
                     dead_frac_val = float(fv)
                     tot_hint = len(named_loads) if named_loads else int(moe.get("num_experts") or 0)
                     est = max(1, int(round(dead_frac_val * tot_hint))) if tot_hint > 0 else 1
@@ -1248,7 +1252,7 @@ def detect_training_pathologies(
 
             for mk, scale in (("min_expert_utilization", 1.0), ("min_expert_frac", 1.0), ("min_expert_pct", 0.01)):
                 mv = moe.get(mk) if mk in moe else row.get(mk)
-                if _is_finite_num(mv) and float(mv) >= 0.0:
+                if mv is not None and _is_finite_num(mv) and float(mv) >= 0.0:
                     ms = float(mv) * scale
                     if min_share is None or ms < min_share:
                         min_share = ms
@@ -1305,7 +1309,7 @@ def detect_training_pathologies(
                 "probe/update_ratio_max", "probe/update_ratio_min",
             ):
                 uv = ldict.get(uk)
-                if not _is_finite_num(uv):
+                if uv is None or not _is_finite_num(uv):
                     continue
                 fu = float(uv)
                 if fu < 0.0:
@@ -1334,7 +1338,7 @@ def detect_training_pathologies(
                 "probe/activation_rms_max", "probe/activation_rms_min",
             ):
                 rv = ldict.get(rk)
-                if not _is_finite_num(rv):
+                if rv is None or not _is_finite_num(rv):
                     continue
                 fr = float(rv)
                 if fr < 0.0:
@@ -1371,16 +1375,18 @@ def detect_training_pathologies(
                 hist.append(fr)
 
         # 4 & 5. Attention Entropy Collapse & Logit / Z-Loss Blowup
-        attn = row.get("attn") if isinstance(row.get("attn"), dict) else {}
-        logits_d = row.get("logits") if isinstance(row.get("logits"), dict) else {}
+        _attn = row.get("attn")
+        attn: Dict[str, Any] = _attn if isinstance(_attn, dict) else {}
+        _logits_d = row.get("logits")
+        logits_d: Dict[str, Any] = _logits_d if isinstance(_logits_d, dict) else {}
         ent_candidates: List[float] = []
         for src in (attn, row):
             for ek in ("min_head_entropy", "attn_entropy", "entropy", "mean_entropy"):
                 if ek == "entropy" and src is row:
                     continue
-                ev = src.get(ek)
-                if _is_finite_num(ev) and float(ev) >= 0.0:
-                    ent_candidates.append(float(ev))
+                ent_v = src.get(ek)
+                if ent_v is not None and _is_finite_num(ent_v) and float(ent_v) >= 0.0:
+                    ent_candidates.append(float(ent_v))
             he = src.get("head_entropies")
             if isinstance(he, list):
                 ent_candidates.extend(float(x) for x in he if _is_finite_num(x) and float(x) >= 0.0)
@@ -1412,7 +1418,7 @@ def detect_training_pathologies(
         for src in (attn, logits_d, row):
             for lk in ("max_qk_logit", "qk_logit_max", "max_attn_logit", "max_logit", "max_output_logit", "output_logit_max"):
                 lv = src.get(lk)
-                if _is_finite_num(lv) and abs(float(lv)) > logit_max_thresh:
+                if lv is not None and _is_finite_num(lv) and abs(float(lv)) > logit_max_thresh:
                     flv = float(lv)
                     sev = "critical" if abs(flv) > (logit_max_thresh * 2.0) else "warning"
                     _record(
@@ -1424,7 +1430,7 @@ def detect_training_pathologies(
                     )
             for zk in ("z_loss", "output_z_loss", "router_z_loss", "logit_z_loss"):
                 zv = src.get(zk)
-                if _is_finite_num(zv) and float(zv) >= 0.0:
+                if zv is not None and _is_finite_num(zv) and float(zv) >= 0.0:
                     fzv = float(zv)
                     if fzv > z_loss_thresh:
                         sev = "critical" if fzv > (z_loss_thresh * 10.0) else "warning"
@@ -1464,7 +1470,7 @@ def detect_training_pathologies(
         ):
             for k, mult in keys_scales:
                 v = q_src.get(k) if k in q_src else row.get(k)
-                if _is_finite_num(v) and float(v) >= 0.0:
+                if v is not None and _is_finite_num(v) and float(v) >= 0.0:
                     pct = float(v) * mult
                     q_details[label] = round(pct, 4)
                     if pct > warn_t:
@@ -1482,7 +1488,9 @@ def detect_training_pathologies(
             )
 
         # 7 & 8. RLVR Advantage Collapse & Length Hacking
-        rlvr = row.get("rlvr") if isinstance(row.get("rlvr"), dict) else (row.get("rl") if isinstance(row.get("rl"), dict) else {})
+        _rlvr = row.get("rlvr")
+        _rl = row.get("rl")
+        rlvr: Dict[str, Any] = _rlvr if isinstance(_rlvr, dict) else (_rl if isinstance(_rl, dict) else {})
         for ak, scale in (
             ("zero_adv_group_frac", 1.0),
             ("zero_advantage_frac", 1.0),
@@ -1491,7 +1499,7 @@ def detect_training_pathologies(
             ("zero_advantage_pct", 0.01),
         ):
             av = rlvr.get(ak) if ak in rlvr else row.get(ak)
-            if _is_finite_num(av) and float(av) >= 0.0:
+            if av is not None and _is_finite_num(av) and float(av) >= 0.0:
                 frac = float(av) * scale
                 if frac > rlvr_zero_adv_warn:
                     sev = "critical" if frac > 0.85 else "warning"
@@ -1507,7 +1515,7 @@ def detect_training_pathologies(
         resp_len = None
         for lk in ("mean_response_len", "avg_response_len", "response_len", "completion_len", "mean_tokens"):
             v = rlvr.get(lk) if lk in rlvr else row.get(lk)
-            if _is_finite_num(v) and float(v) > 0.0:
+            if v is not None and _is_finite_num(v) and float(v) > 0.0:
                 resp_len = float(v)
                 break
         rew_val = None
@@ -1515,7 +1523,7 @@ def detect_training_pathologies(
             if rk == "accuracy" and not rlvr:
                 continue
             v = rlvr.get(rk) if rk in rlvr else row.get(rk)
-            if _is_finite_num(v):
+            if v is not None and _is_finite_num(v):
                 rew_val = float(v)
                 break
         if resp_len is not None and rew_val is not None:
@@ -1704,7 +1712,7 @@ def _load_healthy_checkpoints(run_dir: Path) -> List[Dict[str, Any]]:
             if isinstance(item, dict):
                 cp = item.get("path") or item.get("ckpt")
                 st = item.get("step")
-                if cp and _is_finite_num(st):
+                if cp and st is not None and _is_finite_num(st):
                     records.append({
                         "path": str(cp),
                         "step": int(st),
@@ -1761,7 +1769,7 @@ def _extract_spike_from_metrics_jsonl(
     patho_det = detect_training_pathologies(rows, cfg=cfg)
     if not det.get("spiked") or not det.get("first_spike"):
         p_step = patho_det.get("first_pathology_step") if patho_det.get("has_pathologies") else None
-        return (int(p_step) if _is_finite_num(p_step) else None), [], det, patho_det
+        return (int(p_step) if (p_step is not None and _is_finite_num(p_step)) else None), [], det, patho_det
     first = det["first_spike"]
     s_step = int(first["step"]) if _is_finite_num(first.get("step")) else None
     t_batches: List[str] = []
@@ -2030,7 +2038,7 @@ def summarize_project_telemetry(
                 if _is_finite_num(container.get("hfu")) and not any(r == rid for r, _ in hfu_vals):
                     hfu_vals.append((rid, float(container["hfu"])))
                 gp = container.get("goodput_ratio") if container.get("goodput_ratio") is not None else container.get("goodput")
-                if _is_finite_num(gp) and not any(r == rid for r, _ in goodput_vals):
+                if gp is not None and _is_finite_num(gp) and not any(r == rid for r, _ in goodput_vals):
                     goodput_vals.append((rid, float(gp)))
                 if latest_bottleneck is None and isinstance(container.get("timing_split"), dict):
                     latest_bottleneck = classify_bottleneck(
@@ -2254,6 +2262,190 @@ def rollback_main(argv: Optional[List[str]] = None) -> int:
         else:
             sys.stderr.write(f"ERROR: {res.get('error')}\n")
     return 0 if res.get("ok") else 1
+
+
+# ---------------------------------------------------------------------------
+# PyTorch Flight Recorder, NVIDIA XID/ECC/DCGM Faults & Stateful Rollback Parity (v9.0)
+# ---------------------------------------------------------------------------
+
+SCHEMA_FLIGHT_RECORDER = "nnharness.flight_recorder_diagnosis/v1"
+SCHEMA_HARDWARE_FAULT = "nnharness.hardware_fault_diagnosis/v1"
+
+_CRITICAL_XID_CATALOG: Dict[int, str] = {
+    31: "GPU memory page fault (MMU fault / illegal address)",
+    45: "Preemptive cleanup due to previous errors",
+    48: "Double-Bit ECC Error (DBE — uncorrectable HBM fault)",
+    63: "ECC page retirement or row remapping recording event",
+    64: "ECC page retirement or row remapper recording failure",
+    74: "NVLink error (fabric link degradation or drop)",
+    79: "GPU has fallen off the bus (PCIe/power/thermal hardware fault)",
+    94: "Contained ECC error",
+    95: "Uncontained ECC error (requires node drain/reset)",
+}
+
+
+def parse_flight_recorder_dump(dump_or_path: Any) -> Dict[str, Any]:
+    """Parse a PyTorch Flight Recorder JSON dump to pinpoint stalled ranks & divergent collectives.
+
+    Accepts either a parsed dict (`{"entries": [...], "ranks": {...}}` or list of entries) or a file path.
+    Distinguishes genuine NCCL collective hang/desync (`infra_collective_hang`) from healthy completion.
+    """
+    raw: Any = dump_or_path
+    if isinstance(dump_or_path, (str, Path)):
+        raw = json.loads(Path(dump_or_path).read_text(encoding="utf-8"))
+    entries: List[Dict[str, Any]] = []
+    if isinstance(raw, list):
+        entries = [e for e in raw if isinstance(e, dict)]
+    elif isinstance(raw, dict):
+        if isinstance(raw.get("entries"), list):
+            entries = [e for e in raw["entries"] if isinstance(e, dict)]
+        elif isinstance(raw.get("ranks"), dict):
+            for rk, rlist in raw["ranks"].items():
+                if isinstance(rlist, list):
+                    for e in rlist:
+                        if isinstance(e, dict):
+                            ee = dict(e)
+                            ee.setdefault("rank", int(rk) if str(rk).isdigit() else rk)
+                            entries.append(ee)
+
+    unfinished: List[Dict[str, Any]] = []
+    by_pg_seq: Dict[str, List[Dict[str, Any]]] = {}
+    all_ranks: set = set()
+    for e in entries:
+        rk = e.get("rank", e.get("global_rank"))
+        if rk is not None:
+            all_ranks.add(rk)
+        state = str(e.get("state") or "").lower()
+        pg = str(e.get("process_group") or e.get("pg_name") or "default")
+        seq = e.get("seq_id", e.get("collective_seq_id", 0))
+        op = str(e.get("profiling_name") or e.get("op") or "collective")
+        key = f"{pg}#{seq}"
+        by_pg_seq.setdefault(key, []).append({"rank": rk, "op": op, "state": state, "pg": pg, "seq_id": seq})
+        if state in ("scheduled", "started", "running", "in_progress", "timeout"):
+            unfinished.append({"rank": rk, "op": op, "pg": pg, "seq_id": seq, "state": state})
+
+    divergent_collectives: List[Dict[str, Any]] = []
+    stalled_ranks: set = set()
+    missing_ranks: set = set()
+    for key, grp in sorted(by_pg_seq.items()):
+        present = {g["rank"] for g in grp if g["rank"] is not None}
+        ops = sorted(set(g["op"] for g in grp))
+        states = {g["state"] for g in grp}
+        missing = sorted((all_ranks - present), key=str) if all_ranks else []
+        in_flight = [g["rank"] for g in grp if g["state"] in ("scheduled", "started", "running", "in_progress", "timeout")]
+        if len(ops) > 1 or missing or in_flight:
+            divergent_collectives.append({
+                "key": key,
+                "ops": ops,
+                "present_ranks": sorted(present, key=str),
+                "missing_ranks": missing,
+                "in_flight_ranks": sorted(set(in_flight), key=str),
+                "states": sorted(states),
+            })
+            stalled_ranks.update(in_flight)
+            missing_ranks.update(missing)
+
+    hang_detected = bool(divergent_collectives or unfinished)
+    return {
+        "ok": True,
+        "schema": SCHEMA_FLIGHT_RECORDER,
+        "entries_analyzed": len(entries),
+        "world_ranks_seen": sorted(all_ranks, key=str),
+        "hang_detected": hang_detected,
+        "failure_class": "infra_collective_hang" if hang_detected else "healthy",
+        "stalled_ranks": sorted(stalled_ranks, key=str),
+        "missing_ranks": sorted(missing_ranks, key=str),
+        "divergent_collectives": divergent_collectives[:20],
+    }
+
+
+def parse_nvidia_hardware_faults(
+    log_text: str,
+    *,
+    host_map: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Parse dmesg / Slurm / DCGM / stderr logs for NVIDIA XID, ECC DBE, and NCCL fabric errors.
+
+    Cleanly classifies `infra_hardware_fault` apart from `model_fail` and emits Slurm `--exclude` hints.
+    """
+    txt = str(log_text or "")
+    xid_hits: List[Dict[str, Any]] = []
+    affected_nodes: List[str] = []
+    ecc_uncorrectable = False
+    nccl_timeout = False
+
+    xid_re = re.compile(r"(?:(?P<node>[A-Za-z0-9_.-]+)[:\s]+)?(?:NVRM:\s*)?Xid\s*\([^)]*\)\s*:\s*(?P<code>\d+)", re.I)
+    node_re = re.compile(r"\b(?:node|host)[=:\s]+([A-Za-z0-9_.-]+)", re.I)
+
+    for line in txt.splitlines():
+        m = xid_re.search(line)
+        if m:
+            code = int(m.group("code"))
+            node = m.group("node")
+            if not node:
+                nm = node_re.search(line)
+                node = nm.group(1) if nm else None
+            if node and host_map and node in host_map:
+                node = host_map[node]
+            if node and node not in affected_nodes:
+                affected_nodes.append(node)
+            xid_hits.append({
+                "xid": code,
+                "critical": code in _CRITICAL_XID_CATALOG,
+                "description": _CRITICAL_XID_CATALOG.get(code, f"NVIDIA XID {code}"),
+                "node": node,
+                "line": line.strip()[:220],
+            })
+        ll = line.lower()
+        if ("uncorrectable ecc" in ll) or ("double bit ecc" in ll) or ("dbe" in ll and "ecc" in ll):
+            ecc_uncorrectable = True
+            nm = node_re.search(line)
+            if nm and nm.group(1) not in affected_nodes:
+                affected_nodes.append(nm.group(1))
+        if ("watchdog caught collective operation timeout" in ll) or ("nccl" in ll and "timeout" in ll):
+            nccl_timeout = True
+
+    is_hw_fault = bool(xid_hits or ecc_uncorrectable)
+    failure_class = "infra_hardware_fault" if is_hw_fault else ("infra_collective_hang" if nccl_timeout else "none")
+    slurm_exclude = f"--exclude={','.join(sorted(affected_nodes))}" if affected_nodes else None
+    return {
+        "ok": True,
+        "schema": SCHEMA_HARDWARE_FAULT,
+        "hardware_fault_detected": is_hw_fault,
+        "nccl_timeout_detected": nccl_timeout,
+        "ecc_uncorrectable": ecc_uncorrectable,
+        "failure_class": failure_class,
+        "xid_events": xid_hits,
+        "affected_nodes": sorted(affected_nodes),
+        "slurm_exclude_hint": slurm_exclude,
+    }
+
+
+def verify_rollback_state_parity(
+    checkpoint_state: Dict[str, Any],
+    restored_state: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Verify optimizer step, LR schedule step, RNG digest & dataloader cursor parity after rollback."""
+    required_keys = ("step", "optimizer_step", "lr_scheduler_step", "rng_state_sha256", "dataloader_cursor")
+    mismatches: List[Dict[str, Any]] = []
+    missing: List[str] = []
+    for k in required_keys:
+        if k not in checkpoint_state or k not in restored_state:
+            missing.append(k)
+            continue
+        if checkpoint_state[k] != restored_state[k]:
+            mismatches.append({"field": k, "expected": checkpoint_state[k], "actual": restored_state[k]})
+    return {
+        "ok": len(mismatches) == 0 and len(missing) == 0,
+        "mismatches": mismatches,
+        "missing_fields": missing,
+        "abandoned_attempt_isolated": bool(
+            restored_state.get("attempt_id") is not None
+            and restored_state.get("attempt_id") != checkpoint_state.get("abandoned_attempt_id")
+        )
+        if checkpoint_state.get("abandoned_attempt_id") is not None
+        else True,
+    }
 
 
 if __name__ == "__main__":

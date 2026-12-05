@@ -390,7 +390,8 @@ def collect_card_evidence(root: Path, *, campaign: Optional[str] = None) -> Dict
         chain_tip = str((att.get("integrity") or {}).get("chain_tip") or "")
 
     # Extract metrics, decide stats, seed correlation & MDE/power
-    mcfg = cfg.get("metric") if isinstance(cfg.get("metric"), dict) else {}
+    _mcfg = cfg.get("metric")
+    mcfg: Dict[str, Any] = _mcfg if isinstance(_mcfg, dict) else {}
     att_met = (att.get("metrics") or {}) if isinstance(att, dict) else {}
     att_dec = (att.get("decide") or {}) if isinstance(att, dict) else {}
 
@@ -422,9 +423,12 @@ def collect_card_evidence(root: Path, *, campaign: Optional[str] = None) -> Dict
     adj_p = att_dec.get("adjusted_p") if is_finite_real(att_dec.get("adjusted_p")) else (att_dec.get("p_adjusted") if is_finite_real(att_dec.get("p_adjusted")) else att_dec.get("p"))
     ev_field = att_dec.get("e_value")
     e_val = ev_field.get("e_value") if isinstance(ev_field, dict) else ev_field
-    ci = att_dec.get("interval") if isinstance(att_dec.get("interval"), list) and len(att_dec.get("interval")) == 2 else None
+    _raw_ci = att_dec.get("interval")
+    ci = _raw_ci if isinstance(_raw_ci, list) and len(_raw_ci) == 2 else None
     diff_v = att_dec.get("diff") if is_finite_real(att_dec.get("diff")) else (
-        (float(cand_mean) - float(base_mean)) if (is_finite_real(base_mean) and is_finite_real(cand_mean)) else None
+        (float(cand_mean) - float(base_mean))
+        if (base_mean is not None and cand_mean is not None and is_finite_real(base_mean) and is_finite_real(cand_mean))
+        else None
     )
 
     costs = _collect_remote_and_compute_costs(root_p, cfg)
@@ -449,9 +453,9 @@ def collect_card_evidence(root: Path, *, campaign: Optional[str] = None) -> Dict
         "discarded": discarded_cnt,
         "crashed": crashed_cnt,
         "multiplicity_method": mult_method,
-        "raw_p": float(raw_p) if is_finite_real(raw_p) else None,
-        "adjusted_p": float(adj_p) if is_finite_real(adj_p) else None,
-        "e_value": float(e_val) if is_finite_real(e_val) else None,
+        "raw_p": float(raw_p) if (raw_p is not None and is_finite_real(raw_p)) else None,
+        "adjusted_p": float(adj_p) if (adj_p is not None and is_finite_real(adj_p)) else None,
+        "e_value": float(e_val) if (e_val is not None and is_finite_real(e_val)) else None,
         "seed_correlation_r": seed_r,
         "mde": mde_info.get("mde") if isinstance(mde_info, dict) else None,
         "power_target": 0.80,
@@ -475,12 +479,12 @@ def collect_card_evidence(root: Path, *, campaign: Optional[str] = None) -> Dict
             "name": metric_name,
             "direction": direction,
             "baseline_n": len(base_scores),
-            "baseline_mean": float(base_mean) if is_finite_real(base_mean) else None,
-            "baseline_sd": float(base_sd) if is_finite_real(base_sd) else None,
+            "baseline_mean": float(base_mean) if (base_mean is not None and is_finite_real(base_mean)) else None,
+            "baseline_sd": float(base_sd) if (base_sd is not None and is_finite_real(base_sd)) else None,
             "candidate_n": len(cand_scores),
-            "candidate_mean": float(cand_mean) if is_finite_real(cand_mean) else None,
-            "candidate_sd": float(cand_sd) if is_finite_real(cand_sd) else None,
-            "diff": float(diff_v) if is_finite_real(diff_v) else None,
+            "candidate_mean": float(cand_mean) if (cand_mean is not None and is_finite_real(cand_mean)) else None,
+            "candidate_sd": float(cand_sd) if (cand_sd is not None and is_finite_real(cand_sd)) else None,
+            "diff": float(diff_v) if (diff_v is not None and is_finite_real(diff_v)) else None,
             "ci_95": ci,
             "verdict": str(att_dec.get("decision") or "undecided"),
             "independently_scored": bool(att_met.get("independently_scored")),
@@ -548,8 +552,10 @@ def _render_md_card(ev: Dict[str, Any]) -> str:
 
     dm = ev.get("data_manifest")
     if isinstance(dm, dict):
-        lics = dm.get("licenses") if isinstance(dm.get("licenses"), dict) else {}
-        syn = dm.get("synthetic_data") if isinstance(dm.get("synthetic_data"), dict) else {}
+        _lics = dm.get("licenses")
+        lics: Dict[str, Any] = _lics if isinstance(_lics, dict) else {}
+        _syn = dm.get("synthetic_data")
+        syn: Dict[str, Any] = _syn if isinstance(_syn, dict) else {}
         lines += [
             "## Data & License Provenance",
             "",
@@ -615,8 +621,10 @@ def _render_md_card(ev: Dict[str, Any]) -> str:
 
 
 def _render_hf_model_card(ev: Dict[str, Any]) -> str:
-    dm = ev.get("data_manifest") if isinstance(ev.get("data_manifest"), dict) else {}
-    lics = dm.get("licenses") if isinstance(dm.get("licenses"), dict) else {}
+    _dm = ev.get("data_manifest")
+    dm: Dict[str, Any] = _dm if isinstance(_dm, dict) else {}
+    _lics = dm.get("licenses")
+    lics: Dict[str, Any] = _lics if isinstance(_lics, dict) else {}
     weight_lic = str(dm.get("model_weight_license") or lics.get("model_weight_license") or lics.get("code_license") or "other")
     if weight_lic.lower() in ("", "unknown", "none"):
         weight_lic = "other"
@@ -702,10 +710,14 @@ def _render_latex_card(ev: Dict[str, Any]) -> str:
 def _render_neurips_checklist(ev: Dict[str, Any]) -> str:
     m = ev["metric"]
     d = ev["disclosure"]
-    dm = ev.get("data_manifest") if isinstance(ev.get("data_manifest"), dict) else {}
-    ast_doc = ev.get("audit_stack") if isinstance(ev.get("audit_stack"), dict) else {}
-    vac = ev.get("grader_vaccine") if isinstance(ev.get("grader_vaccine"), dict) else {}
-    cfg = ev.get("cfg") if isinstance(ev.get("cfg"), dict) else {}
+    _dm = ev.get("data_manifest")
+    dm: Dict[str, Any] = _dm if isinstance(_dm, dict) else {}
+    _ast_doc = ev.get("audit_stack")
+    ast_doc: Dict[str, Any] = _ast_doc if isinstance(_ast_doc, dict) else {}
+    _vac = ev.get("grader_vaccine")
+    vac: Dict[str, Any] = _vac if isinstance(_vac, dict) else {}
+    _cfg = ev.get("cfg")
+    cfg: Dict[str, Any] = _cfg if isinstance(_cfg, dict) else {}
 
     def _box(ok: bool, partial: bool = False) -> str:
         return "[x] **Yes**" if ok else ("[~] **Partial**" if partial else "[ ] **No**")

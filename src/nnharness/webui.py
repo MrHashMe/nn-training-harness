@@ -10,27 +10,33 @@ Hard invariants:
 Endpoints:
   GET /                             Self-contained dark/light inline-SVG dashboard
   GET /api/state                    Protection Level, integrity chain, spend/ROI, cache pacing, alerts
-  GET /api/runs                     Ranked runs, downsampled curves, Pareto frontier, visual artifacts
+  GET /api/runs                     Ranked runs (with ?limit=&offset= pagination), downsampled curves, O(N log N) Pareto frontier
   GET /api/lineage                  Linear / branch-on-stall / MAP-Elites / UCT tree + FailureMemory/DEAD_ENDS
   GET /api/diff?a=..&b=..           Bounded sealed-path-safe unified diff between two runs/commits
   GET /api/run/<id>                 Run detail (manifest, score, export check, scrubbed stdout tail)
   GET /api/curve/<id>               Uncapped per-run step & wall-time curve series
-  GET /api/compare?a=..&b=..        Statistical comparison (`decide.decide_comparison`) between runs/panels
+  GET /api/compare?a=..&b=..        O(1) statistical comparison (`decide.decide_comparison`) between runs/panels
   GET /api/traces?q=..              Read-only scrubbed trace search (`traces.search_traces`)
+  GET /api/tables?run=..&compare=.. Eval tables, histograms, wandb_alerts & paired item-ID row-level diff
+  GET /api/sysmetrics?run=..        Hardware GPU/VRAM/Power/Energy & host CPU/RAM telemetry sparklines
+  GET /api/sweeps[?id=..]           WAL-SQLite HPO sweeps, trials, Pareto front & condPED-ANOVA SVG
+  GET /api/genai-traces[?id=..]     OTel GenAI v0.1.0 hierarchical traces, cost rollups & SVG waterfall
   GET /api/compliance               Full OSPO audit findings, grader-vaccine status & capsule scorecard
   GET /api/radar                    Quarantined Ecosystem Radar digest (or clean empty state)
   GET /api/query?q=..               Safe SQL-like run query & filter DSL (`nnharness.query`)
   GET /api/models                   LoggedModel multi-checkpoint ontology (`nnharness.models`)
   GET /api/roots                    Allowlisted `--roots` projects for Mission Control switching
   GET /api/artifact/<run>/<file>    Sandboxed allowlisted visual artifact (PNG/JPEG/WebP/sanitized SVG)
-  GET /api/events                   Server-Sent Events (`text/event-stream`) emitting `event: state`
-                                    (supports `?once=1` for instant deterministic testing)
+  GET /api/events                   Server-Sent Events (`text/event-stream`) with bounded history ring buffer
+                                    & `Last-Event-ID` catch-up (supports `?once=1` for deterministic testing)
+  POST /v1/traces                   Opt-in (`--collect-traces`) loopback-only OTLP/HTTP JSON trace collector (4 MiB cap)
 """
 from __future__ import annotations
 
 import argparse
 import base64
 import collections
+import gzip
 import hashlib
 import hmac
 import html
@@ -228,45 +234,66 @@ def _read_jsonl_safe(
 
 
 def _compute_pareto_ids(runs: List[Dict[str, Any]], maximize: bool) -> List[Dict[str, Any]]:
-    """Compute Pareto frontier over `(metric_value, cost)` where cost is duration_s (or vram_gb)."""
+    """Compute Pareto frontier over `(metric_value, cost)` in O(N log N) via sort-and-sweep skyline.
+
+    Preserves exact tie semantics: two distinct runs with identical `(cost, metric_value)` do not
+    dominate each other, while any run with equal cost and strictly worse quality or strictly higher
+    cost and worse-or-equal quality is excluded.
+    """
     candidates: List[Tuple[Dict[str, Any], float, float, str]] = []
     for r in runs:
         if r.get("constraints_ok") is False:
             continue
         mv = r.get("metric_value")
-        if not _is_finite_num(mv):
+        if mv is None or not _is_finite_num(mv):
             continue
         cost_key = "duration_s"
         cost = r.get("duration_s")
-        if not _is_finite_num(cost):
+        if cost is None or not _is_finite_num(cost):
             cost_key = "vram_gb"
             cost = r.get("vram_gb")
-        if not _is_finite_num(cost):
+        if cost is None or not _is_finite_num(cost):
             continue
         candidates.append((r, float(mv), float(cost), cost_key))
 
+    if not candidates:
+        return []
+
+    # Sort by cost ascending, then quality best-first (maximize -> -q, minimize -> +q), then run_id
+    candidates.sort(key=lambda item: (item[2], -item[1] if maximize else item[1], str(item[0].get("run_id") or "")))
+
     frontier: List[Dict[str, Any]] = []
-    for r, q, c, ckey in candidates:
-        dominated = False
-        for r2, q2, c2, _ in candidates:
-            if r2["run_id"] == r["run_id"]:
-                continue
-            better_or_eq_q = (q2 >= q) if maximize else (q2 <= q)
-            better_or_eq_c = c2 <= c
-            strict = ((q2 > q) if maximize else (q2 < q)) or (c2 < c)
-            if better_or_eq_q and better_or_eq_c and strict:
-                dominated = True
-                break
-        if not dominated:
-            frontier.append({
-                "run_id": r["run_id"],
-                "name": r["name"],
-                "metric_value": q,
-                "cost": c,
-                "cost_key": ckey,
-                "independently_scored": bool(r.get("independently_scored")),
-            })
-    frontier.sort(key=lambda x: x["cost"])
+    best_prev_q: Optional[float] = None
+    n = len(candidates)
+    idx = 0
+    while idx < n:
+        cur_cost = candidates[idx][2]
+        group_best_q = candidates[idx][1]
+        # Find end of equal-cost group
+        end = idx + 1
+        while end < n and candidates[end][2] == cur_cost:
+            end += 1
+
+        dominated_by_lower_cost = (
+            best_prev_q is not None
+            and ((best_prev_q >= group_best_q) if maximize else (best_prev_q <= group_best_q))
+        )
+        if not dominated_by_lower_cost:
+            for k in range(idx, end):
+                r, q, c, ckey = candidates[k]
+                if q != group_best_q:
+                    break
+                frontier.append({
+                    "run_id": r["run_id"],
+                    "name": r["name"],
+                    "metric_value": q,
+                    "cost": c,
+                    "cost_key": ckey,
+                    "independently_scored": bool(r.get("independently_scored")),
+                })
+            best_prev_q = group_best_q
+        idx = end
+
     return frontier
 
 
@@ -438,15 +465,18 @@ def _collect_ospo_audit_summary(root: Path, cfg: Optional[Dict[str, Any]] = None
     findings = [f for f in (raw.get("findings") or []) if isinstance(f, dict)]
     crit_c = sum(1 for f in findings if str(f.get("severity") or "").lower() == "critical" and not f.get("waived"))
     high_c = sum(1 for f in findings if str(f.get("severity") or "").lower() == "high" and not f.get("waived"))
-    summary_obj = raw.get("summary") if isinstance(raw.get("summary"), dict) else {}
-    cbs = raw.get("counts_by_severity") if isinstance(raw.get("counts_by_severity"), dict) else {}
+    _summary_obj = raw.get("summary")
+    summary_obj: Dict[str, Any] = _summary_obj if isinstance(_summary_obj, dict) else {}
+    _cbs = raw.get("counts_by_severity")
+    cbs: Dict[str, Any] = _cbs if isinstance(_cbs, dict) else {}
     for src_counts in (summary_obj, cbs):
         if isinstance(src_counts.get("critical"), int) and crit_c == 0:
             crit_c = int(src_counts["critical"])
         if isinstance(src_counts.get("high"), int) and high_c == 0:
             high_c = int(src_counts["high"])
 
-    waivers_obj = raw.get("waivers") if isinstance(raw.get("waivers"), dict) else {}
+    _waivers_obj = raw.get("waivers")
+    waivers_obj: Dict[str, Any] = _waivers_obj if isinstance(_waivers_obj, dict) else {}
     expired_w = int(
         raw.get("expired_waivers")
         or summary_obj.get("expired_waivers_count")
@@ -493,7 +523,7 @@ def _collect_mirror_sync_summary(root: Path, cfg: Dict[str, Any]) -> Dict[str, A
     """Read `.claude/state/mirror-drift.json` and read-only WAL SQLite metadata without mutating disk."""
     raw_drift = _safe_read_json_under(root, root / MIRROR_DRIFT_REL, root, cfg)
     drift_available = isinstance(raw_drift, dict)
-    resolved = bool(raw_drift.get("resolved")) if drift_available else False
+    resolved = bool(raw_drift.get("resolved")) if isinstance(raw_drift, dict) else False
     raw_findings = [f for f in ((raw_drift or {}).get("findings") or []) if isinstance(f, dict)]
     drift_count = 0 if resolved else (
         len(raw_findings) if raw_findings else (
@@ -615,7 +645,8 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
     runs = collect_runs(root, cfg)
     spend = read_remote_spend(root, cfg)
 
-    mcfg = cfg.get("metric") if isinstance(cfg.get("metric"), dict) else {}
+    _mcfg = cfg.get("metric")
+    mcfg: Dict[str, Any] = _mcfg if isinstance(_mcfg, dict) else {}
     m_name = mcfg.get("name") or "metric"
     m_dir = mcfg.get("direction") or "minimize"
     maximize = m_dir == "maximize"
@@ -646,39 +677,41 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
     loop_root = root / "experiments" / "loop"
     if loop_root.is_dir():
         for cdir in sorted(d for d in loop_root.iterdir() if d.is_dir()):
-            st = read_json_safe(cdir / "state.json")
-            if not st:
+            cst = read_json_safe(cdir / "state.json")
+            if not cst:
                 continue
-            ctrs = st.get("counters") if isinstance(st.get("counters"), dict) else {}
-            lims = st.get("limits") if isinstance(st.get("limits"), dict) else {}
+            _ctrs = cst.get("counters")
+            ctrs: Dict[str, Any] = _ctrs if isinstance(_ctrs, dict) else {}
+            _lims = cst.get("limits")
+            lims: Dict[str, Any] = _lims if isinstance(_lims, dict) else {}
             usd = float(ctrs.get("usd") or 0.0)
             toks = int(ctrs.get("tokens") or 0)
             gpuh = float(ctrs.get("gpu_s") or 0.0) / 3600.0
             total_usd += usd
             total_tokens += toks
             total_gpu_hours += gpuh
-            start_m = st.get("start_mean")
-            cur_m = (st.get("baseline") or {}).get("mean")
+            start_m = cst.get("start_mean")
+            cur_m = (cst.get("baseline") or {}).get("mean")
             gain = None
-            if _is_finite_num(start_m) and _is_finite_num(cur_m):
-                sign = 1.0 if (st.get("direction") or m_dir) == "maximize" else -1.0
+            if start_m is not None and cur_m is not None and _is_finite_num(start_m) and _is_finite_num(cur_m):
+                sign = 1.0 if (cst.get("direction") or m_dir) == "maximize" else -1.0
                 gain = round(sign * (float(cur_m) - float(start_m)), 6)
                 if gain > 0:
                     total_gain += gain
             campaigns.append({
                 "name": cdir.name,
-                "status": st.get("status") or "unknown",
-                "topology": st.get("topology") or "linear",
+                "status": cst.get("status") or "unknown",
+                "topology": cst.get("topology") or "linear",
                 "start_mean": start_m,
                 "best_mean": cur_m,
                 "gain": gain,
-                "stall": int(st.get("stall") or 0),
+                "stall": int(cst.get("stall") or 0),
                 "runs_used": int(ctrs.get("runs") or 0),
                 "usd": round(usd, 4),
                 "tokens": toks,
                 "gpu_hours": round(gpuh, 4),
                 "limits": lims,
-                "confirm_status": (st.get("confirm") or {}).get("status"),
+                "confirm_status": (cst.get("confirm") or {}).get("status"),
             })
 
     roi = {
@@ -705,7 +738,8 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
         if isinstance(al, dict) and al.get("code") == "GRAD_NORM_SPIKE" and al.get("run_id"):
             rid_k = str(al["run_id"])
             if rid_k not in spike_runs_map:
-                det = al.get("details") if isinstance(al.get("details"), dict) else {}
+                _det = al.get("details")
+                det: Dict[str, Any] = _det if isinstance(_det, dict) else {}
                 spike_runs_map[rid_k] = {
                     "run_id": rid_k,
                     "spike_count": int(det.get("spike_count") or 1),
@@ -779,18 +813,49 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
     return state_obj
 
 
-def collect_runs_payload(root: Path, *, max_curves: int = 12, curve_points: int = 60) -> Dict[str, Any]:
-    """Collect ranked runs, downsampled curves, Pareto frontier, and evaluator-vs-trainer deltas."""
+def collect_runs_payload(
+    root: Path,
+    *,
+    max_curves: int = 12,
+    curve_points: int = 60,
+    limit: Optional[int] = None,
+    offset: int = 0,
+) -> Dict[str, Any]:
+    """Collect ranked runs (with optional server-side pagination), downsampled curves, and Pareto frontier."""
     root = Path(root).resolve()
     cfg = load_config(root)
-    mcfg = cfg.get("metric") if isinstance(cfg.get("metric"), dict) else {}
+    _mcfg = cfg.get("metric")
+    mcfg: Dict[str, Any] = _mcfg if isinstance(_mcfg, dict) else {}
     m_name = mcfg.get("name") or "metric"
     m_dir = mcfg.get("direction") or "minimize"
     maximize = m_dir == "maximize"
 
     runs = collect_runs(root, cfg)
-    runs_dir = (root / (cfg.get("runs_dir") or "runs")).resolve()
+
+    def _sort_key(r: Dict[str, Any]) -> Tuple[int, int, float]:
+        has_v = 0 if _is_finite_num(r.get("metric_value")) else 1
+        feas = 0 if r.get("constraints_ok") is not False else 1
+        val = float(r["metric_value"]) if has_v == 0 else 0.0
+        return (has_v, feas, -val if maximize else val)
+
+    runs.sort(key=_sort_key)
+    pareto = _compute_pareto_ids(runs, maximize)
+    pareto_ids = {p["run_id"] for p in pareto}
     for r in runs:
+        r["pareto"] = r["run_id"] in pareto_ids
+
+    total = len(runs)
+    eff_offset = max(0, int(offset or 0))
+    eff_limit: Optional[int] = None
+    if limit is not None:
+        eff_limit = max(1, min(1000, int(limit)))
+        page_runs = runs[eff_offset : eff_offset + eff_limit]
+    else:
+        page_runs = runs[eff_offset:] if eff_offset > 0 else runs
+    has_more = (eff_offset + len(page_runs)) < total
+
+    runs_dir = (root / (cfg.get("runs_dir") or "runs")).resolve()
+    for r in page_runs:
         rid = str(r.get("run_id") or "")
         if not rid:
             continue
@@ -804,18 +869,6 @@ def collect_runs_payload(root: Path, *, max_curves: int = 12, curve_points: int 
                 extra_m = res_obj.get("metrics") or res_obj.get("extra") or {}
                 if isinstance(extra_m, dict) and _is_finite_num(extra_m.get("mfu")) and "mfu" not in r:
                     r["mfu"] = float(extra_m["mfu"])
-
-    def _sort_key(r: Dict[str, Any]) -> Tuple[int, int, float]:
-        has_v = 0 if _is_finite_num(r.get("metric_value")) else 1
-        feas = 0 if r.get("constraints_ok") is not False else 1
-        val = float(r["metric_value"]) if has_v == 0 else 0.0
-        return (has_v, feas, -val if maximize else val)
-
-    runs.sort(key=_sort_key)
-    pareto = _compute_pareto_ids(runs, maximize)
-    pareto_ids = {p["run_id"] for p in pareto}
-    for r in runs:
-        r["pareto"] = r["run_id"] in pareto_ids
 
     # Attach downsampled metric curves for top + newest runs
     curves: Dict[str, Any] = {}
@@ -850,8 +903,12 @@ def collect_runs_payload(root: Path, *, max_curves: int = 12, curve_points: int 
     payload = {
         "ok": True,
         "metric": {"name": m_name, "direction": m_dir},
-        "total_runs": len(runs),
-        "runs": runs,
+        "total_runs": total,
+        "total": total,
+        "limit": eff_limit,
+        "offset": eff_offset,
+        "has_more": has_more,
+        "runs": page_runs,
         "pareto_frontier": pareto,
         "curves": curves,
         "discrepancies": discrepancies,
@@ -1119,8 +1176,29 @@ def collect_run_curve_payload(
     return HTTPStatus.OK, _scrub_obj(payload, cfg, redact_paths=False)
 
 
+def _load_run_summary_direct(root_res: Path, cfg: Dict[str, Any], rid: str) -> Optional[Dict[str, Any]]:
+    """Load a single run summary in O(1) directly from `runs_dir/<rid>` without scanning all runs."""
+    runs_dir = (root_res / (cfg.get("runs_dir") or "runs")).resolve()
+    if not runs_dir.is_dir() or _is_reparse_or_symlink(runs_dir):
+        return None
+    cand = runs_dir / rid
+    if _is_reparse_or_symlink(cand):
+        return None
+    rdir = _safe_resolve_under(runs_dir, Path(rid), allow_missing=False)
+    if rdir is None or not rdir.is_dir() or rdir.parent != runs_dir:
+        return None
+    try:
+        rel_root = rdir.relative_to(root_res).as_posix()
+    except ValueError:
+        return None
+    if _is_sensitive_path(rel_root, cfg) or _path_or_suffix_sensitive(str(rdir), cfg):
+        return None
+    from .mcp_server import _extract_run_summary
+    return _extract_run_summary(rdir, root_res, cfg)
+
+
 def collect_compare_payload(root: Path, raw_a: str, raw_b: str) -> Tuple[int, Dict[str, Any]]:
-    """Compare two runs (or comma-separated seed panels) via `decide.decide_comparison()`."""
+    """Compare two runs (or comma-separated seed panels) via `decide.decide_comparison()` in O(1)."""
     root_res = Path(root).resolve()
     cfg = load_config(root_res)
     a_ids = [s.strip() for s in str(raw_a or "").split(",") if s.strip()]
@@ -1132,19 +1210,23 @@ def collect_compare_payload(root: Path, raw_a: str, raw_b: str) -> Tuple[int, Di
         if err:
             return HTTPStatus.BAD_REQUEST, {"ok": False, "error": err}
 
-    runs = collect_runs(root_res, cfg)
-    by_id = {str(r.get("run_id")): r for r in runs}
+    # Load only the requested runs directly in O(|a| + |b|) instead of scanning every run on disk
+    loaded_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+    for rid in a_ids + b_ids:
+        if rid not in loaded_cache:
+            loaded_cache[rid] = _load_run_summary_direct(root_res, cfg, rid)
+
     a_vals: List[float] = []
     b_vals: List[float] = []
     missing: List[str] = []
     for rid in a_ids:
-        r = by_id.get(rid)
+        r = loaded_cache.get(rid)
         if not r:
             missing.append(rid)
         elif _is_finite_num(r.get("metric_value")):
             a_vals.append(float(r["metric_value"]))
     for rid in b_ids:
-        r = by_id.get(rid)
+        r = loaded_cache.get(rid)
         if not r:
             missing.append(rid)
         elif _is_finite_num(r.get("metric_value")):
@@ -1154,7 +1236,8 @@ def collect_compare_payload(root: Path, raw_a: str, raw_b: str) -> Tuple[int, Di
     if not a_vals or not b_vals:
         return HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Both 'a' and 'b' must have finite verified metric values"}
 
-    mcfg = cfg.get("metric") if isinstance(cfg.get("metric"), dict) else {}
+    _mcfg = cfg.get("metric")
+    mcfg: Dict[str, Any] = _mcfg if isinstance(_mcfg, dict) else {}
     direction = str(mcfg.get("direction") or "minimize")
     m_name = str(mcfg.get("name") or "metric")
     from .decide import decide_comparison
@@ -1317,6 +1400,643 @@ def collect_radar_payload(root: Path) -> Dict[str, Any]:
         "state": rstate,
     }
     return _scrub_obj(payload, cfg, redact_paths=False)
+
+
+# ------------------------------------------------------------------ v9.0 Live Superpower Collectors (Tables, SysMetrics, Sweeps, GenAI Traces)
+
+_STEP_SUFFIX_RE = re.compile(r"_step_\d+$")
+_SAFE_ID_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_ITEM_ID_KEYS: Tuple[str, ...] = (
+    "item_id",
+    "example_id",
+    "sample_id",
+    "case_id",
+    "question_id",
+    "task_id",
+    "id",
+    "uid",
+    "key",
+    "prompt_id",
+    "input_id",
+    "record_id",
+)
+_FALLBACK_TEXT_ID_KEYS: Tuple[str, ...] = ("input", "prompt", "question")
+_SCORE_KEYS: Tuple[str, ...] = (
+    "score",
+    "passed",
+    "pass",
+    "correct",
+    "accuracy",
+    "acc",
+    "reward",
+    "f1",
+    "exact_match",
+    "em",
+    "loss",
+    "error",
+    "perplexity",
+    "ppl",
+    "bpb",
+    "latency_ms",
+    "cost_usd",
+)
+_LOWER_IS_BETTER_KEYS = frozenset({
+    "loss",
+    "error",
+    "err",
+    "perplexity",
+    "ppl",
+    "bpb",
+    "wer",
+    "cer",
+    "latency",
+    "latency_ms",
+    "duration",
+    "duration_s",
+    "cost",
+    "cost_usd",
+})
+
+
+def _as_numeric_score(val: Any) -> Optional[float]:
+    if isinstance(val, bool):
+        return 1.0 if val else 0.0
+    if _is_finite_num(val):
+        return float(val)
+    return None
+
+
+def _list_safe_run_dirs(root_res: Path, cfg: Dict[str, Any]) -> List[Path]:
+    """List verified non-symlink run directories sorted newest-mtime first."""
+    runs_dir = (root_res / (cfg.get("runs_dir") or "runs")).resolve()
+    if not runs_dir.is_dir() or _is_reparse_or_symlink(runs_dir):
+        return []
+    dirs: List[Tuple[float, str, Path]] = []
+    try:
+        with os.scandir(runs_dir) as it:
+            for e in it:
+                if e.name.startswith((".", "_")) or e.is_symlink() or not e.is_dir(follow_symlinks=False):
+                    continue
+                rd = _safe_resolve_under(runs_dir, Path(e.name), allow_missing=False)
+                if rd is None or rd.parent != runs_dir or _is_reparse_or_symlink(rd):
+                    continue
+                try:
+                    mt = float(e.stat(follow_symlinks=False).st_mtime)
+                except OSError:
+                    mt = 0.0
+                dirs.append((mt, e.name, rd))
+    except OSError:
+        return []
+    dirs.sort(key=lambda item: (-item[0], item[1]))
+    return [item[2] for item in dirs]
+
+
+def _read_run_tables_bundle(
+    rdir: Path,
+    root_res: Path,
+    cfg: Dict[str, Any],
+    *,
+    table_filter: Optional[str] = None,
+    max_table_rows: int = 500,
+) -> Dict[str, Any]:
+    """Read `tables/*.jsonl`, `histograms/*.jsonl`, and `wandb_alerts.jsonl` safely for one run."""
+    tables: List[Dict[str, Any]] = []
+    full_rows_by_name: Dict[str, List[Dict[str, Any]]] = {}
+    tdir = _safe_resolve_under(rdir, Path("tables"), allow_missing=False)
+    if tdir is not None and tdir.is_dir() and not _is_reparse_or_symlink(tdir):
+        try:
+            tfiles = sorted(
+                (p for p in tdir.iterdir() if p.is_file() and p.suffix == ".jsonl" and not _is_reparse_or_symlink(p)),
+                key=lambda p: p.name,
+            )
+        except OSError:
+            tfiles = []
+        for tf in tfiles[:50]:
+            tname = tf.stem
+            base_name = _STEP_SUFFIX_RE.sub("", tname) or tname
+            if table_filter and table_filter not in (tname, base_name, tf.name):
+                continue
+            rows = _read_jsonl_safe(tf, max_bytes=4 * 1024 * 1024, max_rows=2000, base_dir=rdir, root=root_res, cfg=cfg)
+            cols: List[str] = []
+            seen_cols = set()
+            for row in rows:
+                for ck in row.keys():
+                    if ck not in seen_cols:
+                        seen_cols.add(ck)
+                        cols.append(str(ck))
+            full_rows_by_name[tname] = rows
+            tables.append({
+                "name": tname,
+                "base_name": base_name,
+                "filename": tf.name,
+                "row_count": len(rows),
+                "truncated": len(rows) > max_table_rows,
+                "columns": cols,
+                "rows": rows[:max_table_rows],
+            })
+
+    histograms: List[Dict[str, Any]] = []
+    hdir = _safe_resolve_under(rdir, Path("histograms"), allow_missing=False)
+    if hdir is not None and hdir.is_dir() and not _is_reparse_or_symlink(hdir):
+        try:
+            hfiles = sorted(
+                (p for p in hdir.iterdir() if p.is_file() and p.suffix == ".jsonl" and not _is_reparse_or_symlink(p)),
+                key=lambda p: p.name,
+            )
+        except OSError:
+            hfiles = []
+        for hf in hfiles[:50]:
+            hrows = _read_jsonl_safe(hf, max_bytes=2 * 1024 * 1024, max_rows=500, base_dir=rdir, root=root_res, cfg=cfg)
+            histograms.append({
+                "name": hf.stem,
+                "filename": hf.name,
+                "entry_count": len(hrows),
+                "entries": hrows[-50:],
+                "latest": hrows[-1] if hrows else None,
+            })
+
+    alerts = _read_jsonl_safe(
+        rdir / "wandb_alerts.jsonl",
+        max_bytes=1 * 1024 * 1024,
+        max_rows=200,
+        base_dir=rdir,
+        root=root_res,
+        cfg=cfg,
+    )
+    return {
+        "tables": tables,
+        "full_rows_by_name": full_rows_by_name,
+        "histograms": histograms,
+        "alerts": alerts,
+    }
+
+
+def _select_item_id_column(rows_a: List[Dict[str, Any]], rows_b: List[Dict[str, Any]]) -> Optional[str]:
+    """Identify a shared item-ID column across both eval tables (never falls back to list index)."""
+    keys_a = {k for r in rows_a for k, v in r.items() if v is not None and not isinstance(v, (dict, list))}
+    keys_b = {k for r in rows_b for k, v in r.items() if v is not None and not isinstance(v, (dict, list))}
+    shared = keys_a & keys_b
+    for cand in _ITEM_ID_KEYS:
+        if cand in shared:
+            return cand
+    for cand in _FALLBACK_TEXT_ID_KEYS:
+        if cand in shared:
+            return cand
+    return None
+
+
+def _compute_paired_table_diff(
+    table_a_name: str,
+    table_b_name: str,
+    rows_a: List[Dict[str, Any]],
+    rows_b: List[Dict[str, Any]],
+    cfg: Dict[str, Any],
+    *,
+    max_matched_rows: int = 500,
+) -> Dict[str, Any]:
+    """Compute Braintrust / MLflow-style paired item-ID row-level diff (never pairs by list index)."""
+    id_col = _select_item_id_column(rows_a, rows_b)
+    if not id_col:
+        return {
+            "table_a": table_a_name,
+            "table_b": table_b_name,
+            "id_column": None,
+            "primary_metric": None,
+            "direction": None,
+            "matched_rows": [],
+            "regressions": [],
+            "improvements": [],
+            "unmatched_a": [{"index": i, "row": r} for i, r in enumerate(rows_a[:100])],
+            "unmatched_b": [{"index": i, "row": r} for i, r in enumerate(rows_b[:100])],
+            "summary": {
+                "id_column": None,
+                "unmatched_reason": "no_shared_item_id_column",
+                "matched_count": 0,
+                "improvement_count": 0,
+                "regression_count": 0,
+                "changed_count": 0,
+                "unchanged_count": 0,
+                "unmatched_a_count": len(rows_a),
+                "unmatched_b_count": len(rows_b),
+                "mean_delta": None,
+            },
+        }
+
+    map_a: Dict[str, Dict[str, Any]] = {}
+    order_a: List[str] = []
+    dup_a: List[str] = []
+    for r in rows_a:
+        raw_id = r.get(id_col)
+        if raw_id is None or isinstance(raw_id, (dict, list)):
+            continue
+        k = str(raw_id)
+        if k in map_a:
+            dup_a.append(k)
+        else:
+            order_a.append(k)
+        map_a[k] = r
+
+    map_b: Dict[str, Dict[str, Any]] = {}
+    order_b: List[str] = []
+    dup_b: List[str] = []
+    for r in rows_b:
+        raw_id = r.get(id_col)
+        if raw_id is None or isinstance(raw_id, (dict, list)):
+            continue
+        k = str(raw_id)
+        if k in map_b:
+            dup_b.append(k)
+        else:
+            order_b.append(k)
+        map_b[k] = r
+
+    matched_ids = [k for k in order_a if k in map_b]
+    unmatched_a_ids = [k for k in order_a if k not in map_b]
+    unmatched_b_ids = [k for k in order_b if k not in map_a]
+
+    # Discover numeric/bool columns across matched rows
+    shared_num_cols: List[str] = []
+    seen_num = set()
+    for mid in matched_ids:
+        ra, rb = map_a[mid], map_b[mid]
+        for ck in ra.keys():
+            if ck == id_col or ck in ("step", "ts", "t") or ck in seen_num:
+                continue
+            if ck in rb and _as_numeric_score(ra.get(ck)) is not None and _as_numeric_score(rb.get(ck)) is not None:
+                seen_num.add(ck)
+                shared_num_cols.append(ck)
+
+    _mcfg = cfg.get("metric")
+    mcfg: Dict[str, Any] = _mcfg if isinstance(_mcfg, dict) else {}
+    proj_metric = str(mcfg.get("name") or "")
+    proj_dir = str(mcfg.get("direction") or "minimize").lower()
+
+    primary_col: Optional[str] = None
+    if proj_metric and proj_metric in shared_num_cols:
+        primary_col = proj_metric
+    else:
+        for cand in _SCORE_KEYS:
+            if cand in shared_num_cols:
+                primary_col = cand
+                break
+        if primary_col is None and shared_num_cols:
+            primary_col = shared_num_cols[0]
+
+    if primary_col is None:
+        direction = None
+    elif primary_col == proj_metric:
+        direction = "maximize" if proj_dir == "maximize" else "minimize"
+    elif primary_col.lower() in _LOWER_IS_BETTER_KEYS or any(primary_col.lower().endswith(suf) for suf in ("_loss", "_error", "_ms", "_usd")):
+        direction = "minimize"
+    else:
+        direction = "maximize"
+
+    regressions: List[Dict[str, Any]] = []
+    improvements: List[Dict[str, Any]] = []
+    changed: List[Dict[str, Any]] = []
+    unchanged: List[Dict[str, Any]] = []
+    primary_deltas: List[float] = []
+
+    for mid in matched_ids:
+        ra, rb = map_a[mid], map_b[mid]
+        deltas: Dict[str, float] = {}
+        for ck in shared_num_cols:
+            va = _as_numeric_score(ra.get(ck))
+            vb = _as_numeric_score(rb.get(ck))
+            if va is not None and vb is not None:
+                d = round(vb - va, 6)
+                if abs(d) > 1e-12:
+                    deltas[ck] = d
+
+        sa = _as_numeric_score(ra.get(primary_col)) if primary_col else None
+        sb = _as_numeric_score(rb.get(primary_col)) if primary_col else None
+        p_delta = round(sb - sa, 6) if (sa is not None and sb is not None) else None
+        if p_delta is not None:
+            primary_deltas.append(p_delta)
+
+        status = "unchanged"
+        if p_delta is not None and abs(p_delta) > 1e-12:
+            signed = p_delta if direction == "maximize" else -p_delta
+            status = "improvement" if signed > 0 else "regression"
+        elif deltas or any(ra.get(k) != rb.get(k) for k in set(ra.keys()) | set(rb.keys()) if k != id_col):
+            status = "changed"
+
+        rec = {
+            "item_id": mid,
+            "status": status,
+            "primary_metric": primary_col,
+            "score_a": sa,
+            "score_b": sb,
+            "delta": p_delta,
+            "deltas": deltas,
+            "row_a": ra,
+            "row_b": rb,
+        }
+        if status == "regression":
+            regressions.append(rec)
+        elif status == "improvement":
+            improvements.append(rec)
+        elif status == "changed":
+            changed.append(rec)
+        else:
+            unchanged.append(rec)
+
+    matched_ordered = (regressions + improvements + changed + unchanged)[:max_matched_rows]
+    mean_delta = round(sum(primary_deltas) / float(len(primary_deltas)), 6) if primary_deltas else None
+    return {
+        "table_a": table_a_name,
+        "table_b": table_b_name,
+        "id_column": id_col,
+        "primary_metric": primary_col,
+        "direction": direction,
+        "matched_rows": matched_ordered,
+        "regressions": regressions[:max_matched_rows],
+        "improvements": improvements[:max_matched_rows],
+        "unmatched_a": [{"item_id": k, "row": map_a[k]} for k in unmatched_a_ids[:200]],
+        "unmatched_b": [{"item_id": k, "row": map_b[k]} for k in unmatched_b_ids[:200]],
+        "duplicate_ids_a": dup_a[:50],
+        "duplicate_ids_b": dup_b[:50],
+        "summary": {
+            "id_column": id_col,
+            "primary_metric": primary_col,
+            "direction": direction,
+            "matched_count": len(matched_ids),
+            "improvement_count": len(improvements),
+            "regression_count": len(regressions),
+            "changed_count": len(changed),
+            "unchanged_count": len(unchanged),
+            "unmatched_a_count": len(unmatched_a_ids),
+            "unmatched_b_count": len(unmatched_b_ids),
+            "mean_delta": mean_delta,
+        },
+    }
+
+
+def collect_tables_payload(
+    root: Path,
+    *,
+    run_id: Optional[str] = None,
+    compare_run_id: Optional[str] = None,
+    table: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Collect `tables/*.jsonl`, `histograms/*.jsonl`, `wandb_alerts.jsonl`, and optional paired item-ID row diff."""
+    root_res = Path(root).resolve()
+    cfg = load_config(root_res)
+    runs_dir = (root_res / (cfg.get("runs_dir") or "runs")).resolve()
+
+    run_dirs = _list_safe_run_dirs(root_res, cfg)
+    available_runs: List[Dict[str, Any]] = []
+    auto_rid: Optional[str] = None
+    for rd in run_dirs[:200]:
+        has_t = (rd / "tables").is_dir() and any((rd / "tables").glob("*.jsonl"))
+        has_h = (rd / "histograms").is_dir() and any((rd / "histograms").glob("*.jsonl"))
+        has_a = (rd / "wandb_alerts.jsonl").is_file()
+        available_runs.append({
+            "run_id": rd.name,
+            "has_tables": has_t,
+            "has_histograms": has_h,
+            "has_alerts": has_a,
+        })
+        if auto_rid is None and (has_t or has_h or has_a):
+            auto_rid = rd.name
+    if auto_rid is None and run_dirs:
+        auto_rid = run_dirs[0].name
+
+    eff_rid: Optional[str] = None
+    if run_id is not None and str(run_id).strip():
+        rid, err = _validate_run_id_param(str(run_id))
+        if err or not rid:
+            return HTTPStatus.BAD_REQUEST, {"ok": False, "error": err or "invalid run_id"}
+        rdir = _safe_resolve_under(runs_dir, Path(rid), allow_missing=False)
+        if rdir is None or not rdir.is_dir() or rdir.parent != runs_dir:
+            return HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Run not found: {rid!r}"}
+        eff_rid = rid
+    elif auto_rid is not None:
+        eff_rid = auto_rid
+        rdir = runs_dir / auto_rid
+    else:
+        return HTTPStatus.OK, {
+            "ok": True,
+            "run_id": None,
+            "compare_run_id": None,
+            "available_runs": [],
+            "tables": [],
+            "histograms": [],
+            "alerts": [],
+            "diff": None,
+        }
+
+    bundle_a = _read_run_tables_bundle(rdir, root_res, cfg, table_filter=table)
+
+    diff_obj: Optional[Dict[str, Any]] = None
+    eff_cid: Optional[str] = None
+    if compare_run_id is not None and str(compare_run_id).strip():
+        cid, cerr = _validate_run_id_param(str(compare_run_id))
+        if cerr or not cid:
+            return HTTPStatus.BAD_REQUEST, {"ok": False, "error": cerr or "invalid compare run_id"}
+        cdir = _safe_resolve_under(runs_dir, Path(cid), allow_missing=False)
+        if cdir is None or not cdir.is_dir() or cdir.parent != runs_dir:
+            return HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Compare run not found: {cid!r}"}
+        eff_cid = cid
+        bundle_b = _read_run_tables_bundle(cdir, root_res, cfg, table_filter=table)
+
+        # Pair tables by exact name first, then base_name (stripping _step_N), or single-table fallback
+        b_by_name = {t["name"]: t for t in bundle_b["tables"]}
+        b_by_base: Dict[str, Dict[str, Any]] = {}
+        for tb in bundle_b["tables"]:
+            b_by_base[tb["base_name"]] = tb
+
+        table_diffs: List[Dict[str, Any]] = []
+        used_b = set()
+        for ta in bundle_a["tables"]:
+            tb = b_by_name.get(ta["name"]) or b_by_base.get(ta["base_name"])
+            if tb is None and len(bundle_a["tables"]) == 1 and len(bundle_b["tables"]) == 1:
+                tb = bundle_b["tables"][0]
+            if tb is None:
+                continue
+            used_b.add(tb["name"])
+            rows_a = bundle_a["full_rows_by_name"].get(ta["name"]) or []
+            rows_b = bundle_b["full_rows_by_name"].get(tb["name"]) or []
+            table_diffs.append(_compute_paired_table_diff(ta["name"], tb["name"], rows_a, rows_b, cfg))
+
+        primary = table_diffs[0] if table_diffs else {
+            "matched_rows": [],
+            "regressions": [],
+            "improvements": [],
+            "unmatched_a": [],
+            "unmatched_b": [],
+            "summary": {
+                "id_column": None,
+                "primary_metric": None,
+                "direction": None,
+                "matched_count": 0,
+                "improvement_count": 0,
+                "regression_count": 0,
+                "changed_count": 0,
+                "unchanged_count": 0,
+                "unmatched_a_count": 0,
+                "unmatched_b_count": 0,
+                "mean_delta": None,
+            },
+        }
+        diff_obj = {
+            "run_a": eff_rid,
+            "run_b": eff_cid,
+            "tables": table_diffs,
+            "matched_rows": primary["matched_rows"],
+            "regressions": primary["regressions"],
+            "improvements": primary["improvements"],
+            "unmatched_a": primary["unmatched_a"],
+            "unmatched_b": primary["unmatched_b"],
+            "summary": primary["summary"],
+        }
+
+    payload = {
+        "ok": True,
+        "run_id": eff_rid,
+        "compare_run_id": eff_cid,
+        "available_runs": available_runs,
+        "tables": bundle_a["tables"],
+        "histograms": bundle_a["histograms"],
+        "alerts": bundle_a["alerts"],
+        "diff": diff_obj,
+    }
+    return HTTPStatus.OK, _scrub_obj(payload, cfg, redact_paths=False)
+
+
+def collect_sysmetrics_payload(
+    root: Path,
+    *,
+    run_id: Optional[str] = None,
+    max_points: int = 400,
+) -> Tuple[int, Dict[str, Any]]:
+    """Collect hardware GPU/VRAM/Power/Energy & host CPU/RAM telemetry (`GET /api/sysmetrics`)."""
+    root_res = Path(root).resolve()
+    cfg = load_config(root_res)
+    runs_dir = (root_res / (cfg.get("runs_dir") or "runs")).resolve()
+    run_dirs = _list_safe_run_dirs(root_res, cfg)
+
+    available_runs: List[Dict[str, Any]] = []
+    auto_rid: Optional[str] = None
+    for rd in run_dirs[:200]:
+        sm_p = rd / "system_metrics.jsonl"
+        has_sm = sm_p.is_file() and not _is_reparse_or_symlink(sm_p)
+        available_runs.append({"run_id": rd.name, "has_sysmetrics": has_sm})
+        if auto_rid is None and has_sm:
+            auto_rid = rd.name
+    if auto_rid is None and run_dirs:
+        auto_rid = run_dirs[0].name
+
+    if run_id is not None and str(run_id).strip():
+        rid, err = _validate_run_id_param(str(run_id))
+        if err or not rid:
+            return HTTPStatus.BAD_REQUEST, {"ok": False, "error": err or "invalid run_id"}
+        rdir = _safe_resolve_under(runs_dir, Path(rid), allow_missing=False)
+        if rdir is None or not rdir.is_dir() or rdir.parent != runs_dir:
+            return HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Run not found: {rid!r}"}
+    elif auto_rid is not None:
+        rdir = runs_dir / auto_rid
+    else:
+        return HTTPStatus.OK, {
+            "ok": True,
+            "run_id": None,
+            "count": 0,
+            "points": [],
+            "summary": {},
+            "available_runs": [],
+        }
+
+    sm_file = rdir / "system_metrics.jsonl"
+    if _is_reparse_or_symlink(sm_file):
+        return HTTPStatus.FORBIDDEN, {"ok": False, "error": "system_metrics.jsonl symlink/reparse point rejected"}
+
+    from .sysmetrics import load_system_metrics
+    eff_pts = max(10, min(1000, int(max_points)))
+    res = load_system_metrics(rdir, max_points=eff_pts)
+    payload = {"ok": True, "available_runs": available_runs, **res}
+    return HTTPStatus.OK, _scrub_obj(payload, cfg, redact_paths=False)
+
+
+def collect_sweeps_payload(
+    root: Path,
+    *,
+    sweep_id: Optional[str] = None,
+    baseline_quantile: float = 0.25,
+) -> Tuple[int, Dict[str, Any]]:
+    """Collect read-only HPO sweeps, trials, Pareto front & `condPED-ANOVA` SVG (`GET /api/sweeps`)."""
+    root_res = Path(root).resolve()
+    cfg = load_config(root_res)
+    db_file = root_res / ".claude" / "state" / "sweeps.sqlite"
+    if _is_reparse_or_symlink(db_file) or not db_file.is_file():
+        if sweep_id and str(sweep_id).strip():
+            return HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Sweep not found: {sweep_id!r}"}
+        return HTTPStatus.OK, {"ok": True, "count": 0, "sweeps": []}
+
+    from .sweep import compute_param_importance, get_sweep_status, list_sweeps
+
+    if not sweep_id or not str(sweep_id).strip():
+        sweeps = list_sweeps(root_res)
+        return HTTPStatus.OK, _scrub_obj({"ok": True, "count": len(sweeps), "sweeps": sweeps}, cfg, redact_paths=False)
+
+    sid = str(sweep_id).strip()
+    if "/" in sid or "\\" in sid or ".." in sid or "\x00" in sid or not _SAFE_ID_TOKEN_RE.match(sid):
+        return HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid sweep_id rejected: {sid!r}"}
+
+    try:
+        status = get_sweep_status(root_res, sid)
+        importance = compute_param_importance(root_res, sid, baseline_quantile=float(baseline_quantile))
+    except KeyError:
+        return HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Sweep not found: {sid!r}"}
+
+    payload = {
+        "ok": True,
+        "sweep_id": sid,
+        "status": status,
+        "importance": importance,
+        "importance_svg": importance.get("svg"),
+    }
+    return HTTPStatus.OK, _scrub_obj(payload, cfg, redact_paths=False)
+
+
+def collect_genai_traces_payload(
+    root: Path,
+    *,
+    trace_id: Optional[str] = None,
+    run_id: Optional[str] = None,
+    limit: int = 50,
+) -> Tuple[int, Dict[str, Any]]:
+    """Collect OTel GenAI v0.1.0 hierarchical traces, cost rollups & SVG waterfall (`GET /api/genai-traces`)."""
+    root_res = Path(root).resolve()
+    cfg = load_config(root_res)
+    traces_dir = root_res / "experiments" / "genai_traces"
+    if _is_reparse_or_symlink(traces_dir) or not traces_dir.is_dir():
+        if trace_id and str(trace_id).strip():
+            return HTTPStatus.NOT_FOUND, {"ok": False, "error": f"GenAI trace not found: {trace_id!r}"}
+        return HTTPStatus.OK, {"ok": True, "count": 0, "traces": []}
+
+    from .genai_traces import list_traces, load_trace
+
+    if not trace_id or not str(trace_id).strip():
+        eff_lim = max(1, min(200, int(limit)))
+        rid_filter = str(run_id).strip() if run_id and str(run_id).strip() else None
+        if rid_filter is not None:
+            rid_clean, rerr = _validate_run_id_param(rid_filter)
+            if rerr:
+                return HTTPStatus.BAD_REQUEST, {"ok": False, "error": rerr}
+            rid_filter = rid_clean
+        traces = list_traces(root_res, limit=eff_lim, run_id=rid_filter)
+        return HTTPStatus.OK, _scrub_obj({"ok": True, "count": len(traces), "traces": traces}, cfg, redact_paths=False)
+
+    tid = str(trace_id).strip()
+    if "/" in tid or "\\" in tid or ".." in tid or "\x00" in tid or not _SAFE_ID_TOKEN_RE.match(tid):
+        return HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid trace_id rejected: {tid!r}"}
+    safe_tid = "".join(c for c in tid if c.isalnum() or c in ("-", "_"))[:64]
+    tfile = _safe_resolve_under(traces_dir, Path(f"{safe_tid}.jsonl"), allow_missing=False)
+    if tfile is None or not tfile.is_file() or _is_reparse_or_symlink(tfile):
+        return HTTPStatus.NOT_FOUND, {"ok": False, "error": f"GenAI trace not found: {tid!r}"}
+
+    tr = load_trace(root_res, tid)
+    return HTTPStatus.OK, _scrub_obj({"ok": True, **tr}, cfg, redact_paths=False)
 
 
 # ------------------------------------------------------------------ Self-Contained Offline HTML Dashboard
@@ -1641,7 +2361,7 @@ def _is_allowed_host_header(host_header: Optional[str], bound_host: str = "127.0
         hostname = raw.lower()
     allowed = set(_LOOPBACK_HOSTS)
     bh = str(bound_host or "").strip().lower().strip("[]")
-    if bh and bh not in ("0.0.0.0", "::"):
+    if bh and bh not in ("0.0.0.0", "::"):  # noqa: S104  # exclusion check, not binding
         allowed.add(bh)
     return hostname in allowed
 
@@ -1790,6 +2510,20 @@ def _apply_control_action(root: Path, body: Dict[str, Any]) -> Tuple[int, Dict[s
 
 
 _MAX_SSE_CLIENTS = 16
+_SSE_HISTORY_MAXLEN = 64
+_MAX_OTLP_BODY_BYTES = 4 * 1024 * 1024
+
+
+def _is_loopback_client_ip(ip: Any) -> bool:
+    """Verify remote client IP is strictly loopback (`127.0.0.0/8` or `::1`)."""
+    s = str(ip or "").strip().lower()
+    if not s:
+        return False
+    if s in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        return True
+    if s.startswith("127.") or s.startswith("::ffff:127."):
+        return True
+    return False
 
 
 def _build_project_roots_map(root: Path, extra_roots: Optional[Sequence[Path]] = None) -> Tuple[str, Dict[str, Path]]:
@@ -1830,6 +2564,8 @@ class _DashboardServer(ThreadingHTTPServer):
         control_token: Optional[str] = None,
         max_sse_clients: int = _MAX_SSE_CLIENTS,
         extra_roots: Optional[Sequence[Path]] = None,
+        collect_traces: bool = False,
+        max_sse_history: int = _SSE_HISTORY_MAXLEN,
     ):
         self.project_root = Path(root).resolve()
         self.default_project_id, self.project_roots = _build_project_roots_map(self.project_root, extra_roots=extra_roots)
@@ -1837,9 +2573,14 @@ class _DashboardServer(ThreadingHTTPServer):
         self.stop_event = threading.Event()
         self.verbose = verbose
         self.interactive = bool(interactive)
+        self.collect_traces = bool(collect_traces)
         self.max_sse_clients = max(1, int(max_sse_clients))
+        self.max_sse_history = max(8, min(512, int(max_sse_history)))
         self._sse_lock = threading.Lock()
         self._sse_clients = 0
+        self._sse_history_lock = threading.Lock()
+        self._sse_seq = 0
+        self._sse_history: "collections.OrderedDict[str, collections.deque]" = collections.OrderedDict()
         # In-memory-only 256-bit CSPRNG token when interactive=True (NEVER written to disk/logs/env)
         if self.interactive:
             tok = str(control_token).strip() if isinstance(control_token, str) and control_token.strip() else secrets.token_urlsafe(32)
@@ -1847,6 +2588,52 @@ class _DashboardServer(ThreadingHTTPServer):
         else:
             self._control_token = None
         super().__init__(server_address, handler_cls)
+
+    def _get_history_deque_locked(self, root_key: str) -> "collections.deque":
+        dq = self._sse_history.get(root_key)
+        if dq is None:
+            while len(self._sse_history) >= 64:
+                self._sse_history.popitem(last=False)
+            dq = collections.deque(maxlen=self.max_sse_history)
+            self._sse_history[root_key] = dq
+        else:
+            self._sse_history.move_to_end(root_key)
+        return dq
+
+    def record_sse_state(self, root: Path, digest: str, payload_json: str) -> Tuple[int, bool]:
+        """Record a state transition in the bounded SSE history ring buffer (never blocks writers)."""
+        rkey = str(Path(root).resolve())
+        with self._sse_history_lock:
+            dq = self._get_history_deque_locked(rkey)
+            if dq and dq[-1][2] == "state" and dq[-1][1] == digest:
+                return int(dq[-1][0]), False
+            self._sse_seq += 1
+            eid = self._sse_seq
+            dq.append((eid, digest, "state", payload_json))
+            return eid, True
+
+    def publish_sse_event(self, root: Path, event_name: str, payload_obj: Dict[str, Any], digest: Optional[str] = None) -> int:
+        """Append a custom bounded SSE event to the ring buffer without blocking slow viewers."""
+        rkey = str(Path(root).resolve())
+        payload_json = json.dumps(payload_obj, separators=(",", ":"), default=str)
+        dig = digest or hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+        with self._sse_history_lock:
+            dq = self._get_history_deque_locked(rkey)
+            self._sse_seq += 1
+            eid = self._sse_seq
+            dq.append((eid, dig, str(event_name or "state"), payload_json))
+            return eid
+
+    def get_sse_replay(self, root: Path, last_event_id: int) -> Tuple[List[Tuple[int, str, str, str]], int]:
+        """Return buffered events with `event_id > last_event_id` plus the latest recorded ID for `root`."""
+        rkey = str(Path(root).resolve())
+        with self._sse_history_lock:
+            dq = self._sse_history.get(rkey)
+            if not dq:
+                return [], 0
+            latest_id = int(dq[-1][0])
+            events = [item for item in dq if int(item[0]) > int(last_event_id)]
+            return events, latest_id
 
     def resolve_project_root(self, project_id: Optional[str]) -> Tuple[Optional[Path], Optional[str]]:
         if not project_id:
@@ -1940,11 +2727,75 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             {"ok": False, "error": "nn ui is strictly read-only; only GET requests are permitted"},
         )
 
+    def _handle_otlp_traces_post(self, qs: Dict[str, List[str]]) -> None:
+        """Accept opt-in loopback-only OTLP/HTTP JSON trace ingestion (`POST /v1/traces`, 4 MiB cap)."""
+        client_ip = self.client_address[0] if isinstance(self.client_address, tuple) and self.client_address else ""
+        if not _is_loopback_client_ip(client_ip):
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": "OTLP /v1/traces collector is strictly loopback-only"},
+            )
+            return
+        target_root = self._resolve_active_root(qs)
+        if target_root is None:
+            return
+        try:
+            clen = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid Content-Length header"})
+            return
+        if clen <= 0:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Request body is required"})
+            return
+        if clen > _MAX_OTLP_BODY_BYTES:
+            self.close_connection = True
+            self._send_json(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                {"ok": False, "error": f"OTLP payload exceeds {_MAX_OTLP_BODY_BYTES} byte (4 MiB) cap"},
+                extra_headers={"Connection": "close"},
+            )
+            return
+        try:
+            raw_body = self.rfile.read(clen)
+            if (self.headers.get("Content-Encoding") or "").strip().lower() == "gzip":
+                raw_body = gzip.decompress(raw_body)
+                if len(raw_body) > _MAX_OTLP_BODY_BYTES:
+                    self._send_json(
+                        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                        {"ok": False, "error": f"Decompressed OTLP payload exceeds {_MAX_OTLP_BODY_BYTES} byte (4 MiB) cap"},
+                    )
+                    return
+            body_obj = _safe_json_loads(raw_body, max_bytes=_MAX_OTLP_BODY_BYTES)
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError, EOFError) as e:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid OTLP JSON payload: {e}"})
+            return
+        if not isinstance(body_obj, dict) or "resourceSpans" not in body_obj:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Expected OTLP ExportTraceServiceRequest JSON object with 'resourceSpans'"},
+            )
+            return
+        from .genai_traces import ingest_otlp_traces_json
+        res = ingest_otlp_traces_json(target_root, body_obj)
+        self._send_json(HTTPStatus.OK, res)
+
     def do_POST(self) -> None:  # noqa: N802
         if not self._check_host_header():
             return
         parsed = urllib.parse.urlsplit(self.path)
         route = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+
+        if route == "/v1/traces":
+            if not bool(getattr(self.server, "collect_traces", False)):
+                self._send_json(
+                    HTTPStatus.METHOD_NOT_ALLOWED,
+                    {"ok": False, "error": "OTLP /v1/traces collector is disabled; launch with --collect-traces to enable"},
+                )
+                return
+            self._handle_otlp_traces_post(qs)
+            return
+
         interactive = bool(getattr(self.server, "interactive", False))
         expected_tok: Optional[str] = getattr(self.server, "_control_token", None)
 
@@ -1957,7 +2808,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
 
         # Strict loopback Origin validation with pinned server port (RT-P3-05)
         bound_host = getattr(self.server, "bound_host", "127.0.0.1")
-        bound_port = self.server.server_address[1]
+        srv_addr = self.server.server_address
+        bound_port: Optional[int] = int(srv_addr[1]) if isinstance(srv_addr, tuple) and len(srv_addr) >= 2 else None
         if not _is_allowed_origin_header(self.headers.get("Origin"), bound_host=bound_host, bound_port=bound_port):
             self._send_json(
                 HTTPStatus.FORBIDDEN,
@@ -1984,8 +2836,15 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid Content-Length header"})
             return
         if clen <= 0 or clen > _MAX_CONTROL_BODY_BYTES:
-            status_code = HTTPStatus.REQUEST_ENTITY_TOO_LARGE if clen > _MAX_CONTROL_BODY_BYTES else HTTPStatus.BAD_REQUEST
-            self._send_json(status_code, {"ok": False, "error": f"Request body size must be between 1 and {_MAX_CONTROL_BODY_BYTES} bytes"})
+            status_code: int = HTTPStatus.REQUEST_ENTITY_TOO_LARGE if clen > _MAX_CONTROL_BODY_BYTES else HTTPStatus.BAD_REQUEST
+            hdrs = {"Connection": "close"} if clen > _MAX_CONTROL_BODY_BYTES else None
+            if clen > _MAX_CONTROL_BODY_BYTES:
+                self.close_connection = True
+            self._send_json(
+                status_code,
+                {"ok": False, "error": f"Request body size must be between 1 and {_MAX_CONTROL_BODY_BYTES} bytes"},
+                extra_headers=hdrs,
+            )
             return
         try:
             raw_body = self.rfile.read(clen)
@@ -2008,6 +2867,13 @@ class _DashboardHandler(BaseHTTPRequestHandler):
     do_PUT = _method_not_allowed
     do_DELETE = _method_not_allowed
     do_PATCH = _method_not_allowed
+
+    def _qs_first(self, qs: Dict[str, List[str]], *keys: str) -> Optional[str]:
+        for k in keys:
+            vals = qs.get(k)
+            if vals:
+                return vals[0]
+        return None
 
     def _resolve_active_root(self, qs: Dict[str, List[str]]) -> Optional[Path]:
         proj_vals = qs.get("project") or []
@@ -2042,7 +2908,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.METHOD_NOT_ALLOWED, {"ok": False, "error": "Interactive mode not enabled"})
                 return
             bound_host = getattr(self.server, "bound_host", "127.0.0.1")
-            bound_port = self.server.server_address[1]
+            srv_addr = self.server.server_address
+            bound_port: Optional[int] = int(srv_addr[1]) if isinstance(srv_addr, tuple) and len(srv_addr) >= 2 else None
             if not _is_allowed_origin_header(self.headers.get("Origin"), bound_host=bound_host, bound_port=bound_port):
                 self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden Origin header"})
                 return
@@ -2075,7 +2942,29 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             return
 
         if route == "/api/runs":
-            self._send_json(HTTPStatus.OK, collect_runs_payload(root))
+            lim_raw = self._qs_first(qs, "limit")
+            off_raw = self._qs_first(qs, "offset")
+            lim_i: Optional[int] = None
+            off_i = 0
+            if lim_raw is not None:
+                try:
+                    lim_i = int(lim_raw)
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid integer 'limit'"})
+                    return
+                if lim_i < 1:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'limit' must be >= 1"})
+                    return
+            if off_raw is not None:
+                try:
+                    off_i = int(off_raw)
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid integer 'offset'"})
+                    return
+                if off_i < 0:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'offset' must be >= 0"})
+                    return
+            self._send_json(HTTPStatus.OK, collect_runs_payload(root, limit=lim_i, offset=off_i))
             return
 
         if route == "/api/lineage":
@@ -2104,7 +2993,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
 
         if route.startswith("/api/curve/"):
             raw_rid = route[len("/api/curve/"):]
-            metric_p = (qs.get("metric") or [None])[0]
+            metric_p = self._qs_first(qs, "metric")
             try:
                 pts_p = int((qs.get("points") or ["120"])[0])
             except ValueError:
@@ -2125,8 +3014,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
 
         if route == "/api/traces":
             q_val = (qs.get("q") or [""])[0]
-            camp_val = (qs.get("campaign") or [None])[0]
-            st_val = (qs.get("verdict") or qs.get("status") or [None])[0]
+            camp_val = self._qs_first(qs, "campaign")
+            st_val = self._qs_first(qs, "verdict", "status")
             rx_val = (qs.get("regex") or ["0"])[0].lower() in ("1", "true", "yes")
             try:
                 lim_val = int((qs.get("limit") or ["30"])[0])
@@ -2148,8 +3037,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
 
         if route == "/api/query":
             q_val = (qs.get("q") or [""])[0]
-            lim_raw = (qs.get("limit") or [None])[0]
-            lim_i: Optional[int] = None
+            lim_raw = self._qs_first(qs, "limit")
+            lim_i = None
             if lim_raw is not None:
                 try:
                     lim_i = int(lim_raw)
@@ -2161,9 +3050,48 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             return
 
         if route == "/api/models":
-            rid_val = (qs.get("run") or qs.get("run_id") or [None])[0]
+            rid_val = self._qs_first(qs, "run", "run_id")
             ver_val = (qs.get("verified_only") or ["0"])[0].lower() in ("1", "true", "yes")
             self._send_json(HTTPStatus.OK, collect_models_payload(root, run_id=rid_val, verified_only=ver_val))
+            return
+
+        if route == "/api/tables":
+            rid_val = self._qs_first(qs, "run", "run_id")
+            cmp_val = self._qs_first(qs, "compare")
+            tbl_val = self._qs_first(qs, "table")
+            status_code, resp_obj = collect_tables_payload(root, run_id=rid_val, compare_run_id=cmp_val, table=tbl_val)
+            self._send_json(status_code, resp_obj)
+            return
+
+        if route == "/api/sysmetrics":
+            rid_val = self._qs_first(qs, "run", "run_id")
+            try:
+                pts_val = int((qs.get("max_points") or qs.get("points") or ["400"])[0])
+            except ValueError:
+                pts_val = 400
+            status_code, resp_obj = collect_sysmetrics_payload(root, run_id=rid_val, max_points=pts_val)
+            self._send_json(status_code, resp_obj)
+            return
+
+        if route == "/api/sweeps":
+            sid_val = self._qs_first(qs, "id", "sweep_id")
+            try:
+                quantile_val = float((qs.get("quantile") or ["0.25"])[0])
+            except ValueError:
+                quantile_val = 0.25
+            status_code, resp_obj = collect_sweeps_payload(root, sweep_id=sid_val, baseline_quantile=quantile_val)
+            self._send_json(status_code, resp_obj)
+            return
+
+        if route == "/api/genai-traces":
+            tid_val = self._qs_first(qs, "id", "trace_id")
+            rid_val = self._qs_first(qs, "run", "run_id")
+            try:
+                lim_val = int((qs.get("limit") or ["50"])[0])
+            except ValueError:
+                lim_val = 50
+            status_code, resp_obj = collect_genai_traces_payload(root, trace_id=tid_val, run_id=rid_val, limit=lim_val)
+            self._send_json(status_code, resp_obj)
             return
 
         if route == "/api/events":
@@ -2222,6 +3150,16 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         except ValueError:
             interval = 1.5
 
+        raw_lei = self.headers.get("Last-Event-ID") or self._qs_first(qs, "last_event_id")
+        last_event_id: Optional[int] = None
+        if raw_lei is not None:
+            try:
+                lei_i = int(str(raw_lei).strip())
+                if lei_i >= 0:
+                    last_event_id = lei_i
+            except ValueError:
+                last_event_id = None
+
         if not self.server.acquire_sse_slot():  # type: ignore[attr-defined]
             self._send_json(
                 HTTPStatus.SERVICE_UNAVAILABLE,
@@ -2229,6 +3167,16 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 extra_headers={"Retry-After": "5"},
             )
             return
+
+        def _snapshot_and_record() -> Tuple[int, str, str]:
+            snap = collect_dashboard_state(root)
+            sig_view = {k: v for k, v in snap.items() if k not in ("timestamp", "ts")}
+            cur_digest = hashlib.sha256(
+                json.dumps(sig_view, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+            ).hexdigest()
+            payload_str = json.dumps(snap, separators=(",", ":"), default=str)
+            eid, _ = self.server.record_sse_state(root, cur_digest, payload_str)  # type: ignore[attr-defined]
+            return eid, cur_digest, payload_str
 
         try:
             self.send_response(HTTPStatus.OK)
@@ -2239,24 +3187,57 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             self.end_headers()
 
             stop_ev: threading.Event = self.server.stop_event  # type: ignore[attr-defined]
-            seq = 0
+            last_sent_id = 0
             last_state_digest: Optional[str] = None
+            first_tick = True
+
             while not stop_ev.is_set():
-                seq += 1
-                snap = collect_dashboard_state(root)
-                sig_view = {k: v for k, v in snap.items() if k not in ("timestamp", "ts")}
-                cur_digest = hashlib.sha256(
-                    json.dumps(sig_view, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
-                ).hexdigest()
-                if last_state_digest is None or cur_digest != last_state_digest:
-                    last_state_digest = cur_digest
-                    payload = json.dumps(snap, separators=(",", ":"), default=str)
-                    chunk = f"id: {seq}\nevent: state\ndata: {payload}\n\n".encode("utf-8")
+                eid, cur_digest, payload_str = _snapshot_and_record()
+                chunks: List[bytes] = []
+
+                if first_tick:
+                    first_tick = False
+                    if last_event_id is not None:
+                        replay, latest_id = self.server.get_sse_replay(root, last_event_id)  # type: ignore[attr-defined]
+                        if last_event_id > latest_id:
+                            # Client holds stale ID from a prior server process -> send current snapshot
+                            chunks.append(f"id: {eid}\nevent: state\ndata: {payload_str}\n\n".encode("utf-8"))
+                            last_sent_id = eid
+                            last_state_digest = cur_digest
+                        elif replay:
+                            for r_id, r_dig, r_ev, r_pay in replay:
+                                chunks.append(f"id: {r_id}\nevent: {r_ev}\ndata: {r_pay}\n\n".encode("utf-8"))
+                                last_sent_id = r_id
+                                if r_ev == "state":
+                                    last_state_digest = r_dig
+                        else:
+                            # Viewer is already caught up to latest event
+                            last_sent_id = latest_id
+                            last_state_digest = cur_digest
+                            chunks.append(b": keepalive\n\n")
+                    else:
+                        chunks.append(f"id: {eid}\nevent: state\ndata: {payload_str}\n\n".encode("utf-8"))
+                        last_sent_id = eid
+                        last_state_digest = cur_digest
                 else:
-                    # Emit SSE comment keepalive when state is unchanged (eliminates DOM flicker)
-                    chunk = b": keepalive\n\n"
+                    replay, _latest_id = self.server.get_sse_replay(root, last_sent_id)  # type: ignore[attr-defined]
+                    if replay:
+                        for r_id, r_dig, r_ev, r_pay in replay:
+                            chunks.append(f"id: {r_id}\nevent: {r_ev}\ndata: {r_pay}\n\n".encode("utf-8"))
+                            last_sent_id = r_id
+                            if r_ev == "state":
+                                last_state_digest = r_dig
+                    elif last_state_digest != cur_digest:
+                        chunks.append(f"id: {eid}\nevent: state\ndata: {payload_str}\n\n".encode("utf-8"))
+                        last_sent_id = eid
+                        last_state_digest = cur_digest
+                    else:
+                        # Emit SSE comment keepalive when state is unchanged (eliminates DOM flicker)
+                        chunks.append(b": keepalive\n\n")
+
                 try:
-                    self.wfile.write(chunk)
+                    for ch in chunks:
+                        self.wfile.write(ch)
                     self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                     break
@@ -2278,11 +3259,14 @@ def create_server(
     control_token: Optional[str] = None,
     max_sse_clients: int = _MAX_SSE_CLIENTS,
     extra_roots: Optional[Sequence[Path]] = None,
-) -> ThreadingHTTPServer:
+    collect_traces: bool = False,
+    max_sse_history: int = _SSE_HISTORY_MAXLEN,
+) -> _DashboardServer:
     """Create a ThreadingHTTPServer bound to `host` (default `127.0.0.1`).
 
-    Strictly read-only by default (`interactive=False`). When `interactive=True`, generates an
-    in-memory-only 256-bit CSPRNG bearer token guarding `POST /api/control`.
+    Strictly read-only by default (`interactive=False`, `collect_traces=False`). When `interactive=True`,
+    generates an in-memory-only 256-bit CSPRNG bearer token guarding `POST /api/control`. When
+    `collect_traces=True`, enables loopback-only OTLP/HTTP JSON trace ingestion at `POST /v1/traces` (4 MiB cap).
     Optional `extra_roots` enables multi-project Mission Control switching via `GET /api/roots`.
     """
     norm_host = str(host or "127.0.0.1").strip().lower().strip("[]")
@@ -2290,6 +3274,12 @@ def create_server(
         sys.stderr.write(
             f"WARNING: nn ui --interactive bound to non-loopback host {host!r} over cleartext HTTP! "
             f"Use 127.0.0.1 or an SSH tunnel to protect the bearer token in transit.\n"
+        )
+        sys.stderr.flush()
+    if collect_traces and norm_host not in _LOOPBACK_HOSTS:
+        sys.stderr.write(
+            f"WARNING: nn ui --collect-traces bound to non-loopback host {host!r}; "
+            f"POST /v1/traces remains strictly restricted to loopback clients.\n"
         )
         sys.stderr.flush()
     return _DashboardServer(
@@ -2301,6 +3291,8 @@ def create_server(
         control_token=control_token,
         max_sse_clients=max_sse_clients,
         extra_roots=extra_roots,
+        collect_traces=collect_traces,
+        max_sse_history=max_sse_history,
     )
 
 
@@ -2314,6 +3306,7 @@ def serve_dashboard(
     control_token: Optional[str] = None,
     extra_roots: Optional[Sequence[Path]] = None,
     open_browser: bool = False,
+    collect_traces: bool = False,
 ) -> int:
     """Launch and serve the local WebUI dashboard (blocking until Ctrl+C)."""
     srv = create_server(
@@ -2324,16 +3317,25 @@ def serve_dashboard(
         interactive=interactive,
         control_token=control_token,
         extra_roots=extra_roots,
+        collect_traces=collect_traces,
     )
-    bind_host, bind_port = srv.server_address[:2]
+    srv_addr = srv.server_address
+    bind_host_raw = srv_addr[0] if isinstance(srv_addr, tuple) and len(srv_addr) >= 2 else host
+    bind_host = (
+        bind_host_raw.decode("utf-8", errors="replace")
+        if isinstance(bind_host_raw, (bytes, bytearray))
+        else str(bind_host_raw)
+    )
+    bind_port = int(srv_addr[1]) if isinstance(srv_addr, tuple) and len(srv_addr) >= 2 else int(port)
     url = f"http://{bind_host}:{bind_port}/"
     n_roots = len(getattr(srv, "project_roots", {}))
     roots_note = f" ({n_roots} projects)" if n_roots > 1 else ""
+    otlp_note = " + OTLP /v1/traces" if collect_traces else ""
     if interactive:
-        print(f"nn ui: serving INTERACTIVE local dashboard for {root}{roots_note} at {url} (Ctrl+C to stop)", flush=True)
+        print(f"nn ui: serving INTERACTIVE local dashboard{otlp_note} for {root}{roots_note} at {url} (Ctrl+C to stop)", flush=True)
         print(f"nn ui: HUMAN-ONLY control bearer token (memory-only, paste in browser drawer): {srv.control_token}", flush=True)
     else:
-        print(f"nn ui: serving read-only dashboard for {root}{roots_note} at {url} (Ctrl+C to stop)", flush=True)
+        print(f"nn ui: serving read-only dashboard{otlp_note} for {root}{roots_note} at {url} (Ctrl+C to stop)", flush=True)
     if open_browser:
         try:
             webbrowser.open(url)
@@ -2381,6 +3383,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         action="store_true",
         help="Opt-in human-only interactive controls (POST /api/control protected by an in-memory 256-bit Bearer token)",
     )
+    ap.add_argument(
+        "--collect-traces",
+        action="store_true",
+        dest="collect_traces",
+        help="Opt-in loopback-only OTLP/HTTP JSON trace collector on POST /v1/traces (4 MiB cap)",
+    )
     ap.add_argument("--verbose", action="store_true", help="Log HTTP requests to stderr")
     args = ap.parse_args(argv)
 
@@ -2416,6 +3424,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         interactive=args.interactive,
         extra_roots=extra_roots,
         open_browser=args.open_browser,
+        collect_traces=args.collect_traces,
     )
 
 

@@ -51,7 +51,7 @@ def _supports_unicode_stdout() -> bool:
 
 
 def _ascii_meter(ratio: Optional[float], width: int = 20, *, ascii_only: bool = False) -> str:
-    if not is_finite_real(ratio):
+    if ratio is None or not is_finite_real(ratio):
         fill_empty = "-" if ascii_only else "░"
         return f"[{fill_empty * width}]   n/a"
     r = max(0.0, min(1.0, float(ratio)))
@@ -162,9 +162,9 @@ def render_frame(
     pref_ratio = cp.get("mean_prefix_stable_ratio")
     ttl_breaches = int(cp.get("ttl_breaches") or 0)
     cache_s = (
-        f"hit={hit_ratio * 100:.0f}% prefix={pref_ratio * 100:.0f}% ttl_breach={ttl_breaches}"
-        if (is_finite_real(hit_ratio) and is_finite_real(pref_ratio))
-        else (f"hit={hit_ratio * 100:.0f}% ttl_breach={ttl_breaches}" if is_finite_real(hit_ratio) else "idle")
+        f"hit={float(hit_ratio) * 100:.0f}% prefix={float(pref_ratio) * 100:.0f}% ttl_breach={ttl_breaches}"
+        if (hit_ratio is not None and pref_ratio is not None and is_finite_real(hit_ratio) and is_finite_real(pref_ratio))
+        else (f"hit={float(hit_ratio) * 100:.0f}% ttl_breach={ttl_breaches}" if (hit_ratio is not None and is_finite_real(hit_ratio)) else "idle")
     )
 
     lines: List[str] = []
@@ -182,9 +182,9 @@ def render_frame(
     hfu_v = tel.get("latest_hfu") if tel.get("latest_hfu") is not None else tel.get("hfu_pct")
     gp_v = tel.get("goodput_ratio") if tel.get("goodput_ratio") is not None else tel.get("goodput_pct")
     bneck = tel.get("bottleneck") or tel.get("goodput_status") or "idle"
-    mfu_ratio = (float(mfu_v) / 100.0 if float(mfu_v) > 1.0 else float(mfu_v)) if is_finite_real(mfu_v) else None
-    hfu_ratio = (float(hfu_v) / 100.0 if float(hfu_v) > 1.0 else float(hfu_v)) if is_finite_real(hfu_v) else None
-    gp_ratio = (float(gp_v) / 100.0 if float(gp_v) > 1.0 else float(gp_v)) if is_finite_real(gp_v) else None
+    mfu_ratio = (float(mfu_v) / 100.0 if float(mfu_v) > 1.0 else float(mfu_v)) if (mfu_v is not None and is_finite_real(mfu_v)) else None
+    hfu_ratio = (float(hfu_v) / 100.0 if float(hfu_v) > 1.0 else float(hfu_v)) if (hfu_v is not None and is_finite_real(hfu_v)) else None
+    gp_ratio = (float(gp_v) / 100.0 if float(gp_v) > 1.0 else float(gp_v)) if (gp_v is not None and is_finite_real(gp_v)) else None
 
     lines.append(_paint("TELEMETRY & THROUGHPUT", _C_BOLD, use_color=use_color) + f"  (bottleneck={bneck}, grad_spikes={tel.get('grad_norm_spike_count', 0)})")
     lines.append(f"  MFU     {_ascii_meter(mfu_ratio, 22, ascii_only=ascii_only)}   Goodput {_ascii_meter(gp_ratio, 22, ascii_only=ascii_only)}")
@@ -219,7 +219,7 @@ def render_frame(
                     cand_y = pt.get("v")
                 if cand_y is None:
                     cand_y = pt.get("y")
-                if is_finite_real(cand_y):
+                if cand_y is not None and is_finite_real(cand_y):
                     ys.append(float(cand_y))
             elif isinstance(pt, (list, tuple)) and len(pt) >= 2 and is_finite_real(pt[1]):
                 ys.append(float(pt[1]))
@@ -257,10 +257,10 @@ def render_frame(
             mval = r.get("metric_value")
             if not is_finite_real(mval) and isinstance(r.get("metric"), dict):
                 mval = r["metric"].get("value")
-            m_s = f"{float(mval):.5g}" if is_finite_real(mval) else "-"
+            m_s = f"{float(mval):.5g}" if (mval is not None and is_finite_real(mval)) else "-"
             msrc = _trunc(r.get("score_source") or (r.get("metric") or {}).get("source") or "-", 10)
             dur = r.get("duration_s")
-            dur_s = f"{float(dur):.1f}" if is_finite_real(dur) else "-"
+            dur_s = f"{float(dur):.1f}" if (dur is not None and is_finite_real(dur)) else "-"
             st_col = _C_GREEN if rstate == "completed" else (_C_CYAN if rstate == "running" else (_C_RED if rstate in ("failed", "timeout") else ""))
             lines.append(
                 f"  {rid:<24} {rname:<16} {_paint(f'{rstate:<11}', st_col, use_color=use_color)} "
@@ -269,7 +269,10 @@ def render_frame(
 
     # Alerts Panel
     lines.append(rule)
-    al_items = alerts.get("items") if alerts.get("items") is not None else (alerts.get("alerts") or [])
+    _al_raw = alerts.get("items")
+    if _al_raw is None:
+        _al_raw = alerts.get("alerts")
+    al_items: List[Any] = list(_al_raw) if isinstance(_al_raw, (list, tuple)) else []
     al_cnt = int(alerts.get("count") or len(al_items))
     al_col = _C_RED if alerts.get("has_critical") else (_C_YELLOW if alerts.get("has_warning") else _C_GREEN)
     lines.append(
@@ -303,14 +306,16 @@ def render_frame(
         or radar.get("digest")
     )
     if has_radar:
+        urg_raw = radar.get("urgent_count")
         urg = int(
-            radar.get("urgent_count")
-            if radar.get("urgent_count") is not None
+            urg_raw
+            if urg_raw is not None
             else len(radar.get("advisories") or radar.get("urgent") or [])
         )
+        dig_raw = radar.get("digest_count")
         dig = int(
-            radar.get("digest_count")
-            if radar.get("digest_count") is not None
+            dig_raw
+            if dig_raw is not None
             else len(radar.get("items") or radar.get("digest") or radar.get("stories") or [])
         )
         gen = radar.get("generated_at") or radar.get("updated_at") or "recorded"
@@ -338,9 +343,10 @@ def _read_key_nonblocking(timeout_s: float) -> Optional[str]:
         try:
             import msvcrt
 
+            msvcrt_mod: Any = msvcrt
             while time.monotonic() < deadline:
-                if msvcrt.kbhit():
-                    ch = msvcrt.getwch()
+                if msvcrt_mod.kbhit():
+                    ch = msvcrt_mod.getwch()
                     return ch.lower() if isinstance(ch, str) else None
                 time.sleep(0.05)
         except Exception:  # noqa: BLE001
@@ -351,10 +357,12 @@ def _read_key_nonblocking(timeout_s: float) -> Optional[str]:
     import termios
     import tty
 
+    termios_mod: Any = termios
+    tty_mod: Any = tty
     fd = sys.stdin.fileno()
-    old_settings = termios.tcgetattr(fd)
+    old_settings = termios_mod.tcgetattr(fd)
     try:
-        tty.setcbreak(fd)
+        tty_mod.setcbreak(fd)
         rem = max(0.05, deadline - time.monotonic())
         ready, _, _ = select.select([sys.stdin], [], [], rem)
         if ready:
@@ -364,7 +372,7 @@ def _read_key_nonblocking(timeout_s: float) -> Optional[str]:
         time.sleep(max(0.05, float(timeout_s)))
     finally:
         try:
-            termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+            termios_mod.tcsetattr(fd, termios_mod.TCSADRAIN, old_settings)
         except Exception:  # noqa: BLE001
             pass
     return None

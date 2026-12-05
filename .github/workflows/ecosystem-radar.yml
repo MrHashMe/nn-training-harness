@@ -87,13 +87,14 @@ jobs:
       - name: Checkout or initialize isolated orphan radar-state branch
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO_URL: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
+          REPO_URL: https://github.com/${{ github.repository }}.git
           STATE_DIR: ${{ runner.temp }}/radar-state
         run: |
           rm -rf "$STATE_DIR"
           mkdir -p "$STATE_DIR"
-          if git ls-remote --exit-code --heads "$REPO_URL" radar-state >/dev/null 2>&1; then
-            git clone --depth 1 --branch radar-state --single-branch "$REPO_URL" "$STATE_DIR"
+          AUTH_B64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          if git -c "http.https://github.com/.extraHeader=AUTHORIZATION: basic ${AUTH_B64}" ls-remote --exit-code --heads "$REPO_URL" radar-state >/dev/null 2>&1; then
+            git -c "http.https://github.com/.extraHeader=AUTHORIZATION: basic ${AUTH_B64}" clone --depth 1 --branch radar-state --single-branch "$REPO_URL" "$STATE_DIR"
           else
             git -C "$STATE_DIR" init -b radar-state
             git -C "$STATE_DIR" remote add origin "$REPO_URL"
@@ -127,15 +128,17 @@ jobs:
 
       - name: Persist durable state strictly to orphan radar-state branch (never main)
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           STATE_DIR: ${{ runner.temp }}/radar-state
           LANE: ${{ steps.mode.outputs.lane }}
         run: |
-          git -C "$STATE_DIR" config user.name "github-actions[bot]"
-          git -C "$STATE_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$STATE_DIR" config --local user.name "github-actions[bot]"
+          git -C "$STATE_DIR" config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git -C "$STATE_DIR" add -A
           if ! git -C "$STATE_DIR" diff --cached --quiet; then
+            AUTH_B64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
             git -C "$STATE_DIR" commit -m "radar(${LANE}): update heartbeat, watermarks & quarantined brief"
-            git -C "$STATE_DIR" push origin HEAD:refs/heads/radar-state
+            git -C "$STATE_DIR" -c "http.https://github.com/.extraHeader=AUTHORIZATION: basic ${AUTH_B64}" push origin HEAD:refs/heads/radar-state
           fi
 
       - name: Update single rolling GitHub Digest Issue (zero per-item spam)

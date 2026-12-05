@@ -10,7 +10,7 @@ On POSIX platforms this module provides a clean no-op interface.
 from __future__ import annotations
 
 import os
-from typing import Optional
+from typing import Any, Literal, Optional
 
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
@@ -65,7 +65,13 @@ class JobObject:
                     ("PeakJobMemoryUsed", ctypes.c_size_t),
                 ]
 
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            win_dll = getattr(ctypes, "WinDLL", None)
+            set_last_error = getattr(ctypes, "set_last_error", None)
+            get_last_error = getattr(ctypes, "get_last_error", None)
+            if win_dll is None or set_last_error is None or get_last_error is None:
+                self.error = "Win32 ctypes APIs unavailable"
+                return
+            k32 = win_dll("kernel32", use_last_error=True)
             k32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
             k32.CreateJobObjectW.restype = wintypes.HANDLE
             k32.SetInformationJobObject.argtypes = [
@@ -82,9 +88,9 @@ class JobObject:
             k32.CloseHandle.restype = wintypes.BOOL
 
             self._k32 = k32
-            ctypes.set_last_error(0)
+            set_last_error(0)
             h = k32.CreateJobObjectW(None, name)
-            last_err = ctypes.get_last_error()
+            last_err = get_last_error()
             if not h:
                 self.error = f"CreateJobObjectW failed (err={last_err})"
                 return
@@ -102,7 +108,7 @@ class JobObject:
                 h, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.byref(info), ctypes.sizeof(info),
             )
             if not ok:
-                err = ctypes.get_last_error()
+                err = get_last_error()
                 k32.CloseHandle(h)
                 self.error = f"SetInformationJobObject failed (err={err})"
                 return
@@ -116,14 +122,17 @@ class JobObject:
         if not self.active or not self.handle or os.name != "nt":
             return False
         import ctypes
+        get_last_error = getattr(ctypes, "get_last_error", None)
         proc = self._k32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, int(pid))
         if not proc:
-            self.error = f"OpenProcess({pid}) failed (err={ctypes.get_last_error()})"
+            err = get_last_error() if get_last_error is not None else 0
+            self.error = f"OpenProcess({pid}) failed (err={err})"
             return False
         try:
             ok = bool(self._k32.AssignProcessToJobObject(self.handle, proc))
             if not ok:
-                self.error = f"AssignProcessToJobObject({pid}) failed (err={ctypes.get_last_error()})"
+                err = get_last_error() if get_last_error is not None else 0
+                self.error = f"AssignProcessToJobObject({pid}) failed (err={err})"
             return ok
         finally:
             self._k32.CloseHandle(proc)
@@ -154,6 +163,6 @@ class JobObject:
     def __enter__(self) -> "JobObject":
         return self
 
-    def __exit__(self, *exc) -> bool:
+    def __exit__(self, *exc: Any) -> Literal[False]:
         self.close()
         return False

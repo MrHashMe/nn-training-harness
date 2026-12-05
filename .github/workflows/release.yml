@@ -1,8 +1,11 @@
 # Release & PyPI Trusted Publishing workflow for nn-training-harness.
 # Builds hash-pinned sdist + wheel + reproducible release bundle + CycloneDX 1.5 SBOM,
 # runs full pre-release security/mutation/red-team/wheel-smoke gates, attests SLSA provenance
-# over all dist & bundle artifacts, publishes a GitHub Release on `v*` tags, and optionally
-# publishes to PyPI via OIDC Trusted Publishing when `ENABLE_PYPI_PUBLISH == 'true'`.
+# over all dist & bundle artifacts and exports verifiable Sigstore (.sigstore.json) & SLSA
+# (.intoto.jsonl) bundle assets (OpenSSF Scorecard Signed-Releases 10/10), publishes a GitHub
+# Release on `v*` tags using an Immutable-Releases-safe draft-then-publish lifecycle, and
+# optionally publishes to PyPI via OIDC Trusted Publishing + PEP 740 provenance & clean-install
+# smoke verification when `ENABLE_PYPI_PUBLISH == 'true'`.
 name: release
 
 on:
@@ -61,22 +64,21 @@ jobs:
               '.claude/hooks',
               '.claude/skills/nn-training/scripts',
               'tools',
-              'recipes/autokernel',
-              'recipes/autoresearch',
-              'recipes/cluster',
-              'recipes/flora-floodgates',
-              'recipes/gepa',
-              'recipes/harbor',
-              'recipes/pretrain',
-              'recipes/rlvr',
-              'recipes/tabular-ts',
+              'benchmarks',
+              '.clusterfuzzlite',
           ]
-          files = [pathlib.Path('install.py'), pathlib.Path('benchmarks/demo_cpu.py'), pathlib.Path('benchmarks/compare_protocol.py')]
+          recipes_dir = pathlib.Path('recipes')
+          if recipes_dir.is_dir():
+              roots.extend(
+                  str(p) for p in sorted(recipes_dir.iterdir())
+                  if p.is_dir() and not p.name.startswith('.')
+              )
+          files = [pathlib.Path('install.py')]
           for r in roots:
               rp = pathlib.Path(r)
               if rp.is_dir():
                   for p in rp.rglob('*.py'):
-                      if '_kit_data' in p.parts:
+                      if '_kit_data' in p.parts or '__pycache__' in p.parts:
                           continue
                       files.append(p)
           uniq = sorted(set(p for p in files if p.is_file()))
@@ -173,12 +175,51 @@ jobs:
           (cd dist && sha256sum *.whl *.tar.gz > ../dist-bundle/SHA256SUMS.wheel)
 
       - name: Attest build provenance (SLSA / Sigstore over dist & bundle incl. SHA256SUMS & SBOM)
+        id: attest
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-path: |
             dist/*
             dist-bundle/*
+
+      - name: Export Sigstore & SLSA provenance bundle release assets (.sigstore.json & .intoto.jsonl)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          sys.path.insert(0, "src")
+          from nnharness.version import VERSION
+          src_path = Path(os.environ.get("BUNDLE_PATH", ""))
+          assert src_path.is_file() and src_path.stat().st_size > 0, (
+              f"Expected Sigstore bundle from actions/attest-build-provenance at {src_path!r}"
+          )
+          raw = src_path.read_text(encoding="utf-8").strip()
+          lines = [ln for ln in raw.splitlines() if ln.strip()]
+          assert lines, "Sigstore bundle file is empty"
+          parsed = [json.loads(ln) for ln in lines]
+          assert any(isinstance(doc, dict) and ("dsseEnvelope" in doc or "mediaType" in doc) for doc in parsed), (
+              "Attestation bundle missing expected Sigstore/DSSE envelope fields"
+          )
+          bundle_dir = Path("dist-bundle")
+          bundle_dir.mkdir(parents=True, exist_ok=True)
+          # Canonical Sigstore bundle JSON (verifiable via `gh attestation verify <file> --bundle ...`)
+          # and SLSA/in-toto JSONL asset (recognized by OpenSSF Scorecard Signed-Releases for 10/10).
+          sigstore_out = bundle_dir / f"nnharness-{VERSION}.sigstore.json"
+          intoto_out = bundle_dir / f"nnharness-{VERSION}.intoto.jsonl"
+          compact_jsonl = "\n".join(json.dumps(doc, separators=(",", ":")) for doc in parsed) + "\n"
+          sigstore_out.write_text(
+              json.dumps(parsed[0] if len(parsed) == 1 else parsed, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          intoto_out.write_text(compact_jsonl, encoding="utf-8")
+          print(f"Exported provenance release assets: {sigstore_out.name}, {intoto_out.name} ({len(parsed)} bundle(s))")
+          PY
 
       - name: Upload wheel/sdist artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
@@ -209,19 +250,36 @@ jobs:
         with:
           name: release-bundle
           path: dist-bundle
-      - name: Create or update GitHub Release with wheel, sdist, bundle & SBOM
+      # Draft-then-publish lifecycle is compatible with GitHub Immutable Releases
+      # (enable under Settings -> General -> Releases -> Enable release immutability).
+      # OpenSSF Scorecard 5.7.0 awards Signed-Releases 10/10 for both attached
+      # `.intoto.jsonl` / `.sigstore.json` provenance assets AND immutable releases.
+      - name: Create or publish GitHub Release with wheel, sdist, bundle, SBOM & Sigstore/SLSA provenance
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
           if gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            IS_DRAFT=$(gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft // false' 2>/dev/null || echo "false")
+            IS_IMMUTABLE=$(gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json isImmutable --jq '.isImmutable // false' 2>/dev/null || echo "false")
+            if [ "$IS_IMMUTABLE" = "true" ] && [ "$IS_DRAFT" != "true" ]; then
+              echo "Release $TAG_NAME is already published and immutable; skipping asset mutation."
+              exit 0
+            fi
             gh release upload "$TAG_NAME" dist/* dist-bundle/* --repo "$GITHUB_REPOSITORY" --clobber
+            if [ "$IS_DRAFT" = "true" ]; then
+              gh release edit "$TAG_NAME" --draft=false --repo "$GITHUB_REPOSITORY"
+            fi
           else
+            # Create as draft with all assets attached (including .sigstore.json & .intoto.jsonl),
+            # then publish atomically so Immutable Releases seals every asset cleanly.
             gh release create "$TAG_NAME" dist/* dist-bundle/* \
               --repo "$GITHUB_REPOSITORY" \
               --title "nn-training-harness $TAG_NAME" \
               --generate-notes \
-              --verify-tag
+              --verify-tag \
+              --draft
+            gh release edit "$TAG_NAME" --draft=false --repo "$GITHUB_REPOSITORY"
           fi
 
   pypi-publish:
@@ -241,9 +299,90 @@ jobs:
         with:
           name: release-dist
           path: dist
-      - name: Publish distributions to PyPI via Trusted Publishing
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Publish distributions to PyPI via Trusted Publishing (with PEP 740 attestations)
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1
         with:
           packages-dir: dist/
           verify-metadata: true
           skip-existing: true
+          attestations: true
+      - name: Verify PyPI PEP 740 provenance & clean-install CLI smoke check
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          PYPI_SMOKE_DIR: ${{ runner.temp }}/pypi-smoke
+        run: |
+          VERSION="${TAG_NAME#v}"
+          python3 - <<'PY'
+          import json, os, time, urllib.error, urllib.request
+          from pathlib import Path
+
+          version = os.environ["TAG_NAME"].lstrip("v")
+          files = sorted(p.name for p in Path("dist").iterdir() if p.is_file() and p.name.endswith((".whl", ".tar.gz")))
+          assert files, "No distribution files found in dist/"
+
+          for fname in files:
+              url = f"https://pypi.org/integrity/nnharness/{version}/{fname}/provenance"
+              last_err = None
+              verified = False
+              for attempt in range(1, 7):
+                  req = urllib.request.Request(
+                      url,
+                      headers={"Accept": "application/vnd.pypi.integrity.v1+json", "User-Agent": "nnharness-release-verify/1"},
+                  )
+                  try:
+                      with urllib.request.urlopen(req, timeout=20) as resp:
+                          data = json.loads(resp.read().decode("utf-8"))
+                      bundles = data.get("attestation_bundles") or []
+                      att_count = sum(len(b.get("attestations") or []) for b in bundles if isinstance(b, dict))
+                      assert bundles and att_count >= 1, f"Empty PEP 740 attestation_bundles for {fname}: {data}"
+                      print(f"PEP 740 provenance OK for {fname}: {len(bundles)} bundle(s), {att_count} attestation(s)")
+                      verified = True
+                      break
+                  except (urllib.error.URLError, urllib.error.HTTPError, AssertionError, ValueError) as exc:
+                      last_err = exc
+                      if attempt < 6:
+                          time.sleep(5 * attempt)
+              assert verified, f"PEP 740 provenance check failed for {fname} ({url}): {last_err}"
+          PY
+
+          # Verify clean install from live PyPI: prefer uvx if preinstalled, and verify
+          # hash-pinned isolated venv wheel install against the built wheel SHA-256.
+          if command -v uvx >/dev/null 2>&1; then
+            for attempt in 1 2 3 4 5; do
+              if OUT="$(uvx --refresh --from "nnharness==${VERSION}" nnharness --version 2>&1)" && echo "$OUT" | grep -Fq "$VERSION"; then
+                echo "uvx PyPI smoke PASS: $OUT"
+                break
+              fi
+              if [ "$attempt" -eq 5 ]; then
+                echo "uvx PyPI smoke FAILED after 5 attempts: $OUT" >&2
+                exit 1
+              fi
+              sleep $((5 * attempt))
+            done
+          fi
+
+          WHEEL_PATH=$(ls dist/*.whl | head -n 1)
+          WHEEL_SHA256=$(sha256sum "$WHEEL_PATH" | awk '{print $1}')
+          rm -rf "$PYPI_SMOKE_DIR"
+          python3 -m venv "$PYPI_SMOKE_DIR"
+          cat > "$PYPI_SMOKE_DIR/requirements-smoke.txt" <<EOF
+          nnharness==${VERSION} --hash=sha256:${WHEEL_SHA256}
+          EOF
+          for attempt in 1 2 3 4 5; do
+            if "$PYPI_SMOKE_DIR/bin/pip" install --disable-pip-version-check --no-cache-dir --no-deps --only-binary=:all: --require-hashes -r "$PYPI_SMOKE_DIR/requirements-smoke.txt"; then
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "Clean PyPI venv smoke install failed after 5 attempts" >&2
+              exit 1
+            fi
+            sleep $((5 * attempt))
+          done
+          VER_OUT="$("$PYPI_SMOKE_DIR/bin/nnharness" --version)"
+          echo "Clean venv PyPI smoke PASS: $VER_OUT"
+          echo "$VER_OUT" | grep -Fq "$VERSION"
+          "$PYPI_SMOKE_DIR/bin/nn" --version | grep -Fq "$VERSION"

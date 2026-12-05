@@ -175,7 +175,8 @@ def _load_anchored_scores(root: Path, runs_dir: Path) -> Dict[str, Dict[str, Any
             continue
         if not isinstance(row, dict) or row.get("event") != "score":
             continue
-        data = row.get("data") if isinstance(row.get("data"), dict) else row
+        _row_data = row.get("data")
+        data: Dict[str, Any] = _row_data if isinstance(_row_data, dict) else row
         rid = str(data.get("run_id") or "").strip()
         expected_sha = str(data.get("score_sha256") or "").strip()
         if not rid or not expected_sha or data.get("status") != "ok":
@@ -546,7 +547,7 @@ def _compute_decide_summary(
     res["raw_p"] = raw_p
     if _is_finite_num(res.get("p_adjusted")):
         res["adjusted_p"] = float(res["p_adjusted"])
-    elif _is_finite_num(raw_p):
+    elif raw_p is not None and _is_finite_num(raw_p):
         res["adjusted_p"] = round(min(1.0, float(raw_p) * float(eff_q)), 8)
     else:
         res["adjusted_p"] = res.get("p")
@@ -612,7 +613,9 @@ def _render_pr_summary(
     c_s = f"{c_mean:.6g}" if _is_finite_num(c_mean) else "-"
     diff_v = dec.get("diff")
     diff_s = f"{diff_v:+.6g}" if _is_finite_num(diff_v) else (
-        f"{(c_mean - b_mean):+.6g}" if (_is_finite_num(b_mean) and _is_finite_num(c_mean)) else "-"
+        f"{(float(c_mean) - float(b_mean)):+.6g}"
+        if (b_mean is not None and c_mean is not None and _is_finite_num(b_mean) and _is_finite_num(c_mean))
+        else "-"
     )
     ci = dec.get("interval")
     ci_s = f"[{ci[0]:+.5g}, {ci[1]:+.5g}]" if isinstance(ci, list) and len(ci) == 2 else "-"
@@ -622,7 +625,7 @@ def _render_pr_summary(
     eval_num = eval_obj.get("e_value") if isinstance(eval_obj, dict) else eval_obj
     p_s = f"{pval:.4g}" if _is_finite_num(pval) else "-"
     adj_p_s = f"{adj_p:.4g}" if _is_finite_num(adj_p) else "-"
-    e_s = f"{float(eval_num):.4g}" if _is_finite_num(eval_num) else "-"
+    e_s = f"{float(eval_num):.4g}" if (eval_num is not None and _is_finite_num(eval_num)) else "-"
     q_cnt = int(dec.get("queries") or 1)
 
     lines = [
@@ -716,7 +719,7 @@ def _render_pr_summary(
                     continue
                 lbl = str(h.get("symbol") or h.get("id") or h.get("file") or "hunk")
                 dv = h.get("delta")
-                ds = f"{float(dv):+.5g}" if _is_finite_num(dv) else "-"
+                ds = f"{float(dv):+.5g}" if (dv is not None and _is_finite_num(dv)) else "-"
                 cls = str(h.get("classification") or h.get("verdict") or "UNKNOWN")
                 lines.append(f"| `{lbl}` | {ds} | `{cls}` |")
         lines.append("")
@@ -932,7 +935,8 @@ def finalize_campaign(
                 "status": "audit_stack_failed",
                 "error": "Refusing to finalize: .claude/state/audit-stack.json is unreadable or malformed; run `nn audit-stack --tier prod-verified`.",
             }
-        waivers_blk = ast_doc.get("waivers") if isinstance(ast_doc.get("waivers"), dict) else {}
+        _waivers_blk = ast_doc.get("waivers")
+        waivers_blk: Dict[str, Any] = _waivers_blk if isinstance(_waivers_blk, dict) else {}
         raw_exp = waivers_blk.get("expired") if isinstance(waivers_blk.get("expired"), list) and waivers_blk.get("expired") else ast_doc.get("expired_waivers")
         exp_waivers = raw_exp if isinstance(raw_exp, list) else []
         if len(exp_waivers) > 0:
@@ -950,7 +954,8 @@ def finalize_campaign(
                 "audit_stack": ast_doc,
             }
         # Cross-check waived findings in audit-stack.json against live active waivers (prevents stale audit bypass!)
-        active_live_map = live_waivers.get("active") if isinstance(live_waivers.get("active"), dict) else {}
+        _active_live = live_waivers.get("active")
+        active_live_map: Dict[str, Any] = _active_live if isinstance(_active_live, dict) else {}
         stale_waived = [
             str(f.get("rule_id") or "")
             for f in (ast_doc.get("findings") or [])
@@ -995,8 +1000,10 @@ def finalize_campaign(
                 "audit_stack": ast_doc,
             }
 
-    mcfg = cfg.get("metric") if isinstance(cfg.get("metric"), dict) else {}
-    lcfg = cfg.get("loop") if isinstance(cfg.get("loop"), dict) else {}
+    _mcfg = cfg.get("metric")
+    mcfg: Dict[str, Any] = _mcfg if isinstance(_mcfg, dict) else {}
+    _lcfg = cfg.get("loop")
+    lcfg: Dict[str, Any] = _lcfg if isinstance(_lcfg, dict) else {}
     metric_name = mcfg.get("name") or lcfg.get("metric") or "score"
     direction = mcfg.get("direction") or lcfg.get("direction") or "minimize"
 
@@ -1019,7 +1026,8 @@ def finalize_campaign(
         st = read_json_safe(camp_dir / "state.json") or {}
         led = _read_ledger_rows(camp_dir / "ledger.jsonl")
         base_commit = st.get("base_commit")
-        best_blk = st.get("best") if isinstance(st.get("best"), dict) else st
+        _best_blk = st.get("best")
+        best_blk: Dict[str, Any] = _best_blk if isinstance(_best_blk, dict) else st
         candidate_commit = best_blk.get("kept_commit") or st.get("kept_commit")
         confirm_obj = st.get("confirm") if isinstance(st.get("confirm"), dict) else None
 
@@ -1031,7 +1039,7 @@ def finalize_campaign(
                 kept_row = r
                 break
 
-        base_run_ids = [r.get("run") for r in led if r.get("type") == "baseline" and r.get("run")]
+        base_run_ids = [str(r.get("run")) for r in led if r.get("type") == "baseline" and r.get("run")]
         cand_run_ids = list((kept_row or {}).get("runs") or [])
         confirm_run_ids = [
             str(r) for r in ((confirm_obj or {}).get("runs") or []) if isinstance(r, str) and r.strip()
@@ -1091,9 +1099,10 @@ def finalize_campaign(
                     cand_seeds_list = [anchored_scores[rid].get("seed") for rid in kept_rids]
                     anchored_run_ids_used = list(start_rids) + list(kept_rids)
                     # Cross-check claimed state.json confirm scores against anchored score.json values
-                    if isinstance((confirm_obj or {}).get("scores"), dict):
-                        cs_start = [float(v) for v in (confirm_obj["scores"].get("start") or {}).values() if _is_finite_num(v)]
-                        cs_kept = [float(v) for v in (confirm_obj["scores"].get("kept") or {}).values() if _is_finite_num(v)]
+                    _conf_scores = confirm_obj.get("scores") if isinstance(confirm_obj, dict) else None
+                    if isinstance(_conf_scores, dict):
+                        cs_start = [float(v) for v in (_conf_scores.get("start") or {}).values() if _is_finite_num(v)]
+                        cs_kept = [float(v) for v in (_conf_scores.get("kept") or {}).values() if _is_finite_num(v)]
                         if (cs_start and abs(statistics.fmean(cs_start) - statistics.fmean(base_scores)) > 1e-4) or (
                             cs_kept and abs(statistics.fmean(cs_kept) - statistics.fmean(cand_scores)) > 1e-4
                         ):

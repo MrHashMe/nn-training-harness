@@ -270,7 +270,7 @@ def _compute_reward(
     constraints_ok: Optional[bool] = None,
 ) -> Tuple[float, Optional[float]]:
     gain: Optional[float] = None
-    if _is_finite_num(base_score) and _is_finite_num(cand_score):
+    if base_score is not None and cand_score is not None and _is_finite_num(base_score) and _is_finite_num(cand_score):
         b, c = float(base_score), float(cand_score)
         gain = round((b - c) if direction == "minimize" else (c - b), 6)
 
@@ -299,7 +299,8 @@ def _collect_records(
     sealed_tokens: Sequence[str],
     stats: Dict[str, int],
 ) -> List[Dict[str, Any]]:
-    mcfg = cfg.get("metric") if isinstance(cfg.get("metric"), dict) else {}
+    mcfg_raw = cfg.get("metric")
+    mcfg: Dict[str, Any] = mcfg_raw if isinstance(mcfg_raw, dict) else {}
     default_metric = str(mcfg.get("name") or "score")
     default_dir = str(mcfg.get("direction") or "minimize").lower()
     if default_dir not in ("minimize", "maximize"):
@@ -325,9 +326,9 @@ def _collect_records(
                     continue
                 tr = dict(tr)
                 tr.setdefault("campaign", cname)
-                it = tr.get("iteration")
-                if isinstance(it, int) and not isinstance(it, bool):
-                    traces_by_key[(cname, it)] = tr
+                tr_it = tr.get("iteration")
+                if isinstance(tr_it, int) and not isinstance(tr_it, bool):
+                    traces_by_key[(cname, tr_it)] = tr
                 cm = str(tr.get("commit") or "").strip()
                 if cm:
                     traces_by_commit[(cname, cm)] = tr
@@ -382,7 +383,8 @@ def _collect_records(
                     continue
                 if not isinstance(row, dict):
                     continue
-                it = row.get("iter") if isinstance(row.get("iter"), int) else idx
+                raw_it = row.get("iter")
+                it: int = raw_it if isinstance(raw_it, int) else idx
                 verdict = str(row.get("status") or row.get("decision") or row.get("verdict") or "unknown").lower()
                 commit = str(row.get("commit") or row.get("sha") or "").strip()
                 base_commit = str(row.get("base_commit") or row.get("parent_commit") or cur_base_commit).strip()
@@ -482,9 +484,9 @@ def _collect_records(
     # 2. Standalone iteration traces not already merged into a campaign ledger
     for tr in standalone_traces:
         cname = str(tr.get("campaign") or "default")
-        it = tr.get("iteration")
+        st_it = tr.get("iteration")
         commit = str(tr.get("commit") or "").strip()
-        if (cname, it, commit) in consumed_traces:
+        if (cname, st_it, commit) in consumed_traces:
             continue
         verdict = str(tr.get("verdict") or "unknown").lower()
         base_commit = str(tr.get("base_commit") or "").strip()
@@ -499,9 +501,9 @@ def _collect_records(
         clean_diff = scrub_unified_diff(
             raw_diff, sealed_paths=sealed_paths, sealed_tokens=sealed_tokens, stats=stats
         )[:_EXPORT_DIFF_MAX_CHARS]
-        hyp = str(tr.get("hypothesis") or f"Trace iteration {it} in {cname}")
+        hyp = str(tr.get("hypothesis") or f"Trace iteration {st_it} in {cname}")
         clean_prompt = scrub_text(
-            f"Campaign: {cname} | Iteration: {it} | Objective: {default_dir} {default_metric}\n"
+            f"Campaign: {cname} | Iteration: {st_it} | Objective: {default_dir} {default_metric}\n"
             f"Base commit: {base_commit or 'unknown'} | Hypothesis: {hyp}",
             sealed_paths=sealed_paths, sealed_tokens=sealed_tokens, stats=stats,
         )
@@ -509,7 +511,7 @@ def _collect_records(
         records.append({
             "source": "iteration_trace",
             "campaign": cname,
-            "iteration": it if isinstance(it, int) else 0,
+            "iteration": st_it if isinstance(st_it, int) else 0,
             "base_commit": base_commit,
             "commit": commit,
             "metric": default_metric,

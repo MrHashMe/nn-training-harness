@@ -13,6 +13,7 @@ import bisect
 import builtins
 import concurrent.futures
 import hashlib
+import inspect
 import json
 import math
 import operator
@@ -305,7 +306,7 @@ class MapElitesArchive:
         self.direction = direction
         self.migration_interval = max(1, int(migration_interval))
         self.islands: List[Dict[Tuple[int, ...], Dict[str, Any]]] = [{} for _ in range(self.num_islands)]
-        self.seen_hashes = set()
+        self.seen_hashes: Set[str] = set()
         self.insertions = 0
 
     def _better(self, new_val: float, old_val: float) -> bool:
@@ -346,7 +347,7 @@ class MapElitesArchive:
         if self.num_islands < 2:
             return 0
         moved = 0
-        snapshots = []
+        snapshots: List[Optional[Dict[str, Any]]] = []
         for grid in self.islands:
             if not grid:
                 snapshots.append(None)
@@ -1613,7 +1614,8 @@ def extract_artifact_feedback(run_dir: Path, *, max_chars: int = 1200) -> Dict[s
                 continue
         for rec in parsed_rows:
             step = rec.get("step")
-            src = rec.get("metrics") if isinstance(rec.get("metrics"), dict) else rec
+            _src = rec.get("metrics")
+            src: Dict[str, Any] = _src if isinstance(_src, dict) else rec
             valid_vals: Dict[str, float] = {}
             for k, v in src.items():
                 if k in _METRIC_RESERVED or isinstance(v, bool):
@@ -3427,7 +3429,8 @@ class SafeHalvingScheduler:
     def from_dict(cls, data: Dict[str, Any]) -> "SafeHalvingScheduler":
         if not isinstance(data, dict):
             raise ValueError("SafeHalvingScheduler.from_dict expects a dict")
-        raw_rungs = data.get("rungs") if isinstance(data.get("rungs"), list) else []
+        _raw_rungs = data.get("rungs")
+        raw_rungs: List[Any] = _raw_rungs if isinstance(_raw_rungs, list) else []
         clean_rungs = [r for r in (_safe_int(x, 0) for x in raw_rungs) if r > 0]
         if not clean_rungs:
             clean_rungs = [1]
@@ -3444,7 +3447,8 @@ class SafeHalvingScheduler:
             direction=d,
             use_curve_extrapolation=bool(data.get("use_curve_extrapolation", False)),
         )
-        raw_recs = data.get("records") if isinstance(data.get("records"), dict) else {}
+        _raw_recs = data.get("records")
+        raw_recs: Dict[str, Any] = _raw_recs if isinstance(_raw_recs, dict) else {}
         for r_key, entries in raw_recs.items():
             if not isinstance(entries, dict):
                 continue
@@ -4108,7 +4112,8 @@ class AdaEvolveController:
     def from_dict(cls, data: Dict[str, Any]) -> "AdaEvolveController":
         if not isinstance(data, dict):
             return cls()
-        strat = data.get("strategy") if isinstance(data.get("strategy"), dict) else {}
+        _strat = data.get("strategy")
+        strat: Dict[str, Any] = _strat if isinstance(_strat, dict) else {}
         d = str(data.get("direction") or "minimize").strip().lower()
         if d not in ("minimize", "maximize"):
             d = "minimize"
@@ -4133,13 +4138,16 @@ class AdaEvolveController:
         obj.global_trials = max(0, _safe_int(data.get("global_trials"), 0))
         obj.global_stalls = max(0, _safe_int(data.get("global_stalls"), 0))
         obj.total_improvements = max(0, _safe_int(data.get("total_improvements"), 0))
-        raw_islands = data.get("islands") if isinstance(data.get("islands"), list) else []
+        _raw_islands = data.get("islands")
+        raw_islands: List[Any] = _raw_islands if isinstance(_raw_islands, list) else []
         for idx, raw in enumerate(raw_islands[:obj.num_islands]):
             if not isinstance(raw, dict):
                 continue
             isl = obj._empty_island(idx)
             valid_elites: List[Dict[str, Any]] = []
-            for e in (raw.get("elites") if isinstance(raw.get("elites"), list) else []):
+            _raw_elites = raw.get("elites")
+            raw_elites: List[Any] = _raw_elites if isinstance(_raw_elites, list) else []
+            for e in raw_elites:
                 if not isinstance(e, dict):
                     continue
                 sc = _finite_float(e.get("score"))
@@ -4294,9 +4302,9 @@ def _find_forbidden_calls(tree: ast.AST, forbidden: Set[str]) -> List[str]:
                         _add_hit(f"getattr:{attr_s}")
         # Detect subscript-based builtin dispatch: `__builtins__["eval"](...)`
         if isinstance(node.func, ast.Subscript):
-            slc = node.func.slice
+            slc: Any = node.func.slice
             # Python 3.8 wraps slice in ast.Index(value=ast.Constant); 3.9+ uses ast.Constant directly
-            val_node = slc if isinstance(slc, ast.Constant) else getattr(slc, "value", slc)
+            val_node: Any = slc if isinstance(slc, ast.Constant) else getattr(slc, "value", slc)
             if isinstance(val_node, ast.Constant) and isinstance(val_node.value, str):
                 if val_node.value in _DANGEROUS_DYNAMIC_ATTRS:
                     _add_hit(f"subscript:{val_node.value}")
@@ -5044,8 +5052,8 @@ class SemanticNoveltyFilter(NoveltyFilter):
                     key = "SEM:ITER"
                     if tname in ("ListComp", "SetComp", "DictComp"):
                         bag["SEM:COLLECT"] = bag.get("SEM:COLLECT", 0.0) + 1.0
-                elif tname == "comprehension":
-                    if getattr(node, "ifs", None):
+                elif isinstance(node, ast.comprehension):
+                    if node.ifs:
                         bag["SEM:BRANCH"] = bag.get("SEM:BRANCH", 0.0) + float(len(node.ifs))
                     continue
                 elif tname in ("AugAssign", "AnnAssign"):
@@ -5062,7 +5070,7 @@ class SemanticNoveltyFilter(NoveltyFilter):
                     key = "SEM:FUNC"
                 elif tname in ("If", "IfExp"):
                     key = "SEM:BRANCH"
-                elif tname == "Call":
+                elif isinstance(node, ast.Call):
                     attr = getattr(node.func, "attr", None)
                     fname = getattr(node.func, "id", None)
                     if attr in ("append", "add", "extend"):
@@ -5572,7 +5580,8 @@ class MetaStrategyEvolver:
         )
         obj._draw_counter = max(0, _safe_int(data.get("draw_counter"), 0))
         obj._last_arm = str(data["last_arm"]) if data.get("last_arm") else None
-        raw_stats = data.get("stats") if isinstance(data.get("stats"), dict) else {}
+        _raw_stats = data.get("stats")
+        raw_stats: Dict[str, Any] = _raw_stats if isinstance(_raw_stats, dict) else {}
         for a in obj.arms:
             if isinstance(raw_stats.get(a), dict):
                 base = obj._empty_arm()
@@ -5603,3 +5612,232 @@ class MetaStrategyEvolver:
             except (OSError, ValueError):
                 pass
         return cls(**kwargs)
+
+
+# ------------------------------------------------------------------ 15. Plugin Search Scorers (`nnharness.search_scorers`)
+
+
+def _resolve_search_scorer_callable(plugin_obj: Any, plugin_name: str) -> Callable[..., Any]:
+    target = plugin_obj
+    if isinstance(target, type):
+        target = target()
+    if callable(target):
+        return target
+    for meth in ("score", "evaluate", "rank", "__call__"):
+        fn = getattr(target, meth, None)
+        if callable(fn):
+            return fn
+    raise TypeError(f"Plugin nnharness.search_scorers:{plugin_name} is not callable and has no score() method")
+
+
+def _invoke_search_scorer(
+    scorer_fn: Callable[..., Any],
+    candidate: Any,
+    *,
+    context: Dict[str, Any],
+    direction: str,
+    root: Path,
+) -> Any:
+    try:
+        sig = inspect.signature(scorer_fn)
+        params = list(sig.parameters.values())
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+        has_varpos = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+        pos_only = [p for p in params if p.kind == inspect.Parameter.POSITIONAL_ONLY]
+        pos_or_kw = [p for p in params if p.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD]
+        kw_only = [p for p in params if p.kind == inspect.Parameter.KEYWORD_ONLY]
+    except (TypeError, ValueError):
+        return scorer_fn(candidate)
+
+    avail: Dict[str, Any] = {
+        "candidate": candidate,
+        "item": candidate,
+        "proposal": candidate,
+        "context": context,
+        "direction": direction,
+        "root": root,
+    }
+    if has_varpos and has_varkw and not pos_only and not pos_or_kw:
+        return scorer_fn(candidate, context=context, direction=direction, root=root)
+
+    args_out: List[Any] = []
+    kwargs_out: Dict[str, Any] = {}
+    used: Set[str] = set()
+    fallback_pos = [candidate, context, direction, root]
+    fb_idx = 0
+
+    for p in pos_only:
+        if p.name in avail:
+            args_out.append(avail[p.name])
+            used.add(p.name)
+        elif fb_idx < len(fallback_pos):
+            args_out.append(fallback_pos[fb_idx])
+            fb_idx += 1
+
+    last_unknown = -1
+    for idx, p in enumerate(pos_or_kw):
+        if p.name not in avail and p.default is inspect.Parameter.empty:
+            last_unknown = idx
+
+    for idx, p in enumerate(pos_or_kw):
+        if idx <= last_unknown:
+            if p.name in avail:
+                args_out.append(avail[p.name])
+                used.add(p.name)
+            elif fb_idx < len(fallback_pos):
+                args_out.append(fallback_pos[fb_idx])
+                fb_idx += 1
+        elif p.name in avail:
+            kwargs_out[p.name] = avail[p.name]
+            used.add(p.name)
+
+    for p in kw_only:
+        if p.name in avail:
+            kwargs_out[p.name] = avail[p.name]
+            used.add(p.name)
+
+    if has_varkw:
+        for k in ("context", "direction", "root"):
+            if k not in used and k not in kwargs_out:
+                kwargs_out[k] = avail[k]
+    return scorer_fn(*args_out, **kwargs_out)
+
+
+def _normalize_plugin_score_result(
+    raw: Any,
+    *,
+    plugin_name: str,
+    direction: str,
+) -> Dict[str, Any]:
+    details: Dict[str, Any] = {}
+    raw_score: Any = raw
+    plugin_ok = True
+    err_msg: Optional[str] = None
+
+    if isinstance(raw, dict):
+        details = dict(raw)
+        if "score" in raw:
+            raw_score = raw.get("score")
+        elif "value" in raw:
+            raw_score = raw.get("value")
+        else:
+            raw_score = None
+        if "ok" in raw:
+            plugin_ok = bool(raw.get("ok"))
+        if raw.get("error"):
+            err_msg = str(raw["error"])
+
+    fscore = _finite_float(raw_score)
+    if fscore is None:
+        return {
+            "ok": False,
+            "plugin": plugin_name,
+            "group": "nnharness.search_scorers",
+            "direction": direction,
+            "score": None,
+            "details": details,
+            "error": err_msg or f"Plugin scorer {plugin_name!r} returned non-finite score {raw_score!r}",
+        }
+
+    return {
+        "ok": bool(plugin_ok),
+        "plugin": plugin_name,
+        "group": "nnharness.search_scorers",
+        "direction": direction,
+        "score": float(fscore),
+        "details": details,
+        "error": err_msg if not plugin_ok else None,
+    }
+
+
+def score_with_plugin(
+    root: Path,
+    plugin_name: str,
+    candidate: Any,
+    *,
+    context: Optional[Dict[str, Any]] = None,
+    direction: str = "minimize",
+    entry_points_override: Optional[Dict[str, Sequence[Any]]] = None,
+    search_paths: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """Score a search candidate via a fail-closed SHA-256 allowlisted `nnharness.search_scorers` plugin.
+
+    Strictly loads the plugin through `nnharness.plugins.load_plugin(root, 'nnharness.search_scorers', plugin_name)`
+    (raising `PluginSecurityError` on any unallowlisted, workspace-resident, or SHA-mismatched plugin)
+    and rejects non-finite scores fail-closed.
+    """
+    from .plugins import load_plugin
+
+    root_p = Path(root).resolve()
+    eff_dir = str(direction or "minimize").strip().lower()
+    if eff_dir not in ("minimize", "maximize"):
+        raise ValueError(f"direction must be 'minimize' or 'maximize', got {direction!r}")
+
+    plugin_obj = load_plugin(
+        root_p,
+        "nnharness.search_scorers",
+        plugin_name,
+        entry_points_override=entry_points_override,
+        search_paths=search_paths,
+    )
+    scorer_fn = _resolve_search_scorer_callable(plugin_obj, plugin_name)
+    raw = _invoke_search_scorer(
+        scorer_fn,
+        candidate,
+        context=dict(context or {}),
+        direction=eff_dir,
+        root=root_p,
+    )
+    return _normalize_plugin_score_result(raw, plugin_name=plugin_name, direction=eff_dir)
+
+
+def rank_candidates_with_plugin(
+    root: Path,
+    plugin_name: str,
+    candidates: Sequence[Any],
+    *,
+    context: Optional[Dict[str, Any]] = None,
+    direction: str = "minimize",
+    entry_points_override: Optional[Dict[str, Sequence[Any]]] = None,
+    search_paths: Optional[Sequence[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Score and rank `candidates` using a single SHA-256 allowlist-verified `nnharness.search_scorers` plugin."""
+    from .plugins import load_plugin
+
+    root_p = Path(root).resolve()
+    eff_dir = str(direction or "minimize").strip().lower()
+    if eff_dir not in ("minimize", "maximize"):
+        raise ValueError(f"direction must be 'minimize' or 'maximize', got {direction!r}")
+
+    plugin_obj = load_plugin(
+        root_p,
+        "nnharness.search_scorers",
+        plugin_name,
+        entry_points_override=entry_points_override,
+        search_paths=search_paths,
+    )
+    scorer_fn = _resolve_search_scorer_callable(plugin_obj, plugin_name)
+    eff_ctx = dict(context or {})
+
+    scored: List[Dict[str, Any]] = []
+    for idx, cand in enumerate(candidates):
+        raw = _invoke_search_scorer(
+            scorer_fn,
+            cand,
+            context=eff_ctx,
+            direction=eff_dir,
+            root=root_p,
+        )
+        res = _normalize_plugin_score_result(raw, plugin_name=plugin_name, direction=eff_dir)
+        res["index"] = idx
+        res["candidate"] = cand
+        scored.append(res)
+
+    def _sort_key(item: Dict[str, Any]) -> Tuple[int, float, int]:
+        if item.get("ok") and item.get("score") is not None:
+            sc = float(item["score"])
+            return (0, -sc if eff_dir == "maximize" else sc, int(item["index"]))
+        return (1, 0.0, int(item["index"]))
+
+    scored.sort(key=_sort_key)
+    return scored

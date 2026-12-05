@@ -612,12 +612,16 @@ def scan_active_runs_fast(
         pidj = read_json_dict(d / "pid.json") or {}
         man = read_json_dict(d / "manifest.json") or {}
 
-        hb_ok = isinstance(hb, dict) and is_finite_real(hb.get("ts"))
-        hb_age = (now_t - float(hb["ts"])) if hb_ok else None
-        if isinstance(shb, dict) and is_finite_real(shb.get("ts")):
-            shb_age = now_t - float(shb["ts"])
-            if hb_age is None or shb_age < hb_age:
-                hb_age = shb_age
+        hb_ts_raw = hb.get("ts") if isinstance(hb, dict) else None
+        hb_ts: Optional[float] = float(hb_ts_raw) if (hb_ts_raw is not None and is_finite_real(hb_ts_raw)) else None
+        hb_ok = hb_ts is not None
+        hb_age = (now_t - hb_ts) if hb_ts is not None else None
+        if isinstance(shb, dict):
+            shb_ts_raw = shb.get("ts")
+            if shb_ts_raw is not None and is_finite_real(shb_ts_raw):
+                shb_age = now_t - float(shb_ts_raw)
+                if hb_age is None or shb_age < hb_age:
+                    hb_age = shb_age
 
         pid = pidj.get("pid") or man.get("pid")
         alive = bool(pid) and _pid_alive_fast(pid) and _same_process_fast(
@@ -627,6 +631,7 @@ def scan_active_runs_fast(
         )
         if (
             not alive
+            and isinstance(hb, dict)
             and hb_ok
             and hb_age is not None
             and hb_age <= stale
@@ -646,12 +651,14 @@ def scan_active_runs_fast(
             sup_at = pidj.get("supervisor_start") if is_finite_real(pidj.get("supervisor_start")) else pidj.get("started_at")
             ending = _same_process_fast(sup, sup_at, pidj.get("recorded_ts"))
 
+        res_ended_raw = res.get("ended_ts") if isinstance(res, dict) else None
         resumed_live = (
             isinstance(res, dict)
             and alive
-            and hb_ok
-            and is_finite_real(res.get("ended_ts"))
-            and float(hb["ts"]) > float(res["ended_ts"]) + 1.0
+            and hb_ts is not None
+            and res_ended_raw is not None
+            and is_finite_real(res_ended_raw)
+            and hb_ts > float(res_ended_raw) + 1.0
             and not ex
         )
 
@@ -664,7 +671,11 @@ def scan_active_runs_fast(
             if alive or ending:
                 created = man.get("created_ts") or pidj.get("started_at")
                 if hb_age is None:
-                    state = "starting" if (is_finite_real(created) and now_t - float(created) < stale) else "stalled"
+                    state = (
+                        "starting"
+                        if (created is not None and is_finite_real(created) and now_t - float(created) < stale)
+                        else "stalled"
+                    )
                 else:
                     state = "running" if hb_age <= stale else "stalled"
             else:
@@ -684,7 +695,8 @@ def scan_active_runs_fast(
         except ValueError:
             rel_dir = d.as_posix()
 
-        snap = man.get("snapshot") if isinstance(man.get("snapshot"), dict) else {}
+        snap_raw = man.get("snapshot")
+        snap: Dict[str, Any] = snap_raw if isinstance(snap_raw, dict) else {}
         working_tree = snap.get("mode") == "none" or bool(man.get("working_tree"))
         active.append({
             "run_id": man.get("run_id") or d.name,

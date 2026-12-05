@@ -8,13 +8,14 @@ relationships without requiring any running server or third-party client library
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import math
 import sys
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Set
 
 _SRC = Path(__file__).resolve().parents[1] / "src"
 if _SRC.is_dir() and str(_SRC) not in sys.path:
@@ -22,7 +23,7 @@ if _SRC.is_dir() and str(_SRC) not in sys.path:
 try:
     from nnharness.version import VERSION as _VERSION
 except ImportError:
-    _VERSION = "8.1.0"
+    _VERSION = "9.0.0"
 
 try:
     from nnharness._scrub import scrub_obj as _scrub_obj, scrub_text as _scrub_text
@@ -410,14 +411,201 @@ def to_croissant_metadata(root: Path) -> Dict[str, Any]:
     return doc
 
 
+def _invoke_lineage_plugin(
+    plugin_obj: Any,
+    root: Path,
+    run_dirs: List[Path],
+    *,
+    run_dir: Optional[Path],
+    config: Dict[str, Any],
+    options: Dict[str, Any],
+) -> Any:
+    target = plugin_obj
+    if isinstance(target, type):
+        target = target()
+    if not callable(target):
+        for meth in ("export", "export_lineage", "render", "build"):
+            fn = getattr(target, meth, None)
+            if callable(fn):
+                target = fn
+                break
+    if not callable(target):
+        raise TypeError(f"Lineage exporter plugin {type(plugin_obj).__name__!r} is not callable")
+
+    try:
+        sig = inspect.signature(target)
+        params = list(sig.parameters.values())
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+        has_varpos = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+        pos_only = [p for p in params if p.kind == inspect.Parameter.POSITIONAL_ONLY]
+        pos_or_kw = [p for p in params if p.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD]
+        kw_only = [p for p in params if p.kind == inspect.Parameter.KEYWORD_ONLY]
+    except (TypeError, ValueError):
+        return target(root, run_dirs)
+
+    avail: Dict[str, Any] = {
+        "root": root,
+        "run_dirs": run_dirs,
+        "runs": run_dirs,
+        "run_dir": run_dir if run_dir is not None else (run_dirs[0] if len(run_dirs) == 1 else None),
+        "config": config,
+        "options": options,
+    }
+    if has_varpos and has_varkw and not pos_only and not pos_or_kw:
+        return target(root, run_dirs, config=config, options=options)
+
+    args_out: List[Any] = []
+    kwargs_out: Dict[str, Any] = {}
+    used: Set[str] = set()
+    fallback_pos = [root, run_dirs, config, options]
+    fb_idx = 0
+
+    for p in pos_only:
+        if p.name in avail:
+            args_out.append(avail[p.name])
+            used.add(p.name)
+        elif fb_idx < len(fallback_pos):
+            args_out.append(fallback_pos[fb_idx])
+            fb_idx += 1
+
+    last_unknown = -1
+    for idx, p in enumerate(pos_or_kw):
+        if p.name not in avail and p.default is inspect.Parameter.empty:
+            last_unknown = idx
+
+    for idx, p in enumerate(pos_or_kw):
+        if idx <= last_unknown:
+            if p.name in avail:
+                args_out.append(avail[p.name])
+                used.add(p.name)
+            elif fb_idx < len(fallback_pos):
+                args_out.append(fallback_pos[fb_idx])
+                fb_idx += 1
+        elif p.name in avail:
+            kwargs_out[p.name] = avail[p.name]
+            used.add(p.name)
+
+    for p in kw_only:
+        if p.name in avail:
+            kwargs_out[p.name] = avail[p.name]
+            used.add(p.name)
+
+    if has_varkw:
+        for k in ("run_dirs", "run_dir", "config", "options"):
+            if k not in used and k not in kwargs_out:
+                kwargs_out[k] = avail[k]
+    return target(*args_out, **kwargs_out)
+
+
+def export_with_plugin(
+    root: Path,
+    plugin_name: str,
+    *,
+    run_dir: Optional[Path] = None,
+    options: Optional[Dict[str, Any]] = None,
+    entry_points_override: Optional[Dict[str, Sequence[Any]]] = None,
+    search_paths: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """Export lineage metadata via a fail-closed SHA-256 allowlisted `nnharness.lineage_exporters` plugin.
+
+    Strictly verifies allowlist membership, workspace isolation, and SHA-256 digest via
+    `nnharness.plugins.load_plugin` BEFORE executing any plugin code (raising `PluginSecurityError`
+    fail-closed on any violation).
+    """
+    from nnharness.plugins import load_plugin
+
+    root_p = Path(root).resolve()
+    plugin_obj = load_plugin(
+        root_p,
+        "nnharness.lineage_exporters",
+        plugin_name,
+        entry_points_override=entry_points_override,
+        search_paths=search_paths,
+    )
+
+    cfg_root = _project_cfg(root_p)
+    if run_dir is not None:
+        r_p = Path(run_dir)
+        if not r_p.is_absolute():
+            r_p = (root_p / r_p).resolve()
+        run_dirs = [r_p]
+    else:
+        runs_rel = cfg_root.get("runs_dir") or "runs"
+        runs_dir = Path(runs_rel) if Path(runs_rel).is_absolute() else (root_p / runs_rel)
+        run_dirs = (
+            sorted(d for d in runs_dir.iterdir() if d.is_dir() and not d.name.startswith((".", "_")))
+            if runs_dir.is_dir()
+            else []
+        )
+
+    raw_out = _invoke_lineage_plugin(
+        plugin_obj,
+        root_p,
+        run_dirs,
+        run_dir=run_dirs[0] if (run_dir is not None and run_dirs) else None,
+        config=cfg_root,
+        options=dict(options or {}),
+    )
+    scrubbed = _scrub_obj(raw_out, cfg_root, redact_paths=False)
+
+    if isinstance(scrubbed, list):
+        return {
+            "ok": True,
+            "format": f"plugin:{plugin_name}",
+            "plugin": plugin_name,
+            "group": "nnharness.lineage_exporters",
+            "root": str(root_p),
+            "count": len(scrubbed),
+            "records": scrubbed,
+        }
+    if isinstance(scrubbed, dict):
+        records = scrubbed.get("records") if isinstance(scrubbed.get("records"), list) else None
+        count = len(records) if records is not None else len(run_dirs)
+        out: Dict[str, Any] = {
+            "ok": bool(scrubbed.get("ok", True)),
+            "format": f"plugin:{plugin_name}",
+            "plugin": plugin_name,
+            "group": "nnharness.lineage_exporters",
+            "root": str(root_p),
+            "count": count,
+            "data": scrubbed,
+        }
+        if records is not None:
+            out["records"] = records
+        return out
+    return {
+        "ok": True,
+        "format": f"plugin:{plugin_name}",
+        "plugin": plugin_name,
+        "group": "nnharness.lineage_exporters",
+        "root": str(root_p),
+        "count": len(run_dirs),
+        "data": scrubbed,
+    }
+
+
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Export verified runs/datasets to OpenLineage, MLflow, or Croissant JSON-LD.")
+    ap = argparse.ArgumentParser(description="Export verified runs/datasets to OpenLineage, MLflow, Croissant JSON-LD, or allowlisted plugin.")
     ap.add_argument("--root", default=".")
     ap.add_argument("--format", choices=("openlineage", "mlflow", "croissant"), default="openlineage")
+    ap.add_argument(
+        "--exporter-plugin",
+        default=None,
+        help="Optional SHA-256 allowlisted nnharness.lineage_exporters plugin name",
+    )
     ap.add_argument("--out", help="output JSON path (default stdout)")
     a = ap.parse_args(argv)
     root = Path(a.root).resolve()
-    if a.format == "croissant":
+    if a.exporter_plugin:
+        from nnharness.plugins import PluginSecurityError
+
+        try:
+            res = export_with_plugin(root, str(a.exporter_plugin))
+        except (PluginSecurityError, OSError, ValueError, TypeError) as exc:
+            sys.stderr.write(f"export_lineage: {exc}\n")
+            return 2
+        text = json.dumps(res, indent=2) + "\n"
+    elif a.format == "croissant":
         text = json.dumps(to_croissant_metadata(root), indent=2) + "\n"
     else:
         cfg_root = _project_cfg(root)

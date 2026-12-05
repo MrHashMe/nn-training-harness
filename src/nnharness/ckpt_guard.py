@@ -275,6 +275,8 @@ def _scan_pickle_bytes(data: bytes, *, source_label: str = "pickle") -> Dict[str
                             f"mixed_memo_opcodes ({source_label}@{pos}): {op} mixed with MEMOIZE"
                         )
                     saw_explicit_put = True
+                    if arg is None:
+                        raise ValueError(f"{op} missing memo key argument")
                     idx = int(arg)
                     if idx in memo:
                         issues.append(
@@ -282,6 +284,8 @@ def _scan_pickle_bytes(data: bytes, *, source_label: str = "pickle") -> Dict[str
                         )
                     memo[idx] = stack[-1] if stack else None
                 elif op in ("GET", "BINGET", "LONG_BINGET"):
+                    if arg is None:
+                        raise ValueError(f"{op} missing memo key argument")
                     idx = int(arg)
                     if idx not in memo:
                         issues.append(f"missing_memo_key ({source_label}@{pos}): {op} references unset key {idx}")

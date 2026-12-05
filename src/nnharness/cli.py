@@ -114,6 +114,20 @@ COMMAND_REGISTRY: Dict[str, Dict[str, Any]] = {
     "ls": _cmd_entry("core", "List experiment runs filtered by state, tag, or name", "expctl", True),
     "query": _cmd_entry("core", "Filter, sort, and query runs with safe SQL-like DSL", "entrypoint", True),
     "models": _cmd_entry("core", "List LoggedModel multi-checkpoint ontology with verification badges", "entrypoint", True),
+    "sweep": _cmd_entry(
+        "core",
+        "Standalone WAL-SQLite HPO sweep runner with condPED-ANOVA & constrained MOTPE",
+        "entrypoint",
+        True,
+        ("init", "ask", "tell", "run", "importance", "status"),
+    ),
+    "cache": _cmd_entry(
+        "core",
+        "Content-addressed evaluation/stage action cache, CAS GC & data manifest diff",
+        "entrypoint",
+        True,
+        ("run", "gc", "data-diff"),
+    ),
     "plan": _cmd_entry("core", "Generate a structured experiment plan and budget spec", "expctl", True),
     "profile": _cmd_entry("core", "Profile step latency, throughput, and memory footprint", "expctl", True),
     "wrap": _cmd_entry("core", "Wrap external trainers (HF/Lightning/CSV) into metrics.jsonl", "expctl", True),
@@ -149,6 +163,19 @@ COMMAND_REGISTRY: Dict[str, Dict[str, Any]] = {
         "Deterministic SVG/PNG plot quality & XSS auditor (AI-Scientist-v2 pattern)",
         "entrypoint",
         False,
+    ),
+    "reliability": _cmd_entry(
+        "verify",
+        "Princeton 4-dimension / 12-metric Agent Reliability Profile & study budget",
+        "entrypoint",
+        False,
+    ),
+    "bisect": _cmd_entry(
+        "verify",
+        "Flaky eval-item quarantine & SPRT-gated statistical regression bisect",
+        "entrypoint",
+        True,
+        ("flakes",),
     ),
     # --- Security, supply-chain, signing & compliance
     "sign": _cmd_entry(
@@ -207,6 +234,20 @@ COMMAND_REGISTRY: Dict[str, Dict[str, Any]] = {
     "rollback": _cmd_entry("diagnostics", "Poison-aware K-step verified checkpoint rollback & quarantine", "entrypoint", True),
     "scaling": _cmd_entry("diagnostics", "CompleteP / Complete(d)P / Scion & Dion3/MuonH geometry validator", "entrypoint", False),
     "sync": _cmd_entry("diagnostics", "WAL SQLite warehouse & crash-isolated Trackio / hardened MLflow mirror", "entrypoint", True),
+    "team-sync": _cmd_entry(
+        "diagnostics",
+        "Serverless 2-20 dev Team Run Pack sync with CRDT merge & trace-scoped redaction",
+        "entrypoint",
+        True,
+        ("push", "pull"),
+    ),
+    "prompts": _cmd_entry(
+        "diagnostics",
+        "Immutable Git-like Prompt Registry (@champion/@production aliases, diffs & trace promotion)",
+        "entrypoint",
+        True,
+        ("commit", "tag", "resolve", "diff", "list", "promote-trace"),
+    ),
     "card": _cmd_entry("diagnostics", "Anti-Slop Reproducibility / HF Model Card, LaTeX & NeurIPS checklist", "entrypoint", True),
     "lineage": _cmd_entry("diagnostics", "Export verified runs/datasets to OpenLineage, MLflow or Croissant", "entrypoint", True),
     "radar": _cmd_entry(
@@ -237,10 +278,16 @@ COMMAND_REGISTRY: Dict[str, Dict[str, Any]] = {
     # --- Autonomous loops, remote execution & delivery
     "loop": _cmd_entry(
         "workflows",
-        "Autonomous experiment loop (linear, MAP-Elites, tree, Pareto, AdaEvolve)",
+        "Autonomous experiment loop (linear, MAP-Elites, tree, Pareto, AdaEvolve, MCGS)",
         "entrypoint",
         True,
         ("start", "resume", "status", "stop", "report"),
+    ),
+    "evolve-harness": _cmd_entry(
+        "workflows",
+        "Opt-in RRSI/AutoSaddler offline trace-driven charter optimization (security guards hard-locked)",
+        "entrypoint",
+        True,
     ),
     "remote": _cmd_entry(
         "workflows",
@@ -270,6 +317,7 @@ COMMAND_REGISTRY: Dict[str, Dict[str, Any]] = {
     "hash": _cmd_entry("setup", "Compute canonical SHA-256 digests for protocol or artifact files", "expctl", True),
     "env": _cmd_entry("setup", "Capture hardware, Python, git, and ML stack environment snapshot", "expctl", True),
     "selftest": _cmd_entry("setup", "Run fast built-in harness integrity and CLI self-checks", "expctl", True),
+    "handbook": _cmd_entry("setup", "Generate behavior-guided HARNESS_HANDBOOK.json & CI doc-drift audit", "entrypoint", True),
 }
 
 _INTERNAL_EXPCTL_CMDS: FrozenSet[str] = frozenset(("_supervise",))
@@ -1031,7 +1079,7 @@ def quickstart_main(argv: Optional[List[str]] = None) -> int:
         "frozen": freeze_ok,
         "next_commands": [
             f"nn --root {target} status --brief",
-            f"nn --root {target} loop start --campaign quick --max-iters 5",
+            f"nn --root {target} loop start --campaign quick --max-runs 5",
             f"nn --root {target} ui",
             f"nn --root {target} top --once",
         ],
@@ -1210,6 +1258,40 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _with_nn_prog("nn query", query_main, _with_root_front(rest))
     if cmd == "models":
         return _with_nn_prog("nn models", models_main, _with_root_front(rest))
+    if cmd == "sweep":
+        from .sweep import main as _sweep_main
+
+        return _with_nn_prog("nn sweep", _sweep_main, _with_root_front(rest))
+    if cmd == "cache":
+        from .cas import main as _cas_main
+
+        return _with_nn_prog("nn cache", _cas_main, _with_root_front(rest))
+    if cmd == "prompts":
+        from .prompts import main as _prompts_main
+
+        return _with_nn_prog("nn prompts", _prompts_main, _with_root_front(rest))
+    if cmd == "team-sync":
+        from .team_sync import main as _tsync_main
+
+        return _with_nn_prog("nn team-sync", _tsync_main, _with_root_front(rest))
+    if cmd == "bisect":
+        from .bisect_eval import main as _bisect_main
+
+        return _with_nn_prog("nn bisect", _bisect_main, _with_root_front(rest))
+    if cmd == "evolve-harness":
+        from .evolve_harness import main as _evh_main
+
+        return _with_nn_prog("nn evolve-harness", _evh_main, _with_root_front(rest))
+    if cmd == "handbook":
+        from .handbook import main as _hb_main
+
+        return _with_nn_prog("nn handbook", _hb_main, _with_root_front(rest))
+    if cmd == "reliability":
+        from .reliability import main as _rel_main
+
+        if leading_root is not None:
+            _warn_ignored_root("reliability")
+        return _with_nn_prog("nn reliability", _rel_main, rest)
 
     # --- Entrypoints with subcommand-scoped `--root` or custom root flags
     if cmd == "init":

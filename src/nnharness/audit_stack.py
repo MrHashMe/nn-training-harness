@@ -39,11 +39,15 @@ from nnharness._net import validate_remote_uri_ssrf as _net_validate_remote_uri_
 
 WAIVER_NAMESPACE = "nnharness.waiver/v1"
 ADVISORY_SCHEMA = "nnharness.advisories/v1"
+ADVISORY_OVERLAY_NAMESPACE = ADVISORY_SCHEMA
 WAIVERS_SCHEMA = "nnharness.waivers/v1"
 AUDIT_SCHEMA = "nnharness.audit_stack/v1"
 WAIVERS_REL = ".claude/state/waivers.json"
 AUDIT_STATE_REL = ".claude/state/audit-stack.json"
 ALLOWED_SIGNERS_REL = ".claude/state/allowed_signers"
+
+DEFAULT_ADVISORY_MAX_AGE_DAYS = 120
+DEFAULT_ADVISORY_WARN_AGE_DAYS = 60
 
 _BUNDLED_ADVISORIES_CANONICAL = Path(__file__).resolve().parent / "data" / "advisories.json"
 _BUNDLED_ADVISORIES_LEGACY = Path(__file__).resolve().parent / "data" / "advisories_2026_12.json"
@@ -337,6 +341,314 @@ def load_advisory_db(path: Optional[Path] = None) -> Dict[str, Any]:
     return data
 
 
+def _coerce_date(raw: Optional[Any]) -> datetime.date:
+    if raw is None:
+        return _today_utc()
+    if isinstance(raw, datetime.datetime):
+        return raw.date()
+    if isinstance(raw, datetime.date):
+        return raw
+    if isinstance(raw, str):
+        parsed = parse_iso_date(raw)
+        if parsed is not None:
+            return parsed
+    raise ValueError(f"Invalid ISO date {raw!r}; expected YYYY-MM-DD or datetime.date")
+
+
+def check_advisory_freshness(
+    advisories_doc: Optional[Dict[str, Any]],
+    *,
+    max_age_days: int = DEFAULT_ADVISORY_MAX_AGE_DAYS,
+    warn_age_days: int = DEFAULT_ADVISORY_WARN_AGE_DAYS,
+    allow_stale: bool = False,
+    now_date: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Evaluate offline advisory DB staleness from `snapshot_date`.
+
+    - Computes exact age in days from `snapshot_date` to `now_date` (UTC today by default).
+    - Sets `stale_warning=True` when `age_days > warn_age_days`.
+    - Sets `stale_exceeded=True` and `ok=False` when `age_days > max_age_days` unless
+      `allow_stale=True` (explicit air-gap acknowledgement).
+    """
+    if isinstance(max_age_days, bool) or int(max_age_days) < 0:
+        raise ValueError(f"max_age_days must be a non-negative integer, got {max_age_days!r}")
+    if isinstance(warn_age_days, bool) or int(warn_age_days) < 0:
+        raise ValueError(f"warn_age_days must be a non-negative integer, got {warn_age_days!r}")
+    max_d = int(max_age_days)
+    warn_d = int(warn_age_days)
+    today = _coerce_date(now_date)
+
+    doc = advisories_doc if isinstance(advisories_doc, dict) else {}
+    snap_s = str(doc.get("snapshot_date") or "").strip()
+    snap_d = parse_iso_date(snap_s)
+    if snap_d is None:
+        return {
+            "ok": bool(allow_stale),
+            "status": "stale_acknowledged" if allow_stale else "missing_snapshot_date",
+            "snapshot_date": snap_s or None,
+            "now_date": today.isoformat(),
+            "age_days": None,
+            "warn_age_days": warn_d,
+            "max_age_days": max_d,
+            "stale_warning": True,
+            "stale_exceeded": True,
+            "allow_stale": bool(allow_stale),
+            "airgap_acknowledged": bool(allow_stale),
+            "message": (
+                f"Advisory DB has missing or invalid snapshot_date {snap_s!r}; "
+                "provide a signed --advisory-overlay or pass --allow-stale-advisories for air-gapped environments."
+            ),
+        }
+
+    age_days = (today - snap_d).days
+    stale_warning = age_days > warn_d
+    stale_exceeded = age_days > max_d
+    ok = (not stale_exceeded) or bool(allow_stale)
+    if stale_exceeded and not allow_stale:
+        status = "stale_blocked"
+        msg = (
+            f"Advisory DB snapshot {snap_s} is {age_days} days old (exceeds max_age_days={max_d}); "
+            "refresh via --advisory-overlay <signed.json> or acknowledge air-gap staleness with --allow-stale-advisories."
+        )
+    elif stale_exceeded and allow_stale:
+        status = "stale_acknowledged"
+        msg = (
+            f"Advisory DB snapshot {snap_s} is {age_days} days old (exceeds max_age_days={max_d}), "
+            "explicitly acknowledged via allow_stale (--allow-stale-advisories)."
+        )
+    elif stale_warning:
+        status = "stale_warning"
+        msg = (
+            f"Advisory DB snapshot {snap_s} is {age_days} days old (exceeds warn_age_days={warn_d}, max_age_days={max_d}); "
+            "consider refreshing bundled advisories or applying a signed --advisory-overlay."
+        )
+    else:
+        status = "fresh"
+        msg = f"Advisory DB snapshot {snap_s} is fresh ({age_days} days old <= warn_age_days={warn_d})."
+
+    return {
+        "ok": ok,
+        "status": status,
+        "snapshot_date": snap_s,
+        "now_date": today.isoformat(),
+        "age_days": age_days,
+        "warn_age_days": warn_d,
+        "max_age_days": max_d,
+        "stale_warning": stale_warning,
+        "stale_exceeded": stale_exceeded,
+        "allow_stale": bool(allow_stale),
+        "airgap_acknowledged": bool(allow_stale and stale_exceeded),
+        "message": msg,
+    }
+
+
+def _verify_overlay_signature(
+    overlay_path: Path,
+    sig_path: Path,
+    allowed_signers: Path,
+    *,
+    identity: str = signing.DEFAULT_IDENTITY,
+    namespace: str = ADVISORY_OVERLAY_NAMESPACE,
+) -> Dict[str, Any]:
+    """Verify an Ed25519 advisory overlay signature via `signing.verify_file` / `signing.verify_signature`."""
+    verify_fn = getattr(signing, "verify_file", None)
+    if callable(verify_fn):
+        return verify_fn(
+            overlay_path,
+            sig_path,
+            allowed_signers,
+            identity=identity,
+            namespace=namespace,
+        )
+    return signing.verify_signature(
+        overlay_path,
+        sig_path,
+        allowed_signers,
+        identity=identity,
+        namespace=namespace,
+    )
+
+
+def merge_advisory_overlay(base: Dict[str, Any], overlay: Dict[str, Any]) -> Dict[str, Any]:
+    """Deterministically merge a local advisory overlay dict onto `base` (upserting rules by `id`)."""
+    if not isinstance(base, dict):
+        raise ValueError("base advisory DB must be a JSON object")
+    if not isinstance(overlay, dict):
+        raise ValueError("advisory overlay must be a JSON object")
+    ov_schema = overlay.get("schema")
+    if ov_schema is not None and ov_schema != ADVISORY_SCHEMA:
+        raise ValueError(f"invalid overlay schema {ov_schema!r} (expected {ADVISORY_SCHEMA!r})")
+
+    merged = copy.deepcopy(base)
+    ov_snap = overlay.get("snapshot_date")
+    if isinstance(ov_snap, str) and ov_snap.strip():
+        ov_d = parse_iso_date(ov_snap)
+        if ov_d is None:
+            raise ValueError(f"invalid overlay snapshot_date {ov_snap!r} (expected YYYY-MM-DD)")
+        base_d = parse_iso_date(str(merged.get("snapshot_date") or ""))
+        if base_d is None or ov_d > base_d:
+            merged["snapshot_date"] = ov_snap.strip()
+
+    for section in ("cves", "license_rules", "retired"):
+        if section not in overlay or overlay.get(section) is None:
+            continue
+        ov_items = overlay.get(section)
+        if not isinstance(ov_items, list):
+            raise ValueError(f"advisory overlay section {section!r} must be a list")
+        base_items = list(merged.get(section) or [])
+        by_id = {str(item.get("id")): idx for idx, item in enumerate(base_items) if isinstance(item, dict) and item.get("id")}
+        for idx, item in enumerate(ov_items):
+            if not isinstance(item, dict):
+                raise ValueError(f"advisory overlay {section}[{idx}] must be an object")
+            rid = str(item.get("id") or "").strip()
+            if not rid:
+                raise ValueError(f"advisory overlay {section}[{idx}] missing non-empty 'id'")
+            ranges = item.get("affected_ranges")
+            if ranges is not None:
+                if not isinstance(ranges, list):
+                    raise ValueError(f"advisory overlay {rid}: affected_ranges must be a list")
+                for conj in ranges:
+                    if not isinstance(conj, list) or not conj:
+                        raise ValueError(f"advisory overlay {rid}: empty or non-list conjunct in affected_ranges")
+                    for sp in conj:
+                        ok_sp, err_sp = validate_specifier(str(sp))
+                        if not ok_sp:
+                            raise ValueError(f"advisory overlay {rid}: {err_sp}")
+            if rid in by_id:
+                base_items[by_id[rid]] = copy.deepcopy(item)
+            else:
+                by_id[rid] = len(base_items)
+                base_items.append(copy.deepcopy(item))
+        merged[section] = base_items
+
+    return merged
+
+
+def load_advisory_overlay(
+    overlay_path: Path,
+    *,
+    allowed_signers: Optional[Path] = None,
+    identity: Optional[str] = None,
+    allow_unsigned: bool = False,
+) -> Dict[str, Any]:
+    """Load and verify a local advisory overlay JSON under namespace `nnharness.advisories/v1`.
+
+    - When `<overlay>.sig` and `allowed_signers` are provided, cryptographically verifies the
+      Ed25519 signature under `nnharness.advisories/v1` (always failing closed on invalid signature).
+    - When unsigned, fails closed unless `allow_unsigned=True` (`--allow-unsigned-overlay`), which
+      emits an explicit unsigned-dev warning.
+    """
+    ov_p = Path(overlay_path).resolve()
+    sig_p = ov_p.with_name(ov_p.name + ".sig")
+    signers_p = Path(allowed_signers).resolve() if allowed_signers is not None else None
+
+    def _fail(err: str, *, sig_checked: bool = False) -> Dict[str, Any]:
+        return {
+            "ok": False,
+            "path": str(ov_p),
+            "signature_path": str(sig_p) if sig_p.is_file() else None,
+            "signature_checked": sig_checked,
+            "verified": False,
+            "namespace": ADVISORY_OVERLAY_NAMESPACE,
+            "identity": identity,
+            "unsigned_warning": None,
+            "overlay": None,
+            "error": err,
+        }
+
+    if not ov_p.is_file():
+        return _fail(f"advisory overlay file not found: {ov_p}")
+
+    try:
+        raw_bytes = ov_p.read_bytes()
+        data = safe_json_loads(raw_bytes)
+    except (OSError, ValueError) as exc:
+        return _fail(f"failed to parse advisory overlay JSON {ov_p}: {exc}")
+
+    if not isinstance(data, dict):
+        return _fail(f"advisory overlay {ov_p} must be a JSON object")
+    if data.get("schema") is not None and data.get("schema") != ADVISORY_SCHEMA:
+        return _fail(f"invalid advisory overlay schema {data.get('schema')!r} (expected {ADVISORY_SCHEMA!r})")
+
+    eff_id = (
+        str(identity).strip()
+        if isinstance(identity, str) and identity.strip()
+        else (
+            str(data.get("signing_identity")).strip()
+            if isinstance(data.get("signing_identity"), str) and str(data.get("signing_identity")).strip()
+            else signing.DEFAULT_IDENTITY
+        )
+    )
+
+    has_sig = sig_p.is_file()
+    has_signers = signers_p is not None and signers_p.is_file()
+
+    if has_sig and has_signers:
+        assert signers_p is not None
+        if not signing._valid_identity(eff_id):
+            return _fail(f"invalid signing identity {eff_id!r}", sig_checked=True)
+        ver = _verify_overlay_signature(
+            ov_p,
+            sig_p,
+            signers_p,
+            identity=eff_id,
+            namespace=ADVISORY_OVERLAY_NAMESPACE,
+        )
+        if not ver.get("ok") or not ver.get("verified"):
+            return _fail(
+                str(ver.get("error") or f"Ed25519 advisory overlay signature verification failed ({ADVISORY_OVERLAY_NAMESPACE})"),
+                sig_checked=True,
+            )
+        return {
+            "ok": True,
+            "path": str(ov_p),
+            "signature_path": str(sig_p),
+            "signature_checked": True,
+            "verified": True,
+            "namespace": ADVISORY_OVERLAY_NAMESPACE,
+            "identity": eff_id,
+            "unsigned_warning": None,
+            "overlay": data,
+            "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+            "error": None,
+        }
+
+    # Unsigned or missing allowed_signers: fail closed unless explicitly allowed for local dev
+    if not allow_unsigned:
+        if has_signers and not has_sig:
+            return _fail(
+                f"advisory overlay signature missing ({sig_p.name}); sign under namespace {ADVISORY_OVERLAY_NAMESPACE} "
+                "or pass --allow-unsigned-overlay for local dev"
+            )
+        if has_sig and not has_signers:
+            return _fail(
+                f"allowed_signers file required to verify {sig_p.name} ({ADVISORY_OVERLAY_NAMESPACE}); "
+                "provide --allowed-signers or pass --allow-unsigned-overlay for local dev"
+            )
+        return _fail(
+            f"advisory overlay {ov_p.name} is unsigned; provide {sig_p.name} + allowed_signers "
+            f"(namespace {ADVISORY_OVERLAY_NAMESPACE}) or pass --allow-unsigned-overlay for local dev"
+        )
+
+    warn_msg = (
+        f"UNSIGNED ADVISORY OVERLAY (dev mode): loaded {ov_p.name} without Ed25519 signature verification "
+        f"(--allow-unsigned-overlay). Sign overlays under namespace {ADVISORY_OVERLAY_NAMESPACE} for production."
+    )
+    return {
+        "ok": True,
+        "path": str(ov_p),
+        "signature_path": str(sig_p) if has_sig else None,
+        "signature_checked": False,
+        "verified": False,
+        "namespace": ADVISORY_OVERLAY_NAMESPACE,
+        "identity": None,
+        "unsigned_warning": warn_msg,
+        "overlay": data,
+        "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+        "error": None,
+    }
+
+
 def validate_remote_uri_ssrf(uri: str, *, allow_loopback: bool = False) -> Tuple[bool, str]:
     """Validate a remote tracking/API URI against SSRF targets via canonical `nnharness._net.validate_remote_uri_ssrf`."""
     return _net_validate_remote_uri_ssrf(uri, allow_loopback=allow_loopback, allow_http=True)
@@ -513,6 +825,7 @@ def _collect_input_stat_fingerprint(
     policy: str,
     extra_key_obj: Dict[str, Any],
     allowed_signers: Optional[Path] = None,
+    advisory_overlay: Optional[Path] = None,
 ) -> Tuple[str, List[Path]]:
     """Compute a fast deterministic stat fingerprint over all audit inputs for `--tier dev-fast` caching."""
     cand_paths: List[Path] = [
@@ -525,6 +838,10 @@ def _collect_input_stat_fingerprint(
         root / (WAIVERS_REL + ".sig"),
         Path(allowed_signers) if allowed_signers is not None else (root / ALLOWED_SIGNERS_REL),
     ]
+    if advisory_overlay is not None:
+        ov_p = Path(advisory_overlay)
+        cand_paths.append(ov_p)
+        cand_paths.append(ov_p.with_name(ov_p.name + ".sig"))
     for req in sorted(root.glob("requirements*.txt")):
         cand_paths.append(req)
     for txt in sorted(root.glob("*.txt")):
@@ -823,6 +1140,12 @@ def audit_stack(
     policy: str = "commercial",
     tier: str = "prod-verified",
     advisory_db: Optional[Dict[str, Any]] = None,
+    advisory_overlay: Optional[Path] = None,
+    allow_unsigned_overlay: bool = False,
+    max_advisory_age_days: int = DEFAULT_ADVISORY_MAX_AGE_DAYS,
+    warn_advisory_age_days: int = DEFAULT_ADVISORY_WARN_AGE_DAYS,
+    allow_stale_advisories: bool = False,
+    now_date: Optional[Any] = None,
     packages: Optional[Any] = None,
     licenses: Optional[Any] = None,
     models: Optional[Sequence[str]] = None,
@@ -837,7 +1160,7 @@ def audit_stack(
     identity: Optional[str] = None,
     scan_env: Optional[bool] = None,
 ) -> Dict[str, Any]:
-    """Run offline ML stack CVE, OSPO 4-rule license firewall, SSRF, and signed waiver audit."""
+    """Run offline ML stack CVE, OSPO 4-rule license firewall, SSRF, advisory freshness, overlay, and signed waiver audit."""
     t0 = time.perf_counter()
     pol = str(policy or "commercial").strip().lower()
     if pol not in _VALID_POLICIES:
@@ -848,6 +1171,53 @@ def audit_stack(
 
     root_p = Path(root).resolve()
     db = advisory_db if advisory_db is not None else load_advisory_db()
+
+    # Optional signed (or explicitly unsigned-dev) local advisory overlay merged onto bundled DB
+    overlay_report: Optional[Dict[str, Any]] = None
+    overlay_error: Optional[str] = None
+    overlay_warning: Optional[str] = None
+    if advisory_overlay is not None:
+        eff_signers = Path(allowed_signers) if allowed_signers is not None else (
+            (root_p / ALLOWED_SIGNERS_REL) if (root_p / ALLOWED_SIGNERS_REL).is_file() else None
+        )
+        ov_res = load_advisory_overlay(
+            Path(advisory_overlay),
+            allowed_signers=eff_signers,
+            identity=identity,
+            allow_unsigned=bool(allow_unsigned_overlay),
+        )
+        overlay_report = {
+            "ok": ov_res["ok"],
+            "path": ov_res["path"],
+            "signature_path": ov_res["signature_path"],
+            "signature_checked": ov_res["signature_checked"],
+            "verified": ov_res["verified"],
+            "namespace": ov_res["namespace"],
+            "identity": ov_res["identity"],
+            "unsigned_warning": ov_res["unsigned_warning"],
+            "error": ov_res["error"],
+        }
+        if ov_res["ok"] and isinstance(ov_res.get("overlay"), dict):
+            try:
+                db = merge_advisory_overlay(db, ov_res["overlay"])
+            except ValueError as exc:
+                overlay_report["ok"] = False
+                overlay_report["error"] = str(exc)
+                overlay_error = str(exc)
+            else:
+                overlay_warning = ov_res.get("unsigned_warning")
+        else:
+            overlay_error = str(ov_res.get("error") or "advisory overlay verification failed")
+
+    # Evaluate advisory DB freshness against snapshot_date
+    eff_now_date = _coerce_date(now_date)
+    freshness = check_advisory_freshness(
+        db,
+        max_age_days=max_advisory_age_days,
+        warn_age_days=warn_advisory_age_days,
+        allow_stale=bool(allow_stale_advisories),
+        now_date=eff_now_date,
+    )
 
     # Fast cache path for `--tier dev-fast` (includes canonical advisory_db SHA-256 and returns deep copies)
     db_sha256 = hashlib.sha256(
@@ -867,10 +1237,19 @@ def audit_stack(
         "scan_env": scan_env,
         "snapshot_date": db.get("snapshot_date"),
         "advisory_db_sha256": db_sha256,
-        "utc_date": _today_utc().isoformat(),
+        "advisory_overlay": str(advisory_overlay) if advisory_overlay is not None else None,
+        "allow_unsigned_overlay": bool(allow_unsigned_overlay),
+        "max_advisory_age_days": int(max_advisory_age_days),
+        "warn_advisory_age_days": int(warn_advisory_age_days),
+        "allow_stale_advisories": bool(allow_stale_advisories),
+        "utc_date": eff_now_date.isoformat(),
     }
     fp_hex, _ = _collect_input_stat_fingerprint(
-        root_p, policy=pol, extra_key_obj=cache_key_obj, allowed_signers=allowed_signers
+        root_p,
+        policy=pol,
+        extra_key_obj=cache_key_obj,
+        allowed_signers=allowed_signers,
+        advisory_overlay=advisory_overlay,
     )
     cache_slot = f"{root_p}::{pol}"
     if ver_tier == "dev-fast":
@@ -1001,6 +1380,65 @@ def audit_stack(
         if key not in seen_finding_keys:
             seen_finding_keys.add(key)
             findings.append(item)
+
+    if advisory_overlay is not None and overlay_report is not None:
+        if overlay_error is not None:
+            _add_finding({
+                "rule_id": "INVALID_ADVISORY_OVERLAY",
+                "category": "supply_chain",
+                "severity": "critical",
+                "subject": str(advisory_overlay),
+                "summary": f"Advisory overlay rejected ({ADVISORY_OVERLAY_NAMESPACE}): {overlay_error}",
+                "remediation": (
+                    f"Sign {Path(advisory_overlay).name} with an authorized Ed25519 key under namespace "
+                    f"{ADVISORY_OVERLAY_NAMESPACE} and verify against allowed_signers, or pass --allow-unsigned-overlay for local dev."
+                ),
+                "waived": False,
+            })
+        else:
+            sources.append(f"overlay:{Path(advisory_overlay).name}")
+            if overlay_warning:
+                _add_finding({
+                    "rule_id": "UNSIGNED-ADVISORY-OVERLAY",
+                    "category": "supply_chain",
+                    "severity": "medium",
+                    "subject": str(advisory_overlay),
+                    "summary": overlay_warning,
+                    "remediation": f"Sign the overlay under namespace {ADVISORY_OVERLAY_NAMESPACE} and provide allowed_signers.",
+                    "waived": False,
+                })
+
+    if freshness["stale_exceeded"]:
+        if ver_tier == "prod-verified" and not allow_stale_advisories:
+            _add_finding({
+                "rule_id": "ADVISORY-DB-STALE",
+                "category": "supply_chain",
+                "severity": "high",
+                "subject": f"advisories.json (snapshot={freshness['snapshot_date']}, age={freshness['age_days']}d)",
+                "summary": freshness["message"],
+                "remediation": "Refresh via --advisory-overlay <signed.json> or pass --allow-stale-advisories for explicit air-gap acknowledgement.",
+                "waived": False,
+            })
+        else:
+            _add_finding({
+                "rule_id": "ADVISORY-DB-STALE-ACKNOWLEDGED" if allow_stale_advisories else "ADVISORY-DB-STALE-WARNING",
+                "category": "supply_chain",
+                "severity": "info" if allow_stale_advisories else "medium",
+                "subject": f"advisories.json (snapshot={freshness['snapshot_date']}, age={freshness['age_days']}d)",
+                "summary": freshness["message"],
+                "remediation": "Refresh bundled advisories or supply a signed --advisory-overlay when connectivity allows.",
+                "waived": False,
+            })
+    elif freshness["stale_warning"]:
+        _add_finding({
+            "rule_id": "ADVISORY-DB-STALE-WARNING",
+            "category": "supply_chain",
+            "severity": "medium",
+            "subject": f"advisories.json (snapshot={freshness['snapshot_date']}, age={freshness['age_days']}d)",
+            "summary": freshness["message"],
+            "remediation": "Refresh bundled advisories or apply a signed --advisory-overlay.",
+            "waived": False,
+        })
 
     # 2. Package CVE & bug checks
     features = {
@@ -1206,7 +1644,7 @@ def audit_stack(
     active_waivers: Dict[str, Dict[str, Any]] = waiver_info["active"]
     for f in findings:
         rid_u = str(f.get("rule_id", "")).upper()
-        if rid_u in ("EXPIRED_WAIVER", "INVALID_WAIVER_SIGNATURE", "SSRF-REMOTE-URI"):
+        if rid_u in ("EXPIRED_WAIVER", "INVALID_WAIVER_SIGNATURE", "INVALID_ADVISORY_OVERLAY", "SSRF-REMOTE-URI"):
             continue
         if rid_u in active_waivers:
             f["waived"] = True
@@ -1224,7 +1662,7 @@ def audit_stack(
         if not f.get("waived")
         and (
             f.get("severity") in _BLOCKING_SEVERITIES
-            or f.get("rule_id") in ("EXPIRED_WAIVER", "INVALID_WAIVER_SIGNATURE", "SSRF-REMOTE-URI")
+            or f.get("rule_id") in ("EXPIRED_WAIVER", "INVALID_WAIVER_SIGNATURE", "INVALID_ADVISORY_OVERLAY", "SSRF-REMOTE-URI")
         )
     ]
     sev_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
@@ -1242,6 +1680,8 @@ def audit_stack(
         "verification_tier": ver_tier,
         "cache_hit": False,
         "snapshot_date": str(db.get("snapshot_date", "")),
+        "advisory_freshness": freshness,
+        "advisory_overlay": overlay_report,
         "audited_at": iso_now(),
         "audited_ts": round(time.time(), 3),
         "elapsed_ms": elapsed_ms,
@@ -1353,7 +1793,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--webhooks", action="store_true", help="Flag MLflow webhooks enabled.")
     ap.add_argument("--allow-loopback", action="store_true", help="Allow localhost/127.0.0.1 tracking URIs.")
     ap.add_argument("--advisory-db", default=None, help="Custom offline advisory JSON database path.")
-    ap.add_argument("--identity", default=None, help="Expected OpenSSH signer principal for signed waivers.")
+    ap.add_argument("--advisory-overlay", default=None, help="Local JSON advisory overlay merged onto bundled advisories (Ed25519 verified under nnharness.advisories/v1 when .sig + allowed_signers provided).")
+    ap.add_argument("--allowed-signers", default=None, help="OpenSSH allowed_signers file for verifying signed waivers and advisory overlays.")
+    ap.add_argument("--allow-unsigned-overlay", action="store_true", help="Allow loading an unsigned local advisory overlay in dev mode with explicit warning.")
+    ap.add_argument("--max-advisory-age-days", type=int, default=DEFAULT_ADVISORY_MAX_AGE_DAYS, help="Max advisory DB age in days before failing prod-verified (default: 120).")
+    ap.add_argument("--warn-advisory-age-days", type=int, default=DEFAULT_ADVISORY_WARN_AGE_DAYS, help="Advisory DB age in days before emitting stale_warning (default: 60).")
+    ap.add_argument("--allow-stale-advisories", action="store_true", help="Explicitly acknowledge stale advisories for air-gapped environments (prevents prod-verified staleness failure).")
+    ap.add_argument("--identity", default=None, help="Expected OpenSSH signer principal for signed waivers and advisory overlays.")
     ap.add_argument("--model", action="append", default=[], help="Model/weight identifier to check (repeatable).")
     ap.add_argument("--dataset", action="append", default=[], help="Dataset identifier to check (repeatable).")
     ap.add_argument("--no-write-state", action="store_true", help="Do not write .claude/state/audit-stack.json.")
@@ -1374,6 +1820,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         policy=args.policy,
         tier=args.tier,
         advisory_db=db,
+        advisory_overlay=Path(args.advisory_overlay) if args.advisory_overlay else None,
+        allow_unsigned_overlay=bool(args.allow_unsigned_overlay),
+        max_advisory_age_days=int(args.max_advisory_age_days),
+        warn_advisory_age_days=int(args.warn_advisory_age_days),
+        allow_stale_advisories=bool(args.allow_stale_advisories),
         models=args.model or None,
         datasets=args.dataset or None,
         tracking_uri=args.tracking_uri,
@@ -1381,6 +1832,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         ai_gateway_enabled=True if args.ai_gateway else None,
         webhooks_enabled=bool(args.webhooks),
         allow_loopback=bool(args.allow_loopback),
+        allowed_signers=Path(args.allowed_signers) if args.allowed_signers else None,
         identity=args.identity,
         write_state=not args.no_write_state,
     )

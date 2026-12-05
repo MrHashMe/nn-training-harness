@@ -6,9 +6,11 @@ the kit repository, installed via `pyproject.toml`, or vendored into a target pr
 """
 from __future__ import annotations
 
+from .client import Client
 from .version import MIN_PYTHON, SCHEMA_VERSION, VERIFIED_AGENTS, VERSION, check_schema, kit_commit
 
 __all__ = [
+    "Client",
     "VERSION",
     "SCHEMA_VERSION",
     "MIN_PYTHON",

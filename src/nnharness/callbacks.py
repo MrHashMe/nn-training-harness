@@ -28,7 +28,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
 
 __all__ = [
     "hf_callback",
@@ -486,7 +486,7 @@ def jax_host_callback(rl: Any, *, max_queue: int = 256) -> Any:
         def __enter__(self) -> "_JaxHostCallback":
             return self
 
-        def __exit__(self, et: Any, ev: Any, tb: Any) -> bool:
+        def __exit__(self, et: Any, ev: Any, tb: Any) -> Literal[False]:
             self.close()
             return False
 
@@ -695,15 +695,15 @@ def _materialize_scalars(items: Sequence[Any]) -> List[Optional[float]]:
                 t_set = set(t_indices)
                 for i, x in enumerate(items):
                     if i not in t_set:
-                        fv = _to_float(x)
-                        out[i] = fv if (fv is not None and math.isfinite(fv)) else None
+                        fv_opt = _to_float(x)
+                        out[i] = fv_opt if (fv_opt is not None and math.isfinite(fv_opt)) else None
                 return out
             except Exception:  # noqa: BLE001
                 pass
     res: List[Optional[float]] = []
     for x in items:
-        fv = _to_float(x)
-        res.append(fv if (fv is not None and math.isfinite(fv)) else None)
+        fv_opt = _to_float(x)
+        res.append(fv_opt if (fv_opt is not None and math.isfinite(fv_opt)) else None)
     return res
 
 

@@ -19,18 +19,21 @@ from __future__ import annotations
 import argparse
 import datetime
 import fnmatch
+import http.server
 import io
+import ipaddress
 import json
 import math
 import os
 import platform
 import re
 import shutil
+import socket
 import sys
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ._common import (
     is_finite_num as _is_finite_num,
@@ -70,12 +73,32 @@ from .traces import search_traces
 from .version import VERSION
 
 SUPPORTED_PROTOCOL_VERSIONS: Tuple[str, ...] = (
+    "2026-07-28",
     "2025-11-25",
     "2025-06-18",
     "2025-03-26",
     "2024-11-05",
 )
+DISCOVER_PROTOCOL_VERSIONS: Tuple[str, ...] = (
+    "2026-07-28",
+    "2025-11-25",
+    "2025-03-26",
+)
 PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0]
+
+VALID_PROFILES: Tuple[str, ...] = ("full", "core")
+DEFAULT_HTTP_HOST = "127.0.0.1"
+DEFAULT_HTTP_PORT = 8766
+
+CORE_TOOL_NAMES: Tuple[str, ...] = (
+    "nn_status",
+    "nn_query_runs",
+    "nn_run_detail",
+    "nn_compare_runs",
+    "nn_verify_integrity",
+    "nn_logged_models",
+    "nn_tool_catalog",
+)
 
 SERVER_INSTRUCTIONS = (
     "nn-training-harness MCP server is STRICTLY READ-ONLY (zero write/edit/exec/shell tools, "
@@ -751,8 +774,128 @@ TOOLS: List[Dict[str, Any]] = [
     },
 ]
 
+TOOL_CATALOG_DEF: Dict[str, Any] = {
+    "name": "nn_tool_catalog",
+    "title": "Read-Only Tool Catalog",
+    "description": "Progressive discovery: return concise 1-line summaries of all read-only tools and how to enable --profile full or --tools.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "maxLength": 120, "description": "Optional substring filter on tool name/summary."},
+            "only_extended": {"type": "boolean", "description": "If true, list only tools outside --profile core."},
+        },
+        "additionalProperties": False,
+    },
+    "outputSchema": {
+        "type": "object",
+        "properties": {
+            "ok": {"type": "boolean"},
+            "profile": {"type": "string"},
+            "total_tools": {"type": "integer"},
+            "exposed_count": {"type": "integer"},
+            "core_tools": {"type": "array"},
+            "tools": {"type": "array"},
+            "enable_full_hint": {"type": "string"},
+        },
+        "required": ["ok", "tools"],
+    },
+    "annotations": dict(_READ_ONLY_ANNOTATIONS),
+}
+
+ALL_TOOLS: List[Dict[str, Any]] = list(TOOLS) + [TOOL_CATALOG_DEF]
 TOOL_NAMES = frozenset(t["name"] for t in TOOLS)
-_TOOL_SCHEMA_MAP: Dict[str, Dict[str, Any]] = {t["name"]: t["inputSchema"] for t in TOOLS}
+ALL_TOOL_NAMES = frozenset(t["name"] for t in ALL_TOOLS)
+_ALL_TOOL_MAP: Dict[str, Dict[str, Any]] = {t["name"]: t for t in ALL_TOOLS}
+_TOOL_SCHEMA_MAP: Dict[str, Dict[str, Any]] = {t["name"]: t["inputSchema"] for t in ALL_TOOLS}
+
+_CORE_SUMMARY_OVERRIDES: Dict[str, str] = {
+    "nn_status": "Read-only project overview: protection level, tamper, val budget, runs, campaigns, spend.",
+    "nn_query_runs": "Filter/sort runs via safe SQL-like DSL (read-only).",
+    "nn_run_detail": "Run manifest, score, result, artifacts & scrubbed log tails.",
+    "nn_compare_runs": "Statistical comparison of runs/panels preferring independent score.json.",
+    "nn_verify_integrity": "Read-only hash-chain, frozen-file & trajectory verification.",
+    "nn_logged_models": "List LoggedModel checkpoint lineage, SHAs, scores & signatures.",
+    "nn_tool_catalog": "List all read-only tools & how to enable --profile full or --tools.",
+}
+
+
+def _compact_schema_prop(spec: Dict[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for k, v in spec.items():
+        if k == "description":
+            continue
+        if k == "oneOf" and isinstance(v, list):
+            out[k] = [_compact_schema_prop(b) if isinstance(b, dict) else b for b in v]
+        elif k == "items" and isinstance(v, dict):
+            out[k] = _compact_schema_prop(v)
+        else:
+            out[k] = v
+    return out
+
+
+def _compact_tool_def(tool_def: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a compact, schema-valid tool descriptor for `--profile core` (~70% token reduction)."""
+    in_sc = tool_def.get("inputSchema") or {}
+    props = in_sc.get("properties") or {}
+    compact_in: Dict[str, Any] = {
+        "type": "object",
+        "properties": {k: _compact_schema_prop(v) if isinstance(v, dict) else v for k, v in props.items()},
+        "additionalProperties": False,
+    }
+    if in_sc.get("required"):
+        compact_in["required"] = list(in_sc["required"])
+
+    out_sc = tool_def.get("outputSchema") or {}
+    compact_out: Dict[str, Any] = {"type": "object", "required": list(out_sc.get("required") or ["ok"])}
+    name = str(tool_def["name"])
+    return {
+        "name": name,
+        "title": tool_def.get("title", name),
+        "description": _CORE_SUMMARY_OVERRIDES.get(name, str(tool_def.get("description") or "")[:120]),
+        "inputSchema": compact_in,
+        "outputSchema": compact_out,
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
+    }
+
+
+CORE_TOOLS: List[Dict[str, Any]] = [_compact_tool_def(_ALL_TOOL_MAP[n]) for n in CORE_TOOL_NAMES]
+
+
+def parse_tools_filter(raw: Optional[Any]) -> Optional[Tuple[str, ...]]:
+    """Parse a comma-separated `--tools` string or sequence of tool names; validates against `ALL_TOOL_NAMES`."""
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        parts = [p.strip() for p in raw.split(",") if p.strip()]
+    elif isinstance(raw, (list, tuple, set)):
+        parts = [str(p).strip() for p in raw if str(p).strip()]
+    else:
+        raise ValueError(f"tools_filter must be a comma-separated string or sequence, got {type(raw).__name__}")
+    if not parts:
+        return None
+    unknown = [p for p in parts if p not in ALL_TOOL_NAMES]
+    if unknown:
+        raise ValueError(f"Unknown or disallowed MCP tool(s) in --tools: {', '.join(unknown)}")
+    # Preserve order while deduplicating
+    return tuple(dict.fromkeys(parts))
+
+
+def select_tools(
+    profile: str = "full",
+    tools_filter: Optional[Sequence[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Return the active list of read-only MCP tool schemas for `profile` (`full` | `core`) and optional `tools_filter`."""
+    prof = str(profile or "full").strip().lower()
+    if prof not in VALID_PROFILES:
+        raise ValueError(f"Unsupported MCP profile {profile!r}; expected one of {VALID_PROFILES}")
+    filt = parse_tools_filter(tools_filter)
+    if filt is not None:
+        if prof == "core":
+            return [_compact_tool_def(_ALL_TOOL_MAP[n]) for n in filt]
+        return [_ALL_TOOL_MAP[n] for n in filt]
+    if prof == "core":
+        return list(CORE_TOOLS)
+    return list(TOOLS)
 
 RESOURCES: List[Dict[str, Any]] = [
     {"uri": "nn://status", "name": "Project Status", "mimeType": "application/json",
@@ -1106,8 +1249,8 @@ def _validate_run_id(
         root_real = Path(root).resolve()
         try:
             rel_root = rdir.relative_to(root_real).as_posix()
-        except ValueError:
-            raise RpcError(ERR_INVALID_PARAMS, f"run_id escapes project root: {rid!r}")
+        except ValueError as exc:
+            raise RpcError(ERR_INVALID_PARAMS, f"run_id escapes project root: {rid!r}") from exc
         if is_sensitive_path(rel_root, cfg) or path_or_suffix_sensitive(str(rdir), cfg):
             raise RpcError(ERR_INVALID_PARAMS, f"access to sealed run path is forbidden: {rid!r}")
     if not rdir.is_dir():
@@ -1133,7 +1276,8 @@ def _validate_campaign_name(name: Any, cfg: Optional[Dict[str, Any]] = None) -> 
 
 def _extract_run_summary(d: Path, root: Path, cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Extract normalized run summary from verified non-symlink run directory `d`."""
-    mcfg = cfg.get("metric") if isinstance(cfg.get("metric"), dict) else {}
+    _mcfg = cfg.get("metric")
+    mcfg: Dict[str, Any] = _mcfg if isinstance(_mcfg, dict) else {}
     m_name = mcfg.get("name")
 
     man = _safe_read_json_under(d, d / "manifest.json", root, cfg) or {}
@@ -1182,7 +1326,7 @@ def _extract_run_summary(d: Path, root: Path, cfg: Dict[str, Any]) -> Dict[str, 
     elif isinstance(sc.get("metric"), str):
         sc_metric_name = sc["metric"]
 
-    if _is_finite_num(sc_val_raw):
+    if sc_val_raw is not None and _is_finite_num(sc_val_raw):
         metric_val = float(sc_val_raw)
         metric_src = "evaluator"
         independently_scored = bool(sc.get("ok", True))
@@ -1212,7 +1356,8 @@ def _extract_run_summary(d: Path, root: Path, cfg: Dict[str, Any]) -> Dict[str, 
 
     commit = extract_manifest_commit(man)
 
-    extra = sc.get("extra") if isinstance(sc.get("extra"), dict) else {}
+    _extra = sc.get("extra")
+    extra: Dict[str, Any] = _extra if isinstance(_extra, dict) else {}
     vram_gb = extra.get("vram_gb") if _is_finite_num(extra.get("vram_gb")) else None
     if vram_gb is None and isinstance(res.get("constraints"), dict) and _is_finite_num(res["constraints"].get("vram_gb")):
         vram_gb = float(res["constraints"]["vram_gb"])
@@ -1230,12 +1375,12 @@ def _extract_run_summary(d: Path, root: Path, cfg: Dict[str, Any]) -> Dict[str, 
         "trainer_reported_value": trainer_val,
         "discrepancy": discrepancy,
         "constraints_ok": constraints_ok,
-        "duration_s": round(float(duration_s), 3) if _is_finite_num(duration_s) else None,
-        "vram_gb": round(float(vram_gb), 3) if _is_finite_num(vram_gb) else None,
+        "duration_s": round(float(duration_s), 3) if (duration_s is not None and _is_finite_num(duration_s)) else None,
+        "vram_gb": round(float(vram_gb), 3) if (vram_gb is not None and _is_finite_num(vram_gb)) else None,
         "commit": commit,
         "source_hash": (man.get("snapshot") or {}).get("source_hash") if isinstance(man.get("snapshot"), dict) else man.get("source_hash"),
         "created_at": man.get("created_at"),
-        "created_ts": float(created_ts),
+        "created_ts": float(created_ts) if created_ts is not None else 0.0,
         "export_ok": bool(ec.get("ok")) if isinstance(ec, dict) else None,
         "visual_artifacts": list(sc.get("visual_artifacts") or []) if isinstance(sc.get("visual_artifacts"), list) else [],
     }
@@ -1317,7 +1462,7 @@ def compute_run_curve(
                     return
                 total_rows += 1
                 raw_step = row.get("step")
-                step = float(raw_step) if _is_finite_num(raw_step) else float(line_idx)
+                step = float(raw_step) if (raw_step is not None and _is_finite_num(raw_step)) else float(line_idx)
                 if since_step is not None and step < float(since_step):
                     return
                 for k, v in row.items():
@@ -1820,19 +1965,19 @@ def _tool_nn_status(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Di
         for cdir in cdirs:
             if cdir.name.startswith((".", "_")) or is_reparse_or_symlink(cdir) or not cdir.is_dir():
                 continue
-            st = _safe_read_json_under(cdir, cdir / "state.json", root, cfg)
-            if st:
+            cst = _safe_read_json_under(cdir, cdir / "state.json", root, cfg)
+            if cst:
                 campaigns.append({
                     "name": cdir.name,
-                    "status": st.get("status"),
-                    "topology": st.get("topology") or "linear",
-                    "kept_commit": st.get("kept_commit"),
-                    "base_commit": st.get("base_commit"),
-                    "best_mean": (st.get("baseline") or {}).get("mean"),
-                    "stall": st.get("stall", 0),
-                    "counters": st.get("counters") or {},
-                    "limits": st.get("limits") or {},
-                    "confirm_status": (st.get("confirm") or {}).get("status"),
+                    "status": cst.get("status"),
+                    "topology": cst.get("topology") or "linear",
+                    "kept_commit": cst.get("kept_commit"),
+                    "base_commit": cst.get("base_commit"),
+                    "best_mean": (cst.get("baseline") or {}).get("mean"),
+                    "stall": cst.get("stall", 0),
+                    "counters": cst.get("counters") or {},
+                    "limits": cst.get("limits") or {},
+                    "confirm_status": (cst.get("confirm") or {}).get("status"),
                 })
 
     return {
@@ -1884,10 +2029,13 @@ def _tool_nn_leaderboard(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) 
 
 
 def _tool_nn_run_curve(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    raw_rid = args.get("run_id")
+    if not isinstance(raw_rid, str) or not raw_rid.strip():
+        raise RpcError(ERR_INVALID_PARAMS, "run_id must be a non-empty string")
     return compute_run_curve(
         root,
         cfg,
-        args.get("run_id"),
+        raw_rid,
         keys=args.get("keys"),
         points=int(args.get("points", 50)),
         since_step=args.get("since_step"),
@@ -1895,11 +2043,15 @@ def _tool_nn_run_curve(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) ->
 
 
 def _tool_nn_run_diff(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    raw_a = args.get("a")
+    raw_b = args.get("b")
+    if not isinstance(raw_a, str) or not raw_a.strip() or not isinstance(raw_b, str) or not raw_b.strip():
+        raise RpcError(ERR_INVALID_PARAMS, "diff reference must be a non-empty string")
     return compute_run_diff(
         root,
         cfg,
-        args.get("a"),
-        args.get("b"),
+        raw_a,
+        raw_b,
         max_chars=int(args.get("max_chars", 12000)),
     )
 
@@ -1971,7 +2123,7 @@ def _tool_nn_search_traces(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]
             cfg=cfg,
         )
     except ValueError as e:
-        raise RpcError(ERR_INVALID_PARAMS, str(e))
+        raise RpcError(ERR_INVALID_PARAMS, str(e)) from e
 
 
 def _tool_nn_audit_stack(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -2079,7 +2231,7 @@ def _tool_nn_compare_runs(root: Path, cfg: Dict[str, Any], args: Dict[str, Any])
             use_evalue=bool(args.get("use_evalue", False)),
         )
     except ValueError as exc:
-        raise RpcError(ERR_INVALID_PARAMS, str(exc))
+        raise RpcError(ERR_INVALID_PARAMS, str(exc)) from exc
 
     metric_name = (
         panel_b[0].get("metric_name")
@@ -2309,11 +2461,14 @@ def _tool_nn_doctor(root: Path, cfg: Dict[str, Any], _args: Dict[str, Any]) -> D
             audit_info = {"present": True, "ok": False, "error": "unreadable"}
             _add("audit_stack", False, "audit-stack.json unreadable", "Run `nn audit-stack --tier prod-verified`")
         else:
-            waivers_blk = ast_doc.get("waivers") if isinstance(ast_doc.get("waivers"), dict) else {}
+            _waivers_blk = ast_doc.get("waivers")
+            waivers_blk: Dict[str, Any] = _waivers_blk if isinstance(_waivers_blk, dict) else {}
             raw_exp = waivers_blk.get("expired") if isinstance(waivers_blk.get("expired"), list) else ast_doc.get("expired_waivers")
             exp_w = raw_exp if isinstance(raw_exp, list) else []
-            summary_blk = ast_doc.get("summary") if isinstance(ast_doc.get("summary"), dict) else {}
-            blk_cnt = int(summary_blk.get("blocking_count") if summary_blk.get("blocking_count") is not None else (ast_doc.get("blocking_count") or 0))
+            _summary_blk = ast_doc.get("summary")
+            summary_blk: Dict[str, Any] = _summary_blk if isinstance(_summary_blk, dict) else {}
+            _blk_raw = summary_blk.get("blocking_count")
+            blk_cnt = int(_blk_raw if _blk_raw is not None else (ast_doc.get("blocking_count") or 0))
             ast_ok = bool(ast_doc.get("ok")) and len(exp_w) == 0
             audit_info = {
                 "present": True,
@@ -2457,7 +2612,8 @@ def _tool_nn_grader_vaccine(root: Path, cfg: Dict[str, Any], _args: Dict[str, An
         }
 
     passed = bool(doc.get("ok") is True)
-    probes = doc.get("probes") if isinstance(doc.get("probes"), list) else []
+    _probes = doc.get("probes")
+    probes: List[Any] = _probes if isinstance(_probes, list) else []
     failed_probes = [str(p.get("name") or p.get("probe") or idx) for idx, p in enumerate(probes) if isinstance(p, dict) and not p.get("ok")]
     return {
         "ok": True,
@@ -2485,7 +2641,7 @@ def _tool_nn_audit_ckpt(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -
     try:
         from . import ckpt_guard as _cg
     except ImportError as exc:
-        raise RpcError(ERR_INTERNAL, f"ckpt_guard module unavailable: {exc}")
+        raise RpcError(ERR_INTERNAL, f"ckpt_guard module unavailable: {exc}") from exc
 
     targets: List[Path] = []
 
@@ -2711,18 +2867,74 @@ def _tool_nn_query_runs(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -
             f"Invalid query expression: {exc}",
             suggestion="Check syntax, e.g. \"state == 'completed' and metric < 2.0 order by metric asc limit 10\".",
             error_code="invalid_query_syntax",
-        )
+        ) from exc
     return _redact_obj(res, cfg)
 
 
 def _tool_nn_logged_models(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     from .models import collect_logged_models
 
-    run_id = _validate_run_id(args["run_id"], cfg) if args.get("run_id") else None
+    run_id: Optional[str] = None
+    if args.get("run_id"):
+        runs_dir = _resolve_runs_dir(root, cfg)
+        if runs_dir is None:
+            raise RpcError(ERR_INVALID_PARAMS, "runs_dir is unsafe or escapes project root")
+        rdir = _validate_run_id(args["run_id"], runs_dir, root=root, cfg=cfg)
+        run_id = rdir.name
     verified_only = bool(args.get("verified_only", False))
     limit = int(args.get("limit", 100))
     res = collect_logged_models(root, cfg=cfg, run_id=run_id, only_verified=verified_only, limit=limit)
     return _redact_obj(res, cfg)
+
+
+def _one_line_summary(text: str, max_len: int = 120) -> str:
+    s = " ".join(str(text or "").split())
+    if len(s) > max_len:
+        return s[: max_len - 3].rstrip() + "..."
+    return s
+
+
+def _tool_nn_tool_catalog(
+    _root: Path,
+    _cfg: Dict[str, Any],
+    args: Dict[str, Any],
+    *,
+    active_profile: str = "full",
+    active_tool_names: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    q = str(args.get("query") or "").strip().lower()
+    only_ext = bool(args.get("only_extended", False))
+    core_set = set(CORE_TOOL_NAMES)
+    exposed_set = set(active_tool_names) if active_tool_names is not None else set(TOOL_NAMES)
+
+    entries: List[Dict[str, Any]] = []
+    for t in ALL_TOOLS:
+        name = str(t["name"])
+        in_core = name in core_set
+        if only_ext and in_core:
+            continue
+        summary = _CORE_SUMMARY_OVERRIDES.get(name) or _one_line_summary(str(t.get("description") or ""))
+        if q and (q not in name.lower()) and (q not in summary.lower()):
+            continue
+        entries.append({
+            "name": name,
+            "summary": summary,
+            "in_core": in_core,
+            "exposed": name in exposed_set,
+        })
+
+    return {
+        "ok": True,
+        "profile": active_profile,
+        "total_tools": len(ALL_TOOLS),
+        "exposed_count": len(exposed_set),
+        "core_tools": list(CORE_TOOL_NAMES),
+        "tools": entries,
+        "enable_full_hint": (
+            "Start with `nn mcp --profile full` to expose all 21 tools in tools/list, "
+            "or `nn mcp --tools nn_status,nn_alerts,...` to enable a targeted subset."
+        ),
+    }
 
 
 def _validate_value(key: str, val: Any, spec: Dict[str, Any]) -> None:
@@ -2799,7 +3011,7 @@ def _validate_tool_args(tool_name: str, targs: Dict[str, Any]) -> None:
         _validate_value(key, val, spec)
 
 
-_DISPATCH = {
+_DISPATCH: Dict[str, Callable[..., Dict[str, Any]]] = {
     "nn_status": _tool_nn_status,
     "nn_leaderboard": _tool_nn_leaderboard,
     "nn_run_curve": _tool_nn_run_curve,
@@ -2821,6 +3033,7 @@ _DISPATCH = {
     "nn_radar_digest": _tool_nn_radar_digest,
     "nn_query_runs": _tool_nn_query_runs,
     "nn_logged_models": _tool_nn_logged_models,
+    "nn_tool_catalog": _tool_nn_tool_catalog,
 }
 
 
@@ -3120,7 +3333,14 @@ def _rpc_err(req_id: Any, code: int, message: str, data: Optional[Any] = None) -
     return {"jsonrpc": "2.0", "id": req_id, "error": err}
 
 
-def handle_request(root: Path, req: Any) -> Optional[Dict[str, Any]]:
+def handle_request(
+    root: Path,
+    req: Any,
+    *,
+    profile: str = "full",
+    tools_filter: Optional[Sequence[str]] = None,
+    transport: str = "stdio",
+) -> Optional[Dict[str, Any]]:
     """Handle one parsed JSON-RPC 2.0 request dict. Returns response dict, or None for notifications."""
     root = Path(root).resolve()
     if not isinstance(req, dict):
@@ -3141,8 +3361,41 @@ def handle_request(root: Path, req: Any) -> Optional[Dict[str, Any]]:
     if method == "notifications/initialized" or (method.startswith("notifications/") and not has_id):
         return None
 
+    try:
+        filt_tuple = parse_tools_filter(tools_filter)
+        active_tools = select_tools(profile=profile, tools_filter=filt_tuple)
+    except ValueError as exc:
+        return _rpc_err(req_id, ERR_INVALID_PARAMS, str(exc))
+    eff_profile = "custom" if filt_tuple is not None else str(profile or "full").strip().lower()
+    active_tool_names = [t["name"] for t in active_tools]
+
     cfg = load_config(root)
     try:
+        if method == "server/discover":
+            result = {
+                "protocolVersion": PROTOCOL_VERSION,
+                "protocolVersions": list(DISCOVER_PROTOCOL_VERSIONS),
+                "supportedProtocolVersions": list(SUPPORTED_PROTOCOL_VERSIONS),
+                "serverInfo": {
+                    "name": "nn-training-harness",
+                    "title": "NN Training Harness (Read-Only)",
+                    "version": VERSION,
+                    "readOnly": True,
+                },
+                "capabilities": {
+                    "tools": {"listChanged": False},
+                    "resources": {"subscribe": False, "listChanged": False},
+                    "prompts": {"listChanged": False},
+                    "completions": {},
+                    "discover": {"stateless": True},
+                },
+                "transport": str(transport or "stdio"),
+                "profile": eff_profile,
+                "toolsCount": len(active_tools),
+                "instructions": SERVER_INSTRUCTIONS,
+            }
+            return _rpc_ok(req_id, result)
+
         if method == "initialize":
             client_proto = params.get("protocolVersion")
             if isinstance(client_proto, str) and client_proto in SUPPORTED_PROTOCOL_VERSIONS:
@@ -3171,7 +3424,7 @@ def handle_request(root: Path, req: Any) -> Optional[Dict[str, Any]]:
             return _rpc_ok(req_id, {})
 
         if method == "tools/list":
-            return _rpc_ok(req_id, {"tools": TOOLS})
+            return _rpc_ok(req_id, {"tools": active_tools})
 
         if method == "tools/call":
             tname = params.get("name")
@@ -3185,11 +3438,26 @@ def handle_request(root: Path, req: Any) -> Optional[Dict[str, Any]]:
             if tname not in _DISPATCH:
                 raise RpcError(
                     ERR_METHOD_NOT_FOUND,
-                    f"Unknown or disallowed tool {tname!r}: nn mcp is strictly read-only and exposes only {sorted(TOOL_NAMES)}",
+                    f"Unknown or disallowed tool {tname!r}: nn mcp is strictly read-only and exposes only {sorted(ALL_TOOL_NAMES)}",
+                )
+            if filt_tuple is not None and tname not in filt_tuple:
+                raise RpcError(
+                    ERR_METHOD_NOT_FOUND,
+                    f"Tool {tname!r} is not enabled by --tools filter (enabled: {sorted(filt_tuple)})",
                 )
             _validate_tool_args(tname, targs)
             try:
-                payload = _redact_obj(_DISPATCH[tname](root, cfg, targs), cfg)
+                if tname == "nn_tool_catalog":
+                    raw_payload = _tool_nn_tool_catalog(
+                        root,
+                        cfg,
+                        targs,
+                        active_profile=eff_profile,
+                        active_tool_names=active_tool_names,
+                    )
+                else:
+                    raw_payload = _DISPATCH[tname](root, cfg, targs)
+                payload = _redact_obj(raw_payload, cfg)
             except _ToolDomainError as de:
                 err_obj: Dict[str, Any] = {
                     "ok": False,
@@ -3378,9 +3646,19 @@ def _exceeds_json_depth(raw: bytes, max_depth: int = MAX_JSON_DEPTH) -> bool:
     return False
 
 
-def serve_stdio(root: Path, stdin: Any = None, stdout: Any = None) -> int:
+def serve_stdio(
+    root: Path,
+    stdin: Any = None,
+    stdout: Any = None,
+    *,
+    profile: str = "full",
+    tools_filter: Optional[Sequence[str]] = None,
+) -> int:
     """Serve JSON-RPC 2.0 MCP requests over stdio until EOF."""
     root = Path(root).resolve()
+    filt_tuple = parse_tools_filter(tools_filter)
+    select_tools(profile=profile, tools_filter=filt_tuple)
+
     in_stream = stdin if stdin is not None else getattr(sys.stdin, "buffer", sys.stdin)
     out_stream = stdout if stdout is not None else getattr(sys.stdout, "buffer", sys.stdout)
     in_text = isinstance(in_stream, io.TextIOBase)
@@ -3404,20 +3682,365 @@ def serve_stdio(root: Path, stdin: Any = None, stdout: Any = None) -> int:
         except (UnicodeDecodeError, ValueError, RecursionError) as e:
             _write_message(out_stream, out_text, _rpc_err(None, ERR_PARSE, f"Parse error: {e}"), framing)
             continue
-        resp = handle_request(root, req)
+        resp = handle_request(root, req, profile=profile, tools_filter=filt_tuple, transport="stdio")
         if resp is not None:
             _write_message(out_stream, out_text, resp, framing)
+    return 0
+
+
+# ------------------------------------------------------------------ Optional Loopback-Only Streamable HTTP Transport
+
+def is_loopback_host(host: str) -> bool:
+    """Return True iff `host` is a strict loopback bind address (`127.0.0.1`, `::1`, `localhost`, or 127.0.0.0/8)."""
+    h = str(host or "").strip()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    if not h:
+        return False
+    if h.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def parse_http_bind(spec: Optional[str]) -> Tuple[str, int]:
+    """Parse `--http` bind address (`HOST:PORT`, `[::1]:PORT`, `HOST`, or `:PORT`; default `127.0.0.1:8766`)."""
+    raw = str(spec or "").strip()
+    if not raw:
+        return DEFAULT_HTTP_HOST, DEFAULT_HTTP_PORT
+    host = DEFAULT_HTTP_HOST
+    port_s = str(DEFAULT_HTTP_PORT)
+    if raw.startswith("["):
+        end_b = raw.find("]")
+        if end_b < 0:
+            raise ValueError(f"Invalid IPv6 bind address {spec!r}")
+        host = raw[1:end_b].strip()
+        rest = raw[end_b + 1:].strip()
+        if rest:
+            if not rest.startswith(":"):
+                raise ValueError(f"Invalid port separator in bind address {spec!r}")
+            port_s = rest[1:].strip()
+    elif raw.startswith(":"):
+        port_s = raw[1:].strip()
+    elif raw.count(":") == 1:
+        host, port_s = raw.split(":", 1)
+        host = host.strip() or DEFAULT_HTTP_HOST
+        port_s = port_s.strip()
+    elif ":" in raw:
+        # Bare IPv6 address without port
+        host = raw
+    else:
+        host = raw
+
+    if not port_s.isdigit():
+        raise ValueError(f"Invalid port in bind address {spec!r}")
+    port = int(port_s)
+    if port < 0 or port > 65535:
+        raise ValueError(f"Port out of range [0, 65535] in bind address {spec!r}")
+    return host, port
+
+
+def _origin_is_loopback(origin_header: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(str(origin_header).strip())
+        if parsed.scheme not in ("http", "https"):
+            return False
+        host = parsed.hostname
+        return host is not None and bool(host) and is_loopback_host(host)
+    except ValueError:
+        return False
+
+
+def create_http_server(
+    root: Path,
+    *,
+    host: str = DEFAULT_HTTP_HOST,
+    port: int = DEFAULT_HTTP_PORT,
+    profile: str = "full",
+    tools_filter: Optional[Sequence[str]] = None,
+    allow_non_loopback: bool = False,
+) -> http.server.ThreadingHTTPServer:
+    """Create a loopback-enforced, strictly read-only MCP Streamable HTTP (`POST /mcp`) server."""
+    if not is_loopback_host(host) and not allow_non_loopback:
+        raise ValueError(
+            f"Refusing non-loopback MCP HTTP bind {host!r}:{port}; "
+            "bind to 127.0.0.1/localhost/::1 or pass allow_non_loopback=True (--allow-non-loopback) explicitly."
+        )
+    root_p = Path(root).resolve()
+    filt_tuple = parse_tools_filter(tools_filter)
+    active_tools = select_tools(profile=profile, tools_filter=filt_tuple)
+    eff_profile = "custom" if filt_tuple is not None else str(profile or "full").strip().lower()
+    enforce_loopback_origin = is_loopback_host(host)
+
+    class _MCPHttpHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def _send_json(
+            self,
+            status: int,
+            obj: Optional[Dict[str, Any]],
+            *,
+            extra_headers: Optional[Dict[str, str]] = None,
+            proto_version: Optional[str] = None,
+        ) -> None:
+            body = b"" if obj is None else json.dumps(obj, separators=(",", ":"), default=str).encode("utf-8")
+            self.send_response(status)
+            if obj is not None:
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-NN-Read-Only", "true")
+            self.send_header("MCP-Protocol-Version", proto_version or PROTOCOL_VERSION)
+            for hk, hv in (extra_headers or {}).items():
+                if hv:
+                    self.send_header(hk, hv)
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+        def _check_origin(self) -> bool:
+            origin = self.headers.get("Origin")
+            if enforce_loopback_origin and origin and not _origin_is_loopback(origin):
+                self._send_json(
+                    403,
+                    _rpc_err(None, ERR_INVALID_REQUEST, "Forbidden cross-origin request to loopback MCP server"),
+                )
+                return False
+            return True
+
+        def do_GET(self) -> None:  # noqa: N802
+            if not self._check_origin():
+                return
+            path = urllib.parse.urlsplit(self.path).path
+            if path == "/health":
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "readOnly": True,
+                        "protocolVersion": PROTOCOL_VERSION,
+                        "protocolVersions": list(DISCOVER_PROTOCOL_VERSIONS),
+                        "transport": "streamable-http",
+                        "profile": eff_profile,
+                        "toolsCount": len(active_tools),
+                    },
+                )
+                return
+            if path in ("/mcp", "/mcp/"):
+                self._send_json(
+                    405,
+                    _rpc_err(None, ERR_METHOD_NOT_FOUND, "GET /mcp SSE stream is not offered; use stateless POST /mcp"),
+                    extra_headers={"Allow": "POST"},
+                )
+                return
+            self._send_json(404, _rpc_err(None, ERR_METHOD_NOT_FOUND, f"Not found: {path}"))
+
+        def do_POST(self) -> None:  # noqa: N802
+            if not self._check_origin():
+                return
+            path = urllib.parse.urlsplit(self.path).path
+            if path not in ("/mcp", "/mcp/"):
+                self._send_json(404, _rpc_err(None, ERR_METHOD_NOT_FOUND, f"Not found: {path}; use POST /mcp"))
+                return
+
+            hdr_proto = (self.headers.get("MCP-Protocol-Version") or "").strip()
+            if hdr_proto and hdr_proto not in SUPPORTED_PROTOCOL_VERSIONS:
+                self._send_json(
+                    400,
+                    _rpc_err(
+                        None,
+                        ERR_INVALID_REQUEST,
+                        f"Unsupported MCP-Protocol-Version header {hdr_proto!r}; supported: {list(SUPPORTED_PROTOCOL_VERSIONS)}",
+                    ),
+                )
+                return
+
+            cl_raw = (self.headers.get("Content-Length") or "").strip()
+            if not cl_raw.isdigit():
+                self._send_json(411, _rpc_err(None, ERR_INVALID_REQUEST, "Valid Content-Length header required"))
+                return
+            cl = int(cl_raw)
+            if cl > MAX_MESSAGE_BYTES:
+                self._send_json(413, _rpc_err(None, ERR_INVALID_REQUEST, f"Request body exceeds {MAX_MESSAGE_BYTES} bytes"))
+                return
+
+            body = self.rfile.read(cl)
+            try:
+                if _exceeds_json_depth(body, MAX_JSON_DEPTH):
+                    raise ValueError(f"JSON nesting depth exceeds safety cap ({MAX_JSON_DEPTH})")
+                req = safe_json_loads(body, max_bytes=MAX_MESSAGE_BYTES)
+            except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+                self._send_json(400, _rpc_err(None, ERR_PARSE, f"Parse error: {exc}"))
+                return
+
+            if not isinstance(req, dict):
+                self._send_json(400, _rpc_err(None, ERR_INVALID_REQUEST, "JSON-RPC request must be a JSON object"))
+                return
+
+            req_method = req.get("method")
+            _req_params = req.get("params")
+            req_params: Dict[str, Any] = _req_params if isinstance(_req_params, dict) else {}
+            req_name = req_params.get("name") if isinstance(req_params.get("name"), str) else ""
+
+            hdr_method = (self.headers.get("Mcp-Method") or "").strip()
+            if hdr_method and isinstance(req_method, str) and hdr_method != req_method:
+                self._send_json(
+                    400,
+                    _rpc_err(
+                        req.get("id"),
+                        ERR_INVALID_REQUEST,
+                        f"Mcp-Method header ({hdr_method!r}) does not match JSON-RPC method ({req_method!r})",
+                    ),
+                )
+                return
+
+            hdr_name = (self.headers.get("Mcp-Name") or "").strip()
+            if hdr_name and req_name and hdr_name != req_name:
+                self._send_json(
+                    400,
+                    _rpc_err(
+                        req.get("id"),
+                        ERR_INVALID_REQUEST,
+                        f"Mcp-Name header ({hdr_name!r}) does not match request name ({req_name!r})",
+                    ),
+                )
+                return
+
+            resp = handle_request(
+                root_p,
+                req,
+                profile=profile,
+                tools_filter=filt_tuple,
+                transport="streamable-http",
+            )
+            out_headers: Dict[str, str] = {}
+            if isinstance(req_method, str) and req_method:
+                out_headers["Mcp-Method"] = req_method
+            if req_name:
+                out_headers["Mcp-Name"] = req_name
+            resp_proto = hdr_proto or PROTOCOL_VERSION
+            if isinstance(resp, dict) and isinstance(resp.get("result"), dict):
+                pv = resp["result"].get("protocolVersion")
+                if isinstance(pv, str) and pv in SUPPORTED_PROTOCOL_VERSIONS:
+                    resp_proto = pv
+            if resp is None:
+                self._send_json(202, None, extra_headers=out_headers, proto_version=resp_proto)
+                return
+            self._send_json(200, resp, extra_headers=out_headers, proto_version=resp_proto)
+
+        def _reject_mutation_verb(self) -> None:
+            self._send_json(
+                405,
+                _rpc_err(None, ERR_METHOD_NOT_FOUND, f"HTTP {self.command} forbidden: nn mcp is strictly read-only"),
+                extra_headers={"Allow": "POST, GET"},
+            )
+
+        do_PUT = _reject_mutation_verb  # noqa: N815
+        do_DELETE = _reject_mutation_verb  # noqa: N815
+        do_PATCH = _reject_mutation_verb  # noqa: N815
+
+    bind_host = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    is_ipv6 = False
+    try:
+        is_ipv6 = isinstance(ipaddress.ip_address(bind_host), ipaddress.IPv6Address)
+    except ValueError:
+        is_ipv6 = False
+
+    class _ReusableThreadingHTTPServer(http.server.ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+        address_family = socket.AF_INET6 if is_ipv6 else socket.AF_INET
+
+    return _ReusableThreadingHTTPServer((bind_host, int(port)), _MCPHttpHandler)
+
+
+def serve_http(
+    root: Path,
+    *,
+    host: str = DEFAULT_HTTP_HOST,
+    port: int = DEFAULT_HTTP_PORT,
+    profile: str = "full",
+    tools_filter: Optional[Sequence[str]] = None,
+    allow_non_loopback: bool = False,
+) -> int:
+    """Run the loopback-only MCP Streamable HTTP server until interrupted."""
+    srv = create_http_server(
+        root,
+        host=host,
+        port=port,
+        profile=profile,
+        tools_filter=tools_filter,
+        allow_non_loopback=allow_non_loopback,
+    )
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
     return 0
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(
         prog="nn mcp",
-        description="Run the strictly read-only nn-training-harness MCP JSON-RPC 2.0 server over stdio.",
+        description="Run the strictly read-only nn-training-harness MCP JSON-RPC 2.0 server (stdio or optional loopback Streamable HTTP).",
     )
     ap.add_argument("--root", default=".", help="Project root directory (default: .)")
+    ap.add_argument(
+        "--profile",
+        choices=list(VALID_PROFILES),
+        default="full",
+        help="Tool schema profile: 'full' (all 21 tools, default) or 'core' (7 curated tools, <=7KB schema).",
+    )
+    ap.add_argument(
+        "--tools",
+        default=None,
+        help="Optional comma-separated subset of read-only tool names to expose.",
+    )
+    ap.add_argument(
+        "--http",
+        nargs="?",
+        const=f"{DEFAULT_HTTP_HOST}:{DEFAULT_HTTP_PORT}",
+        default=None,
+        metavar="HOST:PORT",
+        help="Serve optional loopback-only Streamable HTTP transport (default: 127.0.0.1:8766).",
+    )
+    ap.add_argument(
+        "--allow-non-loopback",
+        action="store_true",
+        help="Explicitly allow binding --http to a non-loopback address (refused by default).",
+    )
     args = ap.parse_args(argv)
-    return serve_stdio(Path(args.root))
+
+    try:
+        filt = parse_tools_filter(args.tools)
+        select_tools(profile=args.profile, tools_filter=filt)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    if args.http is not None:
+        try:
+            host, port = parse_http_bind(args.http)
+            return serve_http(
+                Path(args.root),
+                host=host,
+                port=port,
+                profile=args.profile,
+                tools_filter=filt,
+                allow_non_loopback=bool(args.allow_non_loopback),
+            )
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+
+    return serve_stdio(Path(args.root), profile=args.profile, tools_filter=filt)
 
 
 if __name__ == "__main__":

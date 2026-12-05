@@ -2328,7 +2328,7 @@ def readings(cmd: str):
             posix = POSIX_PART.sub(part, posix.replace('$"', '"') if '$"' in posix else posix)
         t_variants = (_sub_brace_words(posix, written_out), wild(posix, lambda t: _sub_brace_words(t, written_out)))
         if len(held) > held_before or "\0" in posix:
-            out += [_held_re.sub(lambda m: held[int(m.group(1))][k], t) for t in t_variants for k in (0, 1)]
+            out += [_held_re.sub(lambda m, k=k: held[int(m.group(1))][k], t) for t in t_variants for k in (0, 1)]
         else:
             out += list(t_variants)
     # PowerShell and cmd: the line as it came, the line as PowerShell pairs its quotes, and that one without the
@@ -2550,12 +2550,12 @@ def spliced(text: str):
     def commands(s):
         if not re.search(r"<<(?!<)", s) or HERE_RUN.search(s) or PIPED.search(QUOTED.sub(" '' ", s)):
             return [s] if s.strip() else []
-        head, body = re.split(r"<<(?!<)", s, 1)
+        head, body = re.split(r"<<(?!<)", s, maxsplit=1)
         m = re.match(r"-?[ \t]*([/\\'\"]*)([\w.-]+)['\"]?([^\n]*)\n?(.*)$", body, re.S)
         if not m:  # no delimiter that this reads: all of it may be commands
             return [s]
         quoted, word, line, below = m.groups()
-        doc = re.split(r"^[ \t]*" + re.escape(word) + r"[ \t]*$", below, 1, flags=re.M)
+        doc = re.split(r"^[ \t]*" + re.escape(word) + r"[ \t]*$", below, maxsplit=1, flags=re.M)
         return [x for x in [head + " " + line] if x.strip()] + ([] if quoted else list(spliced(doc[0]))) \
             + commands("".join(doc[1:]))
 
@@ -3779,7 +3779,7 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
                 # string: glob('**/*.csv', recursive=True), Path('.').glob('**/*')
                 lits = " ".join(q.group(0)[1:-1] for q in QUOTED.finditer(seg)) if prog else ""
                 for y in STARS.finditer(sq + " " + lits):
-                    lead, rest = re.split(r"\*{2,}", y.group(0), 1)
+                    lead, rest = re.split(r"\*{2,}", y.group(0), maxsplit=1)
                     lead, name = re.split(r"[*?\[]", lead)[0], rest.strip("/")
                     for d in runs:
                         ctx.cwd = d

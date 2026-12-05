@@ -80,11 +80,10 @@ jobs:
         uses: astral-sh/ruff-action@4919ec5cf1f49eff0871dbcea0da843445b837e6  # v3.6.1
         with:
           args: "check --select F,E9 --exclude src/nnharness/_kit_data src .claude/hooks .claude/skills/nn-training/scripts tools recipes install.py"
-      - name: Ruff advisory security & bugbear check (B, S — non-blocking)
-        continue-on-error: true
+      - name: Ruff blocking security & bugbear check (B, S — zero errors)
         uses: astral-sh/ruff-action@4919ec5cf1f49eff0871dbcea0da843445b837e6  # v3.6.1
         with:
-          args: "check --select B,S --exclude src/nnharness/_kit_data src .claude/hooks .claude/skills/nn-training/scripts tools"
+          args: "check --select B,S --ignore S603,S607,S101,S311,S110,S112 --exclude src/nnharness/_kit_data src .claude/hooks .claude/skills/nn-training/scripts tools"
       - name: Install hash-pinned Bandit & mypy
         env:
           SEC_REQS: ${{ runner.temp }}/requirements-security.txt
@@ -176,6 +175,5 @@ jobs:
         with:
           sarif_file: ${{ runner.temp }}/bandit.sarif
           category: "bandit"
-      - name: Run mypy type check (src/nnharness)
-        continue-on-error: true
-        run: mypy --ignore-missing-imports --exclude "_kit_data" src/nnharness
+      - name: Run mypy type check (src/nnharness — blocking)
+        run: mypy --config-file pyproject.toml src/nnharness

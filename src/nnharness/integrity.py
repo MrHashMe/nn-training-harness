@@ -12,16 +12,19 @@ and `nnloop` to refuse until the user inspects and re-freezes (`expctl freeze`).
 from __future__ import annotations
 
 import contextlib
+import datetime
 import hashlib
 import json
 import os
+import re
 import stat
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union
 
 from ._common import (
     atomic_write_json as _atomic_write_json,
+    is_finite_real as _is_finite_real,
     iso_now as _iso,
     match_glob as _match_glob,
     sha256_file,
@@ -109,9 +112,9 @@ def _resolve_recorded_path(rel: str, root: Path) -> Path:
     return (p if p.is_absolute() else (root / p)).resolve()
 
 
-def _collect_frozen_matches(root: Path, patterns: List[str], cfg: Dict[str, Any]) -> set:
+def _collect_frozen_matches(root: Path, patterns: List[str], cfg: Dict[str, Any]) -> Set[str]:
     """Fast matcher for `frozen_paths` patterns: avoids full repo `os.walk(root)` when patterns have fixed prefixes."""
-    found = set()
+    found: Set[str] = set()
     if not patterns:
         return found
     skip = {".git", "__pycache__", ".venv", "venv", "node_modules", ".claude"}
@@ -211,15 +214,24 @@ def _builtin_lock(path: Path, wait: float = 10.0):
                 if os.name == "nt":
                     import msvcrt
                     f.seek(0)
-                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    locking = getattr(msvcrt, "locking", None)
+                    lk_nblck = getattr(msvcrt, "LK_NBLCK", None)
+                    if locking is None or lk_nblck is None:
+                        raise OSError("msvcrt.locking unavailable")
+                    locking(f.fileno(), lk_nblck, 1)
                 else:
                     import fcntl
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    flock = getattr(fcntl, "flock", None)
+                    lock_ex = getattr(fcntl, "LOCK_EX", None)
+                    lock_nb = getattr(fcntl, "LOCK_NB", None)
+                    if flock is None or lock_ex is None or lock_nb is None:
+                        raise OSError("fcntl.flock unavailable")
+                    flock(f.fileno(), lock_ex | lock_nb)
                 acquired = True
                 break
-            except OSError:
+            except OSError as exc:
                 if time.monotonic() >= deadline:
-                    raise TimeoutError(f"could not acquire lock on {lp} within {wait}s")
+                    raise TimeoutError(f"could not acquire lock on {lp} within {wait}s") from exc
                 time.sleep(0.02)
         yield
     finally:
@@ -228,35 +240,213 @@ def _builtin_lock(path: Path, wait: float = 10.0):
                 if os.name == "nt":
                     import msvcrt
                     f.seek(0)
-                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                    locking = getattr(msvcrt, "locking", None)
+                    lk_unlck = getattr(msvcrt, "LK_UNLCK", None)
+                    if locking is not None and lk_unlck is not None:
+                        locking(f.fileno(), lk_unlck, 1)
                 else:
                     import fcntl
-                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                    flock = getattr(fcntl, "flock", None)
+                    lock_un = getattr(fcntl, "LOCK_UN", None)
+                    if flock is not None and lock_un is not None:
+                        flock(f.fileno(), lock_un)
             except OSError:
                 pass
         f.close()
 
 
+_TAIL_CHUNK_INITIAL = 8192
+_TAIL_CHUNK_MAX = 1024 * 1024
+_TZ_NO_COLON_RE = re.compile(r"([+-]\d{2})(\d{2})$")
+
+CLAIM_VERDICT_VERIFIED = "VERIFIED"
+CLAIM_VERDICT_WRONG_ATTRIBUTION = "WRONG_ATTRIBUTION"
+CLAIM_VERDICT_MISSING_EVIDENCE = "MISSING_EVIDENCE"
+CLAIM_VERDICT_DENOMINATOR_MISMATCH = "DENOMINATOR_MISMATCH"
+
+
+def _parse_ts(value: Any) -> Optional[float]:
+    """Parse a Unix timestamp (int/float) or ISO-8601 string (Python 3.8+ safe) into UTC epoch seconds."""
+    if _is_finite_real(value):
+        return float(value)
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        num = float(text)
+        return num if _is_finite_real(num) else None
+    except ValueError:
+        pass
+    iso = text
+    if iso.endswith(("Z", "z")):
+        iso = iso[:-1] + "+00:00"
+    elif _TZ_NO_COLON_RE.search(iso):
+        iso = _TZ_NO_COLON_RE.sub(r"\1:\2", iso)
+    try:
+        dt = datetime.datetime.fromisoformat(iso)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return float(dt.timestamp())
+
+
+def _iter_jsonl_lines_reverse(
+    path: Path,
+    initial_chunk: int = _TAIL_CHUNK_INITIAL,
+    *,
+    required_substrings: Optional[Tuple[bytes, ...]] = None,
+) -> Iterator[bytes]:
+    """Yield non-empty raw JSONL lines from EOF backwards using bounded `SEEK_END` block reads.
+
+    Starts with an 8 KiB tail block and doubles only if a single JSON line spans past the
+    block or when the caller continues searching further back (capped at 1 MiB per read).
+    Never loads the entire file into RAM for normal tail operations.
+    """
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        pos = f.tell()
+        if pos <= 0:
+            return
+        chunk_size = max(512, int(initial_chunk))
+        carry = b""
+        while pos > 0:
+            read_size = min(pos, chunk_size)
+            pos -= read_size
+            f.seek(pos, os.SEEK_SET)
+            buf = f.read(read_size) + carry
+            if pos > 0:
+                nl_idx = buf.find(b"\n")
+                if nl_idx < 0:
+                    carry = buf
+                    chunk_size = min(chunk_size * 2, _TAIL_CHUNK_MAX)
+                    continue
+                carry = buf[:nl_idx]
+                complete_blob = buf[nl_idx + 1:]
+            else:
+                carry = b""
+                complete_blob = buf
+            if required_substrings and not any(sub in complete_blob for sub in required_substrings):
+                chunk_size = min(chunk_size * 2, _TAIL_CHUNK_MAX)
+                continue
+            for raw_line in reversed(complete_blob.split(b"\n")):
+                stripped = raw_line.strip()
+                if not stripped:
+                    continue
+                if required_substrings and not any(sub in stripped for sub in required_substrings):
+                    continue
+                yield stripped
+            chunk_size = min(chunk_size * 2, _TAIL_CHUNK_MAX)
+        if carry:
+            stripped = carry.strip()
+            if stripped and (not required_substrings or any(sub in stripped for sub in required_substrings)):
+                yield stripped
+
+
+def _read_tail_tip(path: Path, initial_chunk: int = _TAIL_CHUNK_INITIAL) -> Tuple[str, int, bool]:
+    """Read `(prev_hash, next_seq, need_leading_newline)` from EOF in O(1) I/O."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            pos = f.tell()
+            if pos <= 0:
+                return "", 0, False
+            chunk_size = max(512, int(initial_chunk))
+            carry = b""
+            need_nl = False
+            first_block = True
+            found_prev: Optional[str] = None
+            unnumbered_after = 0
+            while pos > 0:
+                read_size = min(pos, chunk_size)
+                pos -= read_size
+                f.seek(pos, os.SEEK_SET)
+                raw = f.read(read_size)
+                if first_block:
+                    need_nl = not raw.endswith(b"\n")
+                    first_block = False
+                buf = raw + carry
+                if pos > 0:
+                    nl_idx = buf.find(b"\n")
+                    if nl_idx < 0:
+                        carry = buf
+                        chunk_size = min(chunk_size * 2, _TAIL_CHUNK_MAX)
+                        continue
+                    carry = buf[:nl_idx]
+                    complete_blob = buf[nl_idx + 1:]
+                else:
+                    carry = b""
+                    complete_blob = buf
+                for raw_line in reversed(complete_blob.split(b"\n")):
+                    stripped = raw_line.strip()
+                    if not stripped:
+                        continue
+                    try:
+                        rec = json.loads(stripped.decode("utf-8", "replace"))
+                    except ValueError:
+                        continue
+                    if not isinstance(rec, dict) or not isinstance(rec.get("hash"), str):
+                        continue
+                    if found_prev is None:
+                        found_prev = rec["hash"]
+                    raw_seq = rec.get("seq")
+                    if raw_seq is not None and not isinstance(raw_seq, bool):
+                        try:
+                            return found_prev, int(raw_seq) + 1 + unnumbered_after, need_nl
+                        except (TypeError, ValueError):
+                            pass
+                    unnumbered_after += 1
+                chunk_size = min(chunk_size * 2, _TAIL_CHUNK_MAX)
+            if carry:
+                stripped = carry.strip()
+                if stripped:
+                    try:
+                        rec = json.loads(stripped.decode("utf-8", "replace"))
+                    except ValueError:
+                        rec = None
+                    if isinstance(rec, dict) and isinstance(rec.get("hash"), str):
+                        if found_prev is None:
+                            found_prev = rec["hash"]
+                        raw_seq = rec.get("seq")
+                        if raw_seq is not None and not isinstance(raw_seq, bool):
+                            try:
+                                return found_prev, int(raw_seq) + 1 + unnumbered_after, need_nl
+                            except (TypeError, ValueError):
+                                pass
+                        unnumbered_after += 1
+            if found_prev is not None:
+                return found_prev, unnumbered_after, need_nl
+            return "", 0, need_nl
+    except OSError:
+        return "", 0, False
+
+
 def _latest_freeze_event(root: Path) -> Optional[Dict[str, Any]]:
-    """Return the latest `freeze` event dict from `.claude/state/integrity.jsonl`, or None."""
+    """Return the latest `freeze` event dict from `.claude/state/integrity.jsonl`, or None.
+
+    Uses `SEEK_END` reverse block scanning so PostToolUse tripwire checks stay O(1) I/O
+    without reading the full ledger from line 0 into RAM.
+    """
     chain_path = Path(root).resolve() / INTEGRITY_REL
     if not chain_path.is_file():
         return None
-    latest = None
     try:
-        for ln in chain_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            s = ln.strip()
-            if not s:
-                continue
+        for raw_line in _iter_jsonl_lines_reverse(
+            chain_path,
+            initial_chunk=_TAIL_CHUNK_INITIAL,
+            required_substrings=(b'"freeze"', b"\\u0066"),
+        ):
             try:
-                row = json.loads(s)
+                row = json.loads(raw_line.decode("utf-8", "replace"))
                 if isinstance(row, dict) and row.get("event") == "freeze":
-                    latest = row
+                    return row
             except ValueError:
-                pass
+                continue
     except OSError:
         return None
-    return latest
+    return None
 
 
 def row_hash(row: Dict[str, Any]) -> str:
@@ -268,41 +458,37 @@ def row_hash(row: Dict[str, Any]) -> str:
 _row_hash = row_hash
 
 
-def append_integrity_event(root: Path, event: str, data: Dict[str, Any], lock_fn=None) -> Dict[str, Any]:
-    """Append a hash-chained, fsynced record to `.claude/state/integrity.jsonl`."""
+def append_integrity_event(
+    root: Path,
+    event: str,
+    data: Dict[str, Any],
+    lock_fn=None,
+    *,
+    event_time: Optional[float] = None,
+    recorded_time: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Append a hash-chained, fsynced record to `.claude/state/integrity.jsonl` in O(1) I/O."""
     root = Path(root).resolve()
     path = root / INTEGRITY_REL
     path.parent.mkdir(parents=True, exist_ok=True)
 
     def _do_append() -> Dict[str, Any]:
-        prev = ""
-        seq = 0
-        need_nl = False
-        if path.exists():
-            raw = path.read_bytes()
-            if raw:
-                need_nl = not raw.endswith(b"\n")
-                for line in raw.decode("utf-8", "replace").splitlines():
-                    s = line.strip()
-                    if not s:
-                        continue
-                    try:
-                        rec = json.loads(s)
-                        if isinstance(rec, dict) and isinstance(rec.get("hash"), str):
-                            prev = rec["hash"]
-                            seq = int(rec.get("seq", seq)) + 1
-                    except (ValueError, TypeError):
-                        pass
+        prev, seq, need_nl = _read_tail_tip(path) if path.exists() else ("", 0, False)
+        now_rec = round(float(recorded_time), 3) if recorded_time is not None else round(time.time(), 3)
         row: Dict[str, Any] = {
             "schema": SCHEMA_INTEGRITY,
             "seq": seq,
-            "ts": round(time.time(), 3),
-            "at": _iso(),
+            "ts": now_rec,
+            "at": _iso(now_rec) if recorded_time is not None else _iso(),
             "harness_version": VERSION,
             "event": event,
             "prev": prev,
             "data": data,
         }
+        if event_time is not None:
+            row["event_time"] = round(float(event_time), 3)
+        if recorded_time is not None:
+            row["recorded_time"] = now_rec
         row["hash"] = _row_hash(row)
         line_bytes = (("\n" if need_nl else "") + json.dumps(row, sort_keys=True) + "\n").encode("utf-8")
         with open(path, "ab") as f:
@@ -1363,4 +1549,779 @@ def verify_trajectory(
             "runs": run_details,
             "final_eval": fe_details,
         },
+    }
+
+
+def _extract_event_and_recorded_times(row: Dict[str, Any]) -> Tuple[Optional[float], Optional[float]]:
+    """Extract `(event_time, recorded_time)` UTC epoch timestamps from an integrity ledger row."""
+    data_raw = row.get("data")
+    data: Dict[str, Any] = data_raw if isinstance(data_raw, dict) else {}
+    rec_ts: Optional[float] = None
+    for cand in (row.get("recorded_time"), data.get("recorded_time"), row.get("ts"), row.get("at")):
+        parsed = _parse_ts(cand)
+        if parsed is not None:
+            rec_ts = parsed
+            break
+    evt_ts: Optional[float] = None
+    for cand in (
+        row.get("event_time"),
+        data.get("event_time"),
+        data.get("event_ts"),
+        data.get("scored_ts"),
+        data.get("created_ts"),
+    ):
+        parsed = _parse_ts(cand)
+        if parsed is not None:
+            evt_ts = parsed
+            break
+    if evt_ts is None:
+        evt_ts = rec_ts
+    return evt_ts, rec_ts
+
+
+def query_integrity_as_of(
+    root: Path,
+    as_of_ts: Any,
+    *,
+    recorded_as_of: Any = None,
+    event_as_of: Any = None,
+    event_types: Optional[Sequence[str]] = None,
+    run_id: Optional[str] = None,
+    verify_chain: bool = False,
+) -> Dict[str, Any]:
+    """Bi-temporal (`event_time` / `recorded_time`) as-of query over `.claude/state/integrity.jsonl`.
+
+    Guarantees historical replay never peeks at post-decision amendments: an event is visible
+    only if BOTH `recorded_time <= recorded_as_of` (transaction time) AND `event_time <= event_as_of`
+    (valid time), where both cutoffs default to `as_of_ts`.
+    """
+    as_of = _parse_ts(as_of_ts)
+    if as_of is None:
+        raise ValueError(f"invalid as_of_ts: {as_of_ts!r}")
+    rec_cutoff = _parse_ts(recorded_as_of) if recorded_as_of is not None else as_of
+    if rec_cutoff is None:
+        raise ValueError(f"invalid recorded_as_of: {recorded_as_of!r}")
+    evt_cutoff = _parse_ts(event_as_of) if event_as_of is not None else as_of
+    if evt_cutoff is None:
+        raise ValueError(f"invalid event_as_of: {event_as_of!r}")
+
+    want_types = {str(t) for t in event_types} if event_types else None
+    chain_path = Path(root).resolve() / INTEGRITY_REL
+    if not chain_path.is_file():
+        return {
+            "ok": not verify_chain,
+            "as_of_ts": as_of,
+            "recorded_as_of": rec_cutoff,
+            "event_as_of": evt_cutoff,
+            "total_events_scanned": 0,
+            "excluded_future_recorded": 0,
+            "excluded_future_event": 0,
+            "count": 0,
+            "events": [],
+            "chain_tip": "",
+            "latest_freeze": None,
+            "chain_ok": not verify_chain,
+            "chain_error": f"{INTEGRITY_REL} not found" if verify_chain else None,
+        }
+
+    matched: List[Dict[str, Any]] = []
+    total_scanned = 0
+    excluded_rec = 0
+    excluded_evt = 0
+    prev_hash = ""
+    expected_seq = 0
+    chain_ok = True
+    chain_error: Optional[str] = None
+    last_visible_hash = ""
+    latest_freeze: Optional[Dict[str, Any]] = None
+
+    try:
+        with open(chain_path, "r", encoding="utf-8", errors="replace") as fh:
+            for line_no, raw in enumerate(fh, start=1):
+                s = raw.strip()
+                if not s:
+                    continue
+                try:
+                    row = json.loads(s)
+                except ValueError as exc:
+                    if verify_chain and chain_ok:
+                        chain_ok = False
+                        chain_error = f"line {line_no}: invalid JSON ({exc})"
+                    continue
+                if not isinstance(row, dict):
+                    if verify_chain and chain_ok:
+                        chain_ok = False
+                        chain_error = f"line {line_no}: record is not a JSON object"
+                    continue
+                total_scanned += 1
+                if verify_chain and chain_ok:
+                    try:
+                        check_schema(row, "expctl.integrity")
+                    except Exception as exc:  # noqa: BLE001
+                        chain_ok = False
+                        chain_error = f"line {line_no}: invalid schema ({exc})"
+                    if chain_ok and row.get("seq") != expected_seq:
+                        chain_ok = False
+                        chain_error = f"line {line_no}: sequence gap (expected {expected_seq}, got {row.get('seq')})"
+                    if chain_ok and row.get("prev") != prev_hash:
+                        chain_ok = False
+                        chain_error = f"line {line_no}: broken prev hash link"
+                    if chain_ok:
+                        want_h = _row_hash(row)
+                        if row.get("hash") != want_h:
+                            chain_ok = False
+                            chain_error = f"line {line_no}: row hash mismatch"
+                        else:
+                            prev_hash = want_h
+                            expected_seq += 1
+
+                evt_ts, rec_ts = _extract_event_and_recorded_times(row)
+                if rec_ts is None or rec_ts > rec_cutoff:
+                    excluded_rec += 1
+                    continue
+                if evt_ts is None or evt_ts > evt_cutoff:
+                    excluded_evt += 1
+                    continue
+
+                if isinstance(row.get("hash"), str):
+                    last_visible_hash = row["hash"]
+                if row.get("event") == "freeze":
+                    latest_freeze = dict(row)
+
+                if want_types is not None and str(row.get("event") or "") not in want_types:
+                    continue
+                if run_id is not None:
+                    d_raw = row.get("data")
+                    d_obj: Dict[str, Any] = d_raw if isinstance(d_raw, dict) else {}
+                    row_rid = d_obj.get("run_id")
+                    runs_raw = d_obj.get("runs")
+                    runs_list: List[Any] = runs_raw if isinstance(runs_raw, list) else []
+                    if row_rid != run_id and run_id not in runs_list:
+                        continue
+
+                entry = dict(row)
+                entry.setdefault("event_time", evt_ts)
+                entry.setdefault("recorded_time", rec_ts)
+                matched.append(entry)
+    except OSError as exc:
+        return {
+            "ok": False,
+            "as_of_ts": as_of,
+            "recorded_as_of": rec_cutoff,
+            "event_as_of": evt_cutoff,
+            "total_events_scanned": total_scanned,
+            "excluded_future_recorded": excluded_rec,
+            "excluded_future_event": excluded_evt,
+            "count": 0,
+            "events": [],
+            "chain_tip": "",
+            "latest_freeze": None,
+            "chain_ok": False,
+            "chain_error": str(exc),
+        }
+
+    return {
+        "ok": chain_ok if verify_chain else True,
+        "as_of_ts": as_of,
+        "recorded_as_of": rec_cutoff,
+        "event_as_of": evt_cutoff,
+        "total_events_scanned": total_scanned,
+        "excluded_future_recorded": excluded_rec,
+        "excluded_future_event": excluded_evt,
+        "count": len(matched),
+        "events": matched,
+        "chain_tip": last_visible_hash,
+        "latest_freeze": latest_freeze,
+        "chain_ok": chain_ok,
+        "chain_error": chain_error,
+    }
+
+
+def _norm_str(val: Any) -> Optional[str]:
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    return s if s else None
+
+
+def _norm_hex(val: Any) -> Optional[str]:
+    s = _norm_str(val)
+    return s.lower() if s is not None else None
+
+
+def _norm_denom(val: Any) -> Optional[int]:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, int):
+        return val if val >= 0 else None
+    if isinstance(val, float) and _is_finite_real(val) and float(val).is_integer() and val >= 0:
+        return int(val)
+    return None
+
+
+def _first_present(sources: Sequence[Dict[str, Any]], keys: Sequence[str]) -> Any:
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        for k in keys:
+            if k in src and src[k] is not None:
+                return src[k]
+    return None
+
+
+def _extract_attribution_tuple(sources: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    raw_val = _first_present(sources, ("value", "metric_value", "score"))
+    metric_val = float(raw_val) if _is_finite_real(raw_val) else None
+    red_norm = _norm_str(_first_present(sources, ("reduction", "aggregation", "reducer")))
+    return {
+        "run_id": _norm_str(_first_present(sources, ("run_id",))),
+        "metric": _norm_str(_first_present(sources, ("metric", "metric_name"))),
+        "value": metric_val,
+        "checkpoint_sha256": _norm_hex(_first_present(sources, ("checkpoint_sha256", "ckpt_sha256"))),
+        "split_sha256": _norm_hex(_first_present(sources, ("split_sha256", "dataset_sha256", "data_merkle_root"))),
+        "scorer_sha256": _norm_hex(_first_present(sources, ("scorer_sha256", "evaluator_sha256", "grader_sha256"))),
+        "assigned_denominator": _norm_denom(
+            _first_present(sources, ("assigned_denominator", "denominator", "assigned_total", "n_samples"))
+        ),
+        "reduction": red_norm.lower() if red_norm is not None else None,
+    }
+
+
+def verify_claim_attribution(
+    root: Path,
+    claim: Union[Dict[str, Any], Path, str],
+    *,
+    tolerance: float = 1e-6,
+    verify_chain: bool = True,
+    as_of_ts: Any = None,
+    strict: bool = True,
+) -> Dict[str, Any]:
+    """Verify that a claimed metric value matches the exact
+    `(run_id, checkpoint_sha256, split_sha256, scorer_sha256, assigned_denominator, reduction)`
+    tuple anchored in `.claude/state/integrity.jsonl`.
+
+    Returns distinct verdict codes:
+      - `"VERIFIED"` — exact attribution tuple and metric value match verified ledger evidence.
+      - `"DENOMINATOR_MISMATCH"` — identity/provenance matches, but `assigned_denominator` disagrees.
+      - `"WRONG_ATTRIBUTION"` — value or run collides with ledger evidence from a different
+        run, checkpoint, split, scorer, reduction, or metric.
+      - `"MISSING_EVIDENCE"` — ledger missing/invalid, required provenance field absent, or no
+        supporting ledger record exists.
+    """
+    root_p = Path(root).resolve()
+    if isinstance(claim, (str, Path)):
+        cp = Path(claim)
+        if not cp.is_absolute():
+            cp = (root_p / cp).resolve()
+        if not cp.is_file():
+            return {
+                "ok": False,
+                "verdict": CLAIM_VERDICT_MISSING_EVIDENCE,
+                "run_id": None,
+                "claimed_value": None,
+                "matched_event": None,
+                "mismatches": [],
+                "missing_fields": ["claim_file"],
+                "chain_ok": False,
+                "detail": f"claim file not found: {claim}",
+            }
+        try:
+            loaded_claim = json.loads(cp.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return {
+                "ok": False,
+                "verdict": CLAIM_VERDICT_MISSING_EVIDENCE,
+                "run_id": None,
+                "claimed_value": None,
+                "matched_event": None,
+                "mismatches": [],
+                "missing_fields": ["claim_file"],
+                "chain_ok": False,
+                "detail": f"unreadable claim file: {exc}",
+            }
+        claim_obj = loaded_claim if isinstance(loaded_claim, dict) else {}
+    elif isinstance(claim, dict):
+        claim_obj = dict(claim)
+    else:
+        return {
+            "ok": False,
+            "verdict": CLAIM_VERDICT_MISSING_EVIDENCE,
+            "run_id": None,
+            "claimed_value": None,
+            "matched_event": None,
+            "mismatches": [],
+            "missing_fields": ["claim"],
+            "chain_ok": False,
+            "detail": "claim must be a dict or path to JSON",
+        }
+
+    eff_tol = float(claim_obj["tolerance"]) if _is_finite_real(claim_obj.get("tolerance")) else float(tolerance)
+    eff_tol = max(0.0, eff_tol)
+    want = _extract_attribution_tuple([claim_obj])
+    required_fields = (
+        "run_id",
+        "checkpoint_sha256",
+        "split_sha256",
+        "scorer_sha256",
+        "assigned_denominator",
+        "reduction",
+    )
+    identity_fields = (
+        "run_id",
+        "checkpoint_sha256",
+        "split_sha256",
+        "scorer_sha256",
+        "reduction",
+    )
+
+    # Load and optionally validate integrity ledger (with optional bi-temporal as-of cutoff)
+    chain_path = root_p / INTEGRITY_REL
+    if not chain_path.is_file():
+        return {
+            "ok": False,
+            "verdict": CLAIM_VERDICT_MISSING_EVIDENCE,
+            "run_id": want["run_id"],
+            "claimed_value": want["value"],
+            "matched_event": None,
+            "mismatches": [],
+            "missing_fields": [INTEGRITY_REL],
+            "chain_ok": False,
+            "detail": f"integrity ledger not found: {INTEGRITY_REL}",
+        }
+
+    if as_of_ts is not None:
+        qres = query_integrity_as_of(root_p, as_of_ts, verify_chain=verify_chain)
+        events = qres["events"]
+        chain_ok = bool(qres["chain_ok"])
+        chain_err = qres.get("chain_error")
+    else:
+        events = []
+        chain_ok = True
+        chain_err = None
+        prev_h = ""
+        exp_seq = 0
+        try:
+            with open(chain_path, "r", encoding="utf-8", errors="replace") as fh:
+                for idx, raw in enumerate(fh, start=1):
+                    s = raw.strip()
+                    if not s:
+                        continue
+                    try:
+                        row = json.loads(s)
+                    except ValueError as exc:
+                        chain_ok = False
+                        chain_err = f"line {idx}: invalid JSON ({exc})"
+                        break
+                    if not isinstance(row, dict):
+                        chain_ok = False
+                        chain_err = f"line {idx}: non-object ledger row"
+                        break
+                    if verify_chain:
+                        try:
+                            check_schema(row, "expctl.integrity")
+                        except Exception as exc:  # noqa: BLE001
+                            chain_ok = False
+                            chain_err = f"line {idx}: invalid schema ({exc})"
+                            break
+                        if row.get("seq") != exp_seq or row.get("prev") != prev_h or row.get("hash") != _row_hash(row):
+                            chain_ok = False
+                            chain_err = f"line {idx}: hash chain integrity failure"
+                            break
+                        prev_h = row["hash"]
+                        exp_seq += 1
+                    events.append(row)
+        except OSError as exc:
+            chain_ok = False
+            chain_err = str(exc)
+
+    if verify_chain and (not chain_ok or not events):
+        return {
+            "ok": False,
+            "verdict": CLAIM_VERDICT_MISSING_EVIDENCE,
+            "run_id": want["run_id"],
+            "claimed_value": want["value"],
+            "matched_event": None,
+            "mismatches": [],
+            "missing_fields": [INTEGRITY_REL],
+            "chain_ok": False,
+            "detail": chain_err or "integrity ledger is empty or invalid",
+        }
+
+    # Build verified evidence tuples from ledger score/eval/rescore events (+ digest-verified score.json)
+    evidence_rows: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+    for ev in events:
+        if ev.get("event") not in ("score", "eval", "eval_import", "rescore"):
+            continue
+        data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+        sources: List[Dict[str, Any]] = [data]
+        rel_sf = data.get("score_file")
+        want_sha = data.get("score_sha256")
+        if isinstance(rel_sf, str) and rel_sf and isinstance(want_sha, str) and want_sha:
+            sf_p = _resolve_recorded_path(rel_sf, root_p)
+            if sf_p.is_file():
+                try:
+                    if sha256_file(sf_p) == want_sha:
+                        sc_doc = json.loads(sf_p.read_text(encoding="utf-8"))
+                        if isinstance(sc_doc, dict):
+                            sources.append(sc_doc)
+                            if isinstance(sc_doc.get("extra"), dict):
+                                sources.append(sc_doc["extra"])
+                except (OSError, ValueError):
+                    pass
+        ev_tuple = _extract_attribution_tuple(sources)
+        if ev_tuple["run_id"] is not None or ev_tuple["value"] is not None:
+            evidence_rows.append((ev, ev_tuple))
+
+    claim_missing = [f for f in required_fields if want[f] is None]
+    if want["value"] is None:
+        claim_missing.append("value")
+
+    # 1. Exact verification pass
+    best_denom_mismatch: Optional[Tuple[Dict[str, Any], Dict[str, Any], List[str]]] = None
+    best_wrong_attr: Optional[Tuple[int, Dict[str, Any], Dict[str, Any], List[str]]] = None
+    missing_ledger_fields: List[str] = []
+
+    for ev, ev_t in evidence_rows:
+        val_matches = (
+            want["value"] is not None
+            and ev_t["value"] is not None
+            and abs(want["value"] - ev_t["value"]) <= eff_tol
+        )
+        run_matches = want["run_id"] is not None and ev_t["run_id"] == want["run_id"]
+
+        id_mismatches: List[str] = []
+        id_missing: List[str] = []
+        for f in identity_fields:
+            cv, evv = want[f], ev_t[f]
+            if cv is None:
+                if strict:
+                    id_missing.append(f"claim.{f}")
+            elif evv is None:
+                id_missing.append(f"ledger.{f}")
+            elif cv != evv:
+                id_mismatches.append(f"{f}: claimed={cv!r} != ledger={evv!r}")
+
+        if want["metric"] is not None and ev_t["metric"] is not None and want["metric"] != ev_t["metric"]:
+            id_mismatches.append(f"metric: claimed={want['metric']!r} != ledger={ev_t['metric']!r}")
+
+        denom_mismatch: Optional[str] = None
+        denom_missing: Optional[str] = None
+        if want["assigned_denominator"] is None:
+            if strict:
+                denom_missing = "claim.assigned_denominator"
+        elif ev_t["assigned_denominator"] is None:
+            denom_missing = "ledger.assigned_denominator"
+        elif want["assigned_denominator"] != ev_t["assigned_denominator"]:
+            denom_mismatch = (
+                f"assigned_denominator: claimed={want['assigned_denominator']} "
+                f"!= ledger={ev_t['assigned_denominator']}"
+            )
+
+        # Perfect verified match!
+        if (
+            val_matches
+            and not id_mismatches
+            and not id_missing
+            and denom_mismatch is None
+            and denom_missing is None
+            and (not strict or not claim_missing)
+        ):
+            return {
+                "ok": True,
+                "verdict": CLAIM_VERDICT_VERIFIED,
+                "run_id": want["run_id"],
+                "claimed_value": want["value"],
+                "matched_event": {
+                    "seq": ev.get("seq"),
+                    "hash": ev.get("hash"),
+                    "event": ev.get("event"),
+                    "attribution": ev_t,
+                },
+                "mismatches": [],
+                "missing_fields": [],
+                "chain_ok": chain_ok,
+                "detail": "claimed metric value and full attribution tuple verified against signed ledger",
+            }
+
+        # Denominator mismatch on otherwise matching run/identity
+        if run_matches and not id_mismatches and denom_mismatch is not None and not id_missing:
+            mm = [denom_mismatch]
+            if want["value"] is not None and ev_t["value"] is not None and not val_matches:
+                mm.append(f"value: claimed={want['value']} != ledger={ev_t['value']}")
+            best_denom_mismatch = (ev, ev_t, mm)
+
+        # Wrong attribution: either same run with conflicting provenance OR same real signed value from another run/ckpt/split!
+        if (run_matches or val_matches) and id_mismatches:
+            score_rel = (2 if val_matches else 0) + (2 if run_matches else 0) - len(id_mismatches)
+            if best_wrong_attr is None or score_rel > best_wrong_attr[0]:
+                best_wrong_attr = (score_rel, ev, ev_t, list(id_mismatches))
+        elif run_matches and not id_mismatches and (id_missing or denom_missing):
+            for mf in id_missing + ([denom_missing] if denom_missing else []):
+                if mf not in missing_ledger_fields:
+                    missing_ledger_fields.append(mf)
+
+    if best_denom_mismatch is not None:
+        ev, ev_t, mm = best_denom_mismatch
+        return {
+            "ok": False,
+            "verdict": CLAIM_VERDICT_DENOMINATOR_MISMATCH,
+            "run_id": want["run_id"],
+            "claimed_value": want["value"],
+            "matched_event": {
+                "seq": ev.get("seq"),
+                "hash": ev.get("hash"),
+                "event": ev.get("event"),
+                "attribution": ev_t,
+            },
+            "mismatches": mm,
+            "missing_fields": [],
+            "chain_ok": chain_ok,
+            "detail": "; ".join(mm),
+        }
+
+    if best_wrong_attr is not None:
+        _, ev, ev_t, mm = best_wrong_attr
+        return {
+            "ok": False,
+            "verdict": CLAIM_VERDICT_WRONG_ATTRIBUTION,
+            "run_id": want["run_id"],
+            "claimed_value": want["value"],
+            "matched_event": {
+                "seq": ev.get("seq"),
+                "hash": ev.get("hash"),
+                "event": ev.get("event"),
+                "attribution": ev_t,
+            },
+            "mismatches": mm,
+            "missing_fields": [],
+            "chain_ok": chain_ok,
+            "detail": "; ".join(mm),
+        }
+
+    all_missing = list(dict.fromkeys(([f"claim.{f}" for f in claim_missing] if strict else []) + missing_ledger_fields))
+    return {
+        "ok": False,
+        "verdict": CLAIM_VERDICT_MISSING_EVIDENCE,
+        "run_id": want["run_id"],
+        "claimed_value": want["value"],
+        "matched_event": None,
+        "mismatches": [],
+        "missing_fields": all_missing,
+        "chain_ok": chain_ok,
+        "detail": (
+            f"missing attribution evidence ({', '.join(all_missing)})"
+            if all_missing
+            else "no ledger score evidence supports the claimed run_id and metric value"
+        ),
+    }
+
+
+def check_offline_trust_root_age(
+    trust_root_meta: Union[Dict[str, Any], Path, str, None],
+    *,
+    max_age_days: float = 180.0,
+    now_ts: Optional[Any] = None,
+    require_revocation: bool = False,
+) -> Dict[str, Any]:
+    """Check offline trust-root snapshot age and revocation-list freshness cleanly.
+
+    Accepts a metadata dict or path to a JSON metadata file. Reports snapshot age in days,
+    remaining validity window, explicit expiry, and revocation freshness without network I/O.
+    """
+    now = _parse_ts(now_ts) if now_ts is not None else time.time()
+    if now is None:
+        raise ValueError(f"invalid now_ts: {now_ts!r}")
+    max_days = float(max_age_days)
+    if not _is_finite_real(max_days) or max_days <= 0.0:
+        raise ValueError(f"max_age_days must be a positive number, got {max_age_days!r}")
+
+    meta: Dict[str, Any] = {}
+    warnings: List[str] = []
+    if isinstance(trust_root_meta, (str, Path)):
+        p = Path(trust_root_meta)
+        if not p.is_file():
+            return {
+                "ok": False,
+                "status": "missing_timestamp",
+                "stale": True,
+                "age_days": None,
+                "max_age_days": max_days,
+                "remaining_days": None,
+                "snapshot_ts": None,
+                "now_ts": round(now, 3),
+                "revocation_ts": None,
+                "revocation_age_days": None,
+                "revocation_fresh": False if require_revocation else None,
+                "revocation_status": "missing",
+                "expired": False,
+                "warnings": [f"trust root metadata file not found: {p}"],
+            }
+        try:
+            loaded = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                meta = loaded
+        except (OSError, ValueError) as exc:
+            return {
+                "ok": False,
+                "status": "missing_timestamp",
+                "stale": True,
+                "age_days": None,
+                "max_age_days": max_days,
+                "remaining_days": None,
+                "snapshot_ts": None,
+                "now_ts": round(now, 3),
+                "revocation_ts": None,
+                "revocation_age_days": None,
+                "revocation_fresh": False if require_revocation else None,
+                "revocation_status": "missing",
+                "expired": False,
+                "warnings": [f"unreadable trust root metadata: {exc}"],
+            }
+    elif isinstance(trust_root_meta, dict):
+        meta = trust_root_meta
+
+    snap_ts: Optional[float] = None
+    for key in (
+        "snapshot_ts",
+        "captured_ts",
+        "updated_ts",
+        "created_ts",
+        "fetched_ts",
+        "snapshot_at",
+        "captured_at",
+        "updated_at",
+        "created_at",
+        "fetched_at",
+        "timestamp",
+        "at",
+        "ts",
+    ):
+        parsed = _parse_ts(meta.get(key))
+        if parsed is not None:
+            snap_ts = parsed
+            break
+
+    rev_ts: Optional[float] = None
+    for key in (
+        "revocation_ts",
+        "crl_ts",
+        "revocations_updated_ts",
+        "revocation_checked_ts",
+        "revocation_at",
+        "revocations_updated_at",
+        "crl_updated_at",
+        "revocation_checked_at",
+        "revocation_list_at",
+    ):
+        parsed = _parse_ts(meta.get(key))
+        if parsed is not None:
+            rev_ts = parsed
+            break
+
+    exp_ts: Optional[float] = None
+    for key in ("expires_ts", "expires_at", "not_after"):
+        parsed = _parse_ts(meta.get(key))
+        if parsed is not None:
+            exp_ts = parsed
+            break
+
+    rev_max_days = max_days
+    if _is_finite_real(meta.get("revocation_max_age_days")) and float(meta["revocation_max_age_days"]) > 0:
+        rev_max_days = float(meta["revocation_max_age_days"])
+
+    # Evaluate revocation freshness independently
+    rev_age_days: Optional[float] = None
+    rev_fresh: Optional[bool] = None
+    rev_status = "missing"
+    if rev_ts is not None:
+        if rev_ts > now + 300.0:
+            rev_age_days = round((now - rev_ts) / 86400.0, 3)
+            rev_fresh = False
+            rev_status = "future_timestamp"
+            warnings.append("revocation timestamp is in the future (possible clock skew)")
+        else:
+            rev_age_days = round(max(0.0, (now - rev_ts) / 86400.0), 3)
+            rev_fresh = rev_age_days <= rev_max_days
+            rev_status = "fresh" if rev_fresh else "stale"
+            if not rev_fresh:
+                warnings.append(
+                    f"offline revocation list is stale ({rev_age_days:.1f}d > {rev_max_days:g}d max)"
+                )
+    elif require_revocation:
+        rev_fresh = False
+        warnings.append("revocation freshness timestamp missing from offline trust root")
+
+    if snap_ts is None:
+        warnings.append("offline trust root metadata is missing a valid snapshot timestamp")
+        return {
+            "ok": False,
+            "status": "missing_timestamp",
+            "stale": True,
+            "age_days": None,
+            "max_age_days": max_days,
+            "remaining_days": None,
+            "snapshot_ts": None,
+            "now_ts": round(now, 3),
+            "revocation_ts": rev_ts,
+            "revocation_age_days": rev_age_days,
+            "revocation_fresh": rev_fresh,
+            "revocation_status": rev_status,
+            "expired": bool(exp_ts is not None and now > exp_ts),
+            "warnings": warnings,
+        }
+
+    expired = bool(exp_ts is not None and now > exp_ts)
+    if snap_ts > now + 300.0:
+        age_days = round((now - snap_ts) / 86400.0, 3)
+        warnings.append("trust root snapshot timestamp is in the future (possible clock skew)")
+        return {
+            "ok": False,
+            "status": "future_timestamp",
+            "stale": True,
+            "age_days": age_days,
+            "max_age_days": max_days,
+            "remaining_days": None,
+            "snapshot_ts": round(snap_ts, 3),
+            "now_ts": round(now, 3),
+            "revocation_ts": round(rev_ts, 3) if rev_ts is not None else None,
+            "revocation_age_days": rev_age_days,
+            "revocation_fresh": rev_fresh,
+            "revocation_status": rev_status,
+            "expired": expired,
+            "warnings": warnings,
+        }
+
+    age_days = round(max(0.0, (now - snap_ts) / 86400.0), 3)
+    remaining_days = round(max_days - age_days, 3)
+    snapshot_stale = age_days > max_days
+
+    if expired:
+        status = "expired"
+        warnings.append("offline trust root has passed its explicit expiration timestamp")
+    elif snapshot_stale:
+        status = "stale"
+        warnings.append(f"offline trust root snapshot is stale ({age_days:.1f}d > {max_days:g}d max)")
+    elif rev_fresh is False:
+        status = "revocation_stale"
+    else:
+        status = "fresh"
+        if remaining_days <= min(30.0, max_days * 0.2):
+            warnings.append(f"offline trust root expires in {remaining_days:.1f} day(s); refresh soon")
+
+    stale = bool(snapshot_stale or expired or rev_fresh is False)
+    return {
+        "ok": not stale,
+        "status": status,
+        "stale": stale,
+        "age_days": age_days,
+        "max_age_days": max_days,
+        "remaining_days": remaining_days,
+        "snapshot_ts": round(snap_ts, 3),
+        "now_ts": round(now, 3),
+        "revocation_ts": round(rev_ts, 3) if rev_ts is not None else None,
+        "revocation_age_days": rev_age_days,
+        "revocation_fresh": rev_fresh,
+        "revocation_status": rev_status,
+        "expired": expired,
+        "warnings": warnings,
     }

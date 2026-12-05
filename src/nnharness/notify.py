@@ -62,7 +62,8 @@ def _escape_telegram_code(text: Any) -> str:
 
 def send_notification(cfg: Dict[str, Any], event: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     """Run user-configured `notify.command` with scrubbed event metadata on env + stdin (never raises)."""
-    ncfg = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
+    ncfg_raw = cfg.get("notify")
+    ncfg: Dict[str, Any] = ncfg_raw if isinstance(ncfg_raw, dict) else {}
     cmd_raw = ncfg.get("command")
     events = ncfg.get("events") or ["completed", "failed", "alert", "campaign_stop"]
     if cmd_raw is None or cmd_raw == "" or (events and event not in events and "*" not in events):

@@ -120,8 +120,10 @@ def _collect_live_sources(
     monotonic_fn: Optional[Callable[[], float]] = None,
 ) -> List[Dict[str, Any]]:
     """Run all configured connectors for `lane` (`urgent` or `all`)."""
-    tracks = watchlist.get("tracks") if isinstance(watchlist.get("tracks"), dict) else {}
-    t4 = tracks.get("track4_security_eol") if isinstance(tracks.get("track4_security_eol"), dict) else {}
+    tracks_raw = watchlist.get("tracks")
+    tracks: Dict[str, Any] = tracks_raw if isinstance(tracks_raw, dict) else {}
+    t4_raw = tracks.get("track4_security_eol")
+    t4: Dict[str, Any] = t4_raw if isinstance(t4_raw, dict) else {}
     pkgs = [str(p).strip() for p in (t4.get("pypi_packages") or []) if str(p or "").strip()]
     purls = [f"pkg:pypi/{normalize_pkg_name(p)}" for p in pkgs if normalize_pkg_name(p)]
     eol_prods = [str(p).strip() for p in (t4.get("endoflife_products") or []) if str(p or "").strip()]
@@ -143,8 +145,10 @@ def _collect_live_sources(
         results.append(fetch_ecosystems(pkgs, http_fetch=http_fetch))
         results.append(fetch_hf_daily_papers(http_fetch=http_fetch))
 
-        t5 = tracks.get("track5_citation_seeds") if isinstance(tracks.get("track5_citation_seeds"), dict) else {}
-        papers = t5.get("papers") if isinstance(t5.get("papers"), list) else []
+        t5_raw = tracks.get("track5_citation_seeds")
+        t5: Dict[str, Any] = t5_raw if isinstance(t5_raw, dict) else {}
+        papers_raw = t5.get("papers")
+        papers: List[Any] = papers_raw if isinstance(papers_raw, list) else []
         oa_ids = [str(p.get("openalex_id")).strip() for p in papers if isinstance(p, dict) and p.get("openalex_id")]
         s2_pos = [str(p.get("s2_id")).strip() for p in papers if isinstance(p, dict) and p.get("s2_id")]
         s2_neg = list((decisions_state or {}).get("negative_paper_ids") or [])
@@ -162,7 +166,8 @@ def _collect_live_sources(
             )
         )
 
-        t6 = tracks.get("track6_lab_feeds") if isinstance(tracks.get("track6_lab_feeds"), dict) else {}
+        t6_raw = tracks.get("track6_lab_feeds")
+        t6: Dict[str, Any] = t6_raw if isinstance(t6_raw, dict) else {}
         for feed in t6.get("feeds") or []:
             if not isinstance(feed, dict) or not feed.get("url"):
                 continue
@@ -341,7 +346,8 @@ def run_radar_check(
         "last_suppressed": _strip_pii_recursive(triage_out["suppressed"]),
     }
 
-    policy = watchlist.get("policy") if isinstance(watchlist.get("policy"), dict) else {}
+    policy_raw = watchlist.get("policy")
+    policy: Dict[str, Any] = policy_raw if isinstance(policy_raw, dict) else {}
     cadence_h = float(policy.get("urgent_cadence_hours", 6.0) if lane == "urgent" else policy.get("digest_cadence_hours", 168.0))
 
     heartbeat_doc = {
@@ -536,7 +542,8 @@ def stage_advisory_overlay(
         if sev not in ("critical", "high", "medium", "low", "info"):
             sev = "high"
         ver = str(st.get("version") or "").strip().lstrip("v")
-        lic_chk = st.get("license_check") if isinstance(st.get("license_check"), dict) else {}
+        lic_raw = st.get("license_check")
+        lic_chk: Dict[str, Any] = lic_raw if isinstance(lic_raw, dict) else {}
 
         if lic_chk.get("urgent") or st.get("license_flip") or st.get("anti_ai_license"):
             rid = f"RADAR-LIC-{hashlib.sha256(sid.encode('utf-8')).hexdigest()[:8].upper()}"

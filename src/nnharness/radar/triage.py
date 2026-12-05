@@ -319,7 +319,7 @@ def canonicalize_items(
 
     # Link paper/blog/HF items with a GitHub release of the SAME newly introduced repo
     # WITHOUT merging two distinct releases (e.g. v2.10 vs v2.11) of the same repo!
-    for repo, idxs in repo_research_idx.items():
+    for _repo, idxs in repo_research_idx.items():
         if len(idxs) < 2:
             continue
         non_rels = [i for i in idxs if str(sanitized[i].get("kind") or "").lower() in ("paper", "blog_post", "repo_snapshot")]
@@ -518,7 +518,8 @@ def check_license_policy(
     prior_license_shas: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Detect LICENSE SHA-256 flips, copyleft blocks (AGPL/GPL/SSPL), source-available warns, and anti-AI clauses."""
-    lp = watchlist.get("license_policy") if isinstance(watchlist.get("license_policy"), dict) else {}
+    lp_raw = watchlist.get("license_policy")
+    lp: Dict[str, Any] = lp_raw if isinstance(lp_raw, dict) else {}
     copyleft = {str(x).lower() for x in (lp.get("copyleft_block") or ())}
     src_warn = {str(x).lower() for x in (lp.get("source_available_warn") or ())}
     anti_ai_pats = [str(x) for x in (lp.get("anti_ai_patterns") or ()) if str(x or "").strip()]
@@ -607,7 +608,8 @@ def check_known_label_suppression(
 
     cap_kw = set(manifest.get("capability_keywords") or ())
     cap_phr = set(manifest.get("capability_phrases") or ())
-    mod_idx = manifest.get("module_index") if isinstance(manifest.get("module_index"), dict) else {}
+    mod_idx_raw = manifest.get("module_index")
+    mod_idx: Dict[str, Any] = mod_idx_raw if isinstance(mod_idx_raw, dict) else {}
 
     title_kw = _extract_keywords(title)
     title_phr = _extract_phrases(title)
@@ -640,7 +642,8 @@ def check_anti_slop_and_starscout(
     repo_owner = str(story.get("repo") or "").split("/", 1)[0].strip().lower() if "/" in str(story.get("repo") or "") else ""
     is_verified_org = bool((org_low and org_low in verified_orgs) or (repo_owner and repo_owner in verified_orgs))
 
-    policy = watchlist.get("policy") if isinstance(watchlist.get("policy"), dict) else {}
+    policy_raw = watchlist.get("policy")
+    policy: Dict[str, Any] = policy_raw if isinstance(policy_raw, dict) else {}
     min_age_days = int(policy.get("min_repo_age_days", 14))
 
     # 1. StarScout fake-star & <14d newly minted repo quarantine
@@ -1001,7 +1004,8 @@ def triage_items(
 ) -> Dict[str, Any]:
     """Run complete dual-lane triage funnel returning `urgent`, `digest`, `suppressed`, and diagnostics."""
     now = now_dt or datetime.now(timezone.utc)
-    policy = watchlist.get("policy") if isinstance(watchlist.get("policy"), dict) else {}
+    policy_raw = watchlist.get("policy")
+    policy: Dict[str, Any] = policy_raw if isinstance(policy_raw, dict) else {}
     cooldown_h = float(policy.get("cooldown_hours", 72))
     score_floor = float(policy.get("lane2_score_floor", 55.0))
     max_weekly = max(1, int(policy.get("lane2_max_weekly_items", 8)))

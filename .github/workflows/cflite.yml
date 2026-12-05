@@ -1,0 +1,100 @@
+# ClusterFuzzLite continuous Python/Atheris fuzzing workflow (OpenSSF Scorecard Fuzzing 10/10).
+# Runs fast PR code-change fuzzing (60s) on pull requests and deeper batch fuzzing (300s)
+# on a weekly schedule or manual dispatch. All GitHub Actions are strictly pinned to 40-char SHAs
+# with least-privilege permissions.
+name: ClusterFuzzLite
+
+on:
+  pull_request:
+    branches: ["main"]
+  schedule:
+    - cron: "30 2 * * 0"  # weekly Sunday 02:30 UTC batch fuzzing
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pr-fuzzing:
+    name: ClusterFuzzLite PR Fuzzing (Atheris, 60s)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Build Atheris fuzz targets (address)
+        id: build
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1  # v1
+        with:
+          language: python
+          sanitizer: address
+          keep-unaffected-fuzz-targets: true
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run Atheris fuzz targets (code-change, 60s)
+        id: run
+        uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1  # v1
+        with:
+          language: python
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fuzz-seconds: 60
+          mode: "code-change"
+          sanitizer: address
+          output-sarif: false
+
+      - name: Upload crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: cflite-pr-crashes
+          path: ./out/artifacts
+          if-no-files-found: ignore
+
+  batch-fuzzing:
+    name: ClusterFuzzLite Weekly Batch Fuzzing (Atheris, 300s)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Build Atheris fuzz targets (address)
+        id: build
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1  # v1
+        with:
+          language: python
+          sanitizer: address
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run Atheris fuzz targets (batch, 300s)
+        id: run
+        uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1  # v1
+        with:
+          language: python
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fuzz-seconds: 300
+          mode: "batch"
+          sanitizer: address
+          output-sarif: true
+
+      - name: Upload crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: cflite-batch-crashes
+          path: ./out/artifacts
+          if-no-files-found: ignore
+
+      - name: Upload ClusterFuzzLite SARIF report on failure
+        if: failure()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+        with:
+          sarif_file: cifuzz-sarif/results.sarif
+          category: "clusterfuzzlite"

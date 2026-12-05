@@ -14,16 +14,26 @@ updates:
     open-pull-requests-limit: 5
 
   - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: "build(deps)"
+    labels:
+      - "dependencies"
+      - "build"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "pip"
+    # Glob auto-discovers every recipe pack under /recipes/ that contains a Python
+    # manifest (pyproject.toml / requirements*.txt). Directories without manifests
+    # today (currently /recipes/cloud-drivers and /recipes/mlx, which are pure
+    # stdlib) are skipped without `dependency_file_not_found` errors and are
+    # onboarded automatically if a manifest is added later.
     directories:
-      - "/recipes/autokernel"
-      - "/recipes/autoresearch"
-      - "/recipes/cluster"
-      - "/recipes/flora-floodgates"
-      - "/recipes/gepa"
-      - "/recipes/harbor"
-      - "/recipes/pretrain"
-      - "/recipes/rlvr"
-      - "/recipes/tabular-ts"
+      - "/recipes/*"
     schedule:
       interval: "weekly"
     cooldown:
@@ -34,3 +44,16 @@ updates:
       - "dependencies"
       - "recipes"
     open-pull-requests-limit: 5
+
+  - package-ecosystem: "docker"
+    directory: "/.clusterfuzzlite"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: "ci(cflite-deps)"
+    labels:
+      - "dependencies"
+      - "ci"
+    open-pull-requests-limit: 3

@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-VERSION = "8.1.0"
+VERSION = "9.0.0"
 SCHEMA_VERSION = 7
 MIN_PYTHON: Tuple[int, int] = (3, 8)
 
@@ -116,6 +116,38 @@ KNOWN_SCHEMAS: Dict[str, int] = {
     "nnharness.semantic_novelty_filter": 1,
     "nnharness.figure_audit": 1,
     "nnharness.multitask_bench": 1,
+    # --- v9.0.0 "Apex" schemas
+    "nnharness.atomic_snapshot": 1,
+    "nnharness.cas_receipt": 1,
+    "nnharness.denominator_audit": 1,
+    "nnharness.eval_matrix": 1,
+    "nnharness.evalplus_import": 1,
+    "nnharness.flake_report": 1,
+    "nnharness.flight_recorder_diagnosis": 1,
+    "nnharness.genai_span": 1,
+    "nnharness.harbor_atif": 1,
+    "nnharness.hardware_fault_diagnosis": 1,
+    "nnharness.harness_evolution": 1,
+    "nnharness.harness_handbook": 1,
+    "nnharness.hf_community_eval": 1,
+    "nnharness.judge_calibration": 1,
+    "nnharness.mcgs_graph": 1,
+    "nnharness.mlebench_result": 1,
+    "nnharness.posttrainbench_result": 1,
+    "nnharness.prompt_version": 1,
+    "nnharness.quant_slice_audit": 1,
+    "nnharness.regression_case": 1,
+    "nnharness.reliability_profile": 1,
+    "nnharness.rendered_date_audit": 1,
+    "nnharness.self_challenge": 1,
+    "nnharness.stat_bisect": 1,
+    "nnharness.study_budget": 1,
+    "nnharness.sweep_importance": 1,
+    "nnharness.sweep_study": 1,
+    "nnharness.system_metrics": 1,
+    "nnharness.team_pack": 1,
+    "nnharness.team_sync_report": 1,
+    "nnharness.torchft_event": 1,
 }
 
 

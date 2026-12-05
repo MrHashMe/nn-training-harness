@@ -70,14 +70,14 @@ def create_plan(
     seeds = list(seeds or [1, 2, 3])
     mde = (
         mde_power(float(baseline_sd), len(seeds), alpha=0.05, power=0.80, paired=paired)
-        if is_finite_real(baseline_sd) and float(baseline_sd) > 0.0
+        if (baseline_sd is not None and is_finite_real(baseline_sd) and float(baseline_sd) > 0.0)
         else None
     )
     seed_panel: Optional[Dict[str, Any]] = None
-    if is_finite_real(baseline_sd) and float(baseline_sd) > 0.0:
+    if baseline_sd is not None and is_finite_real(baseline_sd) and float(baseline_sd) > 0.0:
         eff_target_mde = (
             float(target_mde)
-            if is_finite_real(target_mde) and float(target_mde) > 0.0
+            if (target_mde is not None and is_finite_real(target_mde) and float(target_mde) > 0.0)
             else (float(mde["mde"]) if isinstance(mde, dict) and is_finite_real(mde.get("mde")) else None)
         )
         if eff_target_mde is not None and eff_target_mde > 0.0:
@@ -94,7 +94,7 @@ def create_plan(
             except (ValueError, ZeroDivisionError):
                 seed_panel = None
 
-    plan = {
+    plan: Dict[str, Any] = {
         "schema": SCHEMA_PLAN,
         "harness_version": VERSION,
         "created_at": _iso(),
@@ -533,7 +533,12 @@ def wrap_run(
         import tempfile as _tf
 
         shim_tmp_dir = Path(_tf.mkdtemp(prefix="nn-wandb-shim-"))
-        (shim_tmp_dir / "wandb.py").write_text("from nnharness.wandb_shim import *  # noqa: F401,F403\n", encoding="utf-8")
+        (shim_tmp_dir / "wandb.py").write_text(
+            "import sys as _sys\n"
+            "import nnharness.wandb_shim as _s\n"
+            "_sys.modules[__name__] = _s\n",
+            encoding="utf-8",
+        )
         pkg_parent = str(Path(__file__).resolve().parent.parent)
         old_pp = env.get("PYTHONPATH", "")
         parts_pp = [str(shim_tmp_dir), pkg_parent] + ([old_pp] if old_pp else [])
@@ -546,6 +551,15 @@ def wrap_run(
     chunks: List[str] = []
     state_lock = threading.Lock()
     stats = {"kept_bytes": 0, "total_bytes": 0, "lines_seen": 0, "truncated": False}
+
+    sys_collector: Optional[Any] = None
+    if os.environ.get("NN_DISABLE_SYSMETRICS", "").strip().lower() not in ("1", "true", "yes"):
+        try:
+            from .sysmetrics import SystemMetricsCollector
+
+            sys_collector = SystemMetricsCollector(rdir, interval_s=5.0).start()
+        except Exception:  # noqa: BLE001
+            sys_collector = None
 
     try:
         proc = subprocess.Popen(
@@ -636,6 +650,11 @@ def wrap_run(
         total_bytes = 0
         combined = f"could not start wrapped command: {e}\n"
     finally:
+        if sys_collector is not None:
+            try:
+                sys_collector.stop(timeout_s=1.0)
+            except Exception:  # noqa: BLE001
+                pass
         if shim_tmp_dir is not None:
             shutil.rmtree(shim_tmp_dir, ignore_errors=True)
     t1 = time.time()
@@ -772,7 +791,8 @@ def list_runs_filtered(
             cache = json.loads(idx_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             cache = {}
-    entries = cache.get("runs") if isinstance(cache.get("runs"), dict) else {}
+    _entries = cache.get("runs")
+    entries: Dict[str, Any] = _entries if isinstance(_entries, dict) else {}
 
     t_now = time.time()
     dirs = [d for d in runs_dir.iterdir() if d.is_dir() and not d.name.startswith((".", "_"))] if runs_dir.is_dir() else []
@@ -835,7 +855,8 @@ def list_runs_filtered(
         parsed_w = parse_query(str(where).strip())
         if parsed_w.get("filter") is not None:
             def _to_qrow(r: Dict[str, Any]) -> Dict[str, Any]:
-                m_obj = r.get("metric") if isinstance(r.get("metric"), dict) else {}
+                _m_obj = r.get("metric")
+                m_obj: Dict[str, Any] = _m_obj if isinstance(_m_obj, dict) else {}
                 mv = m_obj.get("value")
                 mn = m_obj.get("name") or (cfg.get("metric") or {}).get("name")
                 qrow = dict(r)
@@ -1265,10 +1286,12 @@ def run_doctor(root: Path, cfg: Dict[str, Any], lock_fn=None) -> Dict[str, Any]:
             audit_state_info = {"present": True, "ok": False, "error": "unreadable"}
             add("audit_stack", False, ".claude/state/audit-stack.json unreadable", "Run `nn audit-stack --tier prod-verified`")
         else:
-            waivers_blk = ast_doc.get("waivers") if isinstance(ast_doc.get("waivers"), dict) else {}
+            _waivers_blk = ast_doc.get("waivers")
+            waivers_blk: Dict[str, Any] = _waivers_blk if isinstance(_waivers_blk, dict) else {}
             raw_exp = waivers_blk.get("expired") if isinstance(waivers_blk.get("expired"), list) else ast_doc.get("expired_waivers")
             exp_w = raw_exp if isinstance(raw_exp, list) else []
-            summary_blk = ast_doc.get("summary") if isinstance(ast_doc.get("summary"), dict) else {}
+            _summary_blk = ast_doc.get("summary")
+            summary_blk: Dict[str, Any] = _summary_blk if isinstance(_summary_blk, dict) else {}
             raw_blk_cnt = summary_blk.get("blocking_count")
             if raw_blk_cnt is None:
                 raw_blk_cnt = ast_doc.get("blocking_count")

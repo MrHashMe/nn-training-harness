@@ -211,6 +211,14 @@ def _purl_to_pkg(purl: str) -> str:
     return normalize_pkg_name(s)
 
 
+def _as_dict(val: Any) -> Dict[str, Any]:
+    return val if isinstance(val, dict) else {}
+
+
+def _as_list(val: Any) -> List[Any]:
+    return val if isinstance(val, list) else []
+
+
 def _extract_osv_ranges(vuln: Dict[str, Any], fallback_pkg: str) -> Tuple[str, List[List[str]], Optional[str]]:
     pkg_name = fallback_pkg
     ranges_out: List[List[str]] = []
@@ -218,7 +226,7 @@ def _extract_osv_ranges(vuln: Dict[str, Any], fallback_pkg: str) -> Tuple[str, L
     for aff in vuln.get("affected") or []:
         if not isinstance(aff, dict):
             continue
-        pinfo = aff.get("package") if isinstance(aff.get("package"), dict) else {}
+        pinfo = _as_dict(aff.get("package"))
         if pinfo.get("name"):
             pkg_name = normalize_pkg_name(str(pinfo["name"]))
         for rng in aff.get("ranges") or []:
@@ -311,7 +319,7 @@ def fetch_osv_batch(
                 cves = [a for a in ([vid] + aliases) if a.upper().startswith("CVE-")]
                 ghsas = [a for a in ([vid] + aliases) if a.upper().startswith("GHSA-")]
                 pkg_name, aff_ranges, fixed_in = _extract_osv_ranges(vuln, _purl_to_pkg(purl))
-                db_spec = vuln.get("database_specific") if isinstance(vuln.get("database_specific"), dict) else {}
+                db_spec = _as_dict(vuln.get("database_specific"))
                 sev = str(db_spec.get("severity") or vuln.get("severity_label") or "high").strip().lower()
                 if sev in ("moderate",):
                     sev = "medium"
@@ -389,10 +397,11 @@ def fetch_deps_dev(
             errors.append(f"{purl}: {err or 'invalid JSON'}")
             continue
 
-        ver_obj = doc.get("version") if isinstance(doc.get("version"), dict) else doc
+        ver_raw = doc.get("version")
+        ver_obj: Dict[str, Any] = ver_raw if isinstance(ver_raw, dict) else doc
         pkg_name = _purl_to_pkg(purl)
         version_str = ""
-        vkey = ver_obj.get("versionKey") if isinstance(ver_obj.get("versionKey"), dict) else {}
+        vkey = _as_dict(ver_obj.get("versionKey"))
         if vkey.get("name"):
             pkg_name = normalize_pkg_name(str(vkey["name"]))
         if vkey.get("version"):
@@ -404,7 +413,7 @@ def fetch_deps_dev(
                 advisories.append(str(ak["id"]).strip())
             elif isinstance(ak, str) and ak.strip():
                 advisories.append(ak.strip())
-        scorecard = doc.get("scorecard") if isinstance(doc.get("scorecard"), dict) else {}
+        scorecard = _as_dict(doc.get("scorecard"))
         sc_score = scorecard.get("overallScore")
 
         items.append({
@@ -481,8 +490,8 @@ def fetch_pypi_simple(
             errors.append(f"{pkg}: {err or 'invalid JSON'}")
             continue
 
-        files = doc.get("files") if isinstance(doc.get("files"), list) else []
-        versions = doc.get("versions") if isinstance(doc.get("versions"), list) else []
+        files = _as_list(doc.get("files"))
+        versions = _as_list(doc.get("versions"))
         yanked_by_ver: Dict[str, Dict[str, Any]] = {}
         latest_file: Optional[Dict[str, Any]] = None
 
@@ -633,8 +642,9 @@ def fetch_endoflife(
 
         releases: List[Dict[str, Any]] = []
         if isinstance(doc, dict):
-            res = doc.get("result") if isinstance(doc.get("result"), dict) else doc
-            raw_rels = res.get("releases") if isinstance(res.get("releases"), list) else []
+            res_raw = doc.get("result")
+            res: Dict[str, Any] = res_raw if isinstance(res_raw, dict) else doc
+            raw_rels = _as_list(res.get("releases"))
             releases = [r for r in raw_rels if isinstance(r, dict)]
         elif isinstance(doc, list):
             releases = [r for r in doc if isinstance(r, dict)]
@@ -744,19 +754,19 @@ def fetch_github_graphql_batch(
             errors.append(str(doc["errors"][0].get("message") if isinstance(doc["errors"][0], dict) else doc["errors"][0]))
             continue
 
-        data = doc.get("data") if isinstance(doc.get("data"), dict) else {}
+        data = _as_dict(doc.get("data"))
         for j, slug in enumerate(chunk):
             node = data.get(f"r{j}")
             if not isinstance(node, dict):
                 continue
             full_name = str(node.get("nameWithOwner") or slug).strip()
-            lic_info = node.get("licenseInfo") if isinstance(node.get("licenseInfo"), dict) else {}
+            lic_info = _as_dict(node.get("licenseInfo"))
             spdx = str(lic_info.get("spdxId") or lic_info.get("name") or "").strip()
-            lic_obj = node.get("licenseObj") if isinstance(node.get("licenseObj"), dict) else {}
+            lic_obj = _as_dict(node.get("licenseObj"))
             lic_text = str(lic_obj.get("text") or "")
             lic_oid = str(lic_obj.get("oid") or "").strip()
             lic_sha = hashlib.sha256(lic_text.encode("utf-8")).hexdigest() if lic_text else lic_oid
-            rel = node.get("latestRelease") if isinstance(node.get("latestRelease"), dict) else {}
+            rel = _as_dict(node.get("latestRelease"))
             tag = str(rel.get("tagName") or "").strip()
             rel_title = str(rel.get("name") or f"{full_name} {tag}".strip()).strip()
             rel_desc = str(rel.get("description") or "").strip()[:1800]
@@ -764,9 +774,9 @@ def fetch_github_graphql_batch(
             pub_at = str(rel.get("publishedAt") or node.get("pushedAt") or iso_now()).strip()
 
             commits = 0
-            dbr = node.get("defaultBranchRef") if isinstance(node.get("defaultBranchRef"), dict) else {}
-            tgt = dbr.get("target") if isinstance(dbr.get("target"), dict) else {}
-            hist = tgt.get("history") if isinstance(tgt.get("history"), dict) else {}
+            dbr = _as_dict(node.get("defaultBranchRef"))
+            tgt = _as_dict(dbr.get("target"))
+            hist = _as_dict(tgt.get("history"))
             if isinstance(hist.get("totalCount"), int):
                 commits = int(hist["totalCount"])
 
@@ -987,7 +997,8 @@ def fetch_hf_daily_papers(
     for row in doc[: max(1, int(limit))]:
         if not isinstance(row, dict):
             continue
-        paper = row.get("paper") if isinstance(row.get("paper"), dict) else row
+        paper_raw = row.get("paper")
+        paper: Dict[str, Any] = paper_raw if isinstance(paper_raw, dict) else row
         arxiv_id = _strip_arxiv_version(str(paper.get("id") or row.get("id") or ""))
         title = str(paper.get("title") or row.get("title") or "").strip()
         summary = str(paper.get("summary") or row.get("summary") or "").strip()[:1800]
@@ -1077,11 +1088,11 @@ def fetch_openalex_citations(
             doi = str(w.get("doi") or "").strip().lower()
             if doi.startswith("https://doi.org/"):
                 doi = doi[len("https://doi.org/"):]
-            ids_obj = w.get("ids") if isinstance(w.get("ids"), dict) else {}
+            ids_obj = _as_dict(w.get("ids"))
             arxiv_id = _strip_arxiv_version(str(ids_obj.get("arxiv") or w.get("id") or doi))
             abstract = str(w.get("abstract") or "") or _reconstruct_openalex_abstract(w.get("abstract_inverted_index"))
             gh_repo = _extract_github_repo(abstract)
-            ploc = w.get("primary_location") if isinstance(w.get("primary_location"), dict) else {}
+            ploc = _as_dict(w.get("primary_location"))
             landing = str(ploc.get("landing_page_url") or w.get("id") or "")
             items.append({
                 "source": "openalex",
@@ -1161,7 +1172,7 @@ def fetch_semantic_scholar_recs(
     for p in doc.get("recommendedPapers") or []:
         if not isinstance(p, dict):
             continue
-        ext = p.get("externalIds") if isinstance(p.get("externalIds"), dict) else {}
+        ext = _as_dict(p.get("externalIds"))
         arxiv_id = _strip_arxiv_version(str(ext.get("ArXiv") or ""))
         doi = str(ext.get("DOI") or "").strip().lower()
         abstract = str(p.get("abstract") or "").strip()

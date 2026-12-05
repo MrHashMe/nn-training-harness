@@ -172,7 +172,7 @@ if _HAS_NNHARNESS:
     from nnharness.version import VERSION as HARNESS_VERSION  # noqa: E402
     from nnharness.winjob import JobObject as _WinJobObject  # noqa: E402
 else:
-    HARNESS_VERSION = "8.1.0"
+    HARNESS_VERSION = "9.0.0"
 
     def _nh_missing(*_a, **_kw):
         raise RuntimeError("nnharness package not found in .claude/nnharness or src/nnharness; run install.py")

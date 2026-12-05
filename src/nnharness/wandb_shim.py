@@ -24,22 +24,84 @@ import re
 import shutil
 import threading
 import time
+import types
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Sequence, Tuple, Union
 
 from ._common import atomic_write_json, is_finite_real, is_reparse_or_symlink, iso_now
 from ._scrub import scrub_obj, scrub_text
 
+__version__ = "0.31.2-nnharness"
 SCHEMA_WANDB_ARTIFACT = "nnharness.wandb_artifact/v1"
 _MAX_TABLE_ROWS = 2000
 _MAX_VISUAL_BYTES = 10 * 1024 * 1024
+_MAX_HIST_BINS = 64
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _LOCK = threading.RLock()
+_RESERVED_STRUCTURED_KEYS = (
+    "timing_split", "moe", "layers", "attn", "logits", "quant", "fp8", "fp4", "nvfp4", "rlvr", "rl"
+)
 
 # Module-level active W&B globals (mirrors `wandb.run`, `wandb.config`, `wandb.summary`)
 run: Optional["WandbRun"] = None
 config: "AttrDict" = None  # type: ignore[assignment]
 summary: "AttrDict" = None  # type: ignore[assignment]
+
+
+class Settings(dict):
+    """Lightweight replacement for `wandb.Settings` (accepts arbitrary kwargs)."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+
+    def __getattr__(self, key: str) -> Any:
+        try:
+            return self[key]
+        except KeyError as exc:
+            raise AttributeError(key) from exc
+
+
+class _WandbErrorsNamespace:
+    class Error(Exception):
+        pass
+
+    class UsageError(Error):
+        pass
+
+    class CommError(Error):
+        pass
+
+
+class _WandbUtilNamespace:
+    @staticmethod
+    def generate_id(length: int = 8) -> str:
+        raw = hashlib.sha256(f"{time.time_ns()}-{os.getpid()}".encode("utf-8")).hexdigest()
+        return raw[: max(4, int(length))]
+
+
+class _WandbSdkNamespace:
+    Settings = Settings
+
+
+errors = _WandbErrorsNamespace()
+util = _WandbUtilNamespace()
+sdk = _WandbSdkNamespace()
+# Register synthetic submodules so `from wandb.sdk import ...` / `import wandb.errors` work
+def _register_submodules() -> None:
+    import sys as _sys
+
+    for sub_name, obj in (("errors", errors), ("util", util), ("sdk", sdk)):
+        for prefix in ("wandb", __name__):
+            full = f"{prefix}.{sub_name}"
+            if full not in _sys.modules:
+                mod = types.ModuleType(full)
+                for attr in dir(obj):
+                    if not attr.startswith("__"):
+                        setattr(mod, attr, getattr(obj, attr))
+                _sys.modules[full] = mod
+
+
+_register_submodules()
 
 
 class AttrDict(dict):
@@ -73,8 +135,20 @@ class AttrDict(dict):
         super().__setitem__(str(key), value)
         self._notify()
 
-    def update(self, *args: Any, **kwargs: Any) -> None:  # type: ignore[override]
-        super().update(*args, **kwargs)
+    def update(self, *args: Any, allow_val_change: Optional[bool] = None, **kwargs: Any) -> None:  # type: ignore[override]
+        # HuggingFace WandbCallback & Lightning WandbLogger pass `allow_val_change=True`;
+        # strip it so it never leaks into `config.json`.
+        _ = allow_val_change
+        if args:
+            first = args[0]
+            if isinstance(first, dict):
+                for k, v in first.items():
+                    super().__setitem__(str(k), v)
+            else:
+                for k, v in first:
+                    super().__setitem__(str(k), v)
+        for k, v in kwargs.items():
+            super().__setitem__(str(k), v)
         self._notify()
 
     def setdefaults(self, d: Dict[str, Any]) -> None:
@@ -115,10 +189,91 @@ class Table:
         return out
 
 
-class Image:
-    """Zero-dep replacement for `wandb.Image` wrapping a local PNG/SVG/JPG path."""
+class Histogram:
+    """Zero-dep replacement for `wandb.Histogram` (stores binned counts/edges JSONL)."""
 
-    def __init__(self, data_or_path: Any, caption: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        sequence: Optional[Iterable[Any]] = None,
+        np_histogram: Optional[Tuple[Sequence[Any], Sequence[Any]]] = None,
+        num_bins: int = 32,
+    ) -> None:
+        self.bins: List[float] = []
+        self.counts: List[int] = []
+        self.min: Optional[float] = None
+        self.max: Optional[float] = None
+        self.mean: Optional[float] = None
+        self.count: int = 0
+        if np_histogram is not None and len(np_histogram) == 2:
+            raw_c, raw_b = np_histogram
+            self.counts = [int(x) for x in raw_c][:_MAX_HIST_BINS]
+            self.bins = [float(x) for x in raw_b][: _MAX_HIST_BINS + 1]
+            self.count = sum(self.counts)
+            if self.bins:
+                self.min = min(self.bins)
+                self.max = max(self.bins)
+            return
+        vals: List[float] = []
+        if sequence is not None:
+            raw_seq = sequence.tolist() if hasattr(sequence, "tolist") and callable(sequence.tolist) else sequence
+            stack: List[Any] = [raw_seq]
+            while stack and len(vals) < 100000:
+                cur = stack.pop()
+                if isinstance(cur, (list, tuple)):
+                    stack.extend(cur)
+                else:
+                    fv = _safe_float(cur)
+                    if fv is not None:
+                        vals.append(fv)
+        if not vals:
+            return
+        nb = max(1, min(_MAX_HIST_BINS, int(num_bins)))
+        lo, hi = min(vals), max(vals)
+        self.min, self.max, self.count = lo, hi, len(vals)
+        self.mean = sum(vals) / float(len(vals))
+        if hi <= lo:
+            self.bins = [lo, hi + 1e-9]
+            self.counts = [len(vals)]
+            return
+        step_w = (hi - lo) / float(nb)
+        self.bins = [lo + i * step_w for i in range(nb + 1)]
+        self.counts = [0] * nb
+        for v in vals:
+            idx = int((v - lo) / step_w)
+            if idx >= nb:
+                idx = nb - 1
+            elif idx < 0:
+                idx = 0
+            self.counts[idx] += 1
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "bins": [round(x, 6) for x in self.bins],
+            "counts": list(self.counts),
+            "min": self.min,
+            "max": self.max,
+            "mean": round(self.mean, 6) if self.mean is not None else None,
+            "count": self.count,
+        }
+
+
+class Html:
+    """Zero-dep replacement for `wandb.Html` (sanitized/scrubbed HTML snippet)."""
+
+    def __init__(self, data: Union[str, Path], inject: bool = True) -> None:
+        _ = inject
+        if isinstance(data, Path) and data.is_file() and not is_reparse_or_symlink(data):
+            raw = data.read_text(encoding="utf-8", errors="replace")[:200000]
+        else:
+            raw = str(data or "")[:200000]
+        self.html = scrub_text(raw, cfg={}, redact_paths=False)
+
+
+class Image:
+    """Zero-dep replacement for `wandb.Image` wrapping paths, PIL images, Matplotlib figures, or arrays."""
+
+    def __init__(self, data_or_path: Any, caption: Optional[str] = None, **kwargs: Any) -> None:
+        _ = kwargs
         self.source = data_or_path
         self.caption = str(caption) if caption is not None else None
         self.path: Optional[Path] = None
@@ -126,6 +281,97 @@ class Image:
             p = Path(data_or_path)
             if p.is_file() and not is_reparse_or_symlink(p):
                 self.path = p
+
+    def materialize(self, dest_stem: Path) -> Optional[Path]:
+        """Copy path or duck-type save PIL Image (`.save`), Matplotlib figure (`.savefig`), or raw array."""
+        if self.path is not None:
+            try:
+                if self.path.stat().st_size > _MAX_VISUAL_BYTES:
+                    return None
+            except OSError:
+                return None
+            ext = self.path.suffix.lower() if self.path.suffix.lower() in (".png", ".svg", ".jpg", ".jpeg", ".webp") else ".png"
+            dest = dest_stem.with_suffix(ext)
+            try:
+                shutil.copy2(str(self.path), str(dest))
+                return dest
+            except OSError:
+                return None
+        src = self.source
+        if src is None:
+            return None
+        # Duck-typed Matplotlib Figure / Axes (`savefig`)
+        savefig = getattr(src, "savefig", None)
+        if not callable(savefig) and hasattr(src, "figure"):
+            savefig = getattr(getattr(src, "figure", None), "savefig", None)
+        if callable(savefig):
+            dest = dest_stem.with_suffix(".png")
+            try:
+                savefig(str(dest), format="png")
+                if dest.is_file() and dest.stat().st_size <= _MAX_VISUAL_BYTES:
+                    return dest
+            except Exception:  # noqa: BLE001
+                return None
+        # Duck-typed PIL.Image.Image (`save`)
+        save_fn = getattr(src, "save", None)
+        if callable(save_fn):
+            dest = dest_stem.with_suffix(".png")
+            try:
+                save_fn(str(dest))
+                if dest.is_file() and dest.stat().st_size <= _MAX_VISUAL_BYTES:
+                    return dest
+            except Exception:  # noqa: BLE001
+                return None
+        # Pure-stdlib minimal uncompressed PNG fallback for 2D/3D numeric list/ndarray
+        tolist = getattr(src, "tolist", None)
+        arr = tolist() if callable(tolist) else (src if isinstance(src, list) else None)
+        if isinstance(arr, list) and arr and isinstance(arr[0], list):
+            dest = dest_stem.with_suffix(".png")
+            if _write_minimal_png(arr, dest):
+                return dest
+        return None
+
+
+def _write_minimal_png(rows: List[Any], dest: Path) -> bool:
+    """Write a pure-stdlib PNG from a 2D grayscale or 3D RGB(A) numeric matrix (zero deps)."""
+    import struct
+    import zlib
+
+    h = len(rows)
+    w = len(rows[0]) if h and isinstance(rows[0], list) else 0
+    if h <= 0 or w <= 0 or h > 2048 or w > 2048:
+        return False
+    first = rows[0][0]
+    channels = len(first) if isinstance(first, (list, tuple)) else 1
+    if channels not in (1, 3, 4):
+        return False
+    color_type = {1: 0, 3: 2, 4: 6}[channels]
+    raw = bytearray()
+    for r in rows:
+        if not isinstance(r, list) or len(r) != w:
+            return False
+        raw.append(0)
+        for px in r:
+            comps = px if isinstance(px, (list, tuple)) else (px,)
+            if len(comps) != channels:
+                return False
+            for c in comps:
+                fv = _safe_float(c)
+                if fv is None:
+                    fv = 0.0
+                iv = int(round(fv * 255.0)) if (0.0 <= fv <= 1.0 and isinstance(c, float)) else int(round(fv))
+                raw.append(max(0, min(255, iv)))
+    def _chunk(ctype: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", zlib.crc32(ctype + data) & 0xFFFFFFFF)
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, color_type, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + _chunk(b"IEND", b"")
+    if len(png) > _MAX_VISUAL_BYTES:
+        return False
+    try:
+        dest.write_bytes(png)
+        return True
+    except OSError:
+        return False
 
 
 class Artifact:
@@ -307,8 +553,10 @@ class WandbRun:
         notes: Optional[str] = None,
         group: Optional[str] = None,
         metric: Optional[str] = None,
+        **kwargs: Any,
     ) -> None:
         self.project = str(project or "default")
+        self.entity = str(kwargs.get("entity") or "local")
         self.name = str(name or id or f"run-{int(time.time())}")
         self.id = str(id or _SAFE_NAME_RE.sub("-", self.name).strip("-") or f"run-{int(time.time())}")
         self.tags: Tuple[str, ...] = tuple(str(t) for t in (tags or ()))
@@ -316,6 +564,7 @@ class WandbRun:
         self.group = str(group or "")
         self.mode = str(mode or "offline").lower()
         self.disabled = self.mode == "disabled"
+        self.settings = kwargs.get("settings") if isinstance(kwargs.get("settings"), Settings) else Settings(mode=self.mode)
         self._step = 0
         self._finished = False
         self._defined_metrics: Dict[str, Dict[str, Any]] = {}
@@ -338,6 +587,7 @@ class WandbRun:
             ts_tag = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
             slug = _SAFE_NAME_RE.sub("-", self.id).strip("-")[:48] or "run"
             self.dir = root_base / "runs" / f"{ts_tag}-{slug}"
+        self.url = f"file://{self.dir.as_posix()}"
 
         self._rl: Any = None
         if not self.disabled:
@@ -451,22 +701,60 @@ class WandbRun:
                 fh.write(json.dumps(row, sort_keys=True) + "\n")
 
     def _handle_image(self, key: str, img: Image, step: int) -> None:
-        if self.disabled or img.path is None:
-            return
-        try:
-            if img.path.stat().st_size > _MAX_VISUAL_BYTES:
-                return
-        except OSError:
+        if self.disabled:
             return
         vdir = self.dir / "visual_artifacts"
         vdir.mkdir(parents=True, exist_ok=True)
         safe_k = _SAFE_NAME_RE.sub("_", str(key)).strip("_") or "image"
-        ext = img.path.suffix.lower() if img.path.suffix.lower() in (".png", ".svg", ".jpg", ".jpeg", ".webp") else ".png"
-        dest = vdir / f"{safe_k}_step_{step}{ext}"
-        try:
-            shutil.copy2(str(img.path), str(dest))
-        except OSError:
+        img.materialize(vdir / f"{safe_k}_step_{step}")
+
+    def _handle_histogram(self, key: str, hist: Histogram, step: int) -> None:
+        if self.disabled or not hist.bins:
             return
+        hdir = self.dir / "histograms"
+        hdir.mkdir(parents=True, exist_ok=True)
+        safe_k = _SAFE_NAME_RE.sub("_", str(key)).strip("_") or "hist"
+        rec = {"step": step, "key": str(key), **hist.to_dict()}
+        try:
+            with open(hdir / f"{safe_k}.jsonl", "a", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(rec, sort_keys=True) + "\n")
+        except OSError:
+            pass
+
+    def _handle_html(self, key: str, html_obj: Html, step: int) -> None:
+        if self.disabled:
+            return
+        hdir = self.dir / "html_artifacts"
+        hdir.mkdir(parents=True, exist_ok=True)
+        safe_k = _SAFE_NAME_RE.sub("_", str(key)).strip("_") or "html"
+        try:
+            (hdir / f"{safe_k}_step_{step}.html").write_text(html_obj.html, encoding="utf-8")
+        except OSError:
+            pass
+
+    def _flatten_metrics(self, prefix: str, obj: Dict[str, Any], out: Dict[str, Any], depth: int = 0) -> None:
+        if depth > 6:
+            return
+        for k, v in obj.items():
+            full_k = f"{prefix}/{k}" if prefix else str(k)
+            if isinstance(v, Table):
+                self._handle_table(full_k, v, self._step)
+            elif isinstance(v, Image):
+                self._handle_image(full_k, v, self._step)
+            elif isinstance(v, Histogram):
+                self._handle_histogram(full_k, v, self._step)
+            elif isinstance(v, Html):
+                self._handle_html(full_k, v, self._step)
+            elif isinstance(v, dict):
+                if depth == 0 and full_k in _RESERVED_STRUCTURED_KEYS:
+                    out[full_k] = scrub_obj(v, cfg={}, redact_paths=False)
+                else:
+                    self._flatten_metrics(full_k, v, out, depth + 1)
+            else:
+                fv = _safe_float(v)
+                if fv is not None:
+                    out[full_k] = fv
+                    super(AttrDict, self.summary).__setitem__(full_k, fv)
 
     def log(self, data: Dict[str, Any], step: Optional[int] = None, commit: bool = True) -> None:
         if self.disabled or not isinstance(data, dict):
@@ -483,21 +771,7 @@ class WandbRun:
         payload = dict(self._pending_log)
         self._pending_log.clear()
         clean_metrics: Dict[str, Any] = {}
-        for k, v in payload.items():
-            ks = str(k)
-            if isinstance(v, Table):
-                self._handle_table(ks, v, self._step)
-                continue
-            if isinstance(v, Image):
-                self._handle_image(ks, v, self._step)
-                continue
-            if isinstance(v, dict) and ks in ("timing_split", "moe", "layers", "attn", "logits", "quant", "fp8", "fp4", "nvfp4", "rlvr", "rl"):
-                clean_metrics[ks] = scrub_obj(v, cfg={}, redact_paths=False)
-                continue
-            fv = _safe_float(v)
-            if fv is not None:
-                clean_metrics[ks] = fv
-                super(AttrDict, self.summary).__setitem__(ks, fv)
+        self._flatten_metrics("", payload, clean_metrics, 0)
 
         if self._rl is not None and clean_metrics:
             self._rl.log(self._step, **clean_metrics)
@@ -506,6 +780,28 @@ class WandbRun:
                 self._probe.step(self._step, log=True)
             except Exception:  # noqa: BLE001
                 pass
+
+    def use_artifact(self, artifact_or_name: Union[Artifact, str], type: Optional[str] = None, aliases: Optional[Sequence[str]] = None) -> Artifact:  # noqa: A002
+        """Record an artifact dependency in `artifacts_used.jsonl` and return a lightweight Artifact handle."""
+        if isinstance(artifact_or_name, Artifact):
+            art = artifact_or_name
+        else:
+            art = Artifact(str(artifact_or_name), type=type or "dataset")
+        rec = {
+            "run_id": self.dir.name,
+            "step": self._step,
+            "name": art.name,
+            "type": art.type,
+            "aliases": [str(a) for a in (aliases or ())],
+            "recorded_at": iso_now(),
+        }
+        if not self.disabled:
+            try:
+                with open(self.dir / "artifacts_used.jsonl", "a", encoding="utf-8", newline="\n") as fh:
+                    fh.write(json.dumps(rec, sort_keys=True) + "\n")
+            except OSError:
+                pass
+        return art
 
     def alert(self, title: str, text: str, level: str = "INFO", **kwargs: Any) -> Dict[str, Any]:
         rec = {
@@ -605,7 +901,7 @@ class WandbRun:
     def __enter__(self) -> "WandbRun":
         return self
 
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Literal[False]:
         self.finish(exit_code=0 if exc_type is None else 1)
         return False
 
@@ -649,6 +945,7 @@ def init(
             notes=notes,
             group=group,
             metric=metric,
+            **kwargs,
         )
         run = new_run
         globals()["config"] = new_run.config
@@ -691,18 +988,57 @@ def log_artifact(artifact_or_path: Union[Artifact, str, Path], **kwargs: Any) ->
     return run.log_artifact(artifact_or_path, **kwargs)
 
 
+def use_artifact(artifact_or_name: Union[Artifact, str], **kwargs: Any) -> Artifact:
+    if run is None:
+        return Artifact(str(artifact_or_name), type=str(kwargs.get("type") or "dataset"))
+    return run.use_artifact(artifact_or_name, **kwargs)
+
+
+def sweep(sweep_config: Dict[str, Any], project: Optional[str] = None, entity: Optional[str] = None, root: Optional[Union[str, Path]] = None) -> str:
+    """Create a local WAL-SQLite backed sweep compatible with `wandb.sweep(config)`."""
+    _ = entity
+    from .sweep import create_sweep
+
+    base = Path(root).resolve() if root else Path.cwd().resolve()
+    res = create_sweep(base, sweep_config, name=project or str(sweep_config.get("name") or "wandb-sweep"))
+    return str(res["sweep_id"])
+
+
+def agent(
+    sweep_id: str,
+    function: Optional[Callable[[], Any]] = None,
+    count: Optional[int] = None,
+    project: Optional[str] = None,
+    entity: Optional[str] = None,
+    root: Optional[Union[str, Path]] = None,
+) -> Dict[str, Any]:
+    """Execute trials for a local sweep compatible with `wandb.agent(sweep_id, function, count)`."""
+    _ = (project, entity)
+    from .sweep import run_sweep_agent
+
+    base = Path(root).resolve() if root else Path.cwd().resolve()
+    return run_sweep_agent(base, sweep_id, function=function, count=count)
+
+
 def finish(exit_code: Optional[int] = 0, quiet: Optional[bool] = None) -> None:
     if run is not None:
         run.finish(exit_code=exit_code, quiet=quiet)
 
 
 __all__ = [
+    "__version__",
     "SCHEMA_WANDB_ARTIFACT",
     "AttrDict",
     "Artifact",
+    "Histogram",
+    "Html",
     "Image",
+    "Settings",
     "Table",
     "WandbRun",
+    "errors",
+    "sdk",
+    "util",
     "run",
     "config",
     "summary",
@@ -714,5 +1050,8 @@ __all__ = [
     "alert",
     "save",
     "log_artifact",
+    "use_artifact",
+    "sweep",
+    "agent",
     "finish",
 ]

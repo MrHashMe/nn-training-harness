@@ -390,7 +390,7 @@ def single_column_leak_audit(
     y_floats: List[Optional[float]] = []
     numeric_y_count = 0
     for v in raw_y:
-        if _is_missing_val(v):
+        if _is_missing_val(v) or v is None:
             y_floats.append(None)
             continue
         try:
@@ -429,7 +429,7 @@ def single_column_leak_audit(
         ys_str_idx: List[int] = []
         for idx, d in enumerate(dicts):
             val = d.get(col)
-            if _is_missing_val(val) or _is_missing_val(raw_y[idx]):
+            if _is_missing_val(val) or val is None or _is_missing_val(raw_y[idx]):
                 continue
             xs_str.append(str(val).strip())
             ys_str_idx.append(idx)
@@ -486,18 +486,26 @@ def single_column_leak_audit(
                         flagged.append({"column": col, "metric": "cramers_v", "value": r_cv, "threshold": cramers_v_threshold})
         else:  # regression
             if is_num_col:
-                pairs_xy = [(x, y_floats[i]) for x, i in zip(xs_num, ys_idx) if y_floats[i] is not None]
+                pairs_xy: List[Tuple[float, float]] = []
+                for x, i in zip(xs_num, ys_idx):
+                    yi = y_floats[i]
+                    if yi is not None:
+                        pairs_xy.append((x, float(yi)))
                 if len(pairs_xy) >= 10:
-                    r2 = _pearson_r2([p[0] for p in pairs_xy], [float(p[1]) for p in pairs_xy])
+                    r2 = _pearson_r2([p[0] for p in pairs_xy], [p[1] for p in pairs_xy])
                     if r2 is not None:
                         r_r2 = round(r2, 4)
                         column_scores[col] = {"metric": "r2", "value": r_r2, "threshold": r2_threshold}
                         if r2 >= r2_threshold:
                             flagged.append({"column": col, "metric": "r2", "value": r_r2, "threshold": r2_threshold})
             elif len(xs_str) >= 10:
-                pairs_cy = [(x, y_floats[i]) for x, i in zip(xs_str, ys_str_idx) if y_floats[i] is not None]
+                pairs_cy: List[Tuple[str, float]] = []
+                for xc, i in zip(xs_str, ys_str_idx):
+                    yi = y_floats[i]
+                    if yi is not None:
+                        pairs_cy.append((xc, float(yi)))
                 if len(pairs_cy) >= 10:
-                    eta2 = _anova_eta2([p[0] for p in pairs_cy], [float(p[1]) for p in pairs_cy])
+                    eta2 = _anova_eta2([p[0] for p in pairs_cy], [p[1] for p in pairs_cy])
                     if eta2 is not None:
                         r_e2 = round(eta2, 4)
                         column_scores[col] = {"metric": "eta2", "value": r_e2, "threshold": r2_threshold}
@@ -735,9 +743,9 @@ def heldout_label_perturbation_test(
                 .replace("{out}", str(out_path))
                 for tok in cmd_template
             ]
-            r = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, timeout=timeout_s)
-            if r.returncode != 0:
-                return {"ok": False, "error": f"label-leak command exited {r.returncode}: {(r.stderr or r.stdout)[:300]}"}
+            proc = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, timeout=timeout_s)
+            if proc.returncode != 0:
+                return {"ok": False, "error": f"label-leak command exited {proc.returncode}: {(proc.stderr or proc.stdout)[:300]}"}
             if not out_path.is_file():
                 return {"ok": False, "error": f"label-leak command did not write {{out}} ({out_path})"}
 
@@ -840,9 +848,9 @@ def heldout_feature_perturbation_test(
                 .replace("{out}", str(out_path))
                 for tok in cmd_template
             ]
-            r = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, timeout=timeout_s)
-            if r.returncode != 0:
-                return {"ok": False, "error": f"feature-leak command exited {r.returncode}: {(r.stderr or r.stdout)[:300]}"}
+            proc = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, timeout=timeout_s)
+            if proc.returncode != 0:
+                return {"ok": False, "error": f"feature-leak command exited {proc.returncode}: {(proc.stderr or proc.stdout)[:300]}"}
             if not out_path.is_file():
                 return {"ok": False, "error": f"feature-leak command did not write {{out}} ({out_path})"}
 
@@ -1076,7 +1084,7 @@ def covariate_shift_audit(
         n_non_miss = 0
         for r in all_rows:
             v = r.get(col)
-            if _is_missing_val(v):
+            if _is_missing_val(v) or v is None:
                 num_vals.append(None)
                 continue
             n_non_miss += 1

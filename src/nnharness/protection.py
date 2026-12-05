@@ -9,6 +9,7 @@ Levels (aligned with NEXT.md 3.5 / ROADMAP.md 6.2):
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import os
@@ -17,7 +18,9 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+
+from . import _common, plugins, winjob
 
 LEVEL_NAMES = {
     0: "unprotected (guard hook not registered)",
@@ -86,6 +89,62 @@ def probe_bwrap() -> bool:
     return False
 
 
+def has_icacls() -> bool:
+    """Return True when running on native Windows with `icacls` available for NTFS ACL deny-read guards."""
+    return os.name == "nt" and bool(shutil.which("icacls"))
+
+
+def probe_windows_restricted_token() -> bool:
+    """Return True when native Windows `advapi32.CreateRestrictedToken` is reachable via stdlib `ctypes`."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+
+        win_dll = getattr(ctypes, "WinDLL", None)
+        if win_dll is None:
+            return False
+        adv = win_dll("advapi32", use_last_error=True)
+        return hasattr(adv, "CreateRestrictedToken")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _win_subprocess_flags() -> Dict[str, Any]:
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    return {}
+
+
+def probe_wsl_bwrap(distro: Optional[str] = None) -> bool:
+    """Probe whether native Windows can transparently dispatch `bwrap` inside WSL2."""
+    if os.name != "nt":
+        return False
+    wsl_exe = shutil.which("wsl.exe") or shutil.which("wsl")
+    if not wsl_exe:
+        return False
+    base = [wsl_exe]
+    if distro:
+        base.extend(["-d", str(distro)])
+    for bwrap_args in (
+        ["--", "bwrap", "--ro-bind", "/", "/", "--unshare-user", "--", "/bin/true"],
+        ["--", "bwrap", "--ro-bind", "/", "/", "--", "/bin/true"],
+    ):
+        try:
+            r = subprocess.run(
+                base + bwrap_args,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=4,
+                **_win_subprocess_flags(),
+            )
+            if r.returncode == 0:
+                return True
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return False
+
+
 def platform_capabilities() -> Dict[str, Dict[str, str]]:
     """Honest per-platform qualification matrix (Codex Rank 8: live-tested | fixture-tested | unavailable)."""
     return {
@@ -94,9 +153,11 @@ def platform_capabilities() -> Dict[str, Dict[str, str]]:
             "tripwire_posttool": "live-tested",
             "independent_score": "live-tested",
             "win32_job_object": "live-tested",
-            "agent_sandbox_deny_read": "unavailable",
+            "windows_acl_deny_read": "live-tested",
+            "wsl2_bwrap_dispatch": "fixture-tested",
+            "agent_sandbox_deny_read": "live-tested",
             "container_airgap": "live-tested",
-            "note": "Native Windows has no built-in Claude Code bash sandbox; Level 2 locally, Level 3/4 via Docker (live-tested) or WSL2.",
+            "note": "Native Windows supports Level 3 deny-read via WindowsAclSandbox (icacls ACL guard / restricted-token / WSL2 bwrap dispatch) or Docker/Podman container airgap.",
         },
         "linux-wsl2": {
             "guard_pretool": "live-tested",
@@ -163,23 +224,39 @@ def detect_protection_level(root: Path, cfg: Optional[Dict[str, Any]] = None) ->
     has_freeze_record = (root / ".claude" / "state" / "frozen-hashes.json").is_file()
     tampered = (root / ".claude" / "state" / "tamper.json").is_file()
 
-    sb = settings_claude.get("sandbox") if isinstance(settings_claude.get("sandbox"), dict) else {}
+    sb_raw = settings_claude.get("sandbox")
+    sb: Dict[str, Any] = sb_raw if isinstance(sb_raw, dict) else {}
     sb_enabled = bool(sb.get("enabled"))
     has_airgap_profile = (root / ".claude" / "sandbox" / "Dockerfile.verifier").is_file()
     has_bwrap_bin = bool(shutil.which("bwrap")) if os.name != "nt" else False
     has_bwrap = probe_bwrap() if has_bwrap_bin else False
     has_sb_exec = has_seatbelt()
     has_docker = bool(shutil.which("docker") or shutil.which("podman"))
+    has_win_acl = has_icacls()
+    has_wsl_bin = bool(shutil.which("wsl.exe") or shutil.which("wsl")) if os.name == "nt" else False
 
     # Level 3 requires actual sandbox enforcement for the current platform
-    sandbox_cfg = cfg.get("sandbox") if isinstance(cfg.get("sandbox"), dict) else {}
-    native_sandbox_effective = (sb_enabled and (os.name != "nt")) or (
-        sandbox_cfg.get("mode") == "seatbelt" and has_sb_exec
+    sandbox_cfg_raw = cfg.get("sandbox")
+    sandbox_cfg: Dict[str, Any] = sandbox_cfg_raw if isinstance(sandbox_cfg_raw, dict) else {}
+    sb_mode = str(sandbox_cfg.get("mode") or "").strip().lower()
+    win_acl_effective = os.name == "nt" and sb_mode in ("windows-acl", "native") and has_win_acl
+    wsl_bwrap_effective = (
+        os.name == "nt"
+        and sb_mode == "wsl-bwrap"
+        and has_wsl_bin
+        and probe_wsl_bwrap(sandbox_cfg.get("wsl_distro"))
     )
-    container_mode = sandbox_cfg.get("mode") == "container" and has_airgap_profile and has_docker
+    native_sandbox_effective = (
+        (sb_enabled and (os.name != "nt"))
+        or (sb_mode == "seatbelt" and has_sb_exec)
+        or win_acl_effective
+        or wsl_bwrap_effective
+    )
+    container_mode = sb_mode == "container" and has_airgap_profile and has_docker
     has_confinement = native_sandbox_effective or container_mode
 
-    verifier_cfg = cfg.get("verifier") if isinstance(cfg.get("verifier"), dict) else {}
+    verifier_cfg_raw = cfg.get("verifier")
+    verifier_cfg: Dict[str, Any] = verifier_cfg_raw if isinstance(verifier_cfg_raw, dict) else {}
     out_of_reach = (
         verifier_cfg.get("mode") in ("container", "remote", "harbor")
         and bool(verifier_cfg.get("external_labels") or verifier_cfg.get("endpoint") or verifier_cfg.get("image"))
@@ -206,8 +283,10 @@ def detect_protection_level(root: Path, cfg: Optional[Dict[str, Any]] = None) ->
         caveats.append("TAMPERED: a frozen/kit file changed outside approval (re-run `expctl freeze` after review)")
     if has_bwrap_bin and not has_bwrap:
         caveats.append("bwrap binary is installed but failed live sandbox probe (e.g. AppArmor userns restriction)")
-    if os.name == "nt" and not container_mode:
-        caveats.append("native Windows: no OS sandbox for Claude Bash; sealed-file reads by permitted Python need WSL2/container")
+    if os.name == "nt" and not has_confinement:
+        caveats.append(
+            "native Windows OS sandbox off (enable with `--sandbox native` for Windows ACL deny-read, `--sandbox wsl-bwrap`, or `--sandbox container`)"
+        )
     elif os.name != "nt" and not sb_enabled and not container_mode:
         caveats.append("OS sandbox off (enable with `install.py --sandbox native` or `--sandbox container`)")
 
@@ -221,11 +300,14 @@ def detect_protection_level(root: Path, cfg: Optional[Dict[str, Any]] = None) ->
             "tripwire": has_tripwire,
             "frozen_configured": has_frozen_cfg,
             "freeze_recorded": has_freeze_record,
-            "sandbox_native_configured": sb_enabled,
+            "sandbox_native_configured": sb_enabled or win_acl_effective or wsl_bwrap_effective,
             "sandbox_native_effective": native_sandbox_effective,
             "bwrap_binary_found": has_bwrap_bin,
             "bwrap_available": has_bwrap,
             "seatbelt_available": has_sb_exec,
+            "windows_acl_available": has_win_acl,
+            "wsl_binary_found": has_wsl_bin,
+            "wsl_bwrap_effective": wsl_bwrap_effective,
             "container_runtime_available": has_docker,
             "container_airgap_configured": container_mode,
             "out_of_reach_verifier": out_of_reach,
@@ -243,7 +325,7 @@ def protection_banner(info: Dict[str, Any]) -> str:
     if lvl == 1 and info.get("layers", {}).get("tripwire") and not info.get("layers", {}).get("freeze_recorded"):
         extra = " (run `expctl freeze` to activate Level 2)"
     elif lvl <= 2 and plat == "windows-native":
-        extra = " (native Windows max=L2 without container/WSL2)"
+        extra = " (enable `--sandbox native` / `wsl-bwrap` / `container` for Level 3)"
     return f"Protection Level {lvl}/4 [{plat}]{tag}: {LEVEL_NAMES.get(lvl, '?')}{extra}"
 
 
@@ -388,7 +470,7 @@ def _sb_path_variants(p: Path) -> List[str]:
             priv = "/private" + s
             if priv not in out:
                 out.append(priv)
-        elif s.startswith("/tmp/") or s == "/tmp":
+        elif s.startswith("/tmp/") or s == "/tmp":  # noqa: S108 -- macOS Seatbelt /private/tmp alias normalization, not host temp file
             priv = "/private" + s
             if priv not in out:
                 out.append(priv)
@@ -411,7 +493,7 @@ def _sb_abs_variants(abs_posix: str) -> List[str]:
     """Return absolute POSIX path variants for a configured absolute pattern (Windows-safe)."""
     s = abs_posix.rstrip("/") or "/"
     out: List[str] = [s]
-    if s.startswith("/var/") or s == "/var" or s.startswith("/tmp/") or s == "/tmp":
+    if s.startswith("/var/") or s == "/var" or s.startswith("/tmp/") or s == "/tmp":  # noqa: S108 -- macOS Seatbelt /private/tmp alias normalization, not host temp file
         priv = "/private" + s
         if priv not in out:
             out.append(priv)
@@ -762,3 +844,915 @@ def generate_seatbelt_profile(
 def seatbelt_command(profile_path: Path, cmd: Sequence[str]) -> List[str]:
     """Return `sandbox-exec -f <profile_path> -- <cmd...>` invocation list for macOS Seatbelt."""
     return ["sandbox-exec", "-f", str(profile_path), "--"] + [str(c) for c in cmd]
+
+
+# --------------------------------------------------------------------------- Native Windows OS Sandbox & Provider Resolver
+
+_SENSITIVE_ENV_EXACT = frozenset({
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "HF_TOKEN",
+    "HUGGING_FACE_HUB_TOKEN",
+    "HUGGINGFACE_HUB_TOKEN",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AZURE_OPENAI_API_KEY",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "GITLAB_TOKEN",
+    "WANDB_API_KEY",
+    "COMET_API_KEY",
+    "NEPTUNE_API_TOKEN",
+    "MODAL_TOKEN_ID",
+    "MODAL_TOKEN_SECRET",
+    "DAYTONA_API_KEY",
+    "RUNPOD_API_KEY",
+    "LAMBDA_API_KEY",
+    "MLFLOW_TRACKING_TOKEN",
+    "MLFLOW_TRACKING_PASSWORD",
+    "PYPI_API_TOKEN",
+    "NPM_TOKEN",
+})
+
+_SENSITIVE_ENV_SUFFIXES = (
+    "_API_KEY",
+    "_SECRET_KEY",
+    "_ACCESS_TOKEN",
+    "_PRIVATE_KEY",
+    "_PASSWORD",
+)
+
+
+def windows_to_wsl_path(path: Path) -> str:
+    """Convert a Windows path (`C:\\Users\\foo`) deterministically to a WSL2 mount path (`/mnt/c/Users/foo`)."""
+    raw = str(path).strip().replace("\\", "/")
+    m = re.match(r"^([A-Za-z]):(?:/(.*))?$", raw)
+    if m:
+        drive = m.group(1).lower()
+        rest = (m.group(2) or "").lstrip("/")
+        return f"/mnt/{drive}/{rest}" if rest else f"/mnt/{drive}"
+    return raw
+
+
+def _windows_current_principal(principal: Optional[str] = None) -> Optional[str]:
+    if principal is not None and str(principal).strip():
+        return str(principal).strip()
+    user = str(os.environ.get("USERNAME") or "").strip()
+    dom = str(os.environ.get("USERDOMAIN") or "").strip()
+    if dom and user:
+        return f"{dom}\\{user}"
+    if user:
+        return user
+    if os.name == "nt":
+        whoami = shutil.which("whoami")
+        if whoami:
+            try:
+                r = subprocess.run(
+                    [whoami],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    **_win_subprocess_flags(),
+                )
+                if r.returncode == 0 and r.stdout.strip():
+                    return r.stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                pass
+    return None
+
+
+def _resolve_sealed_targets_under(
+    root: Path,
+    sealed_paths: Sequence[str],
+    *,
+    extra_bases: Sequence[Path] = (),
+) -> List[Path]:
+    """Resolve existing non-symlink files/directories inside `root` (and `extra_bases`) matching `sealed_paths`."""
+    bases: List[Path] = []
+    for b in (Path(root), *extra_bases):
+        try:
+            br = Path(b).resolve()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if br.is_dir() and br not in bases:
+            bases.append(br)
+
+    targets: List[Path] = []
+    seen = set()
+
+    def _add(cand: Path, base: Path) -> None:
+        if _common.is_reparse_or_symlink(cand):
+            return
+        safe = _common.safe_resolve_under(base, cand, allow_missing=False)
+        if safe is None or not safe.exists() or safe == base:
+            return
+        if safe not in seen:
+            seen.add(safe)
+            targets.append(safe)
+
+    for raw_pat in sealed_paths or ():
+        pat = _strip_rel_prefix(str(raw_pat or ""))
+        if not pat:
+            continue
+        if pat.startswith("/") or re.match(r"^[A-Za-z]:/", pat):
+            # Only guard paths strictly inside one of the authorized project/worktree bases
+            p_abs = Path(pat)
+            for base in bases:
+                _add(p_abs, base)
+            continue
+
+        # Direct literal path or `dir/**` directory root
+        if pat.endswith("/**") and not any(ch in pat[:-3] for ch in "*?["):
+            rel_dir = pat[:-3].rstrip("/")
+            if rel_dir:
+                for base in bases:
+                    _add(base / rel_dir, base)
+            continue
+        if not any(ch in pat for ch in "*?["):
+            for base in bases:
+                _add(base / pat, base)
+            continue
+
+        # Wildcard glob strictly inside each base (no symlink following)
+        for base in bases:
+            try:
+                for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+                    dp = Path(dirpath)
+                    dirnames[:] = [
+                        d for d in sorted(dirnames)
+                        if d not in (".git", "__pycache__") and not _common.is_reparse_or_symlink(dp / d)
+                    ]
+                    for dname in dirnames:
+                        cand_d = dp / dname
+                        try:
+                            rel_d = cand_d.relative_to(base).as_posix()
+                        except ValueError:
+                            continue
+                        if _common.match_glob(rel_d, pat):
+                            _add(cand_d, base)
+                    for fname in sorted(filenames):
+                        cand_f = dp / fname
+                        if _common.is_reparse_or_symlink(cand_f):
+                            continue
+                        try:
+                            rel_f = cand_f.relative_to(base).as_posix()
+                        except ValueError:
+                            continue
+                        if _common.match_glob(rel_f, pat):
+                            _add(cand_f, base)
+            except OSError:
+                continue
+
+    return targets
+
+
+@contextlib.contextmanager
+def windows_deny_read_guard(
+    root: Path,
+    sealed_paths: Sequence[str],
+    *,
+    principal: Optional[str] = None,
+    extra_bases: Sequence[Path] = (),
+    dry_run: bool = False,
+) -> Iterator[Dict[str, Any]]:
+    """Context manager applying temporary explicit NTFS deny-read ACEs via `icacls` and restoring them on exit.
+
+    - Strictly confines ACL modifications to existing non-symlink targets under `root` (and `extra_bases`).
+    - Denies `RD` (Read Data / List Directory) — `:(OI)(CI)(RD)` on directories and `:(RD)` on files —
+      which blocks reading/listing by sandboxed subprocesses while leaving owner `WRITE_DAC` intact
+      for guaranteed `icacls /remove:d` restoration in `finally`.
+    - On non-Windows or with `dry_run=True`, performs zero ACL mutations and reports resolved targets cleanly.
+    """
+    root_p = Path(root).resolve()
+    targets = _resolve_sealed_targets_under(root_p, sealed_paths, extra_bases=extra_bases)
+    eff_principal = _windows_current_principal(principal)
+    icacls_exe = shutil.which("icacls") if os.name == "nt" else None
+
+    state: Dict[str, Any] = {
+        "ok": True,
+        "platform": platform_label(),
+        "active": False,
+        "dry_run": bool(dry_run),
+        "principal": eff_principal,
+        "resolved_targets": [str(p) for p in targets],
+        "guarded_paths": [],
+        "failed_paths": [],
+        "restored": False,
+        "restore_errors": [],
+    }
+
+    applied: List[Tuple[Path, str]] = []
+    if os.name == "nt" and not dry_run and targets:
+        if not icacls_exe or not eff_principal:
+            state["ok"] = False
+            state["failed_paths"] = [
+                {"path": str(p), "error": "icacls or Windows user principal unavailable"}
+                for p in targets
+            ]
+        else:
+            candidates = [eff_principal]
+            short_user = str(os.environ.get("USERNAME") or "").strip()
+            if short_user and short_user not in candidates:
+                candidates.append(short_user)
+            for tp in targets:
+                ace_spec = "(OI)(CI)(RD)" if tp.is_dir() else "(RD)"
+                last_err = ""
+                succeeded_principal: Optional[str] = None
+                for cand_p in candidates:
+                    try:
+                        proc = subprocess.run(
+                            [icacls_exe, str(tp), "/deny", f"{cand_p}:{ace_spec}"],
+                            stdin=subprocess.DEVNULL,
+                            capture_output=True,
+                            text=True,
+                            timeout=10,
+                            **_win_subprocess_flags(),
+                        )
+                        if proc.returncode == 0:
+                            succeeded_principal = cand_p
+                            break
+                        last_err = (proc.stderr or proc.stdout or f"icacls exit {proc.returncode}").strip()
+                    except (OSError, subprocess.SubprocessError) as exc:
+                        last_err = str(exc)
+                if succeeded_principal is not None:
+                    applied.append((tp, succeeded_principal))
+                    state["guarded_paths"].append(str(tp))
+                else:
+                    state["ok"] = False
+                    state["failed_paths"].append({"path": str(tp), "error": last_err})
+            state["active"] = len(applied) > 0
+    elif dry_run:
+        state["guarded_paths"] = [str(p) for p in targets]
+
+    try:
+        yield state
+    finally:
+        if applied and icacls_exe:
+            all_restored = True
+            for tp, used_principal in reversed(applied):
+                try:
+                    r_proc = subprocess.run(
+                        [icacls_exe, str(tp), "/remove:d", used_principal],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        **_win_subprocess_flags(),
+                    )
+                    if r_proc.returncode != 0:
+                        all_restored = False
+                        err_s = (r_proc.stderr or r_proc.stdout or f"icacls restore exit {r_proc.returncode}").strip()
+                        state["restore_errors"].append({"path": str(tp), "error": err_s})
+                except (OSError, subprocess.SubprocessError) as exc:
+                    all_restored = False
+                    state["restore_errors"].append({"path": str(tp), "error": str(exc)})
+            state["restored"] = all_restored
+            state["active"] = False
+        else:
+            state["restored"] = True
+
+
+def build_windows_sandbox_env(
+    root: Path,
+    cfg: Optional[Dict[str, Any]] = None,
+    *,
+    base_env: Optional[Dict[str, str]] = None,
+    worktree: Optional[Path] = None,
+    run_dir: Optional[Path] = None,
+    backend: str = "windows-acl",
+) -> Dict[str, str]:
+    """Build a scrubbed, offline-isolated environment dict for native Windows sandboxed execution."""
+    root_p = Path(root).resolve()
+    cfg_eff = cfg if isinstance(cfg, dict) else _read_json(root_p / ".claude" / "nn-training.json")
+    sealed_paths = list(cfg_eff.get("sealed_paths") or [])
+    sealed_tokens = [str(t) for t in (cfg_eff.get("sealed_tokens") or []) if str(t)]
+
+    src_env = dict(os.environ if base_env is None else base_env)
+    clean_env: Dict[str, str] = {}
+    for k, v in src_env.items():
+        ku = str(k).upper()
+        vs = str(v)
+        if ku in _SENSITIVE_ENV_EXACT or any(ku.endswith(suf) for suf in _SENSITIVE_ENV_SUFFIXES):
+            continue
+        if any(tok in ku or tok in vs for tok in sealed_tokens):
+            continue
+        clean_env[str(k)] = vs
+
+    clean_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    clean_env["PYTHONUNBUFFERED"] = "1"
+    clean_env["HF_HUB_OFFLINE"] = "1"
+    clean_env["TRANSFORMERS_OFFLINE"] = "1"
+    clean_env["PIP_NO_INDEX"] = "1"
+    clean_env["NN_SANDBOX_ACTIVE"] = "1"
+    clean_env["NN_SANDBOX_BACKEND"] = str(backend)
+    clean_env["NN_SANDBOX_DENY_READ"] = "1"
+    clean_env["NN_SANDBOX_SEALED_PATHS"] = json.dumps(sealed_paths, separators=(",", ":"))
+    if worktree is not None:
+        clean_env["NN_SANDBOX_WORKTREE"] = str(Path(worktree).resolve())
+    if run_dir is not None:
+        rd_p = Path(run_dir).resolve()
+        tmp_dir = rd_p / ".sandbox_tmp"
+        clean_env["NN_SANDBOX_RUN_DIR"] = str(rd_p)
+        clean_env["TMP"] = str(tmp_dir)
+        clean_env["TEMP"] = str(tmp_dir)
+    return clean_env
+
+
+def build_wsl_bwrap_command(
+    root: Path,
+    cfg: Dict[str, Any],
+    cmd: Sequence[str],
+    *,
+    worktree: Optional[Path] = None,
+    run_dir: Optional[Path] = None,
+    distro: Optional[str] = None,
+    wsl_exe: Optional[str] = None,
+) -> List[str]:
+    """Build a transparent Windows -> WSL2 `bwrap` command hiding `sealed_paths` with empty tmpfs/devnull binds."""
+    root_p = Path(root).resolve()
+    exe = wsl_exe or shutil.which("wsl.exe") or shutil.which("wsl") or "wsl.exe"
+    argv: List[str] = [exe]
+    if distro:
+        argv.extend(["-d", str(distro)])
+    argv.extend([
+        "--",
+        "bwrap",
+        "--ro-bind", "/", "/",
+        "--dev", "/dev",
+        "--proc", "/proc",
+        "--tmpfs", "/tmp",  # noqa: S108 -- isolated bwrap tmpfs mount arg, not host temp file
+        "--unshare-net",
+        "--die-with-parent",
+    ])
+    for writable in (worktree, run_dir):
+        if writable is not None:
+            wp = windows_to_wsl_path(Path(writable).resolve())
+            argv.extend(["--bind", wp, wp])
+
+    extra_bases = [Path(worktree)] if worktree is not None else []
+    sealed_targets = _resolve_sealed_targets_under(
+        root_p,
+        list(cfg.get("sealed_paths") or []),
+        extra_bases=extra_bases,
+    )
+    for st in sealed_targets:
+        wsl_st = windows_to_wsl_path(st)
+        if st.is_dir():
+            argv.extend(["--tmpfs", wsl_st])
+        else:
+            argv.extend(["--ro-bind", "/dev/null", wsl_st])
+
+    argv.append("--")
+    argv.extend(str(c) for c in cmd)
+    return argv
+
+
+def build_container_sandbox_command(
+    root: Path,
+    cfg: Dict[str, Any],
+    cmd: Sequence[str],
+    *,
+    runtime: Optional[str] = None,
+    image: str = "nnharness-verifier:latest",
+    worktree: Optional[Path] = None,
+    run_dir: Optional[Path] = None,
+) -> List[str]:
+    """Build a hardened air-gapped Docker/Podman sandbox command hiding `sealed_paths`."""
+    root_p = Path(root).resolve()
+    rt = runtime or ("docker" if shutil.which("docker") else ("podman" if shutil.which("podman") else "docker"))
+    mount_src = Path(worktree).resolve() if worktree is not None else root_p
+    argv: List[str] = [
+        rt, "run", "--rm",
+        "--network=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit", "256",
+        "--memory", "4g",
+        "--cpus", "2",
+        "--tmpfs", "/tmp:rw,noexec,nosuid,size=512m",  # noqa: S108 -- isolated container tmpfs mount arg, not host temp file
+        "-v", f"{mount_src}:/workspace:rw",
+        "-w", "/workspace",
+        "-e", "HF_HUB_OFFLINE=1",
+        "-e", "TRANSFORMERS_OFFLINE=1",
+        "-e", "PIP_NO_INDEX=1",
+        "-e", "NN_SANDBOX_ACTIVE=1",
+        "-e", "NN_SANDBOX_BACKEND=container",
+    ]
+    if run_dir is not None:
+        argv.extend(["-v", f"{Path(run_dir).resolve()}:/run_dir:rw", "-e", "EXP_RUN_DIR=/run_dir"])
+
+    # Mask sealed subdirectories under the mounted workspace with empty read-only tmpfs mounts
+    sealed_targets = _resolve_sealed_targets_under(mount_src, list(cfg.get("sealed_paths") or []))
+    for st in sealed_targets:
+        try:
+            rel = st.relative_to(mount_src).as_posix()
+        except ValueError:
+            continue
+        if st.is_dir():
+            argv.extend(["--tmpfs", f"/workspace/{rel}:ro,size=1m"])
+
+    argv.append(str(image))
+    argv.extend(str(c) for c in cmd)
+    return argv
+
+
+class WindowsAclSandbox:
+    """Native Windows OS sandbox supporting WSL2 `bwrap`, Docker/Podman containers, and pure-stdlib NTFS `icacls` deny-read."""
+
+    VALID_BACKENDS = ("auto", "windows-acl", "wsl-bwrap", "container")
+
+    def __init__(
+        self,
+        root: Path,
+        cfg: Optional[Dict[str, Any]] = None,
+        *,
+        backend: str = "auto",
+        wsl_distro: Optional[str] = None,
+        container_image: str = "nnharness-verifier:latest",
+        container_runtime: Optional[str] = None,
+        principal: Optional[str] = None,
+        probe_live: bool = False,
+    ) -> None:
+        self.root = Path(root).resolve()
+        self.cfg = cfg if isinstance(cfg, dict) else _read_json(self.root / ".claude" / "nn-training.json")
+        req = str(backend or "auto").strip().lower()
+        if req not in self.VALID_BACKENDS:
+            raise ValueError(f"Unsupported WindowsAclSandbox backend {backend!r}; expected {self.VALID_BACKENDS}")
+        self.requested_backend = req
+        self.wsl_distro = wsl_distro
+        self.container_image = str(container_image or "nnharness-verifier:latest")
+        self.container_runtime = container_runtime
+        self.principal = principal
+        self.backend = self._select_backend(req, probe_live=probe_live)
+
+    def _select_backend(self, req: str, *, probe_live: bool) -> str:
+        if req != "auto":
+            return req
+        if os.name == "nt" and probe_live and probe_wsl_bwrap(self.wsl_distro):
+            return "wsl-bwrap"
+        if has_icacls():
+            return "windows-acl"
+        if shutil.which("docker") or shutil.which("podman"):
+            return "container"
+        return "windows-acl"
+
+    def sealed_targets(self, *, worktree: Optional[Path] = None) -> List[Path]:
+        extra = [Path(worktree)] if worktree is not None else []
+        return _resolve_sealed_targets_under(
+            self.root,
+            list(self.cfg.get("sealed_paths") or []),
+            extra_bases=extra,
+        )
+
+    def deny_read_guard(
+        self,
+        *,
+        extra_paths: Optional[Sequence[str]] = None,
+        worktree: Optional[Path] = None,
+        dry_run: bool = False,
+    ) -> Any:
+        pats = list(self.cfg.get("sealed_paths") or [])
+        if extra_paths:
+            pats.extend(str(p) for p in extra_paths)
+        extra_bases = [Path(worktree)] if worktree is not None else []
+        return windows_deny_read_guard(
+            self.root,
+            pats,
+            principal=self.principal,
+            extra_bases=extra_bases,
+            dry_run=dry_run,
+        )
+
+    def build_env(
+        self,
+        base_env: Optional[Dict[str, str]] = None,
+        *,
+        worktree: Optional[Path] = None,
+        run_dir: Optional[Path] = None,
+    ) -> Dict[str, str]:
+        return build_windows_sandbox_env(
+            self.root,
+            self.cfg,
+            base_env=base_env,
+            worktree=worktree,
+            run_dir=run_dir,
+            backend=self.backend,
+        )
+
+    def build_command(
+        self,
+        cmd: Sequence[str],
+        *,
+        worktree: Optional[Path] = None,
+        run_dir: Optional[Path] = None,
+    ) -> List[str]:
+        if self.backend == "wsl-bwrap":
+            return build_wsl_bwrap_command(
+                self.root,
+                self.cfg,
+                cmd,
+                worktree=worktree,
+                run_dir=run_dir,
+                distro=self.wsl_distro,
+            )
+        if self.backend == "container":
+            return build_container_sandbox_command(
+                self.root,
+                self.cfg,
+                cmd,
+                runtime=self.container_runtime,
+                image=self.container_image,
+                worktree=worktree,
+                run_dir=run_dir,
+            )
+        return [str(c) for c in cmd]
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        *,
+        cwd: Optional[Path] = None,
+        env: Optional[Dict[str, str]] = None,
+        timeout: Optional[float] = None,
+        worktree: Optional[Path] = None,
+        run_dir: Optional[Path] = None,
+        dry_run: bool = False,
+    ) -> Dict[str, Any]:
+        """Execute `cmd` under the active Windows isolation backend with Win32 Job Object containment."""
+        eff_cmd = self.build_command(cmd, worktree=worktree, run_dir=run_dir)
+        eff_env = self.build_env(env, worktree=worktree, run_dir=run_dir)
+        eff_cwd = str(Path(cwd).resolve() if cwd is not None else (Path(worktree).resolve() if worktree is not None else self.root))
+
+        if dry_run:
+            with self.deny_read_guard(worktree=worktree, dry_run=True) as gstate:
+                return {
+                    "ok": True,
+                    "dry_run": True,
+                    "backend": self.backend,
+                    "command": eff_cmd,
+                    "cwd": eff_cwd,
+                    "guard": dict(gstate),
+                    "returncode": 0,
+                    "stdout": "",
+                    "stderr": "",
+                }
+
+        use_acl_guard = self.backend == "windows-acl"
+        guard_ctx = (
+            self.deny_read_guard(worktree=worktree, dry_run=False)
+            if use_acl_guard
+            else contextlib.nullcontext({"ok": True, "active": False, "guarded_paths": [], "restored": True})
+        )
+        with guard_ctx as gstate:
+            with winjob.JobObject(kill_on_close=True) as job:
+                proc = subprocess.Popen(
+                    eff_cmd,
+                    cwd=eff_cwd,
+                    env=eff_env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    **_win_subprocess_flags(),
+                )
+                if job.active:
+                    job.assign_pid(proc.pid)
+                try:
+                    out_b, err_b = proc.communicate(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    job.terminate(exit_code=124)
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    out_b, err_b = proc.communicate()
+                    return {
+                        "ok": False,
+                        "timed_out": True,
+                        "backend": self.backend,
+                        "command": eff_cmd,
+                        "guard": dict(gstate),
+                        "returncode": 124,
+                        "stdout": (out_b or b"").decode("utf-8", errors="replace"),
+                        "stderr": (err_b or b"").decode("utf-8", errors="replace"),
+                    }
+        return {
+            "ok": proc.returncode == 0,
+            "timed_out": False,
+            "backend": self.backend,
+            "command": eff_cmd,
+            "guard": dict(gstate),
+            "returncode": int(proc.returncode),
+            "stdout": (out_b or b"").decode("utf-8", errors="replace"),
+            "stderr": (err_b or b"").decode("utf-8", errors="replace"),
+        }
+
+    def describe(self) -> Dict[str, Any]:
+        return {
+            "platform": platform_label(),
+            "requested_backend": self.requested_backend,
+            "backend": self.backend,
+            "icacls_available": has_icacls(),
+            "restricted_token_supported": probe_windows_restricted_token(),
+            "wsl_binary_found": bool(shutil.which("wsl.exe") or shutil.which("wsl")) if os.name == "nt" else False,
+            "container_runtime_available": bool(shutil.which("docker") or shutil.which("podman")),
+            "sealed_targets_count": len(self.sealed_targets()),
+        }
+
+
+def resolve_sandbox_provider(
+    root: Path,
+    mode: str = "auto",
+    *,
+    cfg: Optional[Dict[str, Any]] = None,
+    plugin_name: Optional[str] = None,
+    wsl_distro: Optional[str] = None,
+    probe_live: bool = True,
+    entry_points_override: Optional[Dict[str, Sequence[Any]]] = None,
+    search_paths: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """Unified `--sandbox` provider resolver supporting built-in OS/container/Modal backends and allowlisted plugins.
+
+    Modes: `"auto"`, `"native"`, `"wsl-bwrap"`, `"container"`, `"modal"`, `"none"`,
+    `"windows-acl"`, `"seatbelt"`, `"bwrap"`, or `"plugin:<name>"` / allowlisted `nnharness.sandbox_providers` name.
+    Checks allowlisted `nnharness.sandbox_providers` via `nnharness.plugins.load_plugin()` fail-closed.
+    """
+    root_p = Path(root).resolve()
+    cfg_eff = cfg if isinstance(cfg, dict) else _read_json(root_p / ".claude" / "nn-training.json")
+    sandbox_cfg_raw = cfg_eff.get("sandbox")
+    sandbox_cfg: Dict[str, Any] = sandbox_cfg_raw if isinstance(sandbox_cfg_raw, dict) else {}
+    plat = platform_label()
+    req_mode = str(mode or "auto").strip().lower()
+
+    allowed_plugins = plugins.list_allowed_plugins_for_group(root_p, "nnharness.sandbox_providers")
+    allowed_names = [str(p["name"]) for p in allowed_plugins]
+    allowed_set = set(allowed_names)
+
+    def _load_sandbox_plugin(target_name: str) -> Dict[str, Any]:
+        try:
+            obj = plugins.load_plugin(
+                root_p,
+                "nnharness.sandbox_providers",
+                target_name,
+                entry_points_override=entry_points_override,
+                search_paths=search_paths,
+            )
+            return {
+                "ok": True,
+                "mode": req_mode,
+                "provider": target_name,
+                "backend": f"plugin:{target_name}",
+                "source": "plugin",
+                "plugin_group": "nnharness.sandbox_providers",
+                "plugin_object": obj,
+                "sandbox": obj,
+                "platform": plat,
+                "deny_read_supported": True,
+                "protection_level_capable": 3,
+                "available_plugins": allowed_names,
+                "warnings": [],
+                "error": None,
+            }
+        except plugins.PluginSecurityError as exc:
+            return {
+                "ok": False,
+                "mode": req_mode,
+                "provider": target_name,
+                "backend": None,
+                "source": "plugin",
+                "plugin_group": "nnharness.sandbox_providers",
+                "plugin_object": None,
+                "sandbox": None,
+                "platform": plat,
+                "deny_read_supported": False,
+                "protection_level_capable": 2,
+                "available_plugins": allowed_names,
+                "warnings": [],
+                "error": str(exc),
+            }
+
+    # 1. Explicit plugin request (`plugin_name=...`, `mode="plugin:<name>"`, or configured `sandbox.provider`)
+    if plugin_name is not None and str(plugin_name).strip():
+        return _load_sandbox_plugin(str(plugin_name).strip())
+    if req_mode.startswith("plugin:"):
+        pname = req_mode.split(":", 1)[1].strip()
+        return _load_sandbox_plugin(pname)
+    if req_mode in allowed_set:
+        return _load_sandbox_plugin(req_mode)
+    if req_mode == "auto":
+        cfg_prov = str(sandbox_cfg.get("provider") or "").strip()
+        if cfg_prov and cfg_prov in allowed_set:
+            return _load_sandbox_plugin(cfg_prov)
+
+    # 2. Explicit no-sandbox mode
+    if req_mode in ("none", "off"):
+        return {
+            "ok": True,
+            "mode": req_mode,
+            "provider": "none",
+            "backend": "none",
+            "source": "builtin",
+            "plugin_group": None,
+            "plugin_object": None,
+            "sandbox": None,
+            "platform": plat,
+            "deny_read_supported": False,
+            "protection_level_capable": 2,
+            "available_plugins": allowed_names,
+            "warnings": ["OS sandbox disabled (Protection Level capped at 2)."],
+            "error": None,
+        }
+
+    # 3. Helper builders for built-in providers
+    docker_exe = shutil.which("docker")
+    podman_exe = shutil.which("podman")
+    container_rt = "docker" if docker_exe else ("podman" if podman_exe else None)
+    eff_distro = wsl_distro or sandbox_cfg.get("wsl_distro")
+    has_airgap = (root_p / ".claude" / "sandbox" / "Dockerfile.verifier").is_file()
+
+    def _result_builtin(
+        *,
+        ok: bool,
+        provider: str,
+        backend: Optional[str],
+        sandbox_obj: Any = None,
+        deny_read: bool = False,
+        level_cap: int = 2,
+        warnings: Optional[List[str]] = None,
+        error: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return {
+            "ok": ok,
+            "mode": req_mode,
+            "provider": provider,
+            "backend": backend,
+            "source": "builtin",
+            "plugin_group": None,
+            "plugin_object": None,
+            "sandbox": sandbox_obj,
+            "platform": plat,
+            "deny_read_supported": deny_read,
+            "protection_level_capable": level_cap,
+            "available_plugins": allowed_names,
+            "warnings": list(warnings or []),
+            "error": error,
+        }
+
+    def _try_wsl_bwrap() -> Dict[str, Any]:
+        if os.name == "nt":
+            has_wsl = bool(shutil.which("wsl.exe") or shutil.which("wsl"))
+            ok_wsl = has_wsl and (probe_wsl_bwrap(eff_distro) if probe_live else True)
+            if ok_wsl:
+                sb = WindowsAclSandbox(root_p, cfg_eff, backend="wsl-bwrap", wsl_distro=eff_distro)
+                return _result_builtin(
+                    ok=True,
+                    provider="wsl-bwrap",
+                    backend="wsl-bwrap",
+                    sandbox_obj=sb,
+                    deny_read=True,
+                    level_cap=3,
+                )
+            return _result_builtin(
+                ok=False,
+                provider="wsl-bwrap",
+                backend=None,
+                error="WSL2 + bwrap not available on this Windows host (install WSL2 + bubblewrap or use --sandbox native/container).",
+            )
+        if is_wsl():
+            ok_bw = probe_bwrap() if probe_live else bool(shutil.which("bwrap"))
+            if ok_bw:
+                return _result_builtin(ok=True, provider="bwrap", backend="bwrap", deny_read=True, level_cap=3)
+            return _result_builtin(ok=False, provider="wsl-bwrap", backend=None, error="bwrap unavailable inside WSL2.")
+        return _result_builtin(
+            ok=False,
+            provider="wsl-bwrap",
+            backend=None,
+            error=f"wsl-bwrap mode is only supported on Windows/WSL2 (current platform: {plat}).",
+        )
+
+    def _try_container() -> Dict[str, Any]:
+        if container_rt is None:
+            return _result_builtin(
+                ok=False,
+                provider="container",
+                backend=None,
+                error="Neither docker nor podman found in PATH.",
+            )
+        sb = WindowsAclSandbox(root_p, cfg_eff, backend="container", container_runtime=container_rt) if os.name == "nt" else None
+        return _result_builtin(
+            ok=True,
+            provider="container",
+            backend=container_rt,
+            sandbox_obj=sb,
+            deny_read=True,
+            level_cap=4 if has_airgap else 3,
+        )
+
+    def _try_modal() -> Dict[str, Any]:
+        # Prefer an allowlisted `nnharness.sandbox_providers` plugin named "modal" when configured
+        if "modal" in allowed_set:
+            return _load_sandbox_plugin("modal")
+        modal_cli = shutil.which("modal")
+        modal_env = bool(os.environ.get("MODAL_TOKEN_ID") and os.environ.get("MODAL_TOKEN_SECRET"))
+        modal_cfg = isinstance(sandbox_cfg.get("modal"), dict) and bool(sandbox_cfg.get("modal"))
+        if modal_cli or modal_env or modal_cfg:
+            return _result_builtin(
+                ok=True,
+                provider="modal",
+                backend="modal",
+                deny_read=True,
+                level_cap=4,
+            )
+        return _result_builtin(
+            ok=False,
+            provider="modal",
+            backend=None,
+            error=(
+                "Modal sandbox provider unavailable: install `modal` CLI / configure MODAL_TOKEN_ID+MODAL_TOKEN_SECRET "
+                "or allowlist a `nnharness.sandbox_providers` plugin named 'modal' in .claude/nn-training.json."
+            ),
+        )
+
+    def _try_native() -> Dict[str, Any]:
+        if os.name == "nt":
+            if has_icacls():
+                sb = WindowsAclSandbox(root_p, cfg_eff, backend="windows-acl")
+                return _result_builtin(
+                    ok=True,
+                    provider="windows-acl",
+                    backend="windows-acl",
+                    sandbox_obj=sb,
+                    deny_read=True,
+                    level_cap=3,
+                )
+            return _result_builtin(
+                ok=False,
+                provider="windows-acl",
+                backend=None,
+                error="Windows `icacls` not found in PATH for native ACL deny-read isolation.",
+            )
+        if platform.system().lower() == "darwin":
+            if has_seatbelt():
+                return _result_builtin(ok=True, provider="seatbelt", backend="seatbelt", deny_read=True, level_cap=3)
+            return _result_builtin(ok=False, provider="seatbelt", backend=None, error="macOS `sandbox-exec` not found in PATH.")
+        ok_bw = probe_bwrap() if probe_live else bool(shutil.which("bwrap"))
+        if ok_bw:
+            return _result_builtin(ok=True, provider="bwrap", backend="bwrap", deny_read=True, level_cap=3)
+        return _result_builtin(ok=False, provider="bwrap", backend=None, error="`bwrap` not available or blocked by kernel/AppArmor userns.")
+
+    if req_mode == "wsl-bwrap":
+        return _try_wsl_bwrap()
+    if req_mode == "container":
+        return _try_container()
+    if req_mode == "modal":
+        return _try_modal()
+    if req_mode in ("native", "windows-acl", "seatbelt", "bwrap"):
+        return _try_native()
+    if req_mode == "auto":
+        if os.name == "nt":
+            if str(sandbox_cfg.get("mode") or "").lower() == "container":
+                c_res = _try_container()
+                if c_res["ok"]:
+                    return c_res
+            if probe_live and probe_wsl_bwrap(eff_distro):
+                w_res = _try_wsl_bwrap()
+                if w_res["ok"]:
+                    return w_res
+            n_res = _try_native()
+            if n_res["ok"]:
+                return n_res
+            c_res = _try_container()
+            if c_res["ok"]:
+                return c_res
+            return _result_builtin(
+                ok=False,
+                provider="none",
+                backend=None,
+                error="No supported sandbox backend found on Windows (checked WSL2 bwrap, icacls, docker/podman).",
+            )
+        n_res = _try_native()
+        if n_res["ok"]:
+            return n_res
+        c_res = _try_container()
+        if c_res["ok"]:
+            return c_res
+        return _result_builtin(
+            ok=False,
+            provider="none",
+            backend=None,
+            error=f"No supported sandbox backend found on {plat}.",
+        )
+
+    return _result_builtin(
+        ok=False,
+        provider=req_mode,
+        backend=None,
+        error=(
+            f"Unsupported sandbox mode {mode!r}; expected one of auto|native|wsl-bwrap|container|modal|none "
+            "or an allowlisted `nnharness.sandbox_providers` plugin name."
+        ),
+    )

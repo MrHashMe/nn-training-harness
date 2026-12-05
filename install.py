@@ -842,39 +842,57 @@ def install(plan: Plan, a, agents, py: str, old: dict):
         plan.note("warn", target, "the interpreter path has a space or a quote, so hook commands quote it; PowerShell and "
                                   "Codex on Windows cannot run that form. Prefer a path without either.")
 
-    for tree in COPY_TREES:  # the kit's home for every agent
-        for src in sorted(p for p in (KIT / tree).rglob("*") if p.is_file() and "__pycache__" not in p.parts):
-            data = src.read_bytes()
-            if src.suffix == ".md":
-                data = localize(data.decode("utf-8"), py)
-            plan.put(target / src.relative_to(KIT), data, owned=True)
+    install_mode = str(getattr(a, "mode", None) or "vendored").lower()
+    if install_mode == "thin":
+        # Thin wheel-backed install: write only tiny delegator stubs + essential config (~12 KB instead of ~75k LOC)
+        # so target ML repos stay clean and Windows PostToolUse tripwire stays < 6 ms.
+        for hook_name in ("nn_guard.py", "nn_posttool.py", "nn_readonly.py", "nn_session_status.py", "nn_statusline.py"):
+            src_h = KIT / ".claude" / "hooks" / hook_name
+            if src_h.is_file():
+                plan.put(target / ".claude" / "hooks" / hook_name, src_h.read_bytes(), owned=True)
+        skill_md = KIT / ".claude" / "skills" / "nn-training" / "SKILL.md"
+        if skill_md.is_file():
+            plan.put(
+                target / ".claude" / "skills" / "nn-training" / "SKILL.md",
+                localize(skill_md.read_text(encoding="utf-8"), py),
+                owned=True,
+            )
+        thin_pin = json.dumps({"mode": "thin", "nnharness_version": VERSION, "python": py.replace("\\", "/")}, indent=2) + "\n"
+        plan.put(target / ".claude" / "nnharness_thin_pin.json", thin_pin.encode("utf-8"), owned=True)
+    else:
+        for tree in COPY_TREES:  # the kit's home for every agent
+            for src in sorted(p for p in (KIT / tree).rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+                data = src.read_bytes()
+                if src.suffix == ".md":
+                    data = localize(data.decode("utf-8"), py)
+                plan.put(target / src.relative_to(KIT), data, owned=True)
 
-    # Install a durable copy of KICKOFF_PROMPT.md inside the project so wheel/uvx installs never reference ephemeral cache paths
-    kickoff_src = KIT / "KICKOFF_PROMPT.md"
-    if kickoff_src.is_file():
-        plan.put(
-            target / ".claude" / "skills" / "nn-training" / "KICKOFF_PROMPT.md",
-            localize(kickoff_src.read_text(encoding="utf-8"), py),
-            owned=True,
-        )
+        # Install a durable copy of KICKOFF_PROMPT.md inside the project so wheel/uvx installs never reference ephemeral cache paths
+        kickoff_src = KIT / "KICKOFF_PROMPT.md"
+        if kickoff_src.is_file():
+            plan.put(
+                target / ".claude" / "skills" / "nn-training" / "KICKOFF_PROMPT.md",
+                localize(kickoff_src.read_text(encoding="utf-8"), py),
+                owned=True,
+            )
 
-    # Vendor pure-stdlib nnharness package recursively (incl. subpackages, static WebUI assets & offline advisory data;
-    # excludes _kit_data always and excludes maintainer-only radar/ subpackage unless --with-radar is passed)
-    pkg_src = KIT / "src" / "nnharness"
-    if not pkg_src.is_dir():
-        import nnharness as _nnh
-        pkg_src = Path(_nnh.__file__).resolve().parent
-    include_radar = bool(getattr(a, "with_radar", False))
-    if pkg_src.is_dir():
-        for src in sorted(p for p in pkg_src.rglob("*") if p.is_file()):
-            rel_p = src.relative_to(pkg_src)
-            parts = rel_p.parts
-            if "__pycache__" in parts or "_kit_data" in parts or src.suffix in (".pyc", ".pyo"):
-                continue
-            if parts and parts[0] == "radar" and not include_radar:
-                continue
-            if src.suffix == ".py" or (parts and parts[0] in ("static", "data")) or src.name == "py.typed":
-                plan.put(target / ".claude" / "nnharness" / rel_p, src.read_bytes(), owned=True)
+        # Vendor pure-stdlib nnharness package recursively (incl. subpackages, static WebUI assets & offline advisory data;
+        # excludes _kit_data always and excludes maintainer-only radar/ subpackage unless --with-radar is passed)
+        pkg_src = KIT / "src" / "nnharness"
+        if not pkg_src.is_dir():
+            import nnharness as _nnh
+            pkg_src = Path(_nnh.__file__).resolve().parent
+        include_radar = bool(getattr(a, "with_radar", False))
+        if pkg_src.is_dir():
+            for src in sorted(p for p in pkg_src.rglob("*") if p.is_file()):
+                rel_p = src.relative_to(pkg_src)
+                parts = rel_p.parts
+                if "__pycache__" in parts or "_kit_data" in parts or src.suffix in (".pyc", ".pyo"):
+                    continue
+                if parts and parts[0] == "radar" and not include_radar:
+                    continue
+                if src.suffix == ".py" or (parts and parts[0] in ("static", "data")) or src.name == "py.typed":
+                    plan.put(target / ".claude" / "nnharness" / rel_p, src.read_bytes(), owned=True)
 
     cfg_path = target / ".claude" / "nn-training.json"
     default_cfg = json.loads((KIT / ".claude" / "nn-training.json").read_text(encoding="utf-8"))
@@ -1183,9 +1201,11 @@ def main():
                     help="remove kit-owned files, hooks, instruction blocks, and MCP entries recorded in the manifest")
     ap.add_argument("--statusline", action="store_true",
                     help="configure the Claude Code status line showing live training progress")
-    ap.add_argument("--sandbox", choices=("native", "container", "auto", "none"),
-                    help="configure OS sandbox: native (Claude Code denyRead/denyWrite on POSIX/WSL2), "
-                         "container (opt-in Docker/Podman air-gap verifier), auto (probes installed runtimes), or none")
+    ap.add_argument("--sandbox", choices=("native", "wsl-bwrap", "container", "modal", "auto", "none"),
+                    help="configure OS sandbox: native (denyRead/denyWrite on POSIX/Windows), wsl-bwrap (Windows->WSL2), "
+                         "container (Docker/Podman), modal (cloud sandbox), auto (probes runtimes), or none")
+    ap.add_argument("--mode", choices=("vendored", "thin"), default="vendored",
+                    help="install footprint: vendored (air-gapped full copy, default) or thin (wheel-backed minimal hooks)")
     ap.add_argument("--mcp", action="store_true",
                     help="register the strictly read-only local nn-training stdio MCP server (with explicit --root)")
     ap.add_argument("--no-mcp", action="store_true", help=argparse.SUPPRESS)  # the default now; kept for old commands

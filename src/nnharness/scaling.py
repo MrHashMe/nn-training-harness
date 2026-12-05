@@ -85,10 +85,10 @@ def validate_complete_scaling(
     issues: List[str] = []
     warnings: List[str] = []
 
-    l0 = cfg.get("base_depth", cfg.get("L0", cfg.get("proxy_depth", 2)))
-    l1 = cfg.get("target_depth", cfg.get("L1", cfg.get("depth", l0)))
-    n0 = cfg.get("base_width", cfg.get("N0", cfg.get("proxy_width", 256)))
-    n1 = cfg.get("target_width", cfg.get("N1", cfg.get("width", n0)))
+    l0: Any = cfg.get("base_depth", cfg.get("L0", cfg.get("proxy_depth", 2)))
+    l1: Any = cfg.get("target_depth", cfg.get("L1", cfg.get("depth", l0)))
+    n0: Any = cfg.get("base_width", cfg.get("N0", cfg.get("proxy_width", 256)))
+    n1: Any = cfg.get("target_width", cfg.get("N1", cfg.get("width", n0)))
 
     for label, val in (("base_depth", l0), ("target_depth", l1), ("base_width", n0), ("target_width", n1)):
         if not is_finite_num(val) or float(val) <= 0.0:
@@ -156,7 +156,7 @@ def validate_complete_scaling(
     b1 = cfg.get("target_batch_size")
     batch_lr_scale = 1.0
     if b0 is not None or b1 is not None:
-        if not (is_finite_num(b0) and is_finite_num(b1) and float(b0) > 0 and float(b1) > 0):
+        if not (b0 is not None and b1 is not None and is_finite_num(b0) and is_finite_num(b1) and float(b0) > 0 and float(b1) > 0):
             issues.append(f"base_batch_size and target_batch_size must be positive numbers (got {b0!r}, {b1!r})")
         else:
             r_b = float(b1) / float(b0)
@@ -168,11 +168,11 @@ def validate_complete_scaling(
                 )
 
     # Expected target values from proxy (L0, N0) -> target (L1, N1)
-    raw_base_hidden = cfg.get("base_hidden_lr", cfg.get("base_lr", 1e-3))
-    raw_base_ln = cfg.get("base_ln_lr", cfg.get("base_bias_lr", raw_base_hidden))
-    raw_base_embed = cfg.get("base_embed_lr", raw_base_hidden)
-    raw_base_head = cfg.get("base_lm_head_lr", raw_base_hidden)
-    raw_base_eps = cfg.get("base_adam_eps", 1e-8)
+    raw_base_hidden: Any = cfg.get("base_hidden_lr", cfg.get("base_lr", 1e-3))
+    raw_base_ln: Any = cfg.get("base_ln_lr", cfg.get("base_bias_lr", raw_base_hidden))
+    raw_base_embed: Any = cfg.get("base_embed_lr", raw_base_hidden)
+    raw_base_head: Any = cfg.get("base_lm_head_lr", raw_base_hidden)
+    raw_base_eps: Any = cfg.get("base_adam_eps", 1e-8)
 
     if not is_finite_num(rel_tol) or float(rel_tol) < 0.0:
         issues.append(f"rel_tol must be finite and >= 0 (got {rel_tol!r})")
@@ -550,19 +550,19 @@ def _extract_scaling_observations(runs: Sequence[Dict[str, Any]]) -> Tuple[List[
             continue
         raw_n = r.get("N", r.get("params", r.get("num_params")))
         traj = r.get("trajectory")
-        if isinstance(traj, list) and traj and is_finite_num(raw_n) and float(raw_n) > 0.0:
+        if isinstance(traj, list) and traj and raw_n is not None and is_finite_num(raw_n) and float(raw_n) > 0.0:
             nv = float(raw_n)
             for pt in traj:
                 if not isinstance(pt, dict):
                     continue
                 rd = pt.get("D", pt.get("tokens", pt.get("num_tokens")))
                 rl = pt.get("loss", pt.get("val_loss", pt.get("eval_loss", pt.get("L"))))
-                if is_finite_num(rd) and is_finite_num(rl) and float(rd) > 0.0 and float(rl) > 0.0:
+                if rd is not None and rl is not None and is_finite_num(rd) and is_finite_num(rl) and float(rd) > 0.0 and float(rl) > 0.0:
                     obs.append((nv, float(rd), float(rl)))
             continue
         raw_d = r.get("D", r.get("tokens", r.get("num_tokens")))
         raw_l = r.get("loss", r.get("val_loss", r.get("eval_loss", r.get("L"))))
-        if is_finite_num(raw_n) and is_finite_num(raw_d) and is_finite_num(raw_l):
+        if raw_n is not None and raw_d is not None and raw_l is not None and is_finite_num(raw_n) and is_finite_num(raw_d) and is_finite_num(raw_l):
             nv, dv, lv = float(raw_n), float(raw_d), float(raw_l)
             if nv > 0.0 and dv > 0.0 and lv > 0.0:
                 obs.append((nv, dv, lv))
@@ -766,9 +766,9 @@ def fit_scaling_law(
         target_flops is not None and is_finite_num(target_flops) and float(target_flops) > 0.0
     )
     isoflop: Optional[Dict[str, Any]] = None
-    if has_flops_target:
+    if has_flops_target and target_flops is not None:
         isoflop = _solve_isoflop(theta, float(target_flops))
-    if has_nd_target:
+    if has_nd_target and target_N is not None and target_D is not None:
         forecast = {
             "target_N": float(target_N),
             "target_D": float(target_D),
@@ -891,7 +891,7 @@ def verify_coordinate_check(
             if not isinstance(rec, dict):
                 continue
             w_val = rec.get("width", rec.get("N"))
-            if not is_finite_num(w_val) or float(w_val) <= 0.0:
+            if w_val is None or not is_finite_num(w_val) or float(w_val) <= 0.0:
                 continue
             wf = float(w_val)
             for group_key in ("activations", "updates", "layers"):
@@ -904,7 +904,7 @@ def verify_coordinate_check(
                 lname = str(rec["layer"])
                 for metric_k in ("rms", "activation_rms", "update_rms"):
                     mv = rec.get(metric_k)
-                    if is_finite_num(mv) and float(mv) > 0.0:
+                    if mv is not None and is_finite_num(mv) and float(mv) > 0.0:
                         series.setdefault(f"{metric_k}:{lname}", []).append((wf, float(mv)))
     elif isinstance(proxy_stats, dict):
         for lname, pts in proxy_stats.items():
@@ -914,12 +914,12 @@ def verify_coordinate_check(
                 if not isinstance(pt, dict):
                     continue
                 w_val = pt.get("width", pt.get("N", pt.get("depth", pt.get("L"))))
-                if not is_finite_num(w_val) or float(w_val) <= 0.0:
+                if w_val is None or not is_finite_num(w_val) or float(w_val) <= 0.0:
                     continue
                 wf = float(w_val)
                 for metric_k in ("rms", "activation_rms", "update_rms", "value"):
                     mv = pt.get(metric_k)
-                    if is_finite_num(mv) and float(mv) > 0.0:
+                    if mv is not None and is_finite_num(mv) and float(mv) > 0.0:
                         key = str(lname) if metric_k in ("rms", "value") else f"{lname}:{metric_k}"
                         series.setdefault(key, []).append((wf, float(mv)))
     else:
@@ -1079,7 +1079,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         cfg = json.loads(Path(a.config).read_text(encoding="utf-8"))
         ps = json.loads(Path(a.param_shapes).read_text(encoding="utf-8")) if a.param_shapes else None
         sc_res = validate_complete_scaling(cfg, mode=a.mode, rel_tol=a.rel_tol)
-        out: Dict[str, Any] = {"scaling": sc_res, "ok": sc_res["ok"]}
+        out = {"scaling": sc_res, "ok": sc_res["ok"]}
         if a.check_optimizer or (isinstance(cfg, dict) and "optimizer" in cfg):
             opt_res = validate_dion_muon_config(cfg, param_shapes=ps)
             out["optimizer"] = opt_res

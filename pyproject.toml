@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nnharness"
-version = "8.1.0"
+version = "9.0.0"
 description = "Integrity, experiment control, independent verification, and SOTA ML workflow harness for AI coding agents (pure Python 3.8+ stdlib)."
 readme = "README.md"
 license = "MIT"
@@ -90,8 +90,12 @@ line-length = 120
 
 [tool.ruff.lint]
 select = ["E9", "F", "I"]
+ignore = ["S603", "S607", "S101", "S311", "S110", "S112"]
 
 [tool.mypy]
-python_version = "3.8"
-warn_unused_ignores = true
+python_version = "3.9"
+warn_unused_ignores = false
 ignore_missing_imports = true
+follow_imports = "silent"
+no_site_packages = true
+exclude = ["_kit_data"]

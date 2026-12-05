@@ -315,7 +315,9 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
         self._pinned_ip = pinned_ip
 
     def connect(self) -> None:
-        self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout, self.source_address)
+        self.sock = socket.create_connection(
+            (self._pinned_ip, self.port), self.timeout, getattr(self, "source_address", None),
+        )
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -333,11 +335,14 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         super().__init__(sni_host, port=port, timeout=timeout, context=ctx)
         self._pinned_ip = pinned_ip
         self._sni_host = sni_host
+        self._tls_context: ssl.SSLContext = ctx
 
     def connect(self) -> None:
-        raw_sock = socket.create_connection((self._pinned_ip, self.port), self.timeout, self.source_address)
+        raw_sock = socket.create_connection(
+            (self._pinned_ip, self.port), self.timeout, getattr(self, "source_address", None),
+        )
         try:
-            self.sock = self._context.wrap_socket(raw_sock, server_hostname=self._sni_host)
+            self.sock = self._tls_context.wrap_socket(raw_sock, server_hostname=self._sni_host)
         except Exception:
             try:
                 raw_sock.close()
@@ -583,14 +588,14 @@ def safe_parse_xml(raw: Any) -> ET.Element:
         if _XML_FORBIDDEN_TEXT_RE.search(decoded):
             raise ValueError("Refusing XML containing forbidden <!DOCTYPE or <!ENTITY declaration")
         try:
-            return ET.fromstring(raw_bytes)
+            return ET.fromstring(raw_bytes)  # noqa: S314 -- pre-parse DOCTYPE/ENTITY guard rejects XXE/entity expansion
         except ET.ParseError as exc:
             raise ValueError(f"Invalid XML: {exc}") from exc
     if isinstance(raw, str):
         if _XML_FORBIDDEN_TEXT_RE.search(raw):
             raise ValueError("Refusing XML containing forbidden <!DOCTYPE or <!ENTITY declaration")
         try:
-            return ET.fromstring(raw)
+            return ET.fromstring(raw)  # noqa: S314 -- pre-parse DOCTYPE/ENTITY guard rejects XXE/entity expansion
         except ET.ParseError as exc:
             raise ValueError(f"Invalid XML: {exc}") from exc
     raise ValueError(f"Expected bytes or str for XML parsing, got {type(raw).__name__}")

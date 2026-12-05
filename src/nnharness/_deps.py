@@ -292,7 +292,8 @@ def parse_pyproject_dependencies(text: str) -> Tuple[Dict[str, Dict[str, Any]], 
             doc = _tomllib.loads(raw)
             if isinstance(doc, dict):
                 deps: Dict[str, Dict[str, Any]] = {}
-                proj = doc.get("project") if isinstance(doc.get("project"), dict) else {}
+                proj_raw = doc.get("project")
+                proj: Dict[str, Any] = proj_raw if isinstance(proj_raw, dict) else {}
                 proj_license: Optional[str] = None
                 lic = proj.get("license")
                 if isinstance(lic, str) and lic.strip():

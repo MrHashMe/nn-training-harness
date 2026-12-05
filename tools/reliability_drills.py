@@ -85,7 +85,7 @@ def run_drills() -> Dict[str, Any]:
         ref_loader = StatefulSampleLoader(ids, seed=42)
         ref_opt = 0.0
         ref_batches = []
-        for step in range(6):
+        for _step in range(6):
             b = ref_loader.next_batch(8)
             ref_batches.append(b)
             ref_opt = round(ref_opt * 0.9 + sum(b) * 0.01, 8)
@@ -95,7 +95,7 @@ def run_drills() -> Dict[str, Any]:
         l1 = StatefulSampleLoader(ids, seed=42)
         opt1 = 0.0
         seen1 = []
-        for step in range(3):
+        for _step in range(3):
             b = l1.next_batch(8)
             seen1.append(b)
             opt1 = round(opt1 * 0.9 + sum(b) * 0.01, 8)
@@ -103,7 +103,7 @@ def run_drills() -> Dict[str, Any]:
         l2 = StatefulSampleLoader(ids, seed=999)
         l2.load_state_dict(ckpt["loader"])
         opt2 = ckpt["opt"]
-        for step in range(ckpt["step"], 6):
+        for _step in range(ckpt["step"], 6):
             b = l2.next_batch(8)
             seen1.append(b)
             opt2 = round(opt2 * 0.9 + sum(b) * 0.01, 8)

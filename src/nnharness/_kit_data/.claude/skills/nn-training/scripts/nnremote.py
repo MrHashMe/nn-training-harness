@@ -35,6 +35,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -209,7 +210,7 @@ def booking(root):
             yield put
     except (TimeoutError, OSError) as e:
         raise Refuse(f"could not lock spending ledger {expctl.rel_to(root, p)} ({type(e).__name__}: {e}); "
-                     f"nothing paid starts without exclusive lock")
+                     f"nothing paid starts without exclusive lock") from e
 
 
 def book(root, **row):
@@ -293,10 +294,19 @@ def hourly_rate(target, tgt, st):
         return conf or 0.0, None
     listed, note = None, None
     try:
-        with urllib.request.urlopen(st["price_url"], timeout=15) as f:
-            for h in json.load(f):
-                if isinstance(h, dict) and h.get("name") == tgt.get("flavor") and expctl.is_num(h.get("unitCostMicroUSD")):
-                    listed = h["unitCostMicroUSD"] * 60 / 1e6  # the list gives micro-dollars per minute
+        price_url = str(st["price_url"])
+        parsed = urllib.parse.urlparse(price_url)
+        if parsed.scheme == "file" and parsed.netloc in ("", "localhost"):
+            with open(Path(urllib.request.url2pathname(parsed.path)), "rb") as f:
+                rows = json.load(f)
+        elif parsed.scheme == "https" or (parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1")):
+            with urllib.request.urlopen(price_url, timeout=15) as f:  # noqa: S310
+                rows = json.load(f)
+        else:
+            raise ValueError(f"unsupported price_url scheme: {parsed.scheme!r}")
+        for h in rows:
+            if isinstance(h, dict) and h.get("name") == tgt.get("flavor") and expctl.is_num(h.get("unitCostMicroUSD")):
+                listed = h["unitCostMicroUSD"] * 60 / 1e6  # the list gives micro-dollars per minute
     except (OSError, ValueError) as e:
         note = f"the provider's price list could not be read ({type(e).__name__}); the configured price was used"
     rate = max(conf or 0.0, listed or 0.0)
@@ -390,8 +400,8 @@ def below(root, cfg, name, run=False):
     top, out, links = Path(os.path.normpath(root / name)), {}, expctl.sealed_links(root, sealed)
     try:
         rel0 = top.relative_to(root).as_posix()
-    except ValueError:
-        raise Refuse(f'"{name}" is outside the project, so it cannot be sent to a remote machine')
+    except ValueError as e:
+        raise Refuse(f'"{name}" is outside the project, so it cannot be sent to a remote machine') from e
     if not top.exists():
         raise Refuse(f'remote.files names "{name}", which does not exist')
     for q in ([top] if top.is_file() else sorted(x for x in top.rglob("*") if x.is_file())):
@@ -421,6 +431,40 @@ def write_tar(members, fileobj):
                 tar.addfile(info, io.BytesIO(src))
             else:
                 tar.add(str(src), arcname=rel, recursive=False)
+
+
+def _safe_extract_tar(arc, dest):
+    """Extract a gzipped tar bundle into dest after rejecting traversal, symlinks, hardlinks, and special files."""
+    dest_root = Path(dest).resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(arc, "r:gz") as tar:
+        safe_members = []
+        for m in tar.getmembers():
+            if m.issym() or m.islnk() or m.isdev() or m.isfifo() or not (m.isfile() or m.isdir()):
+                raise tarfile.TarError(f"refusing unsafe tar member type: {m.name!r}")
+            raw_name = m.name
+            if "\x00" in raw_name or "\\" in raw_name or ":" in raw_name or raw_name.startswith("/"):
+                raise tarfile.TarError(f"refusing unsafe tar member path: {raw_name!r}")
+            norm = raw_name.rstrip("/")
+            if norm.startswith("./"):
+                norm = norm[2:]
+            if not norm or norm == ".":
+                if m.isdir():
+                    continue
+                raise tarfile.TarError(f"refusing invalid tar member name: {raw_name!r}")
+            parts = norm.split("/")
+            if any(p in ("", ".", "..") for p in parts):
+                raise tarfile.TarError(f"refusing traversal tar member path: {raw_name!r}")
+            target = (dest_root / Path(*parts)).resolve()
+            try:
+                target.relative_to(dest_root)
+            except ValueError as e:
+                raise tarfile.TarError(f"refusing escaping tar member path: {raw_name!r}") from e
+            if not hasattr(tarfile, "data_filter"):
+                m.mode &= 0o777
+            safe_members.append(m)
+        kw = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+        tar.extractall(dest_root, members=safe_members, **kw)  # noqa: S202
 
 
 def digest(src, dst=os.devnull):
@@ -589,8 +633,7 @@ class HfJobs:
     def start(self, arc, extra, args, env):
         stage = Path(tempfile.mkdtemp(prefix="nnremote-"))
         try:
-            with tarfile.open(arc, "r:gz") as tar:  # the kit's own archive, checked against the manifest's hash
-                tar.extractall(stage / "code", **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+            _safe_extract_tar(arc, stage / "code")  # the kit's own archive, checked against the manifest's hash
             for rel, src in extra.items():
                 dest = stage / "code" / rel
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -980,8 +1023,7 @@ class Slurm:
         work_dir = Path(self.work)
         work_dir.mkdir(parents=True, exist_ok=True)
         (work_dir / ".slurm").mkdir(parents=True, exist_ok=True)
-        with tarfile.open(arc, "r:gz") as tar:
-            tar.extractall(work_dir, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+        _safe_extract_tar(arc, work_dir)
         for rel, src in extra.items():
             dest = work_dir / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1439,7 +1481,7 @@ def follow(drv, d, man, st, cfg, flag, t0, was=None):
         except PULL_ERRORS as e:
             bad_since = bad_since or t
             if t - bad_since > st["unreachable_s"]:
-                raise Unreachable(f"the remote side could not be reached for {int(t - bad_since)} s ({e})"[:300])
+                raise Unreachable(f"the remote side could not be reached for {int(t - bad_since)} s ({e})"[:300]) from e
             continue
         if (d / "remote-exit.json").exists():
             return why, state

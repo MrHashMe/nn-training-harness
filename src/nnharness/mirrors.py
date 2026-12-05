@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib
+import inspect
 import json
 import math
 import os
@@ -36,7 +37,7 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from ._common import (
     atomic_write_json as _atomic_write_json,
@@ -59,6 +60,10 @@ from ._scrub import (
 SCHEMA_VERSION = "nnharness.sqlite/v2"
 MIRROR_DRIFT_REL = ".claude/state/mirror-drift.json"
 MAX_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024
+OTEL_SCHEMA_URL = "https://opentelemetry.io/schemas/1.29.0"
+OTEL_GENAI_SCHEMA_VERSION = "0.1.0"
+OTEL_GENAI_RELEASE_DATE = "2026-11-21"
+_OTLP_VALID_SIGNALS = ("traces", "metrics")
 _MLFLOW_LOG_BATCH_LIMIT = 1000
 _SYNC_COMMIT_BATCH = 50
 _RESERVED_METRIC_KEYS = frozenset({"t", "ts", "step", "epoch", "batch_id", "timing_split", "per_rank_step_ms"})
@@ -107,24 +112,74 @@ def _clean_json_val(v: Any) -> Any:
     return v
 
 
-def _configure_wal(conn: sqlite3.Connection, *, busy_timeout_ms: int = 5000) -> None:
-    """Apply WAL mode, NORMAL sync, busy_timeout, and foreign_keys safely."""
+_NETWORK_FS_TYPES = frozenset((
+    "nfs", "nfs4", "lustre", "gpfs", "cifs", "smb", "smb3", "ceph", "glusterfs", "beegfs", "panfs", "fuse.sshfs", "fuse.gcsfuse", "fuse.s3fs",
+))
+
+
+def detect_network_filesystem(path: Path) -> Optional[str]:
+    """Detect unsafe shared/HPC network mounts (NFS/Lustre/GPFS/SMB/FUSE) via `/proc/mounts` on Linux."""
+    if not sys.platform.startswith("linux"):
+        return None
+    mounts_p = Path("/proc/mounts")
+    if not mounts_p.is_file():
+        return None
+    try:
+        target = str(Path(path).resolve())
+        best_mount = ""
+        best_fstype: Optional[str] = None
+        for line in mounts_p.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            mp, fstype = parts[1], parts[2].lower()
+            if target == mp or target.startswith(mp.rstrip("/") + "/"):
+                if len(mp) > len(best_mount):
+                    best_mount = mp
+                    best_fstype = fstype
+        if best_fstype and (best_fstype in _NETWORK_FS_TYPES or best_fstype.startswith("nfs")):
+            return best_fstype
+    except OSError:
+        return None
+    return None
+
+
+def check_sqlite_wal_safety(db_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Report linked SQLite runtime version, WAL-reset fix awareness (2026-03-13), and mount safety."""
+    ver = sqlite3.sqlite_version
+    ver_parts = tuple(int(x) for x in ver.split(".")[:3] if x.isdigit())
+    wal_reset_fixed_upstream = ver_parts >= (3, 52, 0)
+    net_fs = detect_network_filesystem(db_path) if db_path is not None else None
+    return {
+        "sqlite_version": ver,
+        "wal_reset_fixed_upstream": wal_reset_fixed_upstream,
+        "network_fs_detected": net_fs,
+        "recommended_journal_mode": "DELETE" if net_fs else "WAL",
+    }
+
+
+def _configure_wal(conn: sqlite3.Connection, *, busy_timeout_ms: int = 5000, db_path: Optional[Path] = None) -> None:
+    """Apply WAL mode (or DELETE on unsafe HPC network mounts), NORMAL sync, busy_timeout & foreign_keys."""
     bt = max(500, int(busy_timeout_ms))
     conn.execute(f"PRAGMA busy_timeout = {bt}")
     conn.execute("PRAGMA foreign_keys = ON")
+    net_fs = detect_network_filesystem(db_path) if db_path is not None else None
     try:
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA synchronous = NORMAL")
+        if net_fs:
+            conn.execute("PRAGMA journal_mode = DELETE")
+            conn.execute("PRAGMA synchronous = FULL")
+        else:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("PRAGMA synchronous = NORMAL")
     except sqlite3.OperationalError:
-        # In-memory or strictly read-only DBs cannot switch journal_mode; busy_timeout still applies
         pass
 
 
 def connect_db(db_path: Path, *, busy_timeout_ms: int = 5000) -> sqlite3.Connection:
-    """Open a SQLite connection configured with WAL mode and busy timeout."""
+    """Open a SQLite connection configured safely for local NVMe (WAL) or HPC shared mounts (DELETE)."""
     db_str = str(db_path)
     conn = sqlite3.connect(db_str, timeout=max(5.0, busy_timeout_ms / 1000.0))
-    _configure_wal(conn, busy_timeout_ms=busy_timeout_ms)
+    _configure_wal(conn, busy_timeout_ms=busy_timeout_ms, db_path=None if db_str == ":memory:" else Path(db_path))
     return conn
 
 
@@ -207,6 +262,27 @@ def init_db(conn: sqlite3.Connection) -> None:
 
         CREATE INDEX IF NOT EXISTS idx_metrics_key_step ON metrics(metric_key, step);
         CREATE INDEX IF NOT EXISTS idx_runs_verified ON runs(independently_scored, verified_score);
+        CREATE INDEX IF NOT EXISTS idx_runs_state_created ON runs(state, created_ts);
+        CREATE INDEX IF NOT EXISTS idx_runs_name_created ON runs(name, created_ts);
+        CREATE INDEX IF NOT EXISTS idx_runs_git_commit ON runs(git_commit);
+
+        CREATE VIEW IF NOT EXISTS v_runs_flat AS
+        SELECT
+            run_id, name, state, created_at, created_ts, ended_at, duration_s,
+            seed, git_commit, frozen_hash, metric_name, metric_direction,
+            trainer_value, verified_score, score_status, independently_scored,
+            constraints_ok, checkpoint_sha256, discrepancy, tags_json
+        FROM runs;
+
+        CREATE VIEW IF NOT EXISTS v_metrics_latest AS
+        SELECT m.run_id, m.metric_key, m.step, m.value, m.epoch, m.ts
+        FROM metrics m
+        INNER JOIN (
+            SELECT run_id, metric_key, MAX(step) AS max_step
+            FROM metrics
+            GROUP BY run_id, metric_key
+        ) latest
+        ON m.run_id = latest.run_id AND m.metric_key = latest.metric_key AND m.step = latest.max_step;
 
         CREATE TABLE IF NOT EXISTS pushed_runs (
             run_id TEXT NOT NULL,
@@ -254,6 +330,9 @@ def init_db(conn: sqlite3.Connection) -> None:
     ):
         if col_name not in fp_cols:
             conn.execute(f"ALTER TABLE run_sync_fingerprints ADD COLUMN {col_name} {col_ddl}")
+    run_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(runs)").fetchall()}
+    if "config_json" not in run_cols:
+        conn.execute("ALTER TABLE runs ADD COLUMN config_json TEXT")
 
 
 def _discover_runs_dir(root: Path, runs_dir: Optional[Path] = None) -> Path:
@@ -286,12 +365,12 @@ def _parse_metrics_jsonl(path: Path) -> Tuple[Dict[int, Dict[str, Any]], int]:
                     skipped += 1
                     continue
                 step_raw = row.get("step")
-                step = int(step_raw) if _is_finite_num(step_raw) else idx
+                step = int(step_raw) if (step_raw is not None and _is_finite_num(step_raw)) else idx
                 entry = per_step.setdefault(step, {"epoch": None, "ts": None, "values": {}})
                 if _is_finite_num(row.get("epoch")):
                     entry["epoch"] = float(row["epoch"])
                 ts_val = row.get("t") if row.get("t") is not None else row.get("ts")
-                if _is_finite_num(ts_val):
+                if ts_val is not None and _is_finite_num(ts_val):
                     entry["ts"] = float(ts_val)
                 for k, v in row.items():
                     if k in _RESERVED_METRIC_KEYS:
@@ -309,10 +388,14 @@ def _extract_run_row(run_dir: Path, now_ts: float) -> Dict[str, Any]:
     ex = _read_json(run_dir / "exit.json")
 
     run_id = str(man.get("run_id") or sc.get("run_id") or run_dir.name)
-    snap = man.get("snapshot") if isinstance(man.get("snapshot"), dict) else {}
-    git_info = snap.get("git") if isinstance(snap.get("git"), dict) else {}
-    rem = man.get("remote") if isinstance(man.get("remote"), dict) else {}
-    best = res.get("best") if isinstance(res.get("best"), dict) else {}
+    _snap = man.get("snapshot")
+    snap: Dict[str, Any] = _snap if isinstance(_snap, dict) else {}
+    _git_info = snap.get("git")
+    git_info: Dict[str, Any] = _git_info if isinstance(_git_info, dict) else {}
+    _rem = man.get("remote")
+    rem: Dict[str, Any] = _rem if isinstance(_rem, dict) else {}
+    _best = res.get("best")
+    best: Dict[str, Any] = _best if isinstance(_best, dict) else {}
 
     state = res.get("state")
     if not state:
@@ -323,7 +406,8 @@ def _extract_run_row(run_dir: Path, now_ts: float) -> Dict[str, Any]:
         else:
             state = "unknown"
 
-    sc_metric_obj = sc.get("metric") if isinstance(sc.get("metric"), dict) else None
+    _sc_metric_obj = sc.get("metric")
+    sc_metric_obj: Optional[Dict[str, Any]] = _sc_metric_obj if isinstance(_sc_metric_obj, dict) else None
     metric_name = (sc_metric_obj.get("name") if sc_metric_obj else sc.get("metric")) or best.get("metric")
     metric_dir = (sc_metric_obj.get("direction") if sc_metric_obj else sc.get("direction")) or best.get("direction")
 
@@ -335,7 +419,7 @@ def _extract_run_row(run_dir: Path, now_ts: float) -> Dict[str, Any]:
 
     verified_score: Optional[float] = None
     raw_sc_val = sc_metric_obj.get("value") if sc_metric_obj is not None else sc.get("value")
-    if _is_finite_num(raw_sc_val):
+    if raw_sc_val is not None and _is_finite_num(raw_sc_val):
         verified_score = float(raw_sc_val)
 
     score_status = str(sc["status"]) if sc.get("status") is not None else ("ok" if sc.get("ok") is True else None)
@@ -351,7 +435,7 @@ def _extract_run_row(run_dir: Path, now_ts: float) -> Dict[str, Any]:
     seed = int(seed_raw) if isinstance(seed_raw, int) and not isinstance(seed_raw, bool) else None
 
     dur_raw = res.get("duration_s") if res.get("duration_s") is not None else ex.get("duration_s")
-    dur = float(dur_raw) if _is_finite_num(dur_raw) else None
+    dur = float(dur_raw) if (dur_raw is not None and _is_finite_num(dur_raw)) else None
 
     return {
         "run_id": run_id,
@@ -379,6 +463,7 @@ def _extract_run_row(run_dir: Path, now_ts: float) -> Dict[str, Any]:
         "checkpoint_sha256": sc.get("checkpoint_sha256"),
         "discrepancy": disc,
         "tags_json": json.dumps(_clean_json_val(man.get("tags") or {}), sort_keys=True),
+        "config_json": json.dumps(_clean_json_val(_read_json(run_dir / "config.json")), sort_keys=True) if (run_dir / "config.json").is_file() else None,
         "manifest_json": json.dumps(_clean_json_val(man), sort_keys=True) if man else None,
         "result_json": json.dumps(_clean_json_val(res), sort_keys=True) if res else None,
         "score_json": json.dumps(_clean_json_val(sc), sort_keys=True) if sc else None,
@@ -558,13 +643,13 @@ _UPSERT_RUN_SQL = """
         seed, source_hash, git_commit, frozen_hash, launched_by, target,
         metric_name, metric_direction, trainer_value, verified_score, score_status,
         independently_scored, constraints_ok, checkpoint_sha256, discrepancy,
-        tags_json, manifest_json, result_json, score_json, synced_ts
+        tags_json, config_json, manifest_json, result_json, score_json, synced_ts
     ) VALUES (
         :run_id, :name, :state, :created_at, :created_ts, :ended_at, :ended_ts, :duration_s,
         :seed, :source_hash, :git_commit, :frozen_hash, :launched_by, :target,
         :metric_name, :metric_direction, :trainer_value, :verified_score, :score_status,
         :independently_scored, :constraints_ok, :checkpoint_sha256, :discrepancy,
-        :tags_json, :manifest_json, :result_json, :score_json, :synced_ts
+        :tags_json, :config_json, :manifest_json, :result_json, :score_json, :synced_ts
     )
     ON CONFLICT(run_id) DO UPDATE SET
         name = excluded.name,
@@ -590,6 +675,7 @@ _UPSERT_RUN_SQL = """
         checkpoint_sha256 = excluded.checkpoint_sha256,
         discrepancy = excluded.discrepancy,
         tags_json = excluded.tags_json,
+        config_json = excluded.config_json,
         manifest_json = excluded.manifest_json,
         result_json = excluded.result_json,
         score_json = excluded.score_json,
@@ -632,12 +718,25 @@ _UPSERT_FINGERPRINT_SQL = """
 """
 
 
-def sync_project(root: Path, db_path: Path, *, runs_dir: Optional[Path] = None) -> Dict[str, Any]:
+def sync_project(
+    root: Path,
+    db_path: Path,
+    *,
+    runs_dir: Optional[Path] = None,
+    plugin_mirror: Optional[str] = None,
+    mirror_plugin_config: Optional[Dict[str, Any]] = None,
+    timeout_s: float = 10.0,
+    max_queue: int = 1000,
+    entry_points_override: Optional[Dict[str, Sequence[Any]]] = None,
+    search_paths: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
     """Incrementally stream run directories under `root` into `db_path` using WAL SQLite.
 
     Uses `run_sync_fingerprints` to skip unchanged runs on repeat syncs (zero JSON/metrics reads
     and zero DB writes for unchanged runs), streams one run at a time with `executemany()` to keep
     peak memory bounded, and prunes runs deleted from disk cleanly via `ON DELETE CASCADE`.
+    When `plugin_mirror` is provided, dispatches via the fail-closed SHA-256 allowlisted
+    `nnharness.mirrors` plugin extension group.
     """
     root_p = Path(root).resolve()
     rdir = _discover_runs_dir(root_p, runs_dir)
@@ -806,6 +905,11 @@ def sync_project(root: Path, db_path: Path, *, runs_dir: Optional[Path] = None) 
                         meta_rows,
                     )
                     conn.commit()
+                    if jm == "wal" and updated_run_ids:
+                        try:
+                            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                        except sqlite3.OperationalError:
+                            pass
                 except Exception:
                     try:
                         conn.rollback()
@@ -837,7 +941,23 @@ def sync_project(root: Path, db_path: Path, *, runs_dir: Optional[Path] = None) 
             finally:
                 conn.close()
 
-    return _run_with_sqlite_retry(_do_sync)
+    sync_res = _run_with_sqlite_retry(_do_sync)
+    if plugin_mirror:
+        pm_res = push_via_plugin(
+            root_p,
+            str(plugin_mirror),
+            db_p,
+            run_ids=list(sync_res.get("run_ids") or []),
+            config=mirror_plugin_config,
+            timeout_s=timeout_s,
+            max_queue=max_queue,
+            entry_points_override=entry_points_override,
+            search_paths=search_paths,
+        )
+        sync_res["plugin_mirror"] = pm_res
+        if not pm_res.get("ok"):
+            sync_res["ok"] = False
+    return sync_res
 
 
 def query_leaderboard(db_path: Path, *, limit: int = 20) -> List[Dict[str, Any]]:
@@ -864,9 +984,15 @@ def query_leaderboard(db_path: Path, *, limit: int = 20) -> List[Dict[str, Any]]
     return _run_with_sqlite_retry(_q)
 
 
-def _run_push_fingerprint(r: sqlite3.Row, step_rows: List[sqlite3.Row]) -> str:
+def _run_push_fingerprint(
+    r: sqlite3.Row,
+    step_rows: List[sqlite3.Row],
+    *,
+    dataset_name: Optional[str] = None,
+    dataset_digest: Optional[str] = None,
+) -> str:
     h = hashlib.sha256()
-    base = {
+    base: Dict[str, Any] = {
         "run_id": r["run_id"],
         "name": r["name"],
         "state": r["state"],
@@ -877,10 +1003,148 @@ def _run_push_fingerprint(r: sqlite3.Row, step_rows: List[sqlite3.Row]) -> str:
         "independently_scored": r["independently_scored"],
         "checkpoint_sha256": r["checkpoint_sha256"],
     }
+    if dataset_name is not None:
+        base["dataset_name"] = dataset_name
+    if dataset_digest is not None:
+        base["dataset_digest"] = dataset_digest
     h.update(json.dumps(base, sort_keys=True).encode("utf-8"))
     for sr in step_rows:
         h.update(f"\n{sr['step']}:{sr['metrics_json']}".encode("utf-8"))
     return h.hexdigest()
+
+
+def _parse_json_str_dict(raw: Any) -> Dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if not raw or not isinstance(raw, str):
+        return {}
+    try:
+        obj = json.loads(raw)
+        return obj if isinstance(obj, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _extract_dataset_fields_from_obj(obj: Dict[str, Any]) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """Extract `(dataset_name, dataset_digest, split_name)` from a score/manifest/result dict."""
+    if not isinstance(obj, dict) or not obj:
+        return None, None, None
+    ds_name: Optional[str] = None
+    ds_digest: Optional[str] = None
+    split_name: Optional[str] = None
+
+    ds_block = obj.get("dataset")
+    if isinstance(ds_block, dict):
+        for nk in ("name", "dataset_name", "id"):
+            v = ds_block.get(nk)
+            if isinstance(v, str) and v.strip():
+                ds_name = v.strip()
+                break
+        for dk in ("digest", "dataset_digest", "sha256", "merkle_sha256", "root_merkle_sha256", "merkle_root"):
+            v = ds_block.get(dk)
+            if isinstance(v, str) and v.strip():
+                ds_digest = v.strip()
+                break
+        sp = ds_block.get("split")
+        if isinstance(sp, str) and sp.strip():
+            split_name = sp.strip()
+    elif isinstance(ds_block, str) and ds_block.strip():
+        ds_name = ds_block.strip()
+
+    if ds_name is None:
+        for nk in ("dataset_name", "eval_dataset", "eval_dataset_name"):
+            v = obj.get(nk)
+            if isinstance(v, str) and v.strip():
+                ds_name = v.strip()
+                break
+    if ds_digest is None:
+        for dk in (
+            "dataset_digest",
+            "dataset_sha256",
+            "eval_dataset_digest",
+            "data_merkle_root",
+            "root_merkle_sha256",
+            "merkle_root",
+        ):
+            v = obj.get(dk)
+            if isinstance(v, str) and v.strip():
+                ds_digest = v.strip()
+                break
+    if split_name is None:
+        for sk in ("dataset_split", "eval_split", "split"):
+            v = obj.get(sk)
+            if isinstance(v, str) and v.strip():
+                split_name = v.strip()
+                break
+    return ds_name, ds_digest, split_name
+
+
+def _extract_metric_dataset_identity(
+    row: sqlite3.Row,
+    root: Optional[Path],
+    *,
+    data_manifest_cache: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Resolve MLflow 3.17 metric dataset identity `(dataset_name, dataset_digest)` for a run.
+
+    Priority: `score.json` -> `manifest.json` -> `result.json` -> `experiments/data_manifest.json`.
+    """
+    sc_obj = _parse_json_str_dict(row["score_json"])
+    man_obj = _parse_json_str_dict(row["manifest_json"])
+    res_obj = _parse_json_str_dict(row["result_json"])
+
+    ds_name: Optional[str] = None
+    ds_digest: Optional[str] = None
+    split_name: Optional[str] = None
+    for src in (sc_obj, man_obj, res_obj):
+        n, d, sp = _extract_dataset_fields_from_obj(src)
+        if ds_name is None and n is not None:
+            ds_name = n
+        if ds_digest is None and d is not None:
+            ds_digest = d
+        if split_name is None and sp is not None:
+            split_name = sp
+
+    dm = data_manifest_cache
+    if dm is None and root is not None:
+        dm = _read_json(Path(root).resolve() / "experiments" / "data_manifest.json")
+
+    if isinstance(dm, dict) and dm:
+        _splits = dm.get("splits")
+        splits: Dict[str, Any] = _splits if isinstance(_splits, dict) else {}
+        if ds_digest is None:
+            if split_name and isinstance(splits.get(split_name), dict):
+                sm_d = splits[split_name].get("merkle_sha256") or splits[split_name].get("sha256")
+                if isinstance(sm_d, str) and sm_d.strip():
+                    ds_digest = sm_d.strip()
+            if ds_digest is None:
+                for dk in ("root_merkle_sha256", "merkle_root", "dataset_merkle_root", "manifest_sha256", "root_sha256"):
+                    v = dm.get(dk)
+                    if isinstance(v, str) and v.strip():
+                        ds_digest = v.strip()
+                        break
+        if ds_name is None and ds_digest is not None:
+            for nk in ("dataset_name", "name"):
+                v = dm.get(nk)
+                if isinstance(v, str) and v.strip():
+                    ds_name = v.strip()
+                    break
+            if ds_name is None and split_name:
+                ds_name = split_name
+            if ds_name is None and root is not None:
+                ds_name = Path(root).resolve().name
+
+    return ds_name, ds_digest
+
+
+def _logged_model_id_for_run(
+    run_id: str,
+    checkpoint_sha256: Optional[str],
+    dataset_name: Optional[str],
+    dataset_digest: Optional[str],
+) -> str:
+    seed = f"{run_id}|{checkpoint_sha256 or ''}|{dataset_name or ''}|{dataset_digest or ''}"
+    return "mdl-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:12]
 
 
 # ------------------------------------------------------------------ Bounded Crash-Isolated Mirror Queue
@@ -1316,7 +1580,10 @@ def push_to_trackio(
         init_db(conn)
         if run_ids:
             placeholders = ",".join("?" for _ in run_ids)
-            runs = conn.execute(f"SELECT * FROM runs WHERE run_id IN ({placeholders}) ORDER BY run_id", run_ids).fetchall()
+            runs = conn.execute(
+                f"SELECT * FROM runs WHERE run_id IN ({placeholders}) ORDER BY run_id",  # noqa: S608  # placeholders are static '?' markers
+                run_ids,
+            ).fetchall()
         else:
             runs = conn.execute("SELECT * FROM runs ORDER BY run_id").fetchall()
 
@@ -1338,7 +1605,7 @@ def push_to_trackio(
                     continue
             pending.append((r, step_rows, fp))
 
-        for r, step_rows, fp in pending:
+        for r, step_rows, _fp in pending:
             rid = r["run_id"]
 
             def _push_one(
@@ -1416,6 +1683,182 @@ def push_to_trackio(
     }
 
 
+def _invoke_mirror_plugin(
+    plugin_obj: Any,
+    root: Path,
+    db_path: Path,
+    run_ids: List[str],
+    config: Dict[str, Any],
+) -> Any:
+    """Resolve and invoke a verified `nnharness.mirrors` plugin callable/object safely."""
+    target = plugin_obj
+    if isinstance(target, type):
+        target = target()
+    if not callable(target):
+        for meth in ("push", "sync", "mirror", "export"):
+            fn = getattr(target, meth, None)
+            if callable(fn):
+                target = fn
+                break
+    if not callable(target):
+        raise TypeError(f"Mirror plugin object {type(plugin_obj).__name__!r} is not callable and has no push/sync method")
+
+    try:
+        sig = inspect.signature(target)
+        params = list(sig.parameters.values())
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+        has_varpos = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+        pos_params = [
+            p for p in params
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+    except (TypeError, ValueError):
+        return target(root, db_path, run_ids=run_ids, config=config)
+
+    avail: Dict[str, Any] = {
+        "root": root,
+        "db_path": db_path,
+        "db": db_path,
+        "run_ids": run_ids,
+        "config": config,
+        "context": {"root": root, "db_path": db_path, "run_ids": run_ids, "config": config},
+        "payload": {"root": root, "db_path": db_path, "run_ids": run_ids, "config": config},
+    }
+    if has_varpos and has_varkw and not pos_params:
+        return target(root, db_path, run_ids=run_ids, config=config)
+
+    pos_only = [p for p in params if p.kind == inspect.Parameter.POSITIONAL_ONLY]
+    pos_or_kw = [p for p in params if p.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD]
+    kw_only = [p for p in params if p.kind == inspect.Parameter.KEYWORD_ONLY]
+    fallback_pos = [root, db_path, run_ids, config]
+
+    args_out: List[Any] = []
+    kwargs_out: Dict[str, Any] = {}
+    used_names: Set[str] = set()
+    fb_idx = 0
+
+    for p in pos_only:
+        if p.name in avail:
+            args_out.append(avail[p.name])
+            used_names.add(p.name)
+        elif fb_idx < len(fallback_pos):
+            args_out.append(fallback_pos[fb_idx])
+            fb_idx += 1
+
+    # Check if any POSITIONAL_OR_KEYWORD param has an unknown name (must bind positionally up to that point)
+    last_unknown_idx = -1
+    for i, p in enumerate(pos_or_kw):
+        if p.name not in avail and p.default is inspect.Parameter.empty:
+            last_unknown_idx = i
+
+    for i, p in enumerate(pos_or_kw):
+        if i <= last_unknown_idx:
+            if p.name in avail:
+                args_out.append(avail[p.name])
+                used_names.add(p.name)
+            elif len(pos_or_kw) == 1 and not pos_only:
+                args_out.append(avail["context"])
+            elif fb_idx < len(fallback_pos):
+                args_out.append(fallback_pos[fb_idx])
+                fb_idx += 1
+        else:
+            if p.name in avail:
+                kwargs_out[p.name] = avail[p.name]
+                used_names.add(p.name)
+
+    for p in kw_only:
+        if p.name in avail:
+            kwargs_out[p.name] = avail[p.name]
+            used_names.add(p.name)
+
+    if has_varkw:
+        for k in ("root", "db_path", "run_ids", "config"):
+            if k not in used_names and k not in kwargs_out:
+                # Avoid passing root/db_path twice if already passed positionally via fallback
+                if k == "root" and len(args_out) >= 1 and args_out[0] is root:
+                    continue
+                if k == "db_path" and len(args_out) >= 2 and args_out[1] is db_path:
+                    continue
+                kwargs_out[k] = avail[k]
+
+    return target(*args_out, **kwargs_out)
+
+
+def push_via_plugin(
+    root: Path,
+    plugin_name: str,
+    db_path: Path,
+    *,
+    run_ids: Optional[List[str]] = None,
+    config: Optional[Dict[str, Any]] = None,
+    timeout_s: float = 10.0,
+    max_queue: int = 1000,
+    entry_points_override: Optional[Dict[str, Sequence[Any]]] = None,
+    search_paths: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """Dispatch synced runs to a SHA-256 allowlisted `nnharness.mirrors` plugin (fail-closed & crash-isolated).
+
+    Raises `PluginSecurityError` fail-closed before executing any code if `plugin_name` is
+    not allowlisted in `.claude/nn-training.json['allowed_plugins']`, resides inside the
+    workspace, or fails SHA-256 digest verification.
+    """
+    from .plugins import load_plugin
+
+    root_p = Path(root).resolve()
+    db_p = Path(db_path)
+    if not db_p.is_absolute():
+        db_p = (root_p / db_p).resolve()
+
+    plugin_obj = load_plugin(
+        root_p,
+        "nnharness.mirrors",
+        plugin_name,
+        entry_points_override=entry_points_override,
+        search_paths=search_paths,
+    )
+
+    eff_rids = list(run_ids or [])
+    eff_cfg = dict(config or {})
+    q = BoundedMirrorQueue(max_queue=max_queue, timeout_s=timeout_s)
+    q.enqueue(
+        f"mirror_plugin:{plugin_name}",
+        lambda: _invoke_mirror_plugin(plugin_obj, root_p, db_p, eff_rids, eff_cfg),
+    )
+    drained = q.drain()
+    qstats = q.stats()
+    if not drained or not drained[0][1]:
+        err_msg = (drained[0][3] if drained else None) or (qstats["errors"][0]["error"] if qstats["errors"] else "mirror plugin failed")
+        return {
+            "ok": False,
+            "blocked": False,
+            "plugin": plugin_name,
+            "group": "nnharness.mirrors",
+            "db": str(db_p),
+            "run_ids": eff_rids,
+            "result": None,
+            "timed_out": qstats["timed_out"],
+            "dropped_events": qstats["dropped_events"],
+            "errors": qstats["errors"],
+            "error": err_msg,
+        }
+
+    plugin_res = drained[0][2]
+    res_ok = bool(plugin_res.get("ok", True)) if isinstance(plugin_res, dict) else True
+    return {
+        "ok": res_ok,
+        "blocked": False,
+        "plugin": plugin_name,
+        "group": "nnharness.mirrors",
+        "db": str(db_p),
+        "run_ids": eff_rids,
+        "result": plugin_res,
+        "timed_out": qstats["timed_out"],
+        "dropped_events": qstats["dropped_events"],
+        "errors": qstats["errors"],
+        "error": plugin_res.get("error") if isinstance(plugin_res, dict) and not res_ok else None,
+    }
+
+
 def push_to_mlflow(
     db_path: Path,
     tracking_uri: str,
@@ -1460,28 +1903,34 @@ def push_to_mlflow(
     queue = BoundedMirrorQueue(max_queue=max_queue, timeout_s=timeout_s)
 
     chain_tip = _read_integrity_chain_tip(root)
+    data_manifest_cache = _read_json(Path(root).resolve() / "experiments" / "data_manifest.json") if root is not None else {}
     conn = connect_db(Path(db_path))
     conn.row_factory = sqlite3.Row
     pushed_runs: List[str] = []
     skipped_runs: List[str] = []
     logged_metrics = 0
+    dataset_identities: Dict[str, Dict[str, Any]] = {}
 
     try:
         init_db(conn)
         if run_ids:
             placeholders = ",".join("?" for _ in run_ids)
-            runs = conn.execute(f"SELECT * FROM runs WHERE run_id IN ({placeholders}) ORDER BY run_id", run_ids).fetchall()
+            runs = conn.execute(
+                f"SELECT * FROM runs WHERE run_id IN ({placeholders}) ORDER BY run_id",  # noqa: S608  # placeholders are static '?' markers
+                run_ids,
+            ).fetchall()
         else:
             runs = conn.execute("SELECT * FROM runs ORDER BY run_id").fetchall()
 
-        pending: List[Tuple[sqlite3.Row, List[sqlite3.Row], str]] = []
+        pending: List[Tuple[sqlite3.Row, List[sqlite3.Row], str, Optional[str], Optional[str]]] = []
         for r in runs:
             rid = r["run_id"]
             step_rows = conn.execute(
                 "SELECT step, ts, metrics_json FROM metric_steps WHERE run_id = ? ORDER BY step ASC",
                 (rid,),
             ).fetchall()
-            fp = _run_push_fingerprint(r, step_rows)
+            ds_name, ds_digest = _extract_metric_dataset_identity(r, root, data_manifest_cache=data_manifest_cache)
+            fp = _run_push_fingerprint(r, step_rows, dataset_name=ds_name, dataset_digest=ds_digest)
             if not force:
                 prev = conn.execute(
                     """
@@ -1493,7 +1942,7 @@ def push_to_mlflow(
                 if prev is not None and prev["content_hash"] == fp:
                     skipped_runs.append(rid)
                     continue
-            pending.append((r, step_rows, fp))
+            pending.append((r, step_rows, fp, ds_name, ds_digest))
 
         if not pending:
             return {
@@ -1509,6 +1958,7 @@ def push_to_mlflow(
                 "logged_metrics": 0,
                 "run_ids": [],
                 "skipped_run_ids": skipped_runs,
+                "dataset_identities": dataset_identities,
                 "security": sec,
             }
 
@@ -1552,20 +2002,38 @@ def push_to_mlflow(
                 "errors": estats["errors"],
                 "run_ids": [],
                 "skipped_run_ids": skipped_runs,
+                "dataset_identities": dataset_identities,
                 "security": sec,
                 "error": estats["errors"][0]["error"] if estats["errors"] else "MLflow experiment init failed",
             }
         exp_holder["id"] = str(exp_res[0][2] or "0")
 
-        for r, step_rows, fp in pending:
+        for r, step_rows, _fp, ds_name, ds_digest in pending:
             rid = r["run_id"]
             ed25519_signed = _has_ed25519_sig(root, rid)
+            has_ds_id = bool(ds_name or ds_digest)
+            logged_model_id = (
+                _logged_model_id_for_run(rid, r["checkpoint_sha256"], ds_name, ds_digest)
+                if has_ds_id
+                else None
+            )
+            if has_ds_id:
+                dataset_identities[rid] = {
+                    "dataset_name": ds_name,
+                    "dataset_digest": ds_digest,
+                    "dataset_identity": f"{ds_name}@{ds_digest}" if (ds_name and ds_digest) else (ds_digest or ds_name),
+                    "logged_model_id": logged_model_id,
+                    "checkpoint_sha256": r["checkpoint_sha256"],
+                }
 
             def _push_run(
                 _r: sqlite3.Row = r,
                 _steps: List[sqlite3.Row] = step_rows,
                 _rid: str = rid,
                 _signed: bool = ed25519_signed,
+                _ds_name: Optional[str] = ds_name,
+                _ds_digest: Optional[str] = ds_digest,
+                _model_id: Optional[str] = logged_model_id,
             ) -> Tuple[str, int]:
                 tags = [
                     {"key": "nnharness.authoritative", "value": "local"},
@@ -1584,6 +2052,21 @@ def push_to_mlflow(
                     tags.append({"key": "nnharness.source_hash", "value": str(_r["source_hash"])})
                 if _r["frozen_hash"]:
                     tags.append({"key": "nnharness.frozen_hash", "value": str(_r["frozen_hash"])})
+                # MLflow 3.17 metric dataset identity + logged model metadata context
+                if _ds_name:
+                    tags.append({"key": "mlflow.dataset.name", "value": _ds_name})
+                    tags.append({"key": "nnharness.dataset_name", "value": _ds_name})
+                    tags.append({"key": "mlflow.logged_model.dataset_name", "value": _ds_name})
+                if _ds_digest:
+                    tags.append({"key": "mlflow.dataset.digest", "value": _ds_digest})
+                    tags.append({"key": "nnharness.dataset_digest", "value": _ds_digest})
+                    tags.append({"key": "mlflow.logged_model.dataset_digest", "value": _ds_digest})
+                if _ds_name and _ds_digest:
+                    tags.append({"key": "nnharness.dataset_identity", "value": f"{_ds_name}@{_ds_digest}"})
+                if _model_id:
+                    tags.append({"key": "nnharness.logged_model_id", "value": _model_id})
+                    if _r["checkpoint_sha256"]:
+                        tags.append({"key": "mlflow.logged_model.checkpoint_sha256", "value": str(_r["checkpoint_sha256"])})
 
                 created = transport(
                     "POST",
@@ -1603,6 +2086,15 @@ def push_to_mlflow(
                     elif created.get("run_id"):
                         remote_id = str(created["run_id"])
 
+                def _attach_ds_ctx(entry: Dict[str, Any]) -> Dict[str, Any]:
+                    if _ds_name:
+                        entry["dataset_name"] = _ds_name
+                    if _ds_digest:
+                        entry["dataset_digest"] = _ds_digest
+                    if _model_id:
+                        entry["model_id"] = _model_id
+                    return entry
+
                 metrics_batch: List[Dict[str, Any]] = []
                 now_ms = int(time.time() * 1000)
                 for sr in _steps:
@@ -1610,19 +2102,19 @@ def push_to_mlflow(
                     payload = json.loads(sr["metrics_json"])
                     for k, v in payload.items():
                         if _is_finite_num(v):
-                            metrics_batch.append({
+                            metrics_batch.append(_attach_ds_ctx({
                                 "key": str(k),
                                 "value": float(v),
                                 "timestamp": ts_ms,
                                 "step": int(sr["step"]),
-                            })
+                            }))
                 if _r["verified_score"] is not None:
-                    metrics_batch.append({
+                    metrics_batch.append(_attach_ds_ctx({
                         "key": f"verified/{_r['metric_name'] or 'score'}",
                         "value": float(_r["verified_score"]),
                         "timestamp": now_ms,
                         "step": int(_steps[-1]["step"]) if _steps else 0,
-                    })
+                    }))
 
                 if metrics_batch:
                     for offset in range(0, len(metrics_batch), _MLFLOW_LOG_BATCH_LIMIT):
@@ -1650,7 +2142,7 @@ def push_to_mlflow(
 
             queue.enqueue(rid, _push_run)
 
-        fp_by_rid = {r["run_id"]: fp for r, _, fp in pending}
+        fp_by_rid = {r["run_id"]: fp for r, _, fp, _, _ in pending}
         for rid, ok, val, _err in queue.drain():
             if ok:
                 remote_id, m_cnt = val if isinstance(val, tuple) else (rid, 0)
@@ -1688,6 +2180,7 @@ def push_to_mlflow(
         "logged_metrics": logged_metrics,
         "run_ids": pushed_runs,
         "skipped_run_ids": skipped_runs,
+        "dataset_identities": dataset_identities,
         "security": sec,
     }
 
@@ -1709,7 +2202,8 @@ def _normalize_remote_run_record(item: Dict[str, Any], fallback_rid: Optional[st
             if isinstance(t, dict) and t.get("key") is not None:
                 tags[str(t["key"])] = str(t.get("value", ""))
 
-    data_obj = item.get("data") if isinstance(item.get("data"), dict) else {}
+    _data_obj = item.get("data")
+    data_obj: Dict[str, Any] = _data_obj if isinstance(_data_obj, dict) else {}
     if isinstance(data_obj.get("tags"), list):
         for t in data_obj["tags"]:
             if isinstance(t, dict) and t.get("key") is not None:
@@ -1727,7 +2221,8 @@ def _normalize_remote_run_record(item: Dict[str, Any], fallback_rid: Optional[st
             if _is_finite_num(v):
                 metrics[str(k)] = float(v)
 
-    info_obj = item.get("info") if isinstance(item.get("info"), dict) else {}
+    _info_obj = item.get("info")
+    info_obj: Dict[str, Any] = _info_obj if isinstance(_info_obj, dict) else {}
     rid = (
         tags.get("nnharness.run_id")
         or item.get("run_id")
@@ -1862,7 +2357,7 @@ def audit_mirror_drift(
         # 1. Verified score contradiction
         loc_score = loc.get("verified_score")
         rem_score = rem.get("verified_score")
-        if _is_finite_num(loc_score) and _is_finite_num(rem_score):
+        if loc_score is not None and rem_score is not None and _is_finite_num(loc_score) and _is_finite_num(rem_score):
             if abs(float(rem_score) - float(loc_score)) > float(score_tol):
                 findings.append({
                     "code": "SPLIT_BRAIN_DRIFT",
@@ -1877,7 +2372,7 @@ def audit_mirror_drift(
                     "remote_score": float(rem_score),
                     "delta": round(float(rem_score) - float(loc_score), 8),
                 })
-        elif not _is_finite_num(loc_score) and _is_finite_num(rem_score):
+        elif not _is_finite_num(loc_score) and rem_score is not None and _is_finite_num(rem_score):
             findings.append({
                 "code": "SPLIT_BRAIN_DRIFT",
                 "kind": "unverified_remote_score",
@@ -1978,16 +2473,24 @@ def _otlp_hex_id(seed: str, length: int) -> str:
 
 def _otlp_time_ns(ts_s: Optional[float], fallback_s: float) -> str:
     """Encode Unix timestamp in seconds as an OTLP Proto3 JSON fixed64 nanosecond string."""
-    val = float(ts_s) if _is_finite_num(ts_s) else float(fallback_s)
+    val = float(ts_s) if (ts_s is not None and _is_finite_num(ts_s)) else float(fallback_s)
     if val < 0.0:
         val = 0.0
     return str(int(round(val * 1_000_000_000)))
 
 
+_OTLP_SAFE_TOKEN_TELEMETRY_KEYS = frozenset({
+    "gen_ai.usage.input_tokens",
+    "gen_ai.usage.output_tokens",
+    "gen_ai.token.type",
+    "gen_ai.client.token.usage",
+})
+
+
 def _otlp_attr(key: str, val: Any) -> Dict[str, Any]:
     """Encode a key/value attribute in standard OTLP/HTTP JSON KeyValue format, redacting secret keys."""
     ks = str(key)
-    if _SECRET_ENV_RE.search(ks):
+    if ks not in _OTLP_SAFE_TOKEN_TELEMETRY_KEYS and _SECRET_ENV_RE.search(ks):
         return {"key": ks, "value": {"stringValue": "[REDACTED_SECRET]"}}
     if isinstance(val, bool):
         return {"key": ks, "value": {"boolValue": val}}
@@ -2007,6 +2510,253 @@ def _otlp_span_status(state: str) -> Dict[str, Any]:
     return {"code": 0}
 
 
+def _coerce_nonneg_int(val: Any) -> Optional[int]:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, int):
+        return max(0, val)
+    if isinstance(val, float):
+        return max(0, int(round(val))) if math.isfinite(val) else None
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        try:
+            fv = float(s)
+            return max(0, int(round(fv))) if math.isfinite(fv) else None
+        except ValueError:
+            return None
+    return None
+
+
+def _coerce_finite_num(val: Any) -> Optional[float]:
+    if isinstance(val, bool) or val is None:
+        return None
+    if _is_finite_num(val):
+        return float(val)
+    if isinstance(val, str):
+        try:
+            fv = float(val.strip())
+            return fv if math.isfinite(fv) else None
+        except ValueError:
+            return None
+    return None
+
+
+def _extract_genai_context(
+    dpath: Path,
+    row: Dict[str, Any],
+    raw_tags: Dict[str, Any],
+    per_step: Dict[int, Dict[str, Any]],
+    tel_data: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Extract CNCF OpenTelemetry GenAI v0.1.0 (2026-11-21) semantic attributes from run artifacts.
+
+    Strictly separates LLM sampling `gen_ai.request.top_k` from retrieval `top_k` (`nn.retrieval.top_k`).
+    """
+    man = _parse_json_str_dict(row.get("manifest_json"))
+    res = _parse_json_str_dict(row.get("result_json"))
+    sc = _parse_json_str_dict(row.get("score_json"))
+    cfg_run = _read_json(dpath / "config.json")
+    rname = str(row.get("name") or row.get("run_id") or dpath.name)
+
+    sources = (raw_tags, man, cfg_run, res, sc, tel_data if isinstance(tel_data, dict) else {})
+
+    def _first_str(keys: Tuple[str, ...]) -> Optional[str]:
+        for src in sources:
+            if not isinstance(src, dict):
+                continue
+            for k in keys:
+                v = src.get(k)
+                if isinstance(v, str) and v.strip():
+                    return v.strip()
+        return None
+
+    system_name = _first_str(("gen_ai.system", "gen_ai_system", "provider", "backend", "framework")) or "nn-training-harness"
+    model_name = _first_str(("gen_ai.request.model", "gen_ai_model", "model", "model_name", "arch")) or rname
+    default_op = "evaluate" if (str(row.get("state") or "") == "scored" and not per_step) else "train"
+    op_name = _first_str(("gen_ai.operation.name", "gen_ai_operation", "operation", "task_type")) or default_op
+
+    # Token usage extraction (input / output)
+    def _find_token_count(containers: Sequence[Any], keys: Tuple[str, ...]) -> Optional[int]:
+        for cont in containers:
+            if not isinstance(cont, dict):
+                continue
+            for k in keys:
+                if k in cont:
+                    iv = _coerce_nonneg_int(cont.get(k))
+                    if iv is not None:
+                        return iv
+        return None
+
+    usage_blocks: List[Any] = [
+        res.get("token_usage"),
+        res.get("usage"),
+        man.get("token_usage"),
+        man.get("usage"),
+        sc.get("token_usage"),
+        sc.get("usage"),
+        tel_data.get("token_usage") if isinstance(tel_data, dict) else None,
+        tel_data.get("usage") if isinstance(tel_data, dict) else None,
+        res,
+        tel_data,
+        sc,
+        man,
+        raw_tags,
+    ]
+    in_keys = ("gen_ai.usage.input_tokens", "input_tokens", "prompt_tokens", "total_input_tokens")
+    out_keys = ("gen_ai.usage.output_tokens", "output_tokens", "completion_tokens", "total_output_tokens")
+    in_tokens = _find_token_count(usage_blocks, in_keys)
+    out_tokens = _find_token_count(usage_blocks, out_keys)
+
+    if per_step and (in_tokens is None or out_tokens is None):
+        last_step_vals = per_step[max(per_step.keys())].get("values") or {}
+        if in_tokens is None:
+            in_tokens = _find_token_count([last_step_vals], in_keys + ("tokens", "total_tokens"))
+        if out_tokens is None:
+            out_tokens = _find_token_count([last_step_vals], out_keys)
+
+    eval_in_tokens = _find_token_count([sc.get("token_usage"), sc.get("usage"), sc], in_keys)
+    eval_out_tokens = _find_token_count([sc.get("token_usage"), sc.get("usage"), sc], out_keys)
+
+    # Strictly distinguish sampling `gen_ai.request.top_k` from RAG/retrieval `top_k`!
+    request_top_k: Optional[float] = None
+    retrieval_top_k: Optional[float] = None
+
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        # 1. Explicit retrieval top_k (nested or flat) -> NEVER mapped into gen_ai.request.top_k
+        if retrieval_top_k is None:
+            ret_blk = src.get("retrieval")
+            if isinstance(ret_blk, dict):
+                v = _coerce_finite_num(ret_blk.get("top_k"))
+                if v is not None:
+                    retrieval_top_k = v
+            if retrieval_top_k is None:
+                for rk in ("retrieval_top_k", "rag_top_k", "retrieval.top_k", "nn.retrieval.top_k", "gen_ai.retrieval.top_k"):
+                    if rk in src:
+                        v = _coerce_finite_num(src.get(rk))
+                        if v is not None:
+                            retrieval_top_k = v
+                            break
+        # 2. Explicit sampling/request top_k -> gen_ai.request.top_k
+        if request_top_k is None:
+            for sk in ("gen_ai.request.top_k", "request_top_k", "sampling_top_k", "decode_top_k"):
+                if sk in src:
+                    v = _coerce_finite_num(src.get(sk))
+                    if v is not None:
+                        request_top_k = v
+                        break
+            if request_top_k is None:
+                samp_blk = src.get("sampling") if isinstance(src.get("sampling"), dict) else (
+                    src.get("generation") if isinstance(src.get("generation"), dict) else None
+                )
+                if isinstance(samp_blk, dict):
+                    v = _coerce_finite_num(samp_blk.get("top_k"))
+                    if v is not None:
+                        request_top_k = v
+            if request_top_k is None and "top_k" in src:
+                # Top-level `top_k` is treated as sampling request top_k unless this dict itself is tagged retrieval
+                if str(src.get("mode") or src.get("kind") or "").lower() != "retrieval":
+                    v = _coerce_finite_num(src.get("top_k"))
+                    if v is not None:
+                        request_top_k = v
+
+    return {
+        "operation": op_name,
+        "system": system_name,
+        "model": model_name,
+        "input_tokens": int(in_tokens) if in_tokens is not None else 0,
+        "output_tokens": int(out_tokens) if out_tokens is not None else 0,
+        "has_token_usage": (in_tokens is not None) or (out_tokens is not None),
+        "eval_input_tokens": eval_in_tokens,
+        "eval_output_tokens": eval_out_tokens,
+        "request_top_k": request_top_k,
+        "retrieval_top_k": retrieval_top_k,
+    }
+
+
+def _resolve_otlp_endpoints(
+    endpoint: str,
+    signals: Optional[Sequence[str]] = None,
+) -> Tuple[List[Tuple[str, str]], Optional[str]]:
+    """Derive OTLP/HTTP spec-compliant per-signal URLs (`/v1/traces` and `/v1/metrics`)."""
+    ep = str(endpoint or "").strip()
+    if not ep:
+        return [], "empty OTLP endpoint"
+
+    parsed = urllib.parse.urlsplit(ep)
+    path_no_slash = (parsed.path or "").rstrip("/")
+
+    def _with_path(new_path: str) -> str:
+        return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, new_path, parsed.query, parsed.fragment))
+
+    if path_no_slash.endswith("/v1/traces"):
+        base_prefix = path_no_slash[:-len("/v1/traces")]
+        traces_url = ep
+        metrics_url = _with_path(f"{base_prefix}/v1/metrics")
+        default_sigs: Tuple[str, ...] = ("traces", "metrics")
+    elif path_no_slash.endswith("/v1/metrics"):
+        base_prefix = path_no_slash[:-len("/v1/metrics")]
+        traces_url = _with_path(f"{base_prefix}/v1/traces")
+        metrics_url = ep
+        default_sigs = ("metrics",)
+    else:
+        traces_url = _with_path(f"{path_no_slash}/v1/traces")
+        metrics_url = _with_path(f"{path_no_slash}/v1/metrics")
+        default_sigs = ("traces", "metrics")
+
+    if signals is None:
+        chosen = list(default_sigs)
+    else:
+        chosen = []
+        for s in signals:
+            sl = str(s or "").strip().lower()
+            if sl not in _OTLP_VALID_SIGNALS:
+                return [], f"Invalid OTLP signal {s!r} (expected one of: {', '.join(_OTLP_VALID_SIGNALS)})"
+            if sl not in chosen:
+                chosen.append(sl)
+        if not chosen:
+            return [], "signals must specify at least one of 'traces' or 'metrics'"
+
+    url_map = {"traces": traces_url, "metrics": metrics_url}
+    return [(sig, url_map[sig]) for sig in chosen], None
+
+
+def _parse_otlp_partial_success(raw_body: bytes) -> Dict[str, Any]:
+    """Parse OTLP/HTTP 200 JSON response for `partialSuccess` (`rejectedSpans`, `rejectedDataPoints`, `errorMessage`)."""
+    out: Dict[str, Any] = {
+        "partial_success": False,
+        "rejected_spans": 0,
+        "rejected_data_points": 0,
+        "error_message": "",
+    }
+    if not raw_body:
+        return out
+    try:
+        text = raw_body.decode("utf-8", errors="replace").strip()
+        if not text:
+            return out
+        obj = json.loads(text)
+    except ValueError:
+        return out
+    if not isinstance(obj, dict):
+        return out
+    ps = obj.get("partialSuccess")
+    if not isinstance(ps, dict) or not ps:
+        return out
+    rej_spans = _coerce_nonneg_int(ps.get("rejectedSpans")) or 0
+    rej_dps = _coerce_nonneg_int(ps.get("rejectedDataPoints")) or 0
+    err_msg = str(ps.get("errorMessage") or "").strip()
+    is_partial = (rej_spans > 0) or (rej_dps > 0) or bool(err_msg)
+    out["partial_success"] = is_partial
+    out["rejected_spans"] = rej_spans
+    out["rejected_data_points"] = rej_dps
+    out["error_message"] = err_msg
+    return out
+
+
 def export_otlp_json(
     root: Path,
     *,
@@ -2016,39 +2766,65 @@ def export_otlp_json(
     headers: Optional[Dict[str, str]] = None,
     allow_loopback: bool = False,
     timeout_s: float = 10.0,
+    signals: Optional[Sequence[str]] = None,
+    transport_fn: Optional[Callable[[str, str, bytes, Dict[str, str]], Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Export run telemetry metrics & spans in standard OpenTelemetry OTLP/HTTP JSON format.
+    """Export run telemetry metrics & spans in spec-compliant OpenTelemetry OTLP/HTTP JSON (GenAI v0.1.0).
 
-    - Pure stdlib only; builds `resourceSpans` + `resourceMetrics` following OTLP/HTTP JSON schema.
+    - Pure stdlib only; builds separate spec-compliant `traces_payload={"resourceSpans": ...}` and
+      `metrics_payload={"resourceMetrics": ...}` (plus backwards-compatible combined `payload`).
+    - Dual-tags spans and metrics with CNCF OpenTelemetry GenAI `v0.1.0` (`2026-11-21`) semantic
+      conventions alongside `nn.*` attributes and `schemaUrl = "https://opentelemetry.io/schemas/1.29.0"`.
     - Scrubs every key, attribute, span, and metric via `nnharness._scrub.scrub_obj` + `SECRET_ENV_RE`
       so zero secrets, API keys, or sealed tokens/paths leak.
     - When `out_path` is provided, writes atomically via `nnharness._common.atomic_write_json`.
-    - When `endpoint` is provided, POSTs via SSRF-hardened `nnharness._net.safe_http_fetch`.
+    - When `endpoint` is provided, derives separate `/v1/traces` and `/v1/metrics` URLs, validates
+      every URL via `validate_remote_uri_ssrf`, POSTs each signal separately via SSRF-hardened
+      `nnharness._net.safe_http_fetch` (zero retries), and parses HTTP 200 OTLP `partialSuccess`
+      responses without ever retrying populated partial-success batches wholesale.
     """
     root_p = Path(root).resolve()
     cfg = _load_config_fast(root_p)
     rdir = _discover_runs_dir(root_p)
 
+    def _err_resp(msg: str, *, blocked_flag: bool = False) -> Dict[str, Any]:
+        empty_t: Dict[str, Any] = {"resourceSpans": []}
+        empty_m: Dict[str, Any] = {"resourceMetrics": []}
+        return {
+            "ok": False,
+            "schema": "otlp/http-json/v1",
+            "schema_url": OTEL_SCHEMA_URL,
+            "otel_genai_schema_version": OTEL_GENAI_SCHEMA_VERSION,
+            "root": str(root_p),
+            "runs_exported": 0,
+            "run_ids": [],
+            "spans_exported": 0,
+            "metrics_exported": 0,
+            "datapoints_exported": 0,
+            "out_path": None,
+            "endpoint": endpoint,
+            "endpoints_posted": [],
+            "blocked": blocked_flag,
+            "http_status": 0,
+            "delivery_status": "rejected" if endpoint is not None else None,
+            "partial_success": False,
+            "rejected_spans": 0,
+            "rejected_data_points": 0,
+            "partial_success_messages": [],
+            "signal_results": {},
+            "error": msg,
+            "resourceSpans": [],
+            "resourceMetrics": [],
+            "traces_payload": empty_t,
+            "metrics_payload": empty_m,
+            "payload": {"resourceSpans": [], "resourceMetrics": []},
+        }
+
     req_rid: Optional[str] = None
     if run_id is not None:
         req_rid = str(run_id).strip()
         if not req_rid or "/" in req_rid or "\\" in req_rid or ".." in req_rid or "\x00" in req_rid:
-            return {
-                "ok": False,
-                "schema": "otlp/http-json/v1",
-                "root": str(root_p),
-                "runs_exported": 0,
-                "run_ids": [],
-                "spans_exported": 0,
-                "metrics_exported": 0,
-                "datapoints_exported": 0,
-                "out_path": None,
-                "endpoint": endpoint,
-                "blocked": False,
-                "http_status": 0,
-                "error": f"Invalid run_id: {run_id!r}",
-                "payload": {"resourceSpans": [], "resourceMetrics": []},
-            }
+            return _err_resp(f"Invalid run_id: {run_id!r}")
 
     now_s = time.time()
     candidates = _iter_candidate_run_dirs(rdir)
@@ -2063,22 +2839,7 @@ def export_otlp_json(
         selected_dirs.append((dpath, row))
 
     if req_rid is not None and not selected_dirs:
-        return {
-            "ok": False,
-            "schema": "otlp/http-json/v1",
-            "root": str(root_p),
-            "runs_exported": 0,
-            "run_ids": [],
-            "spans_exported": 0,
-            "metrics_exported": 0,
-            "datapoints_exported": 0,
-            "out_path": None,
-            "endpoint": endpoint,
-            "blocked": False,
-            "http_status": 0,
-            "error": f"Run not found: {req_rid}",
-            "payload": {"resourceSpans": [], "resourceMetrics": []},
-        }
+        return _err_resp(f"Run not found: {req_rid}")
 
     resource_spans: List[Dict[str, Any]] = []
     resource_metrics: List[Dict[str, Any]] = []
@@ -2103,9 +2864,15 @@ def export_otlp_json(
         except ValueError:
             raw_tags = {}
 
-        # Build OTLP Resource attributes for this run
+        genai = _extract_genai_context(dpath, row, raw_tags, per_step, tel_data)
+
+        # Build OTLP Resource attributes for this run (nn.* + CNCF OTel GenAI v0.1.0)
         res_attrs: List[Dict[str, Any]] = [
             _otlp_attr("service.name", "nn-training-harness"),
+            _otlp_attr("otel.genai.schema_version", OTEL_GENAI_SCHEMA_VERSION),
+            _otlp_attr("gen_ai.system", genai["system"]),
+            _otlp_attr("gen_ai.request.model", genai["model"]),
+            _otlp_attr("gen_ai.operation.name", genai["operation"]),
             _otlp_attr("nn.run_id", rid),
             _otlp_attr("nn.run_name", rname),
             _otlp_attr("nn.state", state),
@@ -2150,7 +2917,16 @@ def export_otlp_json(
             _otlp_attr("nn.run_id", rid),
             _otlp_attr("nn.state", state),
             _otlp_attr("nn.steps_count", len(per_step)),
+            _otlp_attr("gen_ai.operation.name", genai["operation"]),
+            _otlp_attr("gen_ai.system", genai["system"]),
+            _otlp_attr("gen_ai.request.model", genai["model"]),
+            _otlp_attr("gen_ai.usage.input_tokens", int(genai["input_tokens"])),
+            _otlp_attr("gen_ai.usage.output_tokens", int(genai["output_tokens"])),
         ]
+        if genai["request_top_k"] is not None:
+            span_attrs.append(_otlp_attr("gen_ai.request.top_k", genai["request_top_k"]))
+        if genai["retrieval_top_k"] is not None:
+            span_attrs.append(_otlp_attr("nn.retrieval.top_k", genai["retrieval_top_k"]))
         if _is_finite_num(row.get("duration_s")):
             span_attrs.append(_otlp_attr("nn.duration_s", float(row["duration_s"])))
         if _is_finite_num(row.get("trainer_value")):
@@ -2176,11 +2952,22 @@ def export_otlp_json(
         # Optional child span for independent verification / scoring
         if row.get("score_json"):
             sc_span_id = _otlp_hex_id(f"nnharness:span:{rid}:score", 16)
+            sc_in_tok = genai["eval_input_tokens"] if genai["eval_input_tokens"] is not None else genai["input_tokens"]
+            sc_out_tok = genai["eval_output_tokens"] if genai["eval_output_tokens"] is not None else genai["output_tokens"]
             sc_attrs: List[Dict[str, Any]] = [
                 _otlp_attr("nn.run_id", rid),
                 _otlp_attr("nn.score_status", str(row.get("score_status") or "unknown")),
                 _otlp_attr("nn.independently_scored", bool(row.get("independently_scored"))),
+                _otlp_attr("gen_ai.operation.name", "evaluate"),
+                _otlp_attr("gen_ai.system", genai["system"]),
+                _otlp_attr("gen_ai.request.model", genai["model"]),
+                _otlp_attr("gen_ai.usage.input_tokens", int(sc_in_tok)),
+                _otlp_attr("gen_ai.usage.output_tokens", int(sc_out_tok)),
             ]
+            if genai["request_top_k"] is not None:
+                sc_attrs.append(_otlp_attr("gen_ai.request.top_k", genai["request_top_k"]))
+            if genai["retrieval_top_k"] is not None:
+                sc_attrs.append(_otlp_attr("nn.retrieval.top_k", genai["retrieval_top_k"]))
             if _is_finite_num(row.get("verified_score")):
                 sc_attrs.append(_otlp_attr("nn.verified_score", float(row["verified_score"])))
             if _is_finite_num(row.get("discrepancy")):
@@ -2205,19 +2992,32 @@ def export_otlp_json(
                 {
                     "scope": {"name": "nnharness.mirrors", "version": "1.0.0"},
                     "spans": run_spans,
+                    "schemaUrl": OTEL_SCHEMA_URL,
                 }
             ],
+            "schemaUrl": OTEL_SCHEMA_URL,
         })
 
-        # Build OTLP Gauge metrics grouped by metric key
+        # Build OTLP Gauge metrics grouped by metric key (dual-tagged with GenAI v0.1.0 semconv)
+        genai_metric_attrs: List[Dict[str, Any]] = [
+            _otlp_attr("gen_ai.operation.name", genai["operation"]),
+            _otlp_attr("gen_ai.system", genai["system"]),
+            _otlp_attr("gen_ai.request.model", genai["model"]),
+        ]
+        if genai["request_top_k"] is not None:
+            genai_metric_attrs.append(_otlp_attr("gen_ai.request.top_k", genai["request_top_k"]))
+        if genai["retrieval_top_k"] is not None:
+            genai_metric_attrs.append(_otlp_attr("nn.retrieval.top_k", genai["retrieval_top_k"]))
+
         metric_points: Dict[str, List[Dict[str, Any]]] = {}
+        metric_units: Dict[str, str] = {}
         for step in sorted(per_step):
             entry = per_step[step]
             pt_ns = _otlp_time_ns(entry.get("ts"), end_s)
             pt_base_attrs = [
                 _otlp_attr("nn.run_id", rid),
                 _otlp_attr("nn.step", int(step)),
-            ]
+            ] + list(genai_metric_attrs)
             if _is_finite_num(entry.get("epoch")):
                 pt_base_attrs.append(_otlp_attr("nn.epoch", float(entry["epoch"])))
             for mk, mv in sorted(entry["values"].items()):
@@ -2231,14 +3031,42 @@ def export_otlp_json(
         if _is_finite_num(row.get("verified_score")):
             vkey = f"verified/{row.get('metric_name') or 'score'}"
             last_step = max(per_step.keys()) if per_step else 0
+            v_attrs = [
+                _otlp_attr("nn.run_id", rid),
+                _otlp_attr("nn.step", int(last_step)),
+                _otlp_attr("nn.independently_scored", bool(row.get("independently_scored"))),
+                _otlp_attr("gen_ai.operation.name", "evaluate"),
+                _otlp_attr("gen_ai.system", genai["system"]),
+                _otlp_attr("gen_ai.request.model", genai["model"]),
+            ]
+            if genai["request_top_k"] is not None:
+                v_attrs.append(_otlp_attr("gen_ai.request.top_k", genai["request_top_k"]))
             metric_points.setdefault(vkey, []).append({
                 "timeUnixNano": _otlp_time_ns(end_s, now_s),
                 "asDouble": float(row["verified_score"]),
+                "attributes": v_attrs,
+            })
+
+        if genai["has_token_usage"]:
+            tok_ns = _otlp_time_ns(end_s, now_s)
+            metric_units["gen_ai.client.token.usage"] = "{token}"
+            metric_points.setdefault("gen_ai.client.token.usage", []).append({
+                "timeUnixNano": tok_ns,
+                "asDouble": float(genai["input_tokens"]),
                 "attributes": [
                     _otlp_attr("nn.run_id", rid),
-                    _otlp_attr("nn.step", int(last_step)),
-                    _otlp_attr("nn.independently_scored", bool(row.get("independently_scored"))),
-                ],
+                    _otlp_attr("gen_ai.token.type", "input"),
+                    _otlp_attr("gen_ai.usage.input_tokens", int(genai["input_tokens"])),
+                ] + list(genai_metric_attrs),
+            })
+            metric_points.setdefault("gen_ai.client.token.usage", []).append({
+                "timeUnixNano": tok_ns,
+                "asDouble": float(genai["output_tokens"]),
+                "attributes": [
+                    _otlp_attr("nn.run_id", rid),
+                    _otlp_attr("gen_ai.token.type", "output"),
+                    _otlp_attr("gen_ai.usage.output_tokens", int(genai["output_tokens"])),
+                ] + list(genai_metric_attrs),
             })
 
         if isinstance(tel_data, dict):
@@ -2248,7 +3076,7 @@ def export_otlp_json(
                     metric_points.setdefault(f"nn.telemetry.{tk}", []).append({
                         "timeUnixNano": tel_ns,
                         "asDouble": float(tv),
-                        "attributes": [_otlp_attr("nn.run_id", rid)],
+                        "attributes": [_otlp_attr("nn.run_id", rid)] + list(genai_metric_attrs),
                     })
 
         otlp_metrics: List[Dict[str, Any]] = []
@@ -2256,7 +3084,7 @@ def export_otlp_json(
             total_datapoints += len(dps)
             otlp_metrics.append({
                 "name": mk,
-                "unit": "1",
+                "unit": metric_units.get(mk, "1"),
                 "gauge": {
                     "dataPoints": dps,
                 },
@@ -2268,19 +3096,21 @@ def export_otlp_json(
                 {
                     "scope": {"name": "nnharness.mirrors", "version": "1.0.0"},
                     "metrics": otlp_metrics,
+                    "schemaUrl": OTEL_SCHEMA_URL,
                 }
             ],
+            "schemaUrl": OTEL_SCHEMA_URL,
         })
 
-    # Scrub the complete OTLP/HTTP JSON payload so zero secrets/tokens/sealed paths ever leak
-    otlp_payload: Dict[str, Any] = _scrub_obj(
-        {
-            "resourceSpans": resource_spans,
-            "resourceMetrics": resource_metrics,
-        },
-        cfg,
-        redact_paths=True,
-    )
+    # Scrub both OTLP/HTTP signal payloads so zero secrets/tokens/sealed paths ever leak
+    scrubbed_spans: List[Dict[str, Any]] = _scrub_obj(resource_spans, cfg, redact_paths=True)
+    scrubbed_metrics: List[Dict[str, Any]] = _scrub_obj(resource_metrics, cfg, redact_paths=True)
+    traces_payload: Dict[str, Any] = {"resourceSpans": scrubbed_spans}
+    metrics_payload: Dict[str, Any] = {"resourceMetrics": scrubbed_metrics}
+    otlp_payload: Dict[str, Any] = {
+        "resourceSpans": scrubbed_spans,
+        "resourceMetrics": scrubbed_metrics,
+    }
 
     written_path: Optional[str] = None
     if out_path is not None:
@@ -2294,39 +3124,136 @@ def export_otlp_json(
     blocked = False
     http_status = 0
     error_msg: Optional[str] = None
+    delivery_status: Optional[str] = None
+    partial_success = False
+    rejected_spans = 0
+    rejected_data_points = 0
+    partial_success_messages: List[str] = []
+    endpoints_posted: List[str] = []
+    signal_results: Dict[str, Dict[str, Any]] = {}
 
     if endpoint is not None:
-        ep = str(endpoint).strip()
-        post_headers: Dict[str, str] = {
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        }
-        if isinstance(headers, dict):
-            for hk, hv in headers.items():
-                post_headers[str(hk)] = str(hv)
-        body_bytes = json.dumps(otlp_payload, separators=(",", ":")).encode("utf-8")
-        fetch_res = _net_safe_http_fetch(
-            ep,
-            method="POST",
-            headers=post_headers,
-            body=body_bytes,
-            timeout_s=float(timeout_s),
-            max_bytes=MAX_HTTP_RESPONSE_BYTES,
-            max_redirects=5,
-            allow_loopback=allow_loopback,
-            allow_http=True,
-            max_retries=0,
-        )
-        http_status = int(fetch_res.get("status") or 0)
-        if not fetch_res.get("ok"):
+        targets, ep_err = _resolve_otlp_endpoints(str(endpoint), signals=signals)
+        if ep_err or not targets:
             ok = False
-            error_msg = str(fetch_res.get("error") or f"HTTP {http_status}")
-            if "SSRF" in error_msg:
+            delivery_status = "rejected"
+            error_msg = ep_err or "Invalid OTLP endpoint"
+        else:
+            # Fail-closed SSRF check on EVERY derived signal URL before any network I/O
+            ssrf_blocked_reason: Optional[str] = None
+            for sig_name, sig_url in targets:
+                u_ok, u_rsn = validate_remote_uri_ssrf(sig_url, allow_loopback=allow_loopback)
+                if not u_ok:
+                    ssrf_blocked_reason = f"SSRF check rejected URI ({sig_name}): {u_rsn}"
+                    break
+            if ssrf_blocked_reason is not None:
+                ok = False
                 blocked = True
+                delivery_status = "rejected"
+                error_msg = ssrf_blocked_reason
+            else:
+                post_headers: Dict[str, str] = {
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                }
+                if isinstance(headers, dict):
+                    for hk, hv in headers.items():
+                        post_headers[str(hk)] = str(hv)
+
+                signal_payloads = {
+                    "traces": traces_payload,
+                    "metrics": metrics_payload,
+                }
+                err_parts: List[str] = []
+                any_http_fail = False
+                for sig_name, sig_url in targets:
+                    body_bytes = json.dumps(signal_payloads[sig_name], separators=(",", ":")).encode("utf-8")
+                    if transport_fn is not None:
+                        fetch_res = transport_fn("POST", sig_url, body_bytes, dict(post_headers))
+                    else:
+                        # max_retries=0 ensures OTLP partialSuccess responses are NEVER retried wholesale
+                        fetch_res = _net_safe_http_fetch(
+                            sig_url,
+                            method="POST",
+                            headers=post_headers,
+                            body=body_bytes,
+                            timeout_s=float(timeout_s),
+                            max_bytes=MAX_HTTP_RESPONSE_BYTES,
+                            max_redirects=5,
+                            allow_loopback=allow_loopback,
+                            allow_http=True,
+                            max_retries=0,
+                        )
+                    endpoints_posted.append(sig_url)
+                    st_code = int(fetch_res.get("status") or 0)
+                    if not fetch_res.get("ok"):
+                        any_http_fail = True
+                        http_status = st_code
+                        sig_err = str(fetch_res.get("error") or f"HTTP {st_code}")
+                        if "SSRF" in sig_err:
+                            blocked = True
+                        err_parts.append(f"{sig_name}: {sig_err}")
+                        signal_results[sig_name] = {
+                            "url": sig_url,
+                            "ok": False,
+                            "http_status": st_code,
+                            "delivery_status": "rejected",
+                            "partial_success": False,
+                            "rejected_spans": 0,
+                            "rejected_data_points": 0,
+                            "error_message": sig_err,
+                            "attempts": 1,
+                        }
+                        continue
+
+                    if not any_http_fail:
+                        http_status = st_code
+                    raw_resp = fetch_res.get("body")
+                    if isinstance(raw_resp, str):
+                        raw_resp_bytes = raw_resp.encode("utf-8")
+                    elif isinstance(raw_resp, (bytes, bytearray)):
+                        raw_resp_bytes = bytes(raw_resp)
+                    else:
+                        raw_resp_bytes = b""
+                    ps_info = _parse_otlp_partial_success(raw_resp_bytes)
+                    sig_ps = bool(ps_info["partial_success"])
+                    sig_rej_spans = int(ps_info["rejected_spans"])
+                    sig_rej_dps = int(ps_info["rejected_data_points"])
+                    sig_ps_msg = str(ps_info["error_message"] or "")
+                    if sig_ps:
+                        partial_success = True
+                        rejected_spans += sig_rej_spans
+                        rejected_data_points += sig_rej_dps
+                        if sig_ps_msg:
+                            partial_success_messages.append(f"{sig_name}: {sig_ps_msg}")
+                    signal_results[sig_name] = {
+                        "url": sig_url,
+                        "ok": True,
+                        "http_status": st_code,
+                        "delivery_status": "partial_success" if sig_ps else "accepted",
+                        "partial_success": sig_ps,
+                        "rejected_spans": sig_rej_spans,
+                        "rejected_data_points": sig_rej_dps,
+                        "error_message": sig_ps_msg,
+                        "attempts": 1,
+                    }
+
+                if any_http_fail:
+                    ok = False
+                    delivery_status = "rejected"
+                    error_msg = "; ".join(err_parts)
+                elif partial_success:
+                    ok = True
+                    delivery_status = "partial_success"
+                else:
+                    ok = True
+                    delivery_status = "accepted"
 
     return {
         "ok": ok,
         "schema": "otlp/http-json/v1",
+        "schema_url": OTEL_SCHEMA_URL,
+        "otel_genai_schema_version": OTEL_GENAI_SCHEMA_VERSION,
         "root": str(root_p),
         "runs_exported": len(exported_run_ids),
         "run_ids": exported_run_ids,
@@ -2335,9 +3262,20 @@ def export_otlp_json(
         "datapoints_exported": total_datapoints,
         "out_path": written_path,
         "endpoint": endpoint,
+        "endpoints_posted": endpoints_posted,
         "blocked": blocked,
         "http_status": http_status,
+        "delivery_status": delivery_status,
+        "partial_success": partial_success,
+        "rejected_spans": rejected_spans,
+        "rejected_data_points": rejected_data_points,
+        "partial_success_messages": partial_success_messages,
+        "signal_results": signal_results,
         "error": error_msg,
+        "resourceSpans": scrubbed_spans,
+        "resourceMetrics": scrubbed_metrics,
+        "traces_payload": traces_payload,
+        "metrics_payload": metrics_payload,
         "payload": otlp_payload,
     }
 
@@ -2355,6 +3293,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         default="none",
         help="Optional unidirectional mirror target (pick at most one: none|trackio|mlflow)",
     )
+    ap.add_argument("--mirror-plugin", default=None, help="Optional SHA-256 allowlisted nnharness.mirrors plugin name")
     ap.add_argument("--push-trackio", action="store_true", help="Legacy alias for --mirror trackio")
     ap.add_argument("--project", help="Trackio project name (default: project root directory name)")
     ap.add_argument("--space-id", help="Optional Hugging Face Space ID (e.g. username/my-space) for Trackio sync")
@@ -2373,6 +3312,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--otlp-endpoint", default=None, help="Optional OTLP/HTTP JSON endpoint URL to POST exported telemetry (SSRF-hardened)")
     ap.add_argument("--otlp-out", default=None, help="Optional file path to atomically write OTLP/HTTP JSON export")
     ap.add_argument("--otlp-run-id", default=None, help="Optional single run_id to export with --export-otlp")
+    ap.add_argument("--otlp-signals", default=None, help="Optional comma-separated OTLP signals to POST (traces,metrics)")
     ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
     a = ap.parse_args(argv)
 
@@ -2426,6 +3366,31 @@ def main(argv: Optional[List[str]] = None) -> int:
             res["ok"] = False
             exit_code = 1
 
+    if a.mirror_plugin:
+        from .plugins import PluginSecurityError
+
+        try:
+            pm_res = push_via_plugin(
+                root,
+                str(a.mirror_plugin),
+                Path(res["db"]),
+                run_ids=res["run_ids"],
+                timeout_s=float(a.timeout),
+                max_queue=int(a.max_queue),
+            )
+        except PluginSecurityError as exc:
+            pm_res = {
+                "ok": False,
+                "blocked": True,
+                "plugin": str(a.mirror_plugin),
+                "group": "nnharness.mirrors",
+                "error": str(exc),
+            }
+        res["plugin_mirror"] = pm_res
+        if not pm_res.get("ok"):
+            res["ok"] = False
+            exit_code = 1
+
     if a.audit_drift:
         remote_data: Any = []
         if a.remote_snapshot:
@@ -2450,6 +3415,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             res["drift_audit"] = drift_res
 
     if a.export_otlp or a.otlp_endpoint or a.otlp_out:
+        otlp_sigs = (
+            [s.strip() for s in str(a.otlp_signals).split(",") if s.strip()]
+            if a.otlp_signals
+            else None
+        )
         otlp_res = export_otlp_json(
             root,
             endpoint=a.otlp_endpoint,
@@ -2457,10 +3427,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             run_id=a.otlp_run_id,
             allow_loopback=bool(a.allow_loopback),
             timeout_s=float(a.timeout),
+            signals=otlp_sigs,
         )
         otlp_out_obj = dict(otlp_res)
         if a.otlp_out or a.otlp_endpoint:
-            otlp_out_obj.pop("payload", None)
+            for k_drop in ("payload", "traces_payload", "metrics_payload", "resourceSpans", "resourceMetrics"):
+                otlp_out_obj.pop(k_drop, None)
         res["otlp"] = otlp_out_obj
         if not otlp_res.get("ok"):
             res["ok"] = False
@@ -2492,6 +3464,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
             else:
                 sys.stderr.write(f"MLflow push blocked/failed: {ml.get('error') or ml.get('errors')}\n")
+        if "plugin_mirror" in res:
+            pm = res["plugin_mirror"]
+            if pm.get("ok"):
+                print(f"Mirror plugin '{pm.get('plugin')}' completed cleanly for {len(pm.get('run_ids') or [])} run(s)")
+            else:
+                sys.stderr.write(f"Mirror plugin '{pm.get('plugin')}' blocked/failed: {pm.get('error')}\n")
         if "drift_audit" in res:
             dr = res["drift_audit"]
             if dr.get("ok"):

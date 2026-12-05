@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -32,7 +33,7 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from ._common import atomic_write_json, is_finite_num, iso_now, read_json_dict, sha256_file
 from .decide import t_quant
@@ -208,7 +209,7 @@ def _summarize_item_scores(items: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
 
         # Exclude infra_timeout / harness_error from model capability mean (never silently count timeout as 0!)
         val = it.get("score")
-        if ec in ("ok", "model_fail") and is_finite_num(val):
+        if ec in ("ok", "model_fail") and val is not None and is_finite_num(val):
             fv = float(val)
             scored_vals.append(fv)
             pid = str(it.get("problem_id") or it.get("id") or idx)
@@ -374,10 +375,14 @@ def import_inspect_ai(
 
     src_sha = sha256_file(p)
     raw = _read_inspect_source(p)
-    ev = raw.get("eval") if isinstance(raw.get("eval"), dict) else {}
-    res_blk = raw.get("results") if isinstance(raw.get("results"), dict) else {}
-    stats_blk = raw.get("stats") if isinstance(raw.get("stats"), dict) else {}
-    raw_samples = raw.get("samples") if isinstance(raw.get("samples"), list) else []
+    _ev = raw.get("eval")
+    ev: Dict[str, Any] = _ev if isinstance(_ev, dict) else {}
+    _res_blk = raw.get("results")
+    res_blk: Dict[str, Any] = _res_blk if isinstance(_res_blk, dict) else {}
+    _stats_blk = raw.get("stats")
+    stats_blk: Dict[str, Any] = _stats_blk if isinstance(_stats_blk, dict) else {}
+    _raw_samples = raw.get("samples")
+    raw_samples: List[Any] = _raw_samples if isinstance(_raw_samples, list) else []
 
     model_name = str(ev.get("model") or raw.get("model") or "unknown")
     task_name = str(ev.get("task") or raw.get("task") or p.stem)
@@ -417,7 +422,8 @@ def import_inspect_ai(
         elif isinstance(err_obj, str) and err_obj.strip():
             err_msg = err_obj.strip()
 
-        scores_map = sample.get("scores") if isinstance(sample.get("scores"), dict) else {}
+        _scores_map = sample.get("scores")
+        scores_map: Dict[str, Any] = _scores_map if isinstance(_scores_map, dict) else {}
         primary_val: Optional[float] = None
         primary_passed: Optional[bool] = None
         scorer_name: Optional[str] = None
@@ -474,10 +480,11 @@ def import_inspect_ai(
         for sc in res_blk["scores"]:
             if not isinstance(sc, dict):
                 continue
-            mets = sc.get("metrics") if isinstance(sc.get("metrics"), dict) else {}
+            _mets = sc.get("metrics")
+            mets: Dict[str, Any] = _mets if isinstance(_mets, dict) else {}
             for mk, mv in mets.items():
                 val = mv.get("value") if isinstance(mv, dict) else mv
-                if is_finite_num(val):
+                if val is not None and is_finite_num(val):
                     summary["metric_name"] = str(mk)
                     summary["score"] = round(float(val), 6)
                     break
@@ -485,7 +492,8 @@ def import_inspect_ai(
                 break
 
     # Token usage aggregation
-    model_usage = stats_blk.get("model_usage") if isinstance(stats_blk.get("model_usage"), dict) else {}
+    _model_usage = stats_blk.get("model_usage")
+    model_usage: Dict[str, Any] = _model_usage if isinstance(_model_usage, dict) else {}
     total_in = 0
     total_out = 0
     total_tok = 0
@@ -583,11 +591,16 @@ def import_lm_eval(
     if not isinstance(raw, dict):
         raise ValueError("lm-eval file must contain a JSON object")
 
-    results_blk = raw.get("results") if isinstance(raw.get("results"), dict) else {}
-    configs_blk = raw.get("configs") if isinstance(raw.get("configs"), dict) else {}
-    config_blk = raw.get("config") if isinstance(raw.get("config"), dict) else {}
-    versions_blk = raw.get("versions") if isinstance(raw.get("versions"), dict) else {}
-    n_shot_blk = raw.get("n-shot") if isinstance(raw.get("n-shot"), dict) else {}
+    _results_blk = raw.get("results")
+    results_blk: Dict[str, Any] = _results_blk if isinstance(_results_blk, dict) else {}
+    _configs_blk = raw.get("configs")
+    configs_blk: Dict[str, Any] = _configs_blk if isinstance(_configs_blk, dict) else {}
+    _config_blk = raw.get("config")
+    config_blk: Dict[str, Any] = _config_blk if isinstance(_config_blk, dict) else {}
+    _versions_blk = raw.get("versions")
+    versions_blk: Dict[str, Any] = _versions_blk if isinstance(_versions_blk, dict) else {}
+    _n_shot_blk = raw.get("n-shot")
+    n_shot_blk: Dict[str, Any] = _n_shot_blk if isinstance(_n_shot_blk, dict) else {}
 
     issues: List[str] = []
     constraints: List[Dict[str, Any]] = []
@@ -832,9 +845,11 @@ def import_giskard_v3(path: Path) -> Dict[str, Any]:
             "detail": "litellm==1.107.0 detected in report metadata",
         })
 
-    raw_checks = raw.get("checks")
-    if not isinstance(raw_checks, list):
-        raw_checks = raw.get("results") if isinstance(raw.get("results"), list) else []
+    _raw_checks = raw.get("checks")
+    if not isinstance(_raw_checks, list):
+        _raw_res = raw.get("results")
+        _raw_checks = _raw_res if isinstance(_raw_res, list) else []
+    raw_checks: List[Any] = _raw_checks
 
     for idx, chk in enumerate(raw_checks):
         if not isinstance(chk, dict):
@@ -924,6 +939,188 @@ def import_giskard_v3(path: Path) -> Dict[str, Any]:
     }
 
 
+# ------------------------------------------------------------------ Plugin Eval Importer (`nnharness.eval_importers`)
+
+def _invoke_eval_importer_plugin(
+    plugin_obj: Any,
+    path: Path,
+    *,
+    root: Path,
+    prompt_template: Optional[str],
+    reference_prompt_hash: Optional[str],
+    strict_report: bool,
+    options: Dict[str, Any],
+) -> Any:
+    target = plugin_obj
+    if isinstance(target, type):
+        target = target()
+    if not callable(target):
+        for meth in ("import_report", "import_eval", "load", "parse"):
+            fn = getattr(target, meth, None)
+            if callable(fn):
+                target = fn
+                break
+    if not callable(target):
+        raise TypeError(f"Eval importer plugin {type(plugin_obj).__name__!r} is not callable")
+
+    try:
+        sig = inspect.signature(target)
+        params = list(sig.parameters.values())
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+        has_varpos = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+        pos_only = [p for p in params if p.kind == inspect.Parameter.POSITIONAL_ONLY]
+        pos_or_kw = [p for p in params if p.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD]
+        kw_only = [p for p in params if p.kind == inspect.Parameter.KEYWORD_ONLY]
+    except (TypeError, ValueError):
+        return target(path)
+
+    avail: Dict[str, Any] = {
+        "path": path,
+        "input_path": path,
+        "report_path": path,
+        "root": root,
+        "prompt_template": prompt_template,
+        "reference_prompt_hash": reference_prompt_hash,
+        "strict_report": strict_report,
+        "options": options,
+    }
+    if has_varpos and has_varkw and not pos_only and not pos_or_kw:
+        return target(
+            path,
+            root=root,
+            prompt_template=prompt_template,
+            reference_prompt_hash=reference_prompt_hash,
+            strict_report=strict_report,
+            options=options,
+        )
+
+    args_out: List[Any] = []
+    kwargs_out: Dict[str, Any] = {}
+    used: Set[str] = set()
+    fallback_pos = [path, root, options]
+    fb_idx = 0
+
+    for p in pos_only:
+        if p.name in avail:
+            args_out.append(avail[p.name])
+            used.add(p.name)
+        elif fb_idx < len(fallback_pos):
+            args_out.append(fallback_pos[fb_idx])
+            fb_idx += 1
+
+    last_unknown = -1
+    for idx, p in enumerate(pos_or_kw):
+        if p.name not in avail and p.default is inspect.Parameter.empty:
+            last_unknown = idx
+
+    for idx, p in enumerate(pos_or_kw):
+        if idx <= last_unknown:
+            if p.name in avail:
+                args_out.append(avail[p.name])
+                used.add(p.name)
+            elif fb_idx < len(fallback_pos):
+                args_out.append(fallback_pos[fb_idx])
+                fb_idx += 1
+        elif p.name in avail:
+            kwargs_out[p.name] = avail[p.name]
+            used.add(p.name)
+
+    for p in kw_only:
+        if p.name in avail:
+            kwargs_out[p.name] = avail[p.name]
+            used.add(p.name)
+
+    if has_varkw:
+        for k in ("prompt_template", "reference_prompt_hash", "strict_report", "options"):
+            if k not in used and k not in kwargs_out:
+                kwargs_out[k] = avail[k]
+    return target(*args_out, **kwargs_out)
+
+
+def import_via_plugin(
+    root: Path,
+    plugin_name: str,
+    path: Path,
+    *,
+    prompt_template: Optional[str] = None,
+    reference_prompt_hash: Optional[str] = None,
+    strict_report: bool = True,
+    options: Optional[Dict[str, Any]] = None,
+    entry_points_override: Optional[Dict[str, Sequence[Any]]] = None,
+    search_paths: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """Import an eval report via a fail-closed SHA-256 allowlisted `nnharness.eval_importers` plugin.
+
+    Strictly verifies allowlist membership, workspace isolation, and SHA-256 digest via
+    `nnharness.plugins.load_plugin` BEFORE executing any plugin code (raising `PluginSecurityError`
+    fail-closed on any violation).
+    """
+    from .plugins import load_plugin
+
+    root_p = Path(root).resolve()
+    plugin_obj = load_plugin(
+        root_p,
+        "nnharness.eval_importers",
+        plugin_name,
+        entry_points_override=entry_points_override,
+        search_paths=search_paths,
+    )
+
+    p = Path(path)
+    if not p.is_file():
+        raise FileNotFoundError(f"Eval report not found: {p}")
+    src_sha = sha256_file(p)
+
+    raw_out = _invoke_eval_importer_plugin(
+        plugin_obj,
+        p,
+        root=root_p,
+        prompt_template=prompt_template,
+        reference_prompt_hash=reference_prompt_hash,
+        strict_report=strict_report,
+        options=dict(options or {}),
+    )
+    if not isinstance(raw_out, dict):
+        raise ValueError(
+            f"Plugin nnharness.eval_importers:{plugin_name} must return a dict, got {type(raw_out).__name__}"
+        )
+
+    out = dict(raw_out)
+    _items = out.get("items")
+    items: List[Any] = _items if isinstance(_items, list) else []
+    issues = list(out.get("issues") or [])
+    constraints = list(out.get("constraints") or [])
+
+    prompt_pin = out.get("prompt_pin")
+    if prompt_pin is None and prompt_template is not None:
+        prompt_pin = hash_eval_prompt(prompt_template, reference_hash=reference_prompt_hash)
+        if not prompt_pin["ok"]:
+            issues.extend(prompt_pin["issues"])
+
+    summary = out.get("summary")
+    if not isinstance(summary, dict):
+        summary = _summarize_item_scores([it for it in items if isinstance(it, dict)])
+
+    out["schema"] = EVAL_ENVELOPE_SCHEMA
+    out.setdefault("harness_version", VERSION)
+    out.setdefault("source_format", f"plugin:{plugin_name}")
+    out["plugin"] = plugin_name
+    out["group"] = "nnharness.eval_importers"
+    out.setdefault("source_path", str(p))
+    out.setdefault("source_sha256", src_sha)
+    out.setdefault("model", "unknown")
+    out.setdefault("task", p.stem)
+    out["summary"] = summary
+    out["prompt_pin"] = prompt_pin
+    out["items"] = items
+    out["constraints"] = constraints
+    out["issues"] = issues
+    out["ok"] = bool(out.get("ok", True)) and len(issues) == 0
+    out.setdefault("metadata", {})
+    out.setdefault("imported_at", iso_now())
+    return out
+
+
 # ------------------------------------------------------------------ Offline Trace Rescoring (`nn rescore`)
 
 def _load_traces_items(traces_p: Path) -> Tuple[List[Dict[str, Any]], Optional[float]]:
@@ -932,9 +1129,10 @@ def _load_traces_items(traces_p: Path) -> Tuple[List[Dict[str, Any]], Optional[f
     if traces_p.suffix.lower() == ".json":
         obj = json.loads(text)
         if isinstance(obj, dict):
-            its = obj.get("items") if isinstance(obj.get("items"), list) else []
+            _its = obj.get("items")
+            its: List[Any] = _its if isinstance(_its, list) else []
             sc = (obj.get("summary") or {}).get("score") if isinstance(obj.get("summary"), dict) else obj.get("score")
-            return [x for x in its if isinstance(x, dict)], (float(sc) if is_finite_num(sc) else None)
+            return [x for x in its if isinstance(x, dict)], (float(sc) if (sc is not None and is_finite_num(sc)) else None)
         if isinstance(obj, list):
             its = [x for x in obj if isinstance(x, dict)]
             vals = [float(x["score"]) for x in its if is_finite_num(x.get("score"))]
@@ -1057,8 +1255,12 @@ def rescore_run(
         orig_score = orig_trace_mean
 
     repl_map = {"{traces}": str(tp), "{run_dir}": str(rdir)}
+
+    def _repl_tok(m: Any) -> str:
+        return repl_map[m.group(0)]
+
     cmd = [
-        re.sub(r"\{(?:traces|run_dir)\}", lambda m: repl_map[m.group(0)], str(tok))
+        re.sub(r"\{(?:traces|run_dir)\}", _repl_tok, str(tok))
         for tok in verifier_cmd
     ]
     if not cmd:
@@ -1100,7 +1302,8 @@ def rescore_run(
             "error": f"Offline rescore verifier did not emit valid JSON object: {proc.stdout[-300:]}",
         }
 
-    raw_new_items = parsed.get("items") if isinstance(parsed.get("items"), list) else []
+    _raw_new_items = parsed.get("items")
+    raw_new_items: List[Any] = _raw_new_items if isinstance(_raw_new_items, list) else []
     rescored_items: List[Dict[str, Any]] = []
     for idx, it in enumerate(raw_new_items):
         if not isinstance(it, dict):
@@ -1289,8 +1492,10 @@ def compare_eval_imports(
     base_doc = _load_eval_report_arg(base_report)
     cand_doc = _load_eval_report_arg(cand_report)
 
-    base_items = base_doc.get("items") if isinstance(base_doc.get("items"), list) else []
-    cand_items = cand_doc.get("items") if isinstance(cand_doc.get("items"), list) else []
+    _base_items = base_doc.get("items")
+    base_items: List[Any] = _base_items if isinstance(_base_items, list) else []
+    _cand_items = cand_doc.get("items")
+    cand_items: List[Any] = _cand_items if isinstance(_cand_items, list) else []
 
     def _index_items(items: List[Any]) -> Dict[str, Tuple[float, Dict[str, Any]]]:
         out: Dict[str, Tuple[float, Dict[str, Any]]] = {}
@@ -1301,7 +1506,7 @@ def compare_eval_imports(
             if ec in ("infra_timeout", "verifier_violation", "harness_error"):
                 continue
             sc = it.get("score")
-            if not is_finite_num(sc):
+            if sc is None or not is_finite_num(sc):
                 if isinstance(it.get("passed"), bool):
                     sc = 1.0 if it["passed"] else 0.0
                 else:
@@ -1429,9 +1634,15 @@ def compare_eval_imports(
 def main_import(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(
         prog="nn eval-import",
-        description="Losslessly import Inspect AI, lm-eval, or Giskard v3 reports into nnharness.eval_result/v1.",
+        description="Losslessly import Inspect AI, lm-eval, Giskard v3, or allowlisted plugin reports into nnharness.eval_result/v1.",
     )
-    ap.add_argument("--format", dest="fmt", required=True, choices=("inspect", "lm-eval", "giskard"))
+    ap.add_argument("--format", dest="fmt", default=None, choices=("inspect", "lm-eval", "giskard"))
+    ap.add_argument(
+        "--importer-plugin",
+        default=None,
+        help="Optional SHA-256 allowlisted nnharness.eval_importers plugin name",
+    )
+    ap.add_argument("--root", default=".", help="Project root directory for plugin allowlist verification (default: .)")
     ap.add_argument("input_path", help="Path to JSON or .eval report")
     ap.add_argument("--prompt-file", default=None, help="Optional eval prompt file for SHA-256 + date-drift pinning")
     ap.add_argument("--reference-prompt-hash", default=None, help="Expected prompt SHA-256 for drift check")
@@ -1440,10 +1651,23 @@ def main_import(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
 
+    if not a.fmt and not a.importer_plugin:
+        sys.stderr.write("nn eval-import: specify either --format or --importer-plugin\n")
+        return 2
+
     try:
         p = Path(a.input_path)
-        if a.fmt == "inspect":
-            pt = Path(a.prompt_file).read_text(encoding="utf-8") if a.prompt_file else None
+        pt = Path(a.prompt_file).read_text(encoding="utf-8") if a.prompt_file else None
+        if a.importer_plugin:
+            res = import_via_plugin(
+                Path(a.root).resolve(),
+                str(a.importer_plugin),
+                p,
+                prompt_template=pt,
+                reference_prompt_hash=a.reference_prompt_hash,
+                strict_report=not a.non_strict,
+            )
+        elif a.fmt == "inspect":
             res = import_inspect_ai(p, prompt_template=pt, reference_prompt_hash=a.reference_prompt_hash)
         elif a.fmt == "lm-eval":
             res = import_lm_eval(p, strict_report=not a.non_strict)

@@ -459,8 +459,10 @@ def check_d08_webui_xss_csrf_and_depth_dos() -> str:
                 method="POST",
             )
             status = 0
+            if not req.full_url.startswith("http://127.0.0.1:"):
+                raise ValueError(f"unexpected non-loopback test URL: {req.full_url!r}")
             try:
-                with urllib.request.urlopen(req, timeout=5) as resp:
+                with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
                     status = resp.status
             except urllib.error.HTTPError as he:
                 status = he.code

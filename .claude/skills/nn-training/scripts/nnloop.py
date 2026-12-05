@@ -44,6 +44,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Any, Dict, Optional
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -175,13 +176,137 @@ def _as_nonneg_finite_float(v):
         return None
 
 
+def _extract_provider_snapshot(obj: Dict[str, Any]) -> Dict[str, str]:
+    """Capture resolved model snapshot ID, system_fingerprint, or quantization tag from provider JSON."""
+    snap: Dict[str, str] = {}
+    if not isinstance(obj, dict):
+        return snap
+    for k in ("model", "resolved_model", "modelVersion", "model_version"):
+        v = obj.get(k)
+        if isinstance(v, str) and v.strip():
+            snap["model_snapshot"] = v.strip()
+            break
+    for k in ("system_fingerprint", "fingerprint", "backend_fingerprint"):
+        v = obj.get(k)
+        if isinstance(v, str) and v.strip():
+            snap["system_fingerprint"] = v.strip()
+            break
+    for k in ("quantization", "serving_quantization", "precision"):
+        v = obj.get(k)
+        if isinstance(v, str) and v.strip():
+            snap["serving_quantization"] = v.strip()
+            break
+    return snap
+
+
+def estimate_token_cost_usd(
+    cfg: Dict[str, Any],
+    agent: str,
+    model: Optional[str],
+    *,
+    input_tokens: int = 0,
+    cached_tokens: int = 0,
+    output_tokens: int = 0,
+) -> Optional[float]:
+    """Fail-closed offline USD cost estimate using `.claude/nn-training.json["model_pricing"]`."""
+    pricing = (cfg or {}).get("model_pricing")
+    if not isinstance(pricing, dict) or not pricing:
+        return None
+    keys = []
+    if model:
+        keys.append(f"{agent}:{model}")
+        keys.append(str(model))
+    keys.append(str(agent))
+    keys.append("default")
+    entry = None
+    for k in keys:
+        cand = pricing.get(k)
+        if isinstance(cand, dict):
+            entry = cand
+            break
+    if entry is None:
+        return None
+    in_rate = _as_nonneg_finite_float(entry.get("input_per_1m"))
+    out_rate = _as_nonneg_finite_float(entry.get("output_per_1m"))
+    if in_rate is None or out_rate is None:
+        return None
+    cached_rate = _as_nonneg_finite_float(entry.get("cached_per_1m"))
+    if cached_rate is None:
+        cached_rate = in_rate
+    eff_cached = min(max(0, int(cached_tokens)), max(0, int(input_tokens)))
+    non_cached = max(0, int(input_tokens) - eff_cached)
+    out_t = max(0, int(output_tokens))
+    usd = (non_cached * in_rate + eff_cached * cached_rate + out_t * out_rate) / 1_000_000.0
+    return round(usd, 6)
+
+
+def check_model_snapshot_drift(st: Dict[str, Any], agent: str, model: Optional[str], res: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Detect silent mid-campaign provider model-alias / system_fingerprint / quantization shifts."""
+    snap = res.get("provider_snapshot")
+    if not isinstance(snap, dict) or not snap:
+        return None
+    slot_key = f"{agent}:{model or 'default'}"
+    seen = st.setdefault("provider_snapshots", {})
+    prev = seen.get(slot_key)
+    if prev is None:
+        seen[slot_key] = dict(snap)
+        return None
+    changed = {k: {"prev": prev.get(k), "curr": v} for k, v in snap.items() if prev.get(k) and prev.get(k) != v}
+    seen[slot_key] = {**prev, **snap}
+    if not changed:
+        return None
+    alert = {
+        "code": "MODEL_SNAPSHOT_DRIFT",
+        "slot": slot_key,
+        "changed": changed,
+        "at": expctl.iso(time.time()),
+    }
+    st.setdefault("snapshot_drifts", []).append(alert)
+    return alert
+
+
+CAMPAIGN_PROFILES = {
+    "quick": {
+        "topology": "linear",
+        "safe_halving": False,
+        "evalue_gate": False,
+        "parsimony": False,
+        "semantic_novelty": False,
+        "evolve_strategy": False,
+        "self_challenge": False,
+    },
+    "standard": {
+        "topology": "tree",
+        "safe_halving": True,
+        "evalue_gate": True,
+        "parsimony": True,
+        "semantic_novelty": True,
+        "evolve_strategy": False,
+        "self_challenge": False,
+    },
+    "frontier": {
+        "topology": "mcgs",
+        "search_strategy": "tpe",
+        "safe_halving": True,
+        "evalue_gate": True,
+        "parsimony": True,
+        "semantic_novelty": True,
+        "evolve_strategy": True,
+        "self_challenge": True,
+    },
+}
+
+
 def parse_claude(text, err=""):
     """`claude -p --output-format stream-json --verbose`: the last "result" event carries usage and cost."""
-    res, refused, sid = None, False, None
+    res, refused, sid, snap = None, False, None, {}
     for o in _json_lines(text):
         o_sid = o.get("session_id")
         if isinstance(o_sid, str) and o_sid.strip():
             sid = o_sid.strip()
+        snap.update(_extract_provider_snapshot(o))
+        if isinstance(o.get("message"), dict):
+            snap.update(_extract_provider_snapshot(o["message"]))
         if o.get("type") == "result":
             res = o
         elif o.get("type") == "assistant" and _as_dict(o.get("message")).get("stop_reason") == "refusal":
@@ -205,6 +330,8 @@ def parse_claude(text, err=""):
         out["output_tokens"] = out_toks
     if sid:
         out["session_id"] = sid
+    if snap:
+        out["provider_snapshot"] = snap
     return out
 
 
@@ -231,8 +358,9 @@ def paid_usage(path, pos=0):
 
 def parse_codex(text, err=""):
     """`codex exec --json`: usage is on turn.completed (thread totals, so the last one counts); no cost."""
-    usage, msg, errors, sid = None, "", [], None
+    usage, msg, errors, sid, snap = None, "", [], None, {}
     for o in _json_lines(text):
+        snap.update(_extract_provider_snapshot(o))
         t = o.get("type")
         if t == "thread.started":
             tid = o.get("thread_id") or o.get("session_id")
@@ -260,6 +388,8 @@ def parse_codex(text, err=""):
         out["output_tokens"] = _as_nonneg_int(u.get("output_tokens"))
     if sid:
         out["session_id"] = sid
+    if snap:
+        out["provider_snapshot"] = snap
     return out
 
 
@@ -340,8 +470,9 @@ def parse_agy(text, err=""):
 
 def parse_gemini(text, err=""):
     """Gemini CLI parser: JSON response/stats or plain text output (incl. cache telemetry)."""
-    usage, msg, errors, sid = None, "", [], None
+    usage, msg, errors, sid, snap = None, "", [], None, {}
     for o in _json_lines(text):
+        snap.update(_extract_provider_snapshot(o))
         o_sid = o.get("session_id")
         if isinstance(o_sid, str) and o_sid.strip():
             sid = o_sid.strip()
@@ -350,7 +481,9 @@ def parse_gemini(text, err=""):
             models = _as_dict(stats.get("models"))
             if models:
                 tot_in, tot_out, tot_cached = 0, 0, 0
-                for mv in models.values():
+                for mk, mv in models.items():
+                    if isinstance(mk, str) and mk.strip():
+                        snap.setdefault("model_snapshot", mk.strip())
                     toks = _as_dict(_as_dict(mv).get("tokens"))
                     tot_in += _as_nonneg_int(toks.get("prompt") or toks.get("input"))
                     tot_out += _as_nonneg_int(toks.get("candidates") or toks.get("output"))
@@ -371,6 +504,8 @@ def parse_gemini(text, err=""):
         out = _result(True, None, text.strip()[-4000:], None)
         if sid:
             out["session_id"] = sid
+        if snap:
+            out["provider_snapshot"] = snap
         return out
     tokens = (_as_nonneg_int(u.get("input_tokens")) + _as_nonneg_int(u.get("output_tokens"))) if u else None
     out = _result(bool((u or msg) and not errors), _why(blob) if errors or (not u and not msg) else None,
@@ -383,6 +518,8 @@ def parse_gemini(text, err=""):
         out["output_tokens"] = _as_nonneg_int(u.get("output_tokens"))
     if sid:
         out["session_id"] = sid
+    if snap:
+        out["provider_snapshot"] = snap
     return out
 
 
@@ -968,12 +1105,12 @@ class Campaign:
             if box_exe == "bwrap":
                 # Inside Linux bubblewrap, /tmp is a fresh per-run --tmpfs, so /tmp/nn-cache/* is strictly ephemeral
                 # and never leaks compiled code from a training run to the evaluator.
-                self.run_env.setdefault("NUMBA_CACHE_DIR", "/tmp/nn-cache/numba")
-                self.run_env.setdefault("MPLCONFIGDIR", "/tmp/nn-cache/matplotlib")
-                self.run_env.setdefault("TRITON_HOME", "/tmp/nn-cache")
-                self.run_env.setdefault("CUDA_CACHE_PATH", "/tmp/nn-cache/nv")
-                self.run_env.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/nn-cache/inductor")
-                self.run_env.setdefault("XDG_CACHE_HOME", "/tmp/nn-cache/xdg")
+                self.run_env.setdefault("NUMBA_CACHE_DIR", "/tmp/nn-cache/numba")  # noqa: S108
+                self.run_env.setdefault("MPLCONFIGDIR", "/tmp/nn-cache/matplotlib")  # noqa: S108
+                self.run_env.setdefault("TRITON_HOME", "/tmp/nn-cache")  # noqa: S108
+                self.run_env.setdefault("CUDA_CACHE_PATH", "/tmp/nn-cache/nv")  # noqa: S108
+                self.run_env.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/nn-cache/inductor")  # noqa: S108
+                self.run_env.setdefault("XDG_CACHE_HOME", "/tmp/nn-cache/xdg")  # noqa: S108
             elif box_exe == "sandbox-exec":
                 # On macOS Seatbelt, confine default campaign cache env vars to a private 0700 per-campaign
                 # directory (never shared /tmp/nn-cache); train()/evaluate() further isolate each run with a
@@ -1980,7 +2117,7 @@ class Campaign:
         # bus, X); under WSL it could start Windows programs through /run, which have the network, and read sealed
         # data through the distro's second mount under /mnt/wslg
         net = [bw, "--unshare-net", "--die-with-parent", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev"]
-        for d in ("/tmp", "/run", "/dev/shm", "/mnt/wslg"):
+        for d in ("/tmp", "/run", "/dev/shm", "/mnt/wslg"):  # noqa: S108
             if os.path.isdir(d) and not os.path.islink(d):  # a mount point that is missing or a link would stop bwrap
                 net += ["--tmpfs", d]
         # In a process namespace of its own, what runs inside sees and signals no process outside: without one a run
@@ -2245,7 +2382,7 @@ class Campaign:
             try:
                 fill(box)
             except OSError as e:
-                raise Stop(f"self-test: the folder for the '{name}' case could not be built: {e}")
+                raise Stop(f"self-test: the folder for the '{name}' case could not be built: {e}") from e
             return score_of(self.evaluate(box))
         finally:
             shutil.rmtree(box, onerror=_force_rm)
@@ -2605,7 +2742,7 @@ class Campaign:
             try:
                 p = subprocess.Popen(argv, stdin=inp, stdout=out, stderr=err, cwd=str(self.wt), env=env, **kw)
             except OSError as e:
-                raise Stop(f"the agent could not be started ({use_exe}): {e}")
+                raise Stop(f"the agent could not be started ({use_exe}): {e}") from e
             try:
                 while p.poll() is None:
                     # by the campaign's count, as train() asks it, not by a bound worked out when the session began:
@@ -2629,7 +2766,23 @@ class Campaign:
         res = AGENTS[use_agent]["parse"](text, read_text(idir / f"stderr-{role}.log"))
         c["sessions"] += 1
         c["tokens"] += _as_nonneg_int(res.get("tokens"))
-        c["usd"] += _as_nonneg_finite_float(res.get("usd")) or 0.0
+        session_usd = _as_nonneg_finite_float(res.get("usd"))
+        if session_usd is None and res.get("tokens") is not None:
+            session_usd = estimate_token_cost_usd(
+                self.cfg,
+                use_agent,
+                use_model,
+                input_tokens=_as_nonneg_int(res.get("input_tokens") if res.get("input_tokens") is not None else res.get("tokens")),
+                cached_tokens=_as_nonneg_int(res.get("cached_tokens")),
+                output_tokens=_as_nonneg_int(res.get("output_tokens")),
+            )
+            if session_usd is not None:
+                res["usd"] = session_usd
+                res["usd_source"] = "model_pricing"
+        c["usd"] += session_usd or 0.0
+        drift = check_model_snapshot_drift(st, use_agent, use_model, res)
+        if drift is not None:
+            print(f"nnloop: WARNING MODEL_SNAPSHOT_DRIFT on {drift['slot']}: {drift['changed']}", file=sys.stderr)
         st["last_session_ts"] = time.time()
         if self.session_mode == "persistent" and role == "worker":
             if res.get("ok"):
@@ -4119,7 +4272,11 @@ class Campaign:
             base, sign = st["baseline"], (-1 if L["direction"] == "minimize" else 1)
             # Async proposal-while-evaluating (--async-plan): prepare next read-only hypothesis brief while GPU trains
             if self.async_prefetcher is not None and status is None:
-                def _prepare_next_brief(cur_n=n, hyps=list(st.get("hypotheses") or []), task_txt=str(L.get("task") or "")):
+                cur_n = n
+                hyps = list(st.get("hypotheses") or [])
+                task_txt = str(L.get("task") or "")
+
+                def _prepare_next_brief():
                     parts = [f"Next planned iteration: {cur_n + 1}"]
                     if hyps:
                         parts.append("Candidate scouting hypotheses: " + "; ".join(f"{h.get('id')}: {str(h.get('text') or '')[:80]}" for h in hyps[:3]))
@@ -4849,8 +5006,16 @@ def preflight(C: Campaign, agent, limits, args):
         if limits[k] is not None:
             for ag in sorted(all_agents):
                 if k not in AGENTS[ag]["limits"]:
+                    # Allow --max-usd for token-reporting agents (codex/gemini) ONLY when offline model_pricing is configured
+                    if (
+                        k == "usd"
+                        and "tokens" in AGENTS[ag]["limits"]
+                        and estimate_token_cost_usd(cfg, ag, args.model or C.st.get("model"), input_tokens=1, output_tokens=1) is not None
+                    ):
+                        continue
                     fail(f"refusing --max-{k}: {ag} does not report its {'cost' if k == 'usd' else 'token use'} in headless "
-                         f"mode, so the limit could not be measured. Use --max-runs or --max-hours.")
+                         f"mode, so the limit could not be measured. Use --max-runs or --max-hours, or configure "
+                         f".claude/nn-training.json[\"model_pricing\"].")
     if limits["gpu_hours"] is not None and not C.gpus:
         fail("refusing --max-gpu-hours: nvidia-smi shows no GPU here, so GPU time could not be measured")
     if "cursor" in all_agents and not args.in_container:
@@ -5062,28 +5227,32 @@ def cmd_run(args, resume):
         fail(f"campaign '{name}' was started with {C.st['agent']}; a campaign keeps its agent")
     limits = {"runs": args.max_runs, "hours": args.max_hours, "gpu_hours": args.max_gpu_hours, "usd": args.max_usd,
               "tokens": args.max_tokens}
+    prof_name = getattr(args, "profile", None)
+    prof = CAMPAIGN_PROFILES.get(str(prof_name or "").lower(), {}) if prof_name else {}
     cli_gpus = parse_gpu_ids(getattr(args, "gpus", None))
-    cli_topo = getattr(args, "topology", None)
+    cli_topo = getattr(args, "topology", None) or prof.get("topology")
     cli_branch = bool(getattr(args, "branch_on_stall", False))
     cli_dbg_budget = getattr(args, "debug_budget", None)
     cli_nov_thresh = getattr(args, "novelty_threshold", None)
     cli_model_pool = [m.strip() for m in str(getattr(args, "model_pool", None) or "").split(",") if m.strip()]
     cli_async_plan = bool(getattr(args, "async_plan", False))
-    cli_safe_halving = bool(getattr(args, "safe_halving", False))
-    cli_evalue_gate = bool(getattr(args, "evalue_gate", False))
+    cli_safe_halving = bool(getattr(args, "safe_halving", False) or prof.get("safe_halving"))
+    cli_evalue_gate = bool(getattr(args, "evalue_gate", False) or prof.get("evalue_gate"))
     cli_agent_pool = [m.strip() for m in str(getattr(args, "agent_pool", None) or "").split(",") if m.strip()]
     cli_max_rph = getattr(args, "max_runs_per_hour", None)
     cli_cache_ttl = getattr(args, "cache_ttl_s", None)
     cli_handoff_every = getattr(args, "handoff_every", None)
-    cli_parsimony = bool(getattr(args, "parsimony", False))
+    cli_parsimony = bool(getattr(args, "parsimony", False) or prof.get("parsimony"))
     cli_req_vaccine = bool(getattr(args, "require_vaccine", False))
     cli_prop_batch = getattr(args, "proposal_batch", None)
     cli_session_mode = getattr(args, "session_mode", None)
     cli_critique = bool(getattr(args, "critique_before_eval", False))
     cli_review_confirm = bool(getattr(args, "review_before_confirm", False))
-    cli_search_strategy = getattr(args, "search_strategy", None)
-    cli_evolve_strategy = bool(getattr(args, "evolve_strategy", False))
-    cli_semantic_novelty = bool(getattr(args, "semantic_novelty", False))
+    cli_search_strategy = getattr(args, "search_strategy", None) or prof.get("search_strategy")
+    cli_evolve_strategy = bool(getattr(args, "evolve_strategy", False) or prof.get("evolve_strategy"))
+    cli_semantic_novelty = bool(getattr(args, "semantic_novelty", False) or prof.get("semantic_novelty"))
+    cli_self_challenge = bool(getattr(args, "self_challenge", False) or prof.get("self_challenge"))
+    cli_max_disk_gb = getattr(args, "max_disk_gb", None)
     preflight(C, agent, limits, args)
     if args.detach:
         C.dir.mkdir(parents=True, exist_ok=True)
@@ -5169,6 +5338,10 @@ def cmd_run(args, resume):
             C.st["evolve_strategy"] = True
         if cli_semantic_novelty:
             C.st["semantic_novelty"] = True
+        if cli_self_challenge:
+            C.st["self_challenge"] = True
+        if cli_max_disk_gb is not None:
+            C.st["max_disk_gb"] = float(cli_max_disk_gb)
     else:
         branch = f"nnloop/{name}"
         if git(root, "rev-parse", "--verify", "-q", f"refs/heads/{branch}", check=False).strip():
@@ -5204,9 +5377,12 @@ def cmd_run(args, resume):
         sstrat = cli_search_strategy or C.L.get("search_strategy") or "lhs"
         ev_strat = bool(cli_evolve_strategy or C.L.get("evolve_strategy"))
         sem_nov = bool(cli_semantic_novelty or C.L.get("semantic_novelty"))
+        self_chal = bool(cli_self_challenge or C.L.get("self_challenge"))
+        mdisk = cli_max_disk_gb if cli_max_disk_gb is not None else C.L.get("max_disk_gb")
         C.st = {"campaign": name, "agent": agent, "model": args.model, "effort": args.effort, "created": expctl.iso(time.time()),
                 "no_scout": bool(args.no_scout),
                 "topology": topo,
+                **({"profile": str(prof_name)} if prof_name else {}),
                 **({"branch_on_stall": True} if branch_on_stall else {}),
                 **({"gpu_slots": gpu_slots} if gpu_slots else {}),
                 **({"debug_budget": max(0, int(dbg_budget))} if dbg_budget is not None else {}),
@@ -5227,6 +5403,8 @@ def cmd_run(args, resume):
                 **({"review_before_confirm": True} if rev_conf else {}),
                 **({"evolve_strategy": True} if ev_strat else {}),
                 **({"semantic_novelty": True} if sem_nov else {}),
+                **({"self_challenge": True} if self_chal else {}),
+                **({"max_disk_gb": float(mdisk)} if mdisk is not None else {}),
                 **({"search_strategy": sstrat} if sstrat != "lhs" else {}),
                 "branch": branch, "base_commit": head, "kept_commit": head, "iteration": 0, "failures": 0, "tried": [],
                 "limits": limits, "conditions": conditions,
@@ -5311,17 +5489,24 @@ def main(argv=None):
         s.add_argument("--campaign", required=True)
 
         g_bud = s.add_argument_group("Budgets & Limits")
-        g_bud.add_argument("--max-runs", type=int, help="training runs, baseline and seed repeats included")
+        g_bud.add_argument("--max-runs", "--max-iters", dest="max_runs", type=int,
+                           help="training runs, baseline and seed repeats included (--max-iters alias)")
         g_bud.add_argument("--max-hours", type=float, help="wall-clock hours")
         g_bud.add_argument("--max-gpu-hours", type=float)
-        g_bud.add_argument("--max-usd", type=float, help="agent cost as the agent reports it (Claude Code: an estimate)")
+        g_bud.add_argument("--max-usd", type=float, help="agent cost (native or via .claude/nn-training.json model_pricing)")
         g_bud.add_argument("--max-tokens", type=int, help="agent tokens, cached ones included")
         g_bud.add_argument("--max-runs-per-hour", type=int, default=None,
                            help="sliding 3600s launch-rate governance cap (Outerloop style)")
+        g_bud.add_argument("--max-disk-gb", type=float, default=None,
+                           help="automatic run/checkpoint/log disk-retention cap in GiB")
 
         g_sea = s.add_argument_group("Search & Optimization")
-        g_sea.add_argument("--topology", choices=("linear", "map-elites", "tree", "pareto", "ada-evolve"), default=None,
-                           help="opt-in search topology: linear (default), map-elites, tree (UCT), pareto, or ada-evolve")
+        g_sea.add_argument("--profile", choices=("quick", "standard", "frontier"), default=None,
+                           help="declarative campaign preset (quick: lean default; standard: tree+halving+evalue+parsimony; frontier: mcgs+tpe+self-challenge)")
+        g_sea.add_argument("--topology", choices=("linear", "map-elites", "tree", "pareto", "ada-evolve", "mcgs"), default=None,
+                           help="opt-in search topology: linear (default), map-elites, tree (UCT), pareto, ada-evolve, or mcgs (two-parent DAG)")
+        g_sea.add_argument("--self-challenge", action="store_true", default=False,
+                           help="opt-in Think Again counterfactual self-challenging intervention on stall (off by default)")
         g_sea.add_argument("--search-strategy", choices=("lhs", "tpe", "bo"), default=None,
                            help="numeric search strategy for loop.search_trials: lhs (default) or tpe/bo (TpeSurrogate)")
         g_sea.add_argument("--tree-debug-budget", dest="debug_budget", type=int, default=None,

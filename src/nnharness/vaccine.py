@@ -238,9 +238,9 @@ def extract_score(
 
     # 3. Standalone numeric final line
     if stripped_lines:
-        m = _STANDALONE_NUM_RE.match(stripped_lines[-1])
-        if m:
-            val, perr = _parse_float_token(m.group(1))
+        m_num = _STANDALONE_NUM_RE.match(stripped_lines[-1])
+        if m_num:
+            val, perr = _parse_float_token(m_num.group(1))
             if perr:
                 return None, perr
             if val is not None:
@@ -678,9 +678,11 @@ def _is_symlink_or_reparse(path: Path) -> bool:
         if attrs is not None:
             return bool(attrs & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
         try:
-            gfa = ctypes.windll.kernel32.GetFileAttributesW(str(path))
-            if gfa != 0xFFFFFFFF:
-                return bool(gfa & 0x400)
+            windll = getattr(ctypes, "windll", None)
+            if windll is not None:
+                gfa = windll.kernel32.GetFileAttributesW(str(path))
+                if gfa != 0xFFFFFFFF:
+                    return bool(gfa & 0x400)
         except Exception:
             pass
     return False

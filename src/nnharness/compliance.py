@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import datetime
 import hashlib
 import json
 import os
@@ -49,6 +50,91 @@ CAPSULE_SCHEMA = "nnharness.capsule/v1"
 DATA_MANIFEST_SCHEMA = "nnharness.data_manifest/v1"
 SCORECARD_SCHEMA = "nnharness.compliance_scorecard/v1"
 DATA_MANIFEST_REL = "experiments/data_manifest.json"
+ANNEX_IV_SIGNOFF_REL = ".claude/state/annex-iv-signoff.json"
+
+EU_AI_ACT_OMNIBUS_REGULATION = "Regulation (EU) 2026/1744"
+EU_AI_ACT_OMNIBUS_TITLE = "Digital Omnibus on AI"
+EU_AI_ACT_OMNIBUS_OJ_DATE = "2026-07-24"
+EU_AI_ACT_OMNIBUS_EFFECTIVE_DATE = "2026-07-27"
+
+EU_AI_ACT_VALID_ROLES = (
+    "provider",
+    "deployer",
+    "importer",
+    "distributor",
+    "authorized_representative",
+    "product_manufacturer",
+    "researcher",
+)
+
+EU_AI_ACT_SCHEDULE: Dict[str, Dict[str, Any]] = {
+    "research_only": {
+        "article": "Art. 2(6) & Art. 2(8)",
+        "applicable_date": None,
+        "original_date": None,
+        "transitional_deadline": None,
+        "deferred_by_omnibus": False,
+        "annex_iv_required": False,
+        "summary": "Scientific R&D and pre-market development exempt under Art. 2(6)/(8) unless placed on the market or put into service.",
+    },
+    "prohibited_practices": {
+        "article": "Art. 5 & Art. 4 (AI Literacy)",
+        "applicable_date": "2025-02-02",
+        "original_date": "2025-02-02",
+        "transitional_deadline": None,
+        "deferred_by_omnibus": False,
+        "annex_iv_required": False,
+        "summary": "Prohibited AI practices (Art. 5) and AI literacy obligations (Art. 4) effective 2025-02-02.",
+    },
+    "ai_literacy": {
+        "article": "Art. 4 (AI Literacy)",
+        "applicable_date": "2025-02-02",
+        "original_date": "2025-02-02",
+        "transitional_deadline": None,
+        "deferred_by_omnibus": False,
+        "annex_iv_required": False,
+        "summary": "AI literacy obligations (Art. 4) effective 2025-02-02.",
+    },
+    "gpai": {
+        "article": "Chapter V & Annex XI (GPAI Models)",
+        "applicable_date": "2025-08-02",
+        "original_date": "2025-08-02",
+        "transitional_deadline": "2027-08-02",
+        "deferred_by_omnibus": False,
+        "annex_iv_required": False,
+        "summary": "General-Purpose AI (GPAI) model obligations & Annex XI technical documentation effective 2025-08-02.",
+    },
+    "transparency_art50": {
+        "article": "Art. 50(2) (Transparency & Synthetic Content Marking)",
+        "applicable_date": "2026-08-02",
+        "original_date": "2026-08-02",
+        "transitional_deadline": "2026-12-02",
+        "deferred_by_omnibus": True,
+        "annex_iv_required": False,
+        "summary": "Art. 50(2) transparency obligations effective 2026-08-02; pre-existing systems granted transitional deadline until 2026-12-02 under Regulation (EU) 2026/1744.",
+    },
+    "high_risk_annex_iii": {
+        "article": "Art. 6(2), Annex III & Annex IV (Standalone High-Risk AI)",
+        "applicable_date": "2027-12-02",
+        "original_date": "2026-08-02",
+        "transitional_deadline": None,
+        "deferred_by_omnibus": True,
+        "annex_iv_required": True,
+        "summary": "Standalone Annex III high-risk AI obligations deferred to 2027-12-02 by Regulation (EU) 2026/1744; Annex IV points 2(g), 3 & 4 require human responsible sign-off and subgroup performance/limitations evidence.",
+    },
+    "high_risk_annex_i": {
+        "article": "Art. 6(1), Annex I & Annex IV (Embedded Safety Component High-Risk AI)",
+        "applicable_date": "2028-08-02",
+        "original_date": "2027-08-02",
+        "transitional_deadline": None,
+        "deferred_by_omnibus": True,
+        "annex_iv_required": True,
+        "summary": "Embedded safety-component Annex I high-risk AI obligations deferred to 2028-08-02 by Regulation (EU) 2026/1744; Annex IV points 2(g), 3 & 4 require human responsible sign-off and subgroup performance/limitations evidence.",
+    },
+}
+
+_ISO_DATE_PREFIX_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])")
+_ISO_DATE_EXACT_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 
 MAX_CAPSULE_MEMBERS = 2048
 MAX_MEMBER_BYTES = 64 * 1024 * 1024  # 64 MiB per member
@@ -442,6 +528,279 @@ def build_data_manifest(
     }
 
 
+# --------------------------------------------------------------------------- EU AI Act / Regulation (EU) 2026/1744 ("Digital Omnibus on AI")
+
+def _parse_iso_date_val(raw: Any, *, allow_datetime_prefix: bool = False) -> Optional[datetime.date]:
+    if raw is None:
+        return None
+    if isinstance(raw, datetime.datetime):
+        return raw.date()
+    if isinstance(raw, datetime.date):
+        return raw
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    m = _ISO_DATE_PREFIX_RE.match(s) if allow_datetime_prefix else _ISO_DATE_EXACT_RE.match(s)
+    if not m:
+        return None
+    try:
+        return datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
+def _validate_responsible_signoff(signoff: Any) -> Tuple[bool, Optional[Dict[str, Any]], List[str]]:
+    """Validate Annex IV responsible-person sign-off (`signer_name`, `role`, dated `signed_at`)."""
+    if not isinstance(signoff, dict):
+        return False, None, ["responsible_signoff object missing"]
+    issues: List[str] = []
+    signer_name = signoff.get("signer_name")
+    role = signoff.get("role")
+    signed_at = signoff.get("signed_at")
+    if not isinstance(signer_name, str) or not signer_name.strip():
+        issues.append("missing non-empty signer_name")
+    if not isinstance(role, str) or not role.strip():
+        issues.append("missing non-empty role")
+    signed_d = _parse_iso_date_val(signed_at, allow_datetime_prefix=True)
+    if signed_d is None:
+        issues.append("missing or invalid ISO date in signed_at")
+    if issues or signed_d is None:
+        return False, None, issues
+    normalized: Dict[str, Any] = {
+        "signer_name": str(signer_name).strip(),
+        "role": str(role).strip(),
+        "signed_at": str(signed_at).strip() if isinstance(signed_at, str) else signed_d.isoformat(),
+        "signed_date": signed_d.isoformat(),
+    }
+    if signoff.get("notes"):
+        normalized["notes"] = str(signoff.get("notes")).strip()
+    return True, normalized, []
+
+
+def _validate_subgroup_evidence(subgroup_evidence: Any) -> Tuple[bool, List[str]]:
+    """Validate Annex IV points 2(g), 3 & 4 subgroup performance & known-limitations evidence."""
+    if subgroup_evidence is None or isinstance(subgroup_evidence, bool):
+        return False, ["subgroup_evidence missing (Annex IV points 2(g), 3 & 4 require subgroup performance & limitations evidence)"]
+    if isinstance(subgroup_evidence, str):
+        if subgroup_evidence.strip():
+            return True, []
+        return False, ["subgroup_evidence string is empty"]
+    if isinstance(subgroup_evidence, (list, tuple)):
+        non_empty = [
+            item for item in subgroup_evidence
+            if item is not None and item is not False and (not isinstance(item, (str, dict, list, tuple)) or bool(item))
+        ]
+        if non_empty:
+            return True, []
+        return False, ["subgroup_evidence list is empty"]
+    if isinstance(subgroup_evidence, dict):
+        if not subgroup_evidence:
+            return False, ["subgroup_evidence object is empty"]
+        if subgroup_evidence.get("documented") is False or subgroup_evidence.get("present") is False:
+            return False, ["subgroup_evidence explicitly marked as not documented"]
+        # Reject dicts whose only entries are empty subgroup containers
+        substantive = False
+        for k, v in subgroup_evidence.items():
+            if k in ("documented", "present"):
+                if v is True:
+                    substantive = True
+                continue
+            if v is None or v is False:
+                continue
+            if isinstance(v, (str, list, tuple, dict)):
+                if isinstance(v, str):
+                    if v.strip():
+                        substantive = True
+                elif len(v) > 0:
+                    substantive = True
+            else:
+                substantive = True
+        if substantive:
+            return True, []
+        return False, ["subgroup_evidence contains no non-empty subgroup metrics or limitations records"]
+    return False, [f"unsupported subgroup_evidence type: {type(subgroup_evidence).__name__}"]
+
+
+def evaluate_eu_ai_act_applicability(
+    *,
+    category: str,
+    actor_role: str = "provider",
+    market_entry_date: Optional[Any] = None,
+    as_of_date: Optional[Any] = None,
+    responsible_signoff: Optional[Dict[str, Any]] = None,
+    subgroup_evidence: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Evaluate EU AI Act applicability under Regulation (EU) 2026/1744 ('Digital Omnibus on AI').
+
+    Reflects Official Journal 2026-07-24 (effective 2026-07-27) statutory timelines:
+      - `research_only`: exempt under Art. 2(6)/(8) unless placed on market / put into service.
+      - `prohibited_practices` & `ai_literacy`: effective 2025-02-02.
+      - `gpai` (Annex XI): effective 2025-08-02.
+      - `transparency_art50` (Art. 50(2)): effective 2026-08-02 (pre-existing systems transitional deadline 2026-12-02).
+      - `high_risk_annex_iii` (Art. 6(2)): deferred to 2027-12-02.
+      - `high_risk_annex_i` (Art. 6(1)): deferred to 2028-08-02.
+
+    Enforces Annex IV points 2(g), 3 & 4 evidence ownership: for `high_risk_annex_iii` and
+    `high_risk_annex_i`, automated metrics alone CANNOT produce `status="compliant"` without
+    BOTH a dated human `responsible_signoff` (`signer_name`, `role`, `signed_at`) AND
+    `subgroup_evidence`.
+    """
+    cat = str(category or "").strip().lower()
+    if cat not in EU_AI_ACT_SCHEDULE:
+        raise ValueError(
+            f"Unsupported EU AI Act category {category!r}; expected one of {sorted(EU_AI_ACT_SCHEDULE.keys())}"
+        )
+
+    role = str(actor_role or "provider").strip().lower()
+    if role not in EU_AI_ACT_VALID_ROLES:
+        raise ValueError(
+            f"Unsupported actor_role {actor_role!r}; expected one of {list(EU_AI_ACT_VALID_ROLES)}"
+        )
+
+    if as_of_date is None:
+        as_of_d = datetime.datetime.now(datetime.timezone.utc).date()
+    else:
+        parsed_as_of = _parse_iso_date_val(as_of_date, allow_datetime_prefix=True)
+        if parsed_as_of is None:
+            raise ValueError(f"Invalid as_of_date {as_of_date!r}; expected ISO date YYYY-MM-DD")
+        as_of_d = parsed_as_of
+
+    market_d: Optional[datetime.date] = None
+    if market_entry_date is not None and str(market_entry_date).strip() != "":
+        parsed_market = _parse_iso_date_val(market_entry_date, allow_datetime_prefix=True)
+        if parsed_market is None:
+            raise ValueError(f"Invalid market_entry_date {market_entry_date!r}; expected ISO date YYYY-MM-DD")
+        market_d = parsed_market
+
+    spec = EU_AI_ACT_SCHEDULE[cat]
+    missing_evidence: List[str] = []
+    evidence_issues: List[str] = []
+    exempt = False
+    in_force = False
+    deferred = False
+    transitional_applied = False
+    applicable_date_s: Optional[str] = spec["applicable_date"]
+    transitional_deadline_s: Optional[str] = spec["transitional_deadline"]
+    annex_iv_required = bool(spec["annex_iv_required"])
+    signoff_ok = False
+    signoff_norm: Optional[Dict[str, Any]] = None
+    subgroup_ok = False
+    days_until_applicable: Optional[int] = None
+
+    if cat == "research_only":
+        if market_d is None:
+            exempt = True
+            in_force = False
+            status = "exempt"
+            ok = True
+        else:
+            exempt = False
+            in_force = as_of_d >= market_d
+            applicable_date_s = market_d.isoformat()
+            missing_evidence.append("eu_ai_act_category_reclassification")
+            evidence_issues.append(
+                "Art. 2(6)/(8) research exemption ceases once placed on the market or put into service; reclassify system category."
+            )
+            status = "reclassification_required"
+            ok = False
+    elif cat == "transparency_art50":
+        base_d = _parse_iso_date_val(spec["applicable_date"])
+        trans_d = _parse_iso_date_val(spec["transitional_deadline"])
+        assert base_d is not None and trans_d is not None
+        if market_d is not None and market_d < base_d:
+            eff_d = trans_d
+            transitional_applied = True
+            applicable_date_s = trans_d.isoformat()
+        else:
+            eff_d = base_d
+            applicable_date_s = base_d.isoformat()
+        in_force = as_of_d >= eff_d
+        deferred = not in_force
+        days_until_applicable = max(0, (eff_d - as_of_d).days)
+        status = "applicable" if in_force else "deferred"
+        ok = True
+    elif cat in ("high_risk_annex_iii", "high_risk_annex_i"):
+        parsed_d = _parse_iso_date_val(spec["applicable_date"])
+        assert parsed_d is not None
+        eff_d = parsed_d
+        in_force = as_of_d >= eff_d
+        deferred = not in_force
+        days_until_applicable = max(0, (eff_d - as_of_d).days)
+
+        signoff_ok, signoff_norm, signoff_errs = _validate_responsible_signoff(responsible_signoff)
+        if not signoff_ok:
+            missing_evidence.append("annex_iv_responsible_person_signoff")
+            evidence_issues.extend(signoff_errs)
+
+        subgroup_ok, subgroup_errs = _validate_subgroup_evidence(subgroup_evidence)
+        if not subgroup_ok:
+            missing_evidence.append("annex_iv_subgroup_performance_limitations")
+            evidence_issues.extend(subgroup_errs)
+
+        # Automated metrics alone CANNOT produce status="compliant" for Annex III / Annex I high-risk systems!
+        if not missing_evidence:
+            status = "compliant"
+            ok = True
+        elif in_force:
+            status = "non_compliant_missing_evidence"
+            ok = False
+        else:
+            status = "deferred_missing_evidence"
+            ok = False
+    elif cat == "prohibited_practices":
+        parsed_d = _parse_iso_date_val(spec["applicable_date"])
+        assert parsed_d is not None
+        eff_d = parsed_d
+        in_force = as_of_d >= eff_d
+        days_until_applicable = max(0, (eff_d - as_of_d).days)
+        status = "prohibited" if in_force else "not_yet_applicable"
+        ok = not in_force
+    else:
+        # ai_literacy, gpai
+        parsed_d = _parse_iso_date_val(spec["applicable_date"])
+        assert parsed_d is not None
+        eff_d = parsed_d
+        in_force = as_of_d >= eff_d
+        deferred = not in_force
+        days_until_applicable = max(0, (eff_d - as_of_d).days)
+        status = "applicable" if in_force else "deferred"
+        ok = True
+
+    return {
+        "regulation": EU_AI_ACT_OMNIBUS_REGULATION,
+        "regulation_title": EU_AI_ACT_OMNIBUS_TITLE,
+        "official_journal_date": EU_AI_ACT_OMNIBUS_OJ_DATE,
+        "omnibus_effective_date": EU_AI_ACT_OMNIBUS_EFFECTIVE_DATE,
+        "category": cat,
+        "actor_role": role,
+        "article": spec["article"],
+        "summary": spec["summary"],
+        "as_of_date": as_of_d.isoformat(),
+        "market_entry_date": market_d.isoformat() if market_d is not None else None,
+        "applicable_date": applicable_date_s,
+        "original_2024_1689_date": spec["original_date"],
+        "transitional_deadline": transitional_deadline_s,
+        "transitional_applied": transitional_applied,
+        "deferred_by_omnibus": bool(spec["deferred_by_omnibus"]),
+        "deferred": deferred,
+        "exempt": exempt,
+        "in_force": in_force,
+        "days_until_applicable": days_until_applicable,
+        "status": status,
+        "ok": ok,
+        "annex_iv_required": annex_iv_required,
+        "annex_iv_points": ["2(g)", "3", "4"] if annex_iv_required else [],
+        "automated_metrics_sufficient": not annex_iv_required,
+        "evidence_ownership": {
+            "responsible_signoff_present": signoff_ok,
+            "responsible_signoff": signoff_norm,
+            "subgroup_evidence_present": subgroup_ok,
+        },
+        "missing_evidence": missing_evidence,
+        "evidence_issues": evidence_issues,
+    }
+
+
 # --------------------------------------------------------------------------- ISO 42001 / AISVS / HarnessRisk / RH-Detect scorecard
 
 def _read_integrity_events_raw(root: Path) -> List[Dict[str, Any]]:
@@ -476,8 +835,9 @@ def evaluate_compliance_scorecard(
     audit_state: Optional[Dict[str, Any]] = None,
     data_manifest: Optional[Dict[str, Any]] = None,
     verify_res: Optional[Dict[str, Any]] = None,
+    eu_ai_act: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Evaluate automated compliance across ISO/IEC 42001, OWASP AISVS, HarnessRisk, and RH-Detect."""
+    """Evaluate automated compliance across ISO/IEC 42001, OWASP AISVS, HarnessRisk, RH-Detect, and EU AI Act (Regulation (EU) 2026/1744)."""
     root_p = Path(root).resolve()
     cfg_eff = cfg if isinstance(cfg, dict) else _common.load_config(root_p)
 
@@ -663,17 +1023,61 @@ def evaluate_compliance_scorecard(
     total_checks = len(all_checks)
     score_pct = round((100.0 * passed_total / float(total_checks)), 2) if total_checks else 0.0
 
+    # Wire EU AI Act (Regulation (EU) 2026/1744) applicability & Annex IV human evidence ownership
+    eu_cfg: Dict[str, Any] = {}
+    if isinstance(cfg_eff.get("compliance"), dict) and isinstance(cfg_eff["compliance"].get("eu_ai_act"), dict):
+        eu_cfg.update(cfg_eff["compliance"]["eu_ai_act"])
+    if isinstance(cfg_eff.get("eu_ai_act"), dict):
+        eu_cfg.update(cfg_eff["eu_ai_act"])
+    if isinstance(eu_ai_act, dict):
+        eu_cfg.update(eu_ai_act)
+
+    signoff_file_doc = _common.read_json_dict(root_p / ANNEX_IV_SIGNOFF_REL)
+    eff_signoff = eu_cfg.get("responsible_signoff")
+    if eff_signoff is None and isinstance(signoff_file_doc, dict):
+        eff_signoff = signoff_file_doc.get("responsible_signoff") or (
+            signoff_file_doc if signoff_file_doc.get("signer_name") else None
+        )
+    eff_subgroup = eu_cfg.get("subgroup_evidence")
+    if eff_subgroup is None and isinstance(signoff_file_doc, dict):
+        eff_subgroup = signoff_file_doc.get("subgroup_evidence")
+
+    eu_applicability = evaluate_eu_ai_act_applicability(
+        category=str(eu_cfg.get("category") or "research_only"),
+        actor_role=str(eu_cfg.get("actor_role") or "provider"),
+        market_entry_date=eu_cfg.get("market_entry_date"),
+        as_of_date=eu_cfg.get("as_of_date"),
+        responsible_signoff=eff_signoff,
+        subgroup_evidence=eff_subgroup,
+    )
+
+    # Automated controls alone cannot assert EU AI Act high-risk compliance without Annex IV human evidence
+    eu_blocks_ok = bool(
+        (eu_applicability["category"] in ("high_risk_annex_iii", "high_risk_annex_i") and eu_applicability["in_force"] and not eu_applicability["ok"])
+        or (eu_applicability["category"] == "prohibited_practices" and eu_applicability["in_force"])
+        or (eu_applicability["status"] == "reclassification_required")
+    )
+    overall_ok = (passed_total == total_checks) and (not eu_blocks_ok)
+    if eu_applicability["annex_iv_required"] and eu_applicability["missing_evidence"]:
+        compliance_status = eu_applicability["status"]
+    elif overall_ok:
+        compliance_status = "compliant" if not eu_applicability["exempt"] else "exempt_research_checks_passed"
+    else:
+        compliance_status = "non_compliant"
+
     return {
         "schema": SCORECARD_SCHEMA,
         "harness_version": VERSION,
         "generated_at": _common.iso_now(),
-        "ok": passed_total == total_checks,
+        "ok": overall_ok,
+        "compliance_status": compliance_status,
         "passed_checks": passed_total,
         "total_checks": total_checks,
         "score_pct": score_pct,
         "chain_tip": chain_tip,
         "freeze_hash": freeze_hash,
         "frameworks": frameworks,
+        "eu_ai_act_applicability": eu_applicability,
     }
 
 
@@ -1438,8 +1842,12 @@ def main_capsule(argv: Optional[List[str]] = None) -> int:
     p_ver.add_argument("--identity", default=signing.DEFAULT_IDENTITY, help="Expected signer identity")
     p_ver.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
 
-    p_sc = sub.add_parser("scorecard", help="Evaluate ISO 42001 / OWASP AISVS / HarnessRisk / RH-Detect scorecard.")
+    p_sc = sub.add_parser("scorecard", help="Evaluate ISO 42001 / OWASP AISVS / HarnessRisk / RH-Detect & EU AI Act (2026/1744) scorecard.")
     p_sc.add_argument("--root", default=".", help="Project root directory")
+    p_sc.add_argument("--eu-category", default=None, choices=sorted(EU_AI_ACT_SCHEDULE.keys()), help="EU AI Act (Regulation (EU) 2026/1744) system category")
+    p_sc.add_argument("--actor-role", default=None, choices=list(EU_AI_ACT_VALID_ROLES), help="EU AI Act actor role (default: provider)")
+    p_sc.add_argument("--market-entry-date", default=None, help="ISO date YYYY-MM-DD when system was placed on market / put into service")
+    p_sc.add_argument("--as-of-date", default=None, help="Reference ISO date YYYY-MM-DD for applicability evaluation")
     p_sc.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
 
     a = ap.parse_args(argv)
@@ -1459,7 +1867,16 @@ def main_capsule(argv: Optional[List[str]] = None) -> int:
         )
     elif a.cmd == "scorecard":
         cfg = _common.load_config(Path(a.root))
-        res = evaluate_compliance_scorecard(Path(a.root), cfg)
+        eu_overrides: Dict[str, Any] = {}
+        if a.eu_category is not None:
+            eu_overrides["category"] = a.eu_category
+        if a.actor_role is not None:
+            eu_overrides["actor_role"] = a.actor_role
+        if a.market_entry_date is not None:
+            eu_overrides["market_entry_date"] = a.market_entry_date
+        if a.as_of_date is not None:
+            eu_overrides["as_of_date"] = a.as_of_date
+        res = evaluate_compliance_scorecard(Path(a.root), cfg, eu_ai_act=eu_overrides or None)
     else:
         return 2
 

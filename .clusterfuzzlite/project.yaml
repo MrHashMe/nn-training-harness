@@ -1,0 +1,6 @@
+language: python
+main_repo: "https://github.com/MrHashMe/nn-training-harness.git"
+sanitizers:
+  - address
+fuzzing_engines:
+  - libfuzzer

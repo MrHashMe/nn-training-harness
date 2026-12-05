@@ -18,6 +18,7 @@ import platform
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -634,6 +635,725 @@ def register_visual_artifacts(
     return registered
 
 
+def _extract_trainer_val(res: Dict[str, Any], metric_name: Optional[str]) -> Optional[float]:
+    """Extract trainer's self-reported metric value for discrepancy auditing."""
+    if isinstance(res.get("best"), dict) and is_finite_real(res["best"].get("value")):
+        return float(res["best"]["value"])
+    if isinstance(res.get("metrics"), dict) and metric_name and is_finite_real(res["metrics"].get(metric_name)):
+        return float(res["metrics"][metric_name])
+    return None
+
+
+def _collect_measured_constraints(
+    run_dir: Path,
+    extra_metrics: Dict[str, Any],
+    score_val: Optional[float],
+) -> Dict[str, Any]:
+    """Collect hard constraint measurements strictly from evaluator + supervisor exit.json."""
+    measured_constraints: Dict[str, Any] = {}
+    exit_doc = _read_json(run_dir / "exit.json")
+    if isinstance(exit_doc, dict) and is_finite_real(exit_doc.get("duration_s")):
+        measured_constraints["wall_s"] = float(exit_doc["duration_s"])
+    if isinstance(extra_metrics.get("constraints"), dict):
+        measured_constraints.update(extra_metrics["constraints"])
+    for k in ("vram_gb", "latency_ms", "params", "wall_s", "max_abs_diff", "fidelity"):
+        if k in extra_metrics and is_finite_real(extra_metrics[k]):
+            measured_constraints[k] = float(extra_metrics[k])
+    if score_val is not None:
+        measured_constraints["score"] = score_val
+    return measured_constraints
+
+
+def _collect_and_audit_visuals(
+    run_dir: Path,
+    root: Path,
+    cfg: Dict[str, Any],
+    visual_artifacts: Optional[Sequence[str]],
+    extra_metrics: Dict[str, Any],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Register and audit visual artifacts strictly within `run_dir`."""
+    raw_vis: List[str] = []
+    if visual_artifacts:
+        raw_vis.extend(str(p) for p in visual_artifacts if p)
+    if isinstance(extra_metrics.get("visual_artifacts"), list):
+        for item in extra_metrics["visual_artifacts"]:
+            if isinstance(item, str) and item:
+                raw_vis.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("filename"), str):
+                raw_vis.append(item["filename"])
+    reg_visuals = (
+        register_visual_artifacts(run_dir, root, raw_vis, cfg=cfg, update_score_json=False)
+        if raw_vis else []
+    )
+    figure_audits: List[Dict[str, Any]] = []
+    if reg_visuals:
+        from .figure_audit import audit_figure
+
+        for vitem in reg_visuals:
+            vfname = str(vitem.get("filename") or "")
+            if not vfname:
+                continue
+            vpath = safe_resolve_under(run_dir, Path(vfname), allow_missing=False)
+            if vpath is not None and vpath.is_file():
+                fres = audit_figure(vpath)
+                figure_audits.append({
+                    "filename": vfname,
+                    "ok": bool(fres.get("ok")),
+                    "format": fres.get("format"),
+                    "quality_score": fres.get("quality_score"),
+                    "issue_count": len(fres.get("issues") or []),
+                    "critical_count": sum(
+                        1 for x in (fres.get("issues") or [])
+                        if isinstance(x, dict) and x.get("severity") == "critical"
+                    ),
+                    "issues": list(fres.get("issues") or [])[:10],
+                })
+    return reg_visuals, figure_audits
+
+
+def _has_non_finite_number(obj: Any) -> bool:
+    """Return True if `obj` (or nested lists/dicts) contains a NaN or +/-Inf float."""
+    if isinstance(obj, bool):
+        return False
+    if isinstance(obj, float):
+        return not math.isfinite(obj)
+    if isinstance(obj, list):
+        return any(_has_non_finite_number(x) for x in obj)
+    if isinstance(obj, dict):
+        return any(_has_non_finite_number(v) for v in obj.values())
+    return False
+
+
+def validate_predictions_jsonl(
+    path: Path,
+    *,
+    max_bytes: int = 64 * 1024 * 1024,
+    max_rows: int = 500000,
+) -> Dict[str, Any]:
+    """Validate an untrusted predictions JSONL artifact before passing it to Process B.
+
+    Rejects symlinks/reparse points, missing or non-regular files, files exceeding `max_bytes`,
+    non-UTF-8 content, malformed JSON lines, non-dict rows, rows missing `"id"` or `"prediction"`,
+    rows exceeding `max_rows`, empty files, and NaN/Inf numeric predictions.
+    """
+    p = Path(path)
+    if max_bytes <= 0 or max_rows <= 0:
+        return {"ok": False, "error": "max_bytes and max_rows must be positive"}
+    if is_reparse_or_symlink(p):
+        return {"ok": False, "error": f"Refusing symlink or reparse point predictions file: {p}"}
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        return {"ok": False, "error": f"Predictions file does not exist: {p}"}
+    except OSError as exc:
+        return {"ok": False, "error": f"Cannot stat predictions file: {exc}"}
+    if not stat.S_ISREG(st.st_mode):
+        return {"ok": False, "error": f"Predictions path is not a regular file: {p}"}
+    if st.st_size > max_bytes:
+        return {
+            "ok": False,
+            "error": f"Predictions file exceeds max_bytes limit ({st.st_size} > {max_bytes})",
+        }
+
+    def _reject_constant(token: str) -> Any:
+        raise ValueError(f"Non-finite JSON constant forbidden: {token!r}")
+
+    hasher = hashlib.sha256()
+    total_bytes = 0
+    row_count = 0
+    try:
+        with open(p, "rb") as fh:
+            for lineno, raw_line in enumerate(fh, start=1):
+                total_bytes += len(raw_line)
+                if total_bytes > max_bytes:
+                    return {
+                        "ok": False,
+                        "error": f"Predictions file exceeds max_bytes limit ({total_bytes} > {max_bytes})",
+                    }
+                hasher.update(raw_line)
+                try:
+                    text_line = raw_line.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    return {"ok": False, "error": f"Line {lineno}: invalid UTF-8 ({exc})"}
+                stripped = text_line.strip()
+                if not stripped:
+                    continue
+                row_count += 1
+                if row_count > max_rows:
+                    return {
+                        "ok": False,
+                        "error": f"Predictions file exceeds max_rows limit ({max_rows})",
+                    }
+                try:
+                    row = json.loads(stripped, parse_constant=_reject_constant)
+                except (ValueError, RecursionError, TypeError) as exc:
+                    return {"ok": False, "error": f"Line {lineno}: malformed JSON ({exc})"}
+                if not isinstance(row, dict):
+                    return {
+                        "ok": False,
+                        "error": f"Line {lineno}: expected JSON object row, got {type(row).__name__}",
+                    }
+                if "id" not in row or row["id"] is None or isinstance(row["id"], (bool, dict, list)):
+                    return {"ok": False, "error": f"Line {lineno}: missing or invalid 'id' field"}
+                if isinstance(row["id"], float) and not math.isfinite(row["id"]):
+                    return {"ok": False, "error": f"Line {lineno}: non-finite 'id' value"}
+                if "prediction" not in row or row["prediction"] is None:
+                    return {"ok": False, "error": f"Line {lineno}: missing 'prediction' field"}
+                if _has_non_finite_number(row["prediction"]):
+                    return {"ok": False, "error": f"Line {lineno}: non-finite (NaN/Inf) prediction value"}
+    except OSError as exc:
+        return {"ok": False, "error": f"Failed reading predictions file: {exc}"}
+
+    if row_count == 0:
+        return {"ok": False, "error": "Predictions file contains zero rows"}
+
+    return {
+        "ok": True,
+        "count": row_count,
+        "sha256": hasher.hexdigest(),
+        "bytes": total_bytes,
+    }
+
+
+def _normalize_cmd_tpl(raw: Any) -> Optional[List[str]]:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        parts = _split_cmd(raw)
+        return parts if parts else None
+    if isinstance(raw, (list, tuple)):
+        parts = [str(x) for x in raw if str(x) != ""]
+        return parts if parts else None
+    return None
+
+
+def _hash_command_spec(cmd_tpl: Sequence[str], root: Path) -> str:
+    """Compute a deterministic SHA-256 over a command template plus any referenced local scripts."""
+    h = hashlib.sha256()
+    h.update(json.dumps(list(cmd_tpl), separators=(",", ":")).encode("utf-8"))
+    for tok in cmd_tpl[1:]:
+        if not tok or tok.startswith("-") or ("{" in tok and "}" in tok):
+            continue
+        p = Path(tok)
+        cand = p if p.is_absolute() else (root / p)
+        try:
+            if cand.is_file() and not is_reparse_or_symlink(cand):
+                h.update(f"\0FILE:{tok}\0{sha256_file(cand)}\n".encode("utf-8"))
+        except OSError:
+            pass
+    return h.hexdigest()
+
+
+def _resolve_local_cmd_tokens(
+    cmd_tpl: Sequence[str],
+    root: Path,
+    *,
+    cfg: Dict[str, Any],
+    forbid_sealed: bool,
+    labels_resolved: Optional[Path] = None,
+) -> Tuple[Optional[List[str]], Optional[str]]:
+    """Resolve relative local script paths against `root` so isolated temp `cwd` subprocesses find them."""
+    out: List[str] = []
+    for idx, raw_tok in enumerate(cmd_tpl):
+        tok = str(raw_tok)
+        if forbid_sealed and "{labels}" in tok:
+            return None, "infer_command must not reference {labels}"
+        if idx == 0 or tok.startswith("-") or ("{" in tok and "}" in tok):
+            out.append(tok)
+            continue
+        if forbid_sealed:
+            norm_tok = tok.replace("\\", "/")
+            if path_is_sealed(norm_tok, cfg) or is_sensitive_path(norm_tok, cfg):
+                return None, f"infer_command must not reference sealed or sensitive path: {tok!r}"
+        p = Path(tok)
+        if not p.is_absolute():
+            if forbid_sealed:
+                safe = safe_resolve_under(root, p, allow_missing=False)
+                if safe is not None and safe.is_file():
+                    rel_s = _rel_posix(safe, root)
+                    if path_is_sealed(rel_s, cfg) or is_sensitive_path(rel_s, cfg) or path_or_suffix_sensitive(rel_s, cfg):
+                        return None, f"infer_command must not reference sealed or sensitive path: {tok!r}"
+                    if labels_resolved is not None and safe == labels_resolved:
+                        return None, f"infer_command must not reference labels_path: {tok!r}"
+                    out.append(str(safe))
+                    continue
+            else:
+                cand = root / p
+                try:
+                    if cand.is_file():
+                        out.append(str(cand.resolve()))
+                        continue
+                except OSError:
+                    pass
+        elif forbid_sealed and labels_resolved is not None:
+            try:
+                if p.exists() and p.resolve() == labels_resolved:
+                    return None, f"infer_command must not reference labels_path: {tok!r}"
+            except OSError:
+                pass
+        out.append(tok)
+    return out, None
+
+
+def _resolve_unsealed_inputs(
+    raw_inputs: Any,
+    root: Path,
+    cfg: Dict[str, Any],
+    labels_resolved: Optional[Path],
+) -> Tuple[Optional[Path], Optional[str]]:
+    """Validate an unsealed `inputs_path` for Process A, rejecting symlinks/reparse points and sealed paths."""
+    if raw_inputs is None or not str(raw_inputs).strip():
+        return None, None
+    raw_str = str(raw_inputs).strip()
+    inp = Path(raw_str)
+    if not inp.is_absolute():
+        safe = safe_resolve_under(root, inp, allow_missing=False)
+        if safe is None:
+            return None, f"Refusing missing, escaping, or symlink/reparse inputs_path: {raw_str!r}"
+        resolved = safe
+    else:
+        if is_reparse_or_symlink(inp):
+            return None, f"Refusing symlink or reparse point inputs_path: {raw_str!r}"
+        if not inp.exists():
+            return None, f"Configured inputs_path does not exist: {raw_str!r}"
+        try:
+            resolved = inp.resolve()
+        except OSError as exc:
+            return None, f"Cannot resolve inputs_path {raw_str!r}: {exc}"
+        if is_reparse_or_symlink(resolved):
+            return None, f"Refusing symlink or reparse point inputs_path: {raw_str!r}"
+
+    rel_check = _rel_posix(resolved, root)
+    for check_str in (rel_check, resolved.as_posix(), raw_str.replace("\\", "/")):
+        if path_is_sealed(check_str, cfg) or is_sensitive_path(check_str, cfg) or path_or_suffix_sensitive(check_str, cfg):
+            return None, f"Refusing sealed or sensitive inputs_path for untrusted inference: {raw_str!r}"
+
+    if labels_resolved is not None:
+        if resolved == labels_resolved:
+            return None, "Refusing inputs_path identical to labels_path"
+        if resolved.is_dir():
+            try:
+                labels_resolved.relative_to(resolved)
+                return None, "Refusing inputs_path directory containing labels_path"
+            except ValueError:
+                pass
+    return resolved, None
+
+
+def score_run_split(
+    root: Path,
+    run_dir: Path,
+    cfg: Dict[str, Any],
+    *,
+    infer_command: Optional[Sequence[str]] = None,
+    score_command: Optional[Sequence[str]] = None,
+    inputs_path: Optional[Path] = None,
+    labels_path: Optional[Path] = None,
+    split: str = "val",
+    timeout_s: float = 300.0,
+    lock_fn: Any = None,
+    visual_artifacts: Optional[Sequence[str]] = None,
+    allow_tampered: bool = False,
+) -> Dict[str, Any]:
+    """Two-process split evaluation isolating untrusted inference (Process A) from sealed labels (Process B).
+
+    Process A runs the candidate checkpoint strictly inside a temporary handoff directory with
+    zero access to `labels_path` (no label env vars, isolated `cwd`), emitting `predictions.jsonl`.
+    The harness validates `predictions.jsonl` fail-closed via `validate_predictions_jsonl()`,
+    destroys Process A's handoff directory, and then runs the frozen Process B scorer in an
+    empty working directory with clean Python environment (`PYTHONNOUSERSITE=1`, `PYTHONPATH=""`)
+    and zero access to the checkpoint or run directory.
+    """
+    root = Path(root).resolve()
+    run_dir = Path(run_dir).resolve()
+    if not allow_tampered and read_tamper(root) is not None:
+        return {
+            "ok": False,
+            "status": "error",
+            "tampered": True,
+            "split_eval": True,
+            "isolation_mode": "two_process_split",
+            "error": "Project is marked TAMPERED (a frozen/kit file changed). Inspect changes and run `expctl freeze` first.",
+        }
+
+    ev_raw = cfg.get("evaluator")
+    ev_cfg: Dict[str, Any] = ev_raw if isinstance(ev_raw, dict) else {}
+    infer_cmd_tpl = _normalize_cmd_tpl(infer_command if infer_command is not None else ev_cfg.get("infer_command"))
+    score_cmd_tpl = _normalize_cmd_tpl(score_command if score_command is not None else ev_cfg.get("score_command"))
+    if not infer_cmd_tpl or not score_cmd_tpl:
+        return {
+            "ok": False,
+            "status": "error",
+            "split_eval": True,
+            "isolation_mode": "two_process_split",
+            "error": (
+                "Two-process split evaluation requires both `infer_command` and `score_command` "
+                "(pass via arguments or configure under `evaluator` in .claude/nn-training.json)."
+            ),
+        }
+
+    man = _read_json(run_dir / "manifest.json") or {}
+    res = _read_json(run_dir / "result.json") or {}
+    hb = _read_json(run_dir / "heartbeat.json") or {}
+    metric_cfg = cfg.get("metric") or {}
+    metric_name = metric_cfg.get("name")
+    direction = metric_cfg.get("direction")
+    run_id = man.get("run_id") or run_dir.name
+    trainer_val = _extract_trainer_val(res, metric_name)
+
+    py = str(cfg.get("python") or sys.executable)
+    ckpt = _resolve_checkpoint(root, run_dir, res, hb, cfg=cfg)
+    ckpt_sha = _hash_path(ckpt) if ckpt else None
+    infer_cmd_sha256 = _hash_command_spec(infer_cmd_tpl, root)
+    score_cmd_sha256 = _hash_command_spec(score_cmd_tpl, root)
+
+    def _finalize(
+        *,
+        status: str,
+        err: Optional[str],
+        score_val: Optional[float] = None,
+        extra_metrics: Optional[Dict[str, Any]] = None,
+        pred_sha256: Optional[str] = None,
+        pred_count: Optional[int] = None,
+        infer_elapsed: float = 0.0,
+        score_elapsed: float = 0.0,
+        eval_script_sha: Optional[str] = None,
+        constraints_ok: bool = False,
+        constraint_verdicts: Optional[List[Dict[str, Any]]] = None,
+        reg_visuals: Optional[List[Dict[str, Any]]] = None,
+        figure_audits: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        discrepancy = (
+            round(score_val - trainer_val, 8)
+            if (score_val is not None and trainer_val is not None)
+            else None
+        )
+        score_rec: Dict[str, Any] = {
+            "schema": SCHEMA_SCORE,
+            "ok": status == "ok",
+            "status": status,
+            "harness_version": VERSION,
+            "run_id": run_id,
+            "metric": metric_name,
+            "direction": direction,
+            "split": split,
+            "source": "evaluator",
+            "split_eval": True,
+            "isolation_mode": "two_process_split",
+            "value": score_val,
+            "trainer_reported_value": trainer_val,
+            "discrepancy": discrepancy,
+            "checkpoint": str(ckpt) if ckpt else None,
+            "checkpoint_sha256": ckpt_sha,
+            "evaluator_cmd": list(score_cmd_tpl),
+            "evaluator_sha256": eval_script_sha,
+            "infer_cmd_sha256": infer_cmd_sha256,
+            "score_cmd_sha256": score_cmd_sha256,
+            "predictions_sha256": pred_sha256,
+            "predictions_count": pred_count,
+            "isolated_handoff": True,
+            "frozen_hash": man.get("frozen_hash"),
+            "source_hash": ((man.get("snapshot") or {}).get("source_hash") or man.get("source_hash")),
+            "budget_unit": (cfg.get("budget") or {}).get("unit") or "wall_s",
+            "hardware": {"platform": platform.platform(), "machine": platform.machine()},
+            "elapsed_s": round(infer_elapsed + score_elapsed, 3),
+            "infer_elapsed_s": infer_elapsed,
+            "score_elapsed_s": score_elapsed,
+            "constraints_ok": constraints_ok,
+            "constraints": constraint_verdicts or [],
+            "visual_artifacts": reg_visuals or [],
+            "figure_audits": figure_audits or [],
+            "extra": extra_metrics or None,
+            "error": err,
+            "scored_at": _iso(),
+            "scored_ts": round(time.time(), 3),
+        }
+        score_path = run_dir / "score.json"
+        _write_json_atomic(score_path, score_rec)
+        append_integrity_event(
+            root,
+            "score",
+            {
+                "run_id": run_id,
+                "status": status,
+                "metric": metric_name,
+                "value": score_val,
+                "trainer_reported_value": trainer_val,
+                "checkpoint_sha256": ckpt_sha,
+                "split_eval": True,
+                "isolation_mode": "two_process_split",
+                "predictions_sha256": pred_sha256,
+                "predictions_count": pred_count,
+                "infer_cmd_sha256": infer_cmd_sha256,
+                "score_cmd_sha256": score_cmd_sha256,
+                "score_file": _rel_posix(score_path, root),
+                "score_sha256": sha256_file(score_path),
+                "constraints_ok": constraints_ok,
+            },
+            lock_fn=lock_fn,
+        )
+        return score_rec
+
+    require_ckpt = bool(ev_cfg.get("require_checkpoint", False))
+    if require_ckpt and ckpt is None:
+        return _finalize(
+            status="missing_artifact",
+            err="Required checkpoint artifact not found in run directory.",
+        )
+
+    # Resolve labels_path for Process B (may be sealed or out-of-workspace; NEVER exposed to Process A)
+    raw_labels = labels_path if labels_path is not None else ev_cfg.get("labels_path")
+    labels_resolved: Optional[Path] = None
+    if raw_labels is not None and str(raw_labels).strip():
+        lbl_cand = Path(str(raw_labels).strip())
+        if not lbl_cand.is_absolute():
+            lbl_cand = root / lbl_cand
+        if not lbl_cand.is_file():
+            return _finalize(status="error", err=f"Configured labels_path is not an existing file: {raw_labels!r}")
+        try:
+            labels_resolved = lbl_cand.resolve()
+        except OSError as exc:
+            return _finalize(status="error", err=f"Cannot resolve labels_path {raw_labels!r}: {exc}")
+    elif any("{labels}" in tok for tok in score_cmd_tpl):
+        return _finalize(status="error", err="score_command requires {labels} but no labels_path was provided.")
+
+    # Resolve unsealed inputs_path for Process A
+    raw_inputs = inputs_path if inputs_path is not None else ev_cfg.get("inputs_path")
+    inputs_resolved, inp_err = _resolve_unsealed_inputs(raw_inputs, root, cfg, labels_resolved)
+    if inp_err is not None:
+        return _finalize(status="unsafe_artifact", err=inp_err)
+
+    infer_tpl_resolved, infer_tpl_err = _resolve_local_cmd_tokens(
+        infer_cmd_tpl, root, cfg=cfg, forbid_sealed=True, labels_resolved=labels_resolved,
+    )
+    if infer_tpl_err is not None or infer_tpl_resolved is None:
+        return _finalize(status="unsafe_artifact", err=infer_tpl_err or "Invalid infer_command")
+
+    score_tpl_resolved, score_tpl_err = _resolve_local_cmd_tokens(
+        score_cmd_tpl, root, cfg=cfg, forbid_sealed=False, labels_resolved=labels_resolved,
+    )
+    if score_tpl_err is not None or score_tpl_resolved is None:
+        return _finalize(status="error", err=score_tpl_err or "Invalid score_command")
+
+    # Frozen scorer script hash (if score_command references a local file)
+    eval_script_sha: Optional[str] = None
+    for tok in score_tpl_resolved[1:]:
+        if tok.startswith("-") or ("{" in tok and "}" in tok):
+            continue
+        cand = Path(tok)
+        try:
+            if cand.is_file():
+                eval_script_sha = sha256_file(cand)
+                break
+        except OSError:
+            pass
+
+    infer_dir: Optional[Path] = None
+    pred_dir: Optional[Path] = None
+    score_cwd: Optional[Path] = None
+    infer_elapsed = 0.0
+    score_elapsed = 0.0
+
+    try:
+        # ---- PROCESS A: Untrusted Inference (ZERO access to labels_path) ----
+        try:
+            infer_dir = _prepare_handoff_dir(ckpt, run_dir, cfg=cfg)
+        except ValueError as exc:
+            return _finalize(status="unsafe_artifact", err=str(exc), eval_script_sha=eval_script_sha)
+
+        staged_inputs: Optional[Path] = None
+        if inputs_resolved is not None:
+            dest_inp = infer_dir / inputs_resolved.name
+            if dest_inp.exists():
+                dest_inp = infer_dir / f"_inputs_{inputs_resolved.name}"
+            try:
+                if inputs_resolved.is_dir():
+                    safe_copytree_no_links(inputs_resolved, dest_inp, skip_links=False)
+                else:
+                    shutil.copy2(inputs_resolved, dest_inp, follow_symlinks=False)
+            except (OSError, ValueError) as exc:
+                return _finalize(
+                    status="unsafe_artifact",
+                    err=f"Failed staging unsealed inputs_path for inference: {exc}",
+                    eval_script_sha=eval_script_sha,
+                )
+            staged_inputs = dest_inp
+
+        pred_dir = Path(tempfile.mkdtemp(prefix="nn-split-pred-"))
+        pred_file = pred_dir / "predictions.jsonl"
+        ckpt_arg = str((infer_dir / ckpt.name) if ckpt is not None else "")
+        inputs_arg = str(staged_inputs) if staged_inputs is not None else ""
+
+        infer_cmd = [
+            str(tok)
+            .replace("{python}", py)
+            .replace("{run_dir}", str(infer_dir))
+            .replace("{artifact_dir}", str(infer_dir))
+            .replace("{ckpt}", ckpt_arg)
+            .replace("{inputs}", inputs_arg)
+            .replace("{predictions_out}", str(pred_file))
+            .replace("{split}", split)
+            for tok in infer_tpl_resolved
+        ]
+
+        infer_env = _sanitize_env({
+            "EXP_RUN_DIR": str(infer_dir),
+            "EXP_ARTIFACT_DIR": str(infer_dir),
+            "EXP_CKPT": ckpt_arg,
+            "EXP_INPUTS": inputs_arg,
+            "EXP_PREDICTIONS_OUT": str(pred_file),
+            "EXP_SCORE_MODE": "split_infer",
+            "EXP_SPLIT": split,
+            "HF_HUB_OFFLINE": "1",
+            "TRANSFORMERS_OFFLINE": "1",
+            "HF_DATASETS_OFFLINE": "1",
+        })
+        # Belt-and-suspenders: strip any label-related env vars from Process A
+        for ek in list(infer_env.keys()):
+            if "LABEL" in ek.upper():
+                infer_env.pop(ek, None)
+
+        t0 = time.monotonic()
+        try:
+            infer_proc = subprocess.run(
+                infer_cmd,
+                cwd=str(infer_dir),
+                env=infer_env,
+                capture_output=True,
+                text=True,
+                timeout=float(timeout_s),
+            )
+            infer_elapsed = round(time.monotonic() - t0, 3)
+            infer_timed_out = False
+        except subprocess.TimeoutExpired:
+            infer_elapsed = round(time.monotonic() - t0, 3)
+            infer_proc = None
+            infer_timed_out = True
+
+        # Destroy Process A's handoff dir BEFORE validating/starting Process B
+        shutil.rmtree(infer_dir, ignore_errors=True)
+        infer_dir = None
+
+        if infer_timed_out:
+            return _finalize(
+                status="timeout",
+                err=f"Split inference subprocess timed out after {timeout_s:g}s",
+                infer_elapsed=infer_elapsed,
+                eval_script_sha=eval_script_sha,
+            )
+        if infer_proc is not None and infer_proc.returncode != 0:
+            detail = (infer_proc.stderr or infer_proc.stdout).strip()[:300]
+            return _finalize(
+                status="error",
+                err=f"Split inference exited with code {infer_proc.returncode}: {detail}",
+                infer_elapsed=infer_elapsed,
+                eval_script_sha=eval_script_sha,
+            )
+
+        # Strictly validate predictions.jsonl fail-closed before Process B touches it
+        pred_val = validate_predictions_jsonl(pred_file)
+        if not pred_val.get("ok"):
+            return _finalize(
+                status="invalid_predictions",
+                err=str(pred_val.get("error") or "Invalid predictions.jsonl"),
+                infer_elapsed=infer_elapsed,
+                eval_script_sha=eval_script_sha,
+            )
+        pred_sha256 = str(pred_val["sha256"])
+        pred_count = int(pred_val["count"])
+
+        # ---- PROCESS B: Trusted Frozen Scorer (ZERO access to checkpoint / run_dir / infer_dir) ----
+        score_cwd = Path(tempfile.mkdtemp(prefix="nn-split-score-"))
+        labels_arg = str(labels_resolved) if labels_resolved is not None else ""
+        score_cmd = [
+            str(tok)
+            .replace("{python}", py)
+            .replace("{predictions}", str(pred_file))
+            .replace("{labels}", labels_arg)
+            .replace("{split}", split)
+            for tok in score_tpl_resolved
+        ]
+
+        score_env = _sanitize_env({
+            "PYTHONNOUSERSITE": "1",
+            "PYTHONPATH": "",
+            "EXP_PREDICTIONS": str(pred_file),
+            "EXP_LABELS": labels_arg,
+            "EXP_SCORE_MODE": "split_score",
+            "EXP_SPLIT": split,
+            "HF_HUB_OFFLINE": "1",
+            "TRANSFORMERS_OFFLINE": "1",
+            "HF_DATASETS_OFFLINE": "1",
+        })
+        for drop_k in ("EXP_CKPT", "EXP_RUN_DIR", "EXP_ARTIFACT_DIR", "EXP_INPUTS", "EXP_PREDICTIONS_OUT"):
+            score_env.pop(drop_k, None)
+
+        t1 = time.monotonic()
+        try:
+            score_proc = subprocess.run(
+                score_cmd,
+                cwd=str(score_cwd),
+                env=score_env,
+                capture_output=True,
+                text=True,
+                timeout=float(timeout_s),
+            )
+            score_elapsed = round(time.monotonic() - t1, 3)
+            score_timed_out = False
+        except subprocess.TimeoutExpired:
+            score_elapsed = round(time.monotonic() - t1, 3)
+            score_proc = None
+            score_timed_out = True
+    finally:
+        if infer_dir is not None:
+            shutil.rmtree(infer_dir, ignore_errors=True)
+        if score_cwd is not None:
+            shutil.rmtree(score_cwd, ignore_errors=True)
+        if pred_dir is not None:
+            shutil.rmtree(pred_dir, ignore_errors=True)
+
+    status = "ok"
+    err: Optional[str] = None
+    score_val: Optional[float] = None
+    extra_metrics: Dict[str, Any] = {}
+    if score_timed_out:
+        status = "timeout"
+        err = f"Split scorer subprocess timed out after {timeout_s:g}s"
+    elif score_proc is not None and score_proc.returncode != 0:
+        status = "error"
+        err = f"Split scorer exited with code {score_proc.returncode}: {(score_proc.stderr or score_proc.stdout).strip()[:300]}"
+    elif score_proc is not None:
+        score_val, extra_metrics = _parse_evaluator_output(score_proc.stdout, metric_name)
+        if score_val is None:
+            status = "error"
+            err = f"Could not parse numeric score from split scorer output: {score_proc.stdout.strip()[:200]!r}"
+
+    measured_constraints = _collect_measured_constraints(run_dir, extra_metrics, score_val)
+    constraints_ok, constraint_verdicts = check_constraints(cfg.get("constraints") or {}, measured_constraints)
+    if status == "ok" and not constraints_ok:
+        status = "constraint_failed"
+
+    reg_visuals, figure_audits = _collect_and_audit_visuals(
+        run_dir, root, cfg, visual_artifacts, extra_metrics,
+    )
+
+    return _finalize(
+        status=status,
+        err=err,
+        score_val=score_val,
+        extra_metrics=extra_metrics,
+        pred_sha256=pred_sha256,
+        pred_count=pred_count,
+        infer_elapsed=infer_elapsed,
+        score_elapsed=score_elapsed,
+        eval_script_sha=eval_script_sha,
+        constraints_ok=constraints_ok,
+        constraint_verdicts=constraint_verdicts,
+        reg_visuals=reg_visuals,
+        figure_audits=figure_audits,
+    )
+
+
 def score_run(
     root: Path,
     cfg: Dict[str, Any],
@@ -645,9 +1365,32 @@ def score_run(
     isolate_handoff: bool = False,
     allow_tampered: bool = False,
     visual_artifacts: Optional[Sequence[str]] = None,
-    lock_fn=None,
+    lock_fn: Any = None,
+    split_eval: bool = False,
+    infer_command: Optional[Sequence[str]] = None,
+    score_command: Optional[Sequence[str]] = None,
+    inputs_path: Optional[Path] = None,
+    labels_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Independently score RUN with the frozen evaluator and write `runs/<id>/score.json`."""
+    ev_raw_pre = cfg.get("evaluator")
+    ev_cfg_pre: Dict[str, Any] = ev_raw_pre if isinstance(ev_raw_pre, dict) else {}
+    if split_eval or str(ev_cfg_pre.get("mode") or "").strip().lower() == "split":
+        return score_run_split(
+            root,
+            run_dir,
+            cfg,
+            infer_command=infer_command,
+            score_command=score_command,
+            inputs_path=inputs_path,
+            labels_path=labels_path,
+            split=split,
+            timeout_s=timeout_s,
+            lock_fn=lock_fn,
+            visual_artifacts=visual_artifacts,
+            allow_tampered=allow_tampered,
+        )
+
     root = Path(root).resolve()
     run_dir = Path(run_dir).resolve()
     if not allow_tampered and read_tamper(root) is not None:

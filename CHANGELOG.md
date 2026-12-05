@@ -3,6 +3,26 @@
 All notable changes to `nn-training-harness` are documented here.
 Historical per-round upgrade diaries prior to v2.0.0 are frozen under `docs/upgrade/REPORT.md` and `docs/upgrade/PROGRESS.md`.
 
+## [9.2.0] — 2026-12-05 (`main`)
+
+### Vanguard Release: Two-Process Split-Eval Isolation, CI TCB Boundary, Live GDPR Art. 17 Vault, 9-Tab Campaign Rounds UI, Nested MLflow & Pure-Stdlib TensorBoard
+- **Pillar 1 — Two-Process Split-Eval Isolation (`src/nnharness/score.py`, `expctl score --split-eval`):**
+  - Splits evaluation into **Process A** (untrusted candidate inference running strictly inside an isolated temporary handoff directory on unsealed `X_test` `--inputs-path` with zero access to `y_test` `--labels-path` or label env vars, emitting `predictions.jsonl`) and **Process B** (trusted frozen scorer running in an empty directory with `PYTHONNOUSERSITE=1` and `PYTHONPATH=""` on sealed `y_test` and validated predictions, with zero access to the checkpoint or run directory), closing `SEC-SIDECHANNEL-TEST-LEAK`.
+  - Validates `predictions.jsonl` fail-closed via `validate_predictions_jsonl()`, destroys Process A's handoff directory before Process B starts, and records `split_eval: true`, `isolation_mode: "two_process_split"`, `infer_cmd_sha256`, `score_cmd_sha256`, `predictions_sha256`, `predictions_count`, and `isolated_handoff: true` inside `score.json` anchored in `integrity.jsonl`.
+- **Pillar 2 — CI-Enforced TCB AST Import Boundary (`src/nnharness/tcb.py`, `tools/check_tcb_boundary.py`, `nn tcb-audit`):**
+  - Formally defines and AST-enforces the **15-module + 3-hook Trusted Computing Base** (`_common`, `_net`, `_scrub`, `version`, `guard_rules`, `fencing`, `evolve_blocks`, `figure_audit`, `integrity`, `signing`, `score`, `protection`, `plugins`, `winjob`, `tcb` + `.claude/hooks/{nn_guard,nn_posttool,nn_readonly}.py`).
+  - Audits static (`import`, `from ... import`) and dynamic string-constant (`import_module`, `__import__`) imports across Python 3.8–3.15 stdlib, enforces the `max_tcb_loc` budget (`25,000` LOC), and emits a canonical SHA-256 `manifest_sha256` (`nnharness.tcb_audit/v1`).
+- **Pillar 3 — Live Crypto-Shreddable GDPR Art. 17 Off-Chain Vault (`src/nnharness/gdpr_vault.py`, `nn gdpr`, `guard_rules.py`):**
+  - Stores raw subject payloads and 128-bit salts strictly off-chain under `.claude/state/pii_vault/<subject_hash>/<record_id>.json` (domain-separated SHA-256 `hash_subject_id`, POSIX `0o700`/`0o600` permissions, `safe_resolve_under` containment, symlink/reparse-point rejection) while anchoring ONLY zero-PII `"gdpr_commitment"` hashes and `"gdpr_erasure"` tombstones in `.claude/state/integrity.jsonl`.
+  - `nn gdpr erase` overwrites off-chain files in-place with zero bytes + `fsync` before unlinking (crypto-shredding), purges matching traces from `experiments/genai_traces/` and `experiments/traces/`, and appends a zero-PII erasure tombstone while preserving hash-chain integrity (`nn gdpr store|verify|erase|audit`).
+  - **Guard behaviour (`nn_guard.py`, `guard_rules.py`):** Added human-approval rule **`G-GDPR-ERASE`** protecting irreversible `nn gdpr erase` / `nnharness.gdpr_vault ... erase` invocations while keeping read-only `nn gdpr audit` and `nn gdpr verify` accessible; Guard Golden Master expanded to **331/331** cases (`0` diffs).
+- **Pillar 4 — 9-Tab `nn ui` Unified Campaign Rounds Timeline (`src/nnharness/webui.py`, `src/nnharness/static/{index.html,app.css,app.js}`):**
+  - Upgraded the zero-dependency air-gapped `127.0.0.1` SSE dashboard to **9 tabs**, adding **Campaign Rounds** backed by read-only `GET /api/rounds` and `GET /api/campaign/<name>/rounds` unifying `ledger.jsonl`, run scores/artifacts, `guard.log`, and scrubbed diffs chronologically.
+- **Pillar 5 — Nested MLflow Campaigns, Pure-Stdlib TensorBoard `.tfevents` & PyPI Preflight (`src/nnharness/mirrors.py`, `src/nnharness/tb_export.py`, `tools/pypi_preflight.py`, `nn sync`, `nn release-check`):**
+  - Added `nn sync --mirror mlflow --include-campaigns [--upload-artifacts] [--campaign NAME]` syncing campaign parent runs, nested child round runs, and optional scrubbed Markdown round cards to SSRF/CVE-gated MLflow, plus `nn sync --export-rounds-jsonl <path>` (`nnharness.campaign_round/v1`).
+  - Added pure-stdlib TensorBoard `.tfevents` binary writer & strict verifier (`src/nnharness/tb_export.py`, `nn sync --export-tensorboard <logdir>`) emitting standard TFRecord + Protobuf `brain.Event:2` frames with exact Castagnoli CRC32C (`0x82F63B78`) framing (zero `tensorflow`/`tensorboard`/`protobuf` deps), per-run scalars, `eval/score`, campaign scalars, and Text plugin Markdown round cards with automatic secret/sealed-path redaction.
+  - Added `nn release-check` (`tools/pypi_preflight.py`) validating PEP 621/639/740 wheel/sdist metadata, PEP 427 RECORD digests, bundled `_kit_data`, console scripts, and GitHub OIDC Trusted Publishing readiness; expanded `mutation_gate.py` to **40/40** mutants and `redteam_stress_suite.py` to **15/15** `fast`-tier checks across **14 domains** (`70` pure-stdlib modules, `76` unified `nn` CLI commands, `0`-issue `nn handbook --check-drift`).
+
 ## [9.1.0] — 2026-12-05 (`main`)
 
 ### Fortress Release: Adversarial Security Hardening, 10 Critical Closures (`C-01`–`C-10`), Statistical Rigor, Scale Polish & Honest Guarantees

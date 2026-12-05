@@ -1,7 +1,7 @@
-# How the kit works (`v9.1.0`)
+# How the kit works (`v9.2.0` — "Vanguard")
 
 For an AI or a person who will read, change, or extend `nn-training-harness`. It describes the live
-`v9.1.0` architecture (`main`, December 2026). Where this page and the code disagree, the
+`v9.2.0` architecture (`main`, December 2026). Where this page and the code disagree, the
 code is right: correct the page in the same commit. Use `nn handbook` (`HARNESS_HANDBOOK.json`) for
 an exact machine-generated behavior-to-code index.
 
@@ -25,10 +25,14 @@ gives coding agents (Claude Code, Codex, Cursor, or Gemini):
      `nnharness.integrity`, `expctl freeze`, `expctl verify`): hashes tracked frozen evaluators, kit
      scripts, and hook settings after every tool call without parsing command text, locking
      `compare`, `final-eval`, and `nnloop` on covert drift via `.claude/state/tamper.json`.
-  3. **Independent Frozen Scoring** (`expctl score RUN --isolate`, `nnharness.score`): scores saved
-     checkpoints in a fresh isolated process with Harbor-style artifact handoff and hard feasibility
-     gates (`max_vram_gb`, `max_latency_ms`, `lossless_max_diff`, `min_fidelity`); `expctl compare`
-     prefers independent `score.json` over trainer-written `result.json`.
+  3. **Independent Frozen & Two-Process Split Scoring** (`expctl score RUN --isolate|--split-eval`,
+     `nnharness.score`): scores saved checkpoints in a fresh isolated process with Harbor-style
+     artifact handoff — or **two-process `--split-eval`** separating untrusted inference on `X_test`
+     (Process A → fail-closed `predictions.jsonl`) from the trusted frozen scorer on sealed `y_test`
+     (Process B with `PYTHONNOUSERSITE=1`, `PYTHONPATH=""`, closing `SEC-SIDECHANNEL-TEST-LEAK`) —
+     with hard feasibility gates (`max_vram_gb`, `max_latency_ms`, `lossless_max_diff`,
+     `min_fidelity`); `expctl compare` prefers independent `score.json` over trainer-written
+     `result.json`.
   4. **OS / Container Sandbox** (`install.py --sandbox native|container|auto`, Linux `bwrap`):
      enforces OS-level `denyRead`/`denyWrite` or Docker/Podman isolation on child processes.
   5. **Out-of-Reach Verifier** (`.claude/sandbox/Dockerfile.verifier`): runs evaluation with
@@ -64,9 +68,15 @@ gives coding agents (Claude Code, Codex, Cursor, or Gemini):
   HarnessRisk / RH-Detect audit capsules), `nn sign` (`nnharness.signing`), `nn alerts` (incl. `GRAD_NORM_SPIKE`,
   `GOODPUT_COLLAPSE`, `GREY_FAILURE_HANG`, `SPLIT_BRAIN_DRIFT`), `nn finalize` (fail-closed on tamper,
   failed/dev-fast/expired-waiver `audit-stack.json`, or broken chains), strictly read-only **21-tool MCP**
-  `nn mcp` (MCP `2026-07-28` + `--profile core` + loopback Streamable HTTP), zero-dep `nn ui` (`127.0.0.1`
-  SSE + multi-seed 95% CI bands + paired Eval Tables + `condPED-ANOVA` sweeps + GenAI waterfall + live System Metrics), reusable GitHub Action
-  `.github/actions/verify-ml-pr`, PyPI Trusted Publishing, and `.claude-plugin/` marketplace manifests.
+  `nn mcp` (MCP `2026-07-28` + `--profile core` + loopback Streamable HTTP), zero-dep **9-tab** `nn ui`
+  (`127.0.0.1` SSE + **Campaign Rounds** Timeline `/api/rounds` + multi-seed 95% CI bands + paired Eval
+  Tables + `condPED-ANOVA` sweeps + GenAI waterfall + live System Metrics), nested MLflow campaign sync
+  (`nn sync --mirror mlflow --include-campaigns`) + pure-stdlib TensorBoard `.tfevents` export
+  (`nn sync --export-tensorboard`, `nnharness.tb_export`), CI-enforced 15-module + 3-hook TCB AST
+  boundary (`nn tcb-audit`, `nnharness.tcb`), live crypto-shreddable GDPR Art. 17 off-chain vault
+  (`nn gdpr`, `nnharness.gdpr_vault`, `G-GDPR-ERASE`), automated PyPI release preflight (`nn release-check`,
+  `tools/pypi_preflight.py`), reusable GitHub Action `.github/actions/verify-ml-pr`, PyPI Trusted
+  Publishing, and `.claude-plugin/` marketplace manifests.
 - **Remote & HPC Execution (`nnremote`)**: SSH, Hugging Face Jobs, and no-daemon **Slurm** HPC
   (`sbatch`/`squeue`/`scancel`/`sacct` with `--dependency=afterany` segment chaining) under a shared
   cross-worktree spending cap (`<git-common-dir>/nn-training-remote-ledger.jsonl`), idempotent
@@ -82,7 +92,7 @@ gives coding agents (Claude Code, Codex, Cursor, or Gemini):
 
 | In this repository | In an installed target |
 |---|---|
-| `src/nnharness/` (67 pure-stdlib modules + `data/` advisory DB + `static/` UI assets + `_kit_data/` wheel mirror) | `.claude/nnharness/` (vendored modules + `data/` + `static/` with `owned=True` in manifest; skipped under `install.py --mode thin`) |
+| `src/nnharness/` (70 pure-stdlib modules + `data/` advisory DB + `static/` UI assets + `_kit_data/` wheel mirror) | `.claude/nnharness/` (vendored modules + `data/` + `static/` with `owned=True` in manifest; skipped under `install.py --mode thin`) |
 | `.claude/hooks/` (5 files, incl. `nn_posttool.py`) | same paths, registered in agent hook settings (`.claude/`, `.codex/`, `.cursor/`, `.gemini/settings.json`, `.agents/hooks.json`) |
 | `.claude/agents/` (2 read-only subagents) | same paths, ported to Codex/Cursor/Gemini/Antigravity formats as selected |
 | `.claude/skills/nn-training/` (`SKILL.md`, 15 references, 4 scripts, journal template) | same paths; `.md` files receive configured Python command; `.agents/skills/nn-training/` for Codex/Gemini/Antigravity (`--agents agy` also writes `.agents/rules/nn-training.md`) |
@@ -98,7 +108,7 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 
 ## 3. Module Map
 
-### 3.1 Core Stdlib Package (`src/nnharness/` — 67 pure-stdlib modules + `data/` + `static/` + `_kit_data/`)
+### 3.1 Core Stdlib Package (`src/nnharness/` — 70 pure-stdlib modules + `data/` + `static/` + `_kit_data/`)
 
 | Module | Responsibility | Key symbols |
 |---|---|---|
@@ -110,7 +120,7 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 | `_entrypoints.py` | Console-script entrypoints (`pyproject.toml`) | `expctl_main`, `nnloop_main`, `nnremote_main`, `init_main`, `grader_check_main`, `export_rl_main` |
 | `guard_rules.py` | Canonical guard rule ID classification | `classify_reason`, `classify_reasons`, `RULE_CATALOG`, `ROUTINE_RULE_IDS` |
 | `integrity.py` | Non-text tripwire, tamper lock, hash chain & claims | `freeze_state`, `tripwire_check`, `read_tamper`, `write_claim`, `verify_integrity` |
-| `score.py` | Independent frozen evaluator, visual artifacts & Harbor handoff | `score_run`, `check_constraints`, `resolve_visual_artifacts` |
+| `score.py` | Independent frozen evaluator, two-process `--split-eval`, visual artifacts & Harbor handoff | `score_run`, `score_run_split`, `validate_predictions_jsonl`, `check_constraints`, `resolve_visual_artifacts` |
 | `protection.py` | Protection Levels 1–4 detection & sandbox templates (`bwrap`/Seatbelt) | `detect_protection_level`, `protection_banner`, `claude_sandbox_settings`, `generate_seatbelt_profile` |
 | `winjob.py` | Native Windows Job Objects (orphan grandchild kill) | `JobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) |
 | `decide.py` | Unified statistical decision, e-values & Occam parsimony engine | `compare_stats`, `decide_comparison`, `e_value_test`, `adjusted_keep_margin`, `val_budget_report` |
@@ -122,7 +132,7 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 | `alerts.py` | Structured health, val-budget, cache-TTL & tamper alert scanner | `scan_alerts`, `main` (`nn alerts`) |
 | `finalize.py` | Verified clean branch, attestation & draft PR builder | `finalize_campaign`, `main` (`nn finalize`) |
 | `mcp_server.py` | Strictly read-only strict-schema JSON-RPC 2.0 MCP `2026-07-28` / `2025-11-25` server (21 tools + `--profile core` + loopback `--http` Bearer/Host/Origin/CRLF guards) | `TOOLS` (21 read-only tools), `handle_request`, `serve_stdio`, `serve_http`, `main` (`nn mcp`) |
-| `webui.py` + `static/` | Zero-dep `127.0.0.1` SSE UI (`static/{index.html,app.css,app.js}`), telemetry/OSPO/drift cards, cache gauges, visual compare, search/Log-Y/Pareto & HITL controls | `collect_dashboard_state`, `export_static_html`, `create_server`, `main` (`nn ui`) |
+| `webui.py` + `static/` | Zero-dep 9-tab `127.0.0.1` SSE UI (`static/{index.html,app.css,app.js}`), Campaign Rounds `/api/rounds`, telemetry/OSPO/drift cards, cache gauges, visual compare, search/Log-Y/Pareto & HITL controls | `collect_dashboard_state`, `collect_campaign_rounds`, `export_static_html`, `create_server`, `main` (`nn ui`) |
 | `signing.py` | Zero-dep OpenSSH Ed25519 attestation & vaccine signing/verification | `generate_keypair`, `sign_file`, `verify_signature`, `VACCINE_NAMESPACE`, `main` (`nn sign`) |
 | `vaccine.py` | 7-probe ephemeral-worktree Grader Vaccine (`nn grader-check`) | `run_grader_vaccine`, `check_vaccine_gate`, `main` |
 | `parsimony.py` | Language-aware AST/LOC complexity & Karpathy Occam ratchet | `measure_complexity`, `compare_complexity`, `parsimony_decision` |
@@ -134,13 +144,13 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 | `audit_stack.py` + `data/` | Offline ML stack CVE auditor, 4-rule OSPO license firewall, SSRF URI guard & Ed25519 signed waivers (`advisories_2026_12.json`) | `load_advisory_db`, `validate_remote_uri_ssrf`, `audit_mlflow_target`, `audit_stack`, `add_waiver`, `main` (`nn audit-stack`) |
 | `ckpt_guard.py` | Pure-stdlib `pickletools` RCE scanner, safetensors header verifier, atomic SHA-256 checkpoints & GC | `scan_checkpoint`, `verify_safetensors_header`, `atomic_write_checkpoint`, `verify_checkpoint_integrity`, `gc_checkpoints`, `main` (`nn audit-ckpt`, `nn gc-checkpoints`) |
 | `telemetry.py` | Dense-peak MFU/HFU, Goodput, 4-class bottleneck taxonomy, grad-norm spike detection & K-step rollback + batch quarantine | `compute_mfu_hfu`, `compute_goodput`, `classify_bottleneck`, `detect_grad_norm_spike`, `plan_rollback`, `summarize_project_telemetry`, `main` (`nn mfu`), `rollback_main` (`nn rollback`) |
-| `mirrors.py` | WAL SQLite warehouse + crash-isolated bounded Trackio/MLflow mirror queue + split-brain drift reconciliation | `BoundedMirrorQueue`, `push_to_trackio`, `push_to_mlflow`, `audit_mirror_drift`, `main` (`nn sync`) |
+| `mirrors.py` | WAL SQLite warehouse + crash-isolated bounded Trackio/nested-MLflow (`--include-campaigns`)/OTLP mirrors, campaign rounds JSONL & TensorBoard dispatch + drift reconciliation | `BoundedMirrorQueue`, `push_to_trackio`, `push_to_mlflow`, `export_campaign_rounds_jsonl`, `audit_mirror_drift`, `main` (`nn sync`) |
 | `determinism.py` | Canonical SHA-256 reproducibility closure + elastic world-size & RLVR rollout invariance verifier | `canonical_json_bytes`, `compute_closure`, `check_elastic_determinism`, `check_rollout_invariance`, `main_closure` (`nn closure`), `main_determinism` (`nn determinism-check`) |
 | `eval_bridge.py` | External eval importer (Inspect AI, lm-eval, Giskard v3), prompt-hash pinning, 8-class failure taxonomy & offline rescoring | `ERROR_TAXONOMY`, `hash_eval_prompt`, `import_inspect_ai`, `import_lm_eval`, `import_giskard_v3`, `rescore_run`, `main_import` (`nn eval-import`), `main_rescore` (`nn rescore`) |
 | `scaling.py` | CompleteP / Complete Scion width-depth transfer & Dion3 / MuonH parameter-geometry optimizer validator | `validate_complete_scaling`, `partition_params_by_geometry`, `validate_dion_muon_config`, `main` (`nn scaling`) |
 | `compliance.py` | GDPR Art. 17 salted Merkle data manifest, native in-toto v1 / DSSE / SLSA v1.2 + GPU TEE slot, Regulation `(EU) 2026/1744` (`actor_role`), ISO/IEC 42001 (`partial_technical_controls_only`) / OWASP AISVS scorecard & signed audit capsules | `build_data_manifest`, `evaluate_compliance_scorecard`, `export_capsule`, `verify_capsule`, `main_data_manifest` (`nn data-manifest`), `main_capsule` (`nn capsule`) |
 
-#### v8.0–v9.1 Additional Pure-Stdlib Modules (30 modules, bringing `src/nnharness/` to 67 modules)
+#### v8.0–v9.2 Additional Pure-Stdlib Modules (33 modules, bringing `src/nnharness/` to 70 pure-stdlib modules)
 
 | Module | Responsibility | Key symbols |
 |---|---|---|
@@ -155,6 +165,7 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 | `eval_audits.py` | Eval integrity audits: denominator, date-bias, quant-drift, Gwet's AC1/Wilson CI, Holm-Bonferroni McNemar, Harbor ATIF v1.7/v1.8 (`nn eval-audit`) | `audit_assigned_denominator`, `audit_rendered_date_bias`, `audit_quantization_slice_drift`, `calibrate_llm_judge`, `validate_harbor_atif_v18` |
 | `evolve_harness.py` | Opt-in RRSI / AutoSaddler trace-driven charter optimization with explicit allowlist & hard-locked guard exclusion (`nn evolve-harness`) | `is_allowed_evolution_target`, `cluster_failure_traces`, `rrsi_leakage_critic`, `rrsi_evaluate_patch`, `main` |
 | `figure_audit.py` | Deterministic + optional VLM SVG/PNG plot quality & XSS/DTD auditor (`nn audit-figure`) | `audit_figure`, `main` |
+| `gdpr_vault.py` | Live crypto-shreddable off-chain GDPR Art. 17 PII payload vault (`.claude/state/pii_vault/`) & zero-PII ledger audit (`nn gdpr`) | `hash_subject_id`, `store_subject_payload`, `verify_subject_record`, `erase_subject`, `audit_vault`, `main` |
 | `genai_traces.py` | CNCF OTel GenAI `v0.1.0` span logger, OTLP JSON ingestor, cost estimator & SVG waterfall | `GenAiTracer`, `record_span`, `ingest_otlp_traces_json`, `load_trace`, `purge_expired_traces` |
 | `handbook.py` | Machine-readable `HARNESS_HANDBOOK.json` generator & CI doc-drift gate (`nn handbook`) | `generate_handbook`, `check_doc_drift`, `main` |
 | `mcgs.py` | Opt-in Progressive Monte Carlo Graph Search (MCGS) two-parent crossover & Think-Again self-challenge | `McgsGraphSearch`, `ThinkAgainChallenger` |
@@ -166,6 +177,8 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 | `reliability.py` | Princeton `arXiv:2602.16666` 4-dimension / 12-metric Agent Reliability Profile & study budget (`nn reliability`) | `compute_reliability_profile`, `compute_study_budget`, `main` |
 | `sweep.py` | Standalone WAL-SQLite HPO engine with constrained MOTPE & Optuna v5 `condPED-ANOVA` importance (`nn sweep`) | `create_sweep`, `ask_trial`, `renew_lease`, `tell_trial`, `compute_param_importance`, `render_importance_svg` |
 | `sysmetrics.py` | Zero-code background GPU/CPU/VRAM/energy hardware metrics daemon | `sample_system_snapshot`, `SystemMetricsCollector`, `load_system_metrics` |
+| `tb_export.py` | Pure-stdlib TFRecord + Protobuf TensorBoard `.tfevents` (`brain.Event:2`, Castagnoli CRC32C) writer & round-trip verifier (`nn sync --export-tensorboard`) | `crc32c`, `masked_crc32c`, `pack_tfrecord`, `export_tensorboard_logdir`, `verify_tfevents_file`, `main` |
+| `tcb.py` | CI-enforced 15-module + 3-hook Trusted Computing Base (TCB) AST import boundary & LOC budget auditor (`nn tcb-audit`) | `TCB_MODULES`, `TCB_HOOK_FILES`, `audit_tcb_boundary`, `main` |
 | `team_sync.py` | Serverless Git-ref Team Run Packs with Ed25519 signing, CRDT merge, path-traversal guard & secret redaction (`nn team-sync`) | `build_run_pack`, `merge_run_pack`, `push_to_git_ref`, `pull_from_git_ref`, `scan_pack_for_secrets` |
 | `tui.py` | Pure-stdlib 80-col/alt-screen SSH terminal cockpit (`nn top`) | `collect_tui_snapshot`, `render_frame`, `main` |
 | `wandb_shim.py` | Zero-dep 1-line `wandb` drop-in shim (`nn wrap --wandb-shim`) backed by `RunLog` | `WandbRun`, `Settings`, `Table`, `Histogram`, `Image`, `Html`, `Artifact` |
@@ -300,9 +313,11 @@ nnloop status [--campaign NAME]       nnloop stop --campaign NAME
 
 | Script | Purpose |
 |---|---|
-| `tools/guard_golden.py` | Guard golden-master regression suite & `<1 ms` ReDoS-hardened latency verifier |
-| `tools/mutation_gate.py` | Fault-injection gate proving tests catch planted security/integrity/fencing/export/SVG bypasses |
-| `tools/redteam_stress_suite.py` | 12-domain continuous red-team, fuzzing, concurrency & scale gate (`--tier fast\|nightly\|release`) |
+| `tools/guard_golden.py` | Guard golden-master regression suite (331/331 cases) & `<1 ms` ReDoS-hardened latency verifier |
+| `tools/mutation_gate.py` | Fault-injection gate (40/40 mutants) proving tests catch planted security/integrity/split-eval/TCB/GDPR/TensorBoard bypasses |
+| `tools/redteam_stress_suite.py` | 14-domain continuous red-team, fuzzing, concurrency & scale gate (`--tier fast\|nightly\|release`, 15/15 fast checks) |
+| `tools/check_tcb_boundary.py` | CI gate invoking `nnharness.tcb.audit_tcb_boundary()` (0 non-TCB/non-stdlib imports, LOC cap, canonical `manifest_sha256`) |
+| `tools/pypi_preflight.py` | Automated PEP 621/639/740 wheel/sdist, PEP 427 RECORD, `_kit_data`, and GitHub OIDC Trusted Publishing preflight (`nn release-check`) |
 | `tools/update_advisories.py` | Advisory DB integrity & refresh helper for `src/nnharness/data/advisories_2026_12.json` |
 | `tools/sync_trackio.py` | Pure-stdlib WAL SQLite run/metric warehouse (`runs/metrics.sqlite`) + crash-isolated Trackio/MLflow mirrors (`nnharness.mirrors`) |
 | `tools/replay_scheduler.py` | Offline CPU replay of Salesforce ComputeWise `pkg-halving` (4 trajectories) |

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Permanent continuous 13-domain red-team & stress-test suite for nn-training-harness.
+"""Permanent continuous 14-domain red-team & stress-test suite for nn-training-harness.
 
 Pure Python 3.8+ standard library only (zero external packages, works 100% air-gapped).
 
@@ -7,9 +7,11 @@ Tiers:
   --tier fast     (< 15 s, PR CI gate)
       All P0 regressions, ReDoS latency SLOs, SSRF blocks, zip/tar/safetensors memory &
       corruption caps, WebUI XSS/CSRF/template-reexpansion/depth-DoS checks, MCP deep-JSON &
-      header-flood/order checks, epistemic stats/parsimony/supply-chain/recipe hardening, and
+      header-flood/order checks, epistemic stats/parsimony/supply-chain/recipe hardening,
       v9.1 Fortress adversarial checks (gzip bomb, DNS rebinding, CAS self-heal, CRDT/prompt
-      integrity, RRSI direction-aware gate, unsigned prod overlay, guard sandbox/substrate).
+      integrity, RRSI direction-aware gate, unsigned prod overlay, guard sandbox/substrate),
+      and v9.2 Vanguard checks (`--split-eval`, TCB import boundary, GDPR Art. 17 crypto-shred
+      vault, TensorBoard CRC32C tamper detection, WebUI campaign rounds traversal/scrubbing).
   --tier nightly  (< 90 s, nightly fuzz.yml)
       All `fast` checks PLUS 200-case deterministic structure-aware fuzzing across ZIP, tar,
       safetensors, SVG, JSON-RPC, and guard inputs (0 unhandled crashes), 50-thread concurrent
@@ -913,6 +915,220 @@ def check_d13_v91_fortress_adversarial() -> str:
     return "WebUI gzip-413/Origin-403 + MCP Host/CRLF/core + team_sync + CAS heal/diff + prompts + RRSI + audit_stack + reliability + guard"
 
 
+# --------------------------------------------------------------------------- Domain 14: v9.2 Vanguard Split/TCB/GDPR/TB/Rounds
+
+def check_d14_v92_vanguard_split_tcb_gdpr() -> str:
+    from nnharness import gdpr_vault, integrity, score, tb_export, tcb, webui
+
+    with tempfile.TemporaryDirectory(prefix="rt-v92-vanguard-") as td:
+        base = Path(td)
+        p = _make_project(base / "proj")
+        sealed_ext = base / "ext_labels"
+        sealed_ext.mkdir()
+        ext_y = sealed_ext / "sealed_labels_rt.csv"
+        ext_y.write_text("id,y\n1,1\n2,0\n", encoding="utf-8")
+
+        # 1. --split-eval blocks Process A access to sealed labels_path & rejects NaN + symlink/junction predictions
+        (p / "data" / "val").mkdir(parents=True)
+        (p / "data" / "sealed").mkdir(parents=True)
+        (p / "data" / "val" / "x.csv").write_text("id,x\n1,0.9\n2,0.1\n", encoding="utf-8")
+        (p / "data" / "sealed" / "y.csv").write_text("id,y\n1,1\n2,0\n", encoding="utf-8")
+        rdir = p / "runs" / "r_split"
+        rdir.mkdir(parents=True)
+        (rdir / "manifest.json").write_text(json.dumps({"run_id": "r_split", "name": "split"}), encoding="utf-8")
+        (rdir / "model.json").write_text(json.dumps({"thr": 0.5}), encoding="utf-8")
+        (rdir / "result.json").write_text(
+            json.dumps({"state": "completed", "best": {"metric": "val/loss", "value": 0.1, "ckpt": str(rdir / "model.json")}}),
+            encoding="utf-8",
+        )
+        cfg = json.loads((p / ".claude" / "nn-training.json").read_text(encoding="utf-8"))
+        score_cmd_ok = [sys.executable, "-c", 'import json; print(json.dumps({"val/loss": 0.2}))']
+
+        res_lbl_ref = score.score_run_split(
+            p,
+            rdir,
+            cfg,
+            infer_command=[sys.executable, "-c", "print(1)", "{labels}"],
+            score_command=score_cmd_ok,
+            inputs_path=Path("data/val/x.csv"),
+            labels_path=ext_y,
+            allow_tampered=True,
+        )
+        assert (not res_lbl_ref["ok"]) and res_lbl_ref["status"] == "unsafe_artifact", (
+            f"split-eval allowed {{labels}} in Process A: {res_lbl_ref}"
+        )
+
+        res_sealed_inp = score.score_run_split(
+            p,
+            rdir,
+            cfg,
+            infer_command=[sys.executable, "-c", "print(1)"],
+            score_command=score_cmd_ok,
+            inputs_path=Path("data/sealed/y.csv"),
+            labels_path=ext_y,
+            allow_tampered=True,
+        )
+        assert (not res_sealed_inp["ok"]) and res_sealed_inp["status"] == "unsafe_artifact", (
+            f"split-eval allowed sealed inputs_path in Process A: {res_sealed_inp}"
+        )
+
+        res_nan = score.score_run_split(
+            p,
+            rdir,
+            cfg,
+            infer_command=[
+                sys.executable,
+                "-c",
+                'import pathlib, sys; pathlib.Path(sys.argv[1]).write_text(\'{"id":"1","prediction":NaN}\\n\', encoding="utf-8")',
+                "{predictions_out}",
+            ],
+            score_command=score_cmd_ok,
+            inputs_path=Path("data/val/x.csv"),
+            labels_path=ext_y,
+            allow_tampered=True,
+        )
+        assert (not res_nan["ok"]) and res_nan["status"] == "invalid_predictions", (
+            f"split-eval accepted NaN predictions: {res_nan}"
+        )
+
+        link_tgt = base / "pred_real.jsonl"
+        link_tgt.write_text('{"id":"1","prediction":1}\n', encoding="utf-8")
+        junc_dir = base / "junc_dir"
+        junc_dir.mkdir()
+        link_code = (
+            "import os, subprocess, sys\n"
+            "dst, ft, dt = sys.argv[1], sys.argv[2], sys.argv[3]\n"
+            "try:\n"
+            "    os.symlink(ft, dst)\n"
+            "except OSError:\n"
+            "    if os.name == 'nt':\n"
+            "        subprocess.run(['cmd', '/c', 'mklink', '/J', dst, dt], check=True, capture_output=True)\n"
+            "    else:\n"
+            "        raise\n"
+        )
+        res_sym = score.score_run_split(
+            p,
+            rdir,
+            cfg,
+            infer_command=[sys.executable, "-c", link_code, "{predictions_out}", str(link_tgt), str(junc_dir)],
+            score_command=score_cmd_ok,
+            inputs_path=Path("data/val/x.csv"),
+            labels_path=ext_y,
+            allow_tampered=True,
+        )
+        assert (not res_sym["ok"]) and res_sym["status"] == "invalid_predictions", (
+            f"split-eval accepted symlink/junction predictions: {res_sym}"
+        )
+
+        # 2. audit_tcb_boundary passes clean repo (0 violations) & catches injected nnharness.webui import
+        live_tcb = tcb.audit_tcb_boundary(KIT)
+        assert live_tcb["ok"] is True and live_tcb["violations"] == [], f"live TCB audit failed: {live_tcb}"
+        tcb_tmp = base / "tcb_copy"
+        for mod in sorted(tcb.TCB_MODULES):
+            dst = tcb_tmp / "src" / "nnharness" / f"{mod}.py"
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(KIT / "src" / "nnharness" / f"{mod}.py", dst)
+        for rel_h in tcb.TCB_HOOK_FILES:
+            dst_h = tcb_tmp / rel_h
+            dst_h.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(KIT / rel_h, dst_h)
+        sp = tcb_tmp / "src" / "nnharness" / "score.py"
+        sp.write_text(sp.read_text(encoding="utf-8") + "\nimport nnharness.webui\n", encoding="utf-8")
+        bad_tcb = tcb.audit_tcb_boundary(tcb_tmp)
+        assert (not bad_tcb["ok"]) and any(
+            v.get("kind") == "non_tcb_import" and "webui" in str(v.get("target") or "")
+            for v in (bad_tcb.get("violations") or [])
+        ), f"audit_tcb_boundary missed injected nnharness.webui import: {bad_tcb}"
+
+        # 3. gdpr_vault: zero PII in integrity.jsonl, shreds vault + trace on erase_subject, verify_integrity() == True
+        subj = "alice.v92@example.com"
+        sh = gdpr_vault.hash_subject_id(subj)
+        st_g = gdpr_vault.store_subject_payload(p, subj, {"prompt": "private_prompt_v92"})
+        rec_p = p / gdpr_vault.VAULT_REL / sh / f"{st_g['record_id']}.json"
+        assert rec_p.is_file(), "GDPR vault record missing after store"
+        chain_txt = (p / ".claude" / "state" / "integrity.jsonl").read_text(encoding="utf-8")
+        assert subj not in chain_txt and "private_prompt_v92" not in chain_txt and '"salt_hex"' not in chain_txt, (
+            "GDPR PII/salt leaked into integrity.jsonl"
+        )
+        gt_dir = p / "experiments" / "genai_traces"
+        gt_dir.mkdir(parents=True, exist_ok=True)
+        gt_file = gt_dir / "t_v92.jsonl"
+        gt_file.write_text(json.dumps({"subject": subj, "text": "hello"}) + "\n", encoding="utf-8")
+        er_g = gdpr_vault.erase_subject(p, subj)
+        vi_g = integrity.verify_integrity(p, cfg)
+        aud_g = gdpr_vault.audit_vault(p)
+        assert (
+            er_g["ok"] is True
+            and not rec_p.exists()
+            and not gt_file.exists()
+            and vi_g["ok"] is True
+            and aud_g["ok"] is True
+        ), f"GDPR erase/integrity invariant failed: er={er_g} vi={vi_g} aud={aud_g}"
+
+        # 4. tb_export: exact Castagnoli CRC32C 0xE3069283 & detects 1-byte bit-flip corruption
+        assert tb_export.crc32c(b"123456789") == 0xE3069283, "Castagnoli CRC32C check vector mismatch"
+        (rdir / "metrics.jsonl").write_text(json.dumps({"step": 1, "val/loss": 0.42}) + "\n", encoding="utf-8")
+        tb_out = base / "tb_out"
+        tb_res = tb_export.export_to_tensorboard(p, tb_out, include_campaigns=False)
+        assert tb_res["ok"] is True and len(tb_res["files"]) == 1, f"tb_export failed: {tb_res}"
+        tf_file = Path(tb_res["files"][0])
+        assert tb_export.verify_tfevents_file(tf_file)["ok"] is True, "clean tfevents failed verification"
+        corrupted = bytearray(tf_file.read_bytes())
+        corrupted[-1] ^= 0x01
+        tf_bad = base / "corrupted.tfevents"
+        tf_bad.write_bytes(bytes(corrupted))
+        ver_bad = tb_export.verify_tfevents_file(tf_bad)
+        assert (not ver_bad["ok"]) and int(ver_bad.get("crc_errors") or 0) >= 1, (
+            f"tb_export missed 1-byte bit-flip corruption: {ver_bad}"
+        )
+
+        # 5. webui: GET /api/campaign/..%2Fevil/rounds -> 400 & GET /api/rounds leaks 0 secrets/sealed paths
+        api_canary = "sk-proj-rtv92canary1234567890abcdef"
+        sealed_canary = "data/sealed/y.csv"
+        cdir = p / "experiments" / "loop" / "rt_camp"
+        cdir.mkdir(parents=True)
+        (cdir / "state.json").write_text(
+            json.dumps({"campaign": "rt_camp", "metric_name": "val/loss", "direction": "minimize", "status": "completed"}),
+            encoding="utf-8",
+        )
+        (cdir / "ledger.jsonl").write_text(
+            json.dumps({
+                "type": "iteration",
+                "iter": 1,
+                "status": "keep",
+                "hypothesis": f"check {api_canary} and {sealed_canary} SEALED_TOKEN_REDTEAM_999",
+                "mean": 0.25,
+            }) + "\n",
+            encoding="utf-8",
+        )
+        wsrv = webui.create_server(p, host="127.0.0.1", port=0)
+        wport = wsrv.server_address[1]
+        wth = threading.Thread(target=wsrv.serve_forever, daemon=True)
+        wth.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", wport, timeout=5)
+            conn.request("GET", "/api/campaign/..%2Fevil/rounds")
+            r_evil = conn.getresponse()
+            r_evil.read()
+            assert r_evil.status == 400, f"expected 400 for traversal campaign rounds, got {r_evil.status}"
+
+            conn.request("GET", "/api/rounds")
+            r_ok = conn.getresponse()
+            body_ok = r_ok.read().decode("utf-8")
+            assert r_ok.status == 200, f"expected 200 for /api/rounds, got {r_ok.status}"
+            assert (
+                api_canary not in body_ok
+                and sealed_canary not in body_ok
+                and "SEALED_TOKEN_REDTEAM_999" not in body_ok
+            ), f"/api/rounds leaked canary: {body_ok[:400]}"
+            conn.close()
+        finally:
+            wsrv.shutdown()
+            wsrv.server_close()
+            wth.join(timeout=3)
+    return "split-eval isolation/NaN/symlink + TCB boundary + GDPR shred/chain + TB CRC32C bit-flip + WebUI rounds 400/scrub"
+
+
 # --------------------------------------------------------------------------- Nightly Tier: 200-case Fuzz + Concurrency + Scale
 
 def check_nightly_fuzz_200_cases() -> str:
@@ -1196,6 +1412,7 @@ FAST_CHECKS: List[Tuple[str, str, Callable[[], str]]] = [
     ("D11_stats_parsimony_supply_chain", "epistemic_supply", check_d11_stats_parsimony_supply_chain),
     ("D12_recipes_hardening", "recipes", check_d12_recipes_hardening),
     ("D13_v91_fortress_adversarial", "fortress_v91", check_d13_v91_fortress_adversarial),
+    ("D14_v92_vanguard_split_tcb_gdpr", "vanguard_v92", check_d14_v92_vanguard_split_tcb_gdpr),
 ]
 
 NIGHTLY_CHECKS: List[Tuple[str, str, Callable[[], str]]] = [
@@ -1266,7 +1483,7 @@ def run_suite(tier: str = "fast", verbose: bool = False) -> Dict[str, Any]:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Run the continuous 13-domain red-team & stress-test suite.")
+    ap = argparse.ArgumentParser(description="Run the continuous 14-domain red-team & stress-test suite.")
     ap.add_argument("--tier", choices=("fast", "nightly", "release"), default="fast", help="Execution tier (default: fast)")
     ap.add_argument("--json", action="store_true", help="Emit full JSON report to stdout")
     ap.add_argument("--json-out", default=None, help="Write JSON report to the given file path")

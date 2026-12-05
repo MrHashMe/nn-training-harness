@@ -60,6 +60,7 @@ _DEFAULT_CONFIG_FAST: Dict[str, Any] = {
         ".claude/state/frozen-hashes.json",
         ".claude/state/sweeps.sqlite*",
         ".claude/state/team_sync/**",
+        ".claude/state/pii_vault/**",
         ".claude/state/eval_quarantine.json",
         ".claude/nnharness_thin_pin.json",
         ".nnharness/cas/**",

@@ -430,6 +430,19 @@ AUDIT_OVERRIDE_CTL = _LazyRegex(lambda: re.compile(
     re.S),
     need=("--allow-unsigned-overlay", "--advisory-db", "allow_unsigned_overlay", "advisory_db"))
 
+GDPR_ERASE_CTL = _LazyRegex(lambda: re.compile(
+    r"(?:"
+    + _NN_CMD + r"\s+" + _nn_flag_prefix(r"gdpr\b") + r"gdpr\s+" + _nn_flag_prefix(r"erase\b") + r"erase\b"
+    r"|\bexpctl(?:\.py)?\s+" + _nn_flag_prefix(r"gdpr\b") + r"gdpr\s+" + _nn_flag_prefix(r"erase\b") + r"erase\b"
+    r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\bgdpr\s+" + _nn_flag_prefix(r"erase\b") + r"erase\b"
+    r"|\b(?:nnharness\.gdpr_vault|gdpr_vault\.py)\s+" + _nn_flag_prefix(r"erase\b") + r"erase\b"
+    r"|\bnnharness\.gdpr_vault\b[^;\n]{0,250}?\berase_subject\b"
+    r"|\bfrom\s+nnharness(?:\.gdpr_vault)?\s+import\b[^;\n]{0,200}?\berase_subject\b"
+    r"|\berase_subject\s*\("
+    r")",
+    re.S),
+    need=("erase",))
+
 _INLINE_SIGNING_REF_RE = _LazyRegex(lambda: re.compile(
     r"\bnnharness\.signing\b|\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\bsigning\b"
     r"|(?:import_module|run_module)\s*\([^)\n]{0,160}?['\"]nnharness\.signing['\"]",
@@ -503,20 +516,21 @@ PIPE_TO_SHELL = re.compile(
 _MUT_EXPCTL_SUBS = (
     r"(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui|"
     r"grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync|eval-import|rescore|audit-ckpt|radar|"
-    r"sweep|cache|prompts|team-sync|bisect|handbook|evolve-harness)\b"
+    r"sweep|cache|prompts|team-sync|bisect|handbook|evolve-harness|gdpr)\b"
 )
 _MUT_NN_SUBS = (
     r"(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|"
     r"grader-check|export-rl|init|quickstart|setup|loop|remote|gc-checkpoints|rollback|data-manifest|sync|capsule|"
-    r"eval-import|rescore|audit-ckpt|radar|sweep|cache|prompts|team-sync|bisect|handbook|evolve-harness)\b"
+    r"eval-import|rescore|audit-ckpt|radar|sweep|cache|prompts|team-sync|bisect|handbook|evolve-harness|gdpr)\b"
 )
 _V9_MUT_CLI = (
     r"sweep\s+(?:init|ask|tell|run)\b|cache\s+(?:run|gc)\b|"
     r"prompts\s+(?:commit|tag|promote-trace)\b|team-sync\s+(?:push|pull)\b|"
-    r"bisect\s+run\b|evolve-harness\b"
+    r"bisect\s+run\b|evolve-harness\b|"
+    r"gdpr\s+" + _nn_flag_prefix(r"(?:store|erase)\b") + r"(?:store|erase)\b"
 )
 _V9_MUT_MODS = (
-    r"sweep|cas|prompts|team_sync|bisect_eval|reliability|evolve_harness|handbook|genai_traces"
+    r"sweep|cas|prompts|team_sync|bisect_eval|reliability|evolve_harness|handbook|genai_traces|gdpr_vault"
 )
 MUTATING = _LazyRegex(lambda: re.compile(
     r"\bexpctl(?:\.py)?\s+" + _nn_flag_prefix(_MUT_EXPCTL_SUBS)
@@ -937,6 +951,7 @@ ALWAYS_HARNESS = (
     ".claude/state/frozen-hashes.json",
     ".claude/state/sweeps.sqlite*",
     ".claude/state/team_sync/**",
+    ".claude/state/pii_vault",
     ".claude/state/eval_quarantine.json",
     ".claude/nnharness_thin_pin.json",
     ".nnharness/cas/**",
@@ -4207,6 +4222,10 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
         results.append((ASK, "Overrides OSPO/CVE advisory verification (`nn audit-stack "
                              "--allow-unsigned-overlay/--advisory-db`), which can silently bypass supply-chain checks. "
                              "Requires explicit user approval [G-AUDIT-OVERRIDE]."))
+    if GDPR_ERASE_CTL.search(c) or (c != c_noq and GDPR_ERASE_CTL.search(_unquote_words(c))):
+        results.append((ASK, "GDPR Art. 17 erasure permanently crypto-shreds off-chain subject records and purges "
+                             "matching traces (`nn gdpr erase`). Run read-only `nn gdpr audit` first; irreversible "
+                             "erasure requires explicit human approval [G-GDPR-ERASE]."))
     for tok, rel in resolved:
         clean_r, win_ev = _strip_win_path_evasion(rel or "")
         if not win_ev:
@@ -4484,7 +4503,8 @@ def check_readonly(tool, ti):
             why = why or "signals processes"
         elif any(MUTATING.search(s) or LOOP_CTL.search(s) or FINAL_CTL.search(s) or FREEZE_CTL.search(s)
                  or FINALIZE_PR_CTL.search(s) or _hits_sign_ctl(s) or _hits_waiver_ctl(s)
-                 or RADAR_MUTATE.search(s) or AUDIT_OVERRIDE_CTL.search(s) for s in ro_forms):
+                 or RADAR_MUTATE.search(s) or AUDIT_OVERRIDE_CTL.search(s)
+                 or GDPR_ERASE_CTL.search(s) for s in ro_forms):
             why = why or "launches or stops work, or changes the repository or environment"
         elif any(AUDIT_CTL.search(s) for s in ro_forms):
             why = why or "audits the data splits, which is the main session's step and the user's decision"

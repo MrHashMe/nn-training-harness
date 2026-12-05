@@ -1690,6 +1690,37 @@ def run_doctor(
     else:
         add("thin_mode_pin", True, "standard/vendored install (no .claude/nnharness_thin_pin.json)")
 
+    # 17. Trusted Computing Base (TCB) AST Import Boundary Check (when running inside kit repo)
+    tcb_info: Dict[str, Any] = {"checked": False, "ok": True, "detail": "installed target repo (TCB verified at package build time)"}
+    if (root / "src" / "nnharness" / "tcb.py").is_file():
+        try:
+            from .tcb import audit_tcb_boundary
+
+            tcb_res = audit_tcb_boundary(root)
+            tcb_ok = bool(tcb_res.get("ok"))
+            tcb_info = {
+                "checked": True,
+                "ok": tcb_ok,
+                "tcb_module_count": tcb_res.get("tcb_module_count"),
+                "tcb_hook_count": tcb_res.get("tcb_hook_count"),
+                "tcb_loc": tcb_res.get("tcb_loc"),
+                "violation_count": len(tcb_res.get("violations") or []),
+                "manifest_sha256": tcb_res.get("manifest_sha256"),
+            }
+            add(
+                "tcb_boundary",
+                tcb_ok,
+                f"TCB clean ({tcb_info['tcb_module_count']} modules + {tcb_info['tcb_hook_count']} hooks, {tcb_info['tcb_loc']} LOC)"
+                if tcb_ok
+                else f"TCB boundary violations: {tcb_info['violation_count']} violation(s)",
+                "Run `python tools/check_tcb_boundary.py --json` and remove non-TCB imports from TCB files",
+            )
+        except Exception as exc:  # noqa: BLE001
+            tcb_info = {"checked": True, "ok": False, "error": str(exc)}
+            add("tcb_boundary", False, f"TCB audit error: {exc}", "Inspect src/nnharness/tcb.py")
+    else:
+        add("tcb_boundary", True, tcb_info["detail"])
+
     acc = detect_accelerators()
     ok_all = all(c["ok"] for c in checks)
     return {
@@ -1706,5 +1737,6 @@ def run_doctor(
         "windows_acl_recovery": acl_info,
         "guard_telemetry": guard_tel,
         "thin_mode_pin": thin_pin_info,
+        "tcb_boundary": tcb_info,
         "checks": checks,
     }

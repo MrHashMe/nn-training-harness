@@ -26,6 +26,7 @@
   let curState = STATIC_SNAPSHOT ? STATIC_SNAPSHOT.state : null;
   let curRuns = STATIC_SNAPSHOT ? STATIC_SNAPSHOT.runs : null;
   let curLineage = STATIC_SNAPSHOT ? STATIC_SNAPSHOT.lineage : null;
+  let curRounds = STATIC_SNAPSHOT ? (STATIC_SNAPSHOT.rounds || null) : null;
   let curCompliance = STATIC_SNAPSHOT ? (STATIC_SNAPSHOT.compliance || null) : null;
   let curRadar = STATIC_SNAPSHOT ? (STATIC_SNAPSHOT.radar || null) : null;
   let curModels = STATIC_SNAPSHOT ? (STATIC_SNAPSHOT.models || null) : null;
@@ -35,6 +36,10 @@
   let activeTab = "overview";
   let lastRunsRev = null;
   let lastLineageRev = null;
+  let lastRoundsSig = null;
+  let roundsStatusFilter = "";
+  let roundsSelectedCampaign = "";
+  const expandedRoundIds = new Set();
   let lastAlertSig = null;
   let lastControlCampSig = null;
   let logScaleY = false;
@@ -132,7 +137,10 @@
     document.querySelectorAll(".tab-panel").forEach((panel) => {
       panel.hidden = (panel.id !== "tab-" + tabName);
     });
-    if (tabName === "compliance" && !STATIC_SNAPSHOT) {
+    if (tabName === "rounds") {
+      if (STATIC_SNAPSHOT) renderRounds(curRounds);
+      else loadRounds();
+    } else if (tabName === "compliance" && !STATIC_SNAPSHOT) {
       refreshCompliance();
     } else if (tabName === "radar" && !STATIC_SNAPSHOT) {
       refreshRadar();
@@ -3013,6 +3021,498 @@
   if ($("sysmetrics-run-select")) $("sysmetrics-run-select").addEventListener("change", () => refreshSysMetrics());
   if ($("btn-sysmetrics-refresh")) $("btn-sysmetrics-refresh").addEventListener("click", () => refreshSysMetrics());
 
+  // ------------------------------------------------------------------ Tab 2: Campaign Rounds Timeline
+
+  const ROUND_BADGE_LABELS = {
+    keep: "[KEEP]",
+    revert: "[REVERT]",
+    crash: "[CRASH]",
+    clone_skipped: "[CLONE]",
+    guard_blocked: "[GUARD]",
+    confirmed: "[CONFIRMED]",
+    baseline: "[BASELINE]",
+    unknown: "[UNKNOWN]",
+  };
+
+  function safeRoundStatusClass(st) {
+    const s = String(st || "unknown").toLowerCase();
+    return Object.prototype.hasOwnProperty.call(ROUND_BADGE_LABELS, s) ? s : "unknown";
+  }
+
+  function formatSignedDelta(delta) {
+    if (typeof delta !== "number" || !Number.isFinite(delta)) return "";
+    return (delta >= 0 ? "+" : "") + fmtNum(delta, 5);
+  }
+
+  function renderRounds(payload) {
+    const timeline = $("rounds-timeline");
+    if (!timeline) return;
+    curRounds = payload || null;
+
+    const campSel = $("rounds-campaign-select");
+    const progBar = $("rounds-progress-bar");
+    const progTrack = $("rounds-progress-track");
+    const progMeta = $("rounds-progress-meta");
+    const countMeta = $("rounds-count-meta");
+
+    const campaigns = (payload && Array.isArray(payload.campaigns)) ? payload.campaigns : [];
+    const selCamp = (payload && payload.selected_campaign) ? String(payload.selected_campaign) : "";
+    if (campSel) {
+      const prevVal = roundsSelectedCampaign || campSel.value;
+      clearEl(campSel);
+      if (campaigns.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "(no campaigns)";
+        campSel.appendChild(opt);
+      } else {
+        for (const cname of campaigns) {
+          const opt = document.createElement("option");
+          opt.value = String(cname);
+          opt.textContent = String(cname);
+          campSel.appendChild(opt);
+        }
+        if (selCamp && campaigns.includes(selCamp)) campSel.value = selCamp;
+        else if (prevVal && campaigns.includes(prevVal)) campSel.value = prevVal;
+        else campSel.value = String(campaigns[0]);
+      }
+      roundsSelectedCampaign = campSel.value;
+    }
+
+    const sum = (payload && payload.summary && typeof payload.summary === "object") ? payload.summary : {};
+    const counts = (sum.counts && typeof sum.counts === "object") ? sum.counts : {};
+    const allRounds = (payload && Array.isArray(payload.rounds)) ? payload.rounds : [];
+
+    const pctRaw = (typeof sum.progress_pct === "number" && Number.isFinite(sum.progress_pct))
+      ? Math.max(0, Math.min(100, sum.progress_pct))
+      : 0;
+    if (progBar) {
+      progBar.style.width = pctRaw.toFixed(1) + "%";
+      const phaseLow = String(sum.active_phase || "").toLowerCase();
+      progBar.className = "rounds-progress-fill" + (
+        (phaseLow === "confirmed" || phaseLow === "completed" || pctRaw >= 100) ? " ok"
+          : (pctRaw >= 80 ? " warn" : "")
+      );
+    }
+    if (progTrack) progTrack.setAttribute("aria-valuenow", String(Math.round(pctRaw)));
+
+    if (progMeta) {
+      if (!sum.campaign) {
+        progMeta.textContent = "No active campaign discovered under experiments/loop/.";
+      } else {
+        const parts = [
+          "Campaign: " + String(sum.campaign) + " [" + String(sum.topology || "linear") + "]",
+          "Phase: " + String(sum.active_phase || "idle"),
+          "Round #" + String(sum.current_round != null ? sum.current_round : 0),
+        ];
+        if (sum.max_runs != null) {
+          parts.push("Progress: " + pctRaw.toFixed(1) + "% (cap " + String(sum.max_runs) + " runs)");
+        } else if (typeof sum.progress_pct === "number" && Number.isFinite(sum.progress_pct)) {
+          parts.push("Progress: " + pctRaw.toFixed(1) + "%");
+        }
+        progMeta.textContent = parts.join(" | ");
+      }
+    }
+
+    if ($("rounds-kpi-best")) {
+      $("rounds-kpi-best").textContent = (typeof sum.best_metric === "number" && Number.isFinite(sum.best_metric))
+        ? fmtNum(sum.best_metric, 6)
+        : "-";
+    }
+    if ($("rounds-kpi-best-round")) {
+      $("rounds-kpi-best-round").textContent = (sum.best_round != null) ? ("Round #" + String(sum.best_round)) : "";
+    }
+    if ($("rounds-kpi-best-sub")) {
+      $("rounds-kpi-best-sub").textContent = sum.metric_name
+        ? (String(sum.metric_name) + " (" + String(sum.direction || "minimize") + ")")
+        : "No verified rounds yet";
+    }
+
+    const kCnt = Number(counts.keep || 0);
+    const rCnt = Number(counts.revert || 0);
+    const cCnt = Number(counts.crash || 0);
+    const clCnt = Number(counts.clone_skipped || 0);
+    const gCnt = Number(counts.guard_blocked || 0);
+    const cfCnt = Number(counts.confirmed || 0);
+    if ($("rounds-kpi-keeps")) $("rounds-kpi-keeps").textContent = String(kCnt) + " / " + String(rCnt);
+    if ($("rounds-kpi-keeps-sub")) {
+      $("rounds-kpi-keeps-sub").textContent =
+        String(cCnt) + " crash | " + String(clCnt) + " clone | " + String(cfCnt) + " confirmed";
+    }
+
+    if ($("rounds-kpi-usd")) $("rounds-kpi-usd").textContent = "$" + Number(sum.total_usd || 0).toFixed(2);
+    if ($("rounds-kpi-usd-sub")) {
+      $("rounds-kpi-usd-sub").textContent =
+        String(sum.total_tokens || 0) + " tokens | " + fmtNum(Number(sum.total_duration_s || 0), 4) + "s";
+    }
+
+    const totalGuardEvents = allRounds.reduce(
+      (acc, r) => acc + (Array.isArray(r.guard_events) ? r.guard_events.length : 0),
+      0
+    );
+    if ($("rounds-kpi-guards")) $("rounds-kpi-guards").textContent = String(gCnt);
+    if ($("rounds-kpi-guards-sub")) {
+      $("rounds-kpi-guards-sub").textContent = String(totalGuardEvents) + " guard event(s) matched";
+    }
+
+    const searchQ = (($("rounds-search") && $("rounds-search").value) || "").trim().toLowerCase();
+    const filtered = allRounds.filter((r) => {
+      if (roundsStatusFilter && String(r.status || "").toLowerCase() !== roundsStatusFilter) return false;
+      if (searchQ) {
+        const hayParts = [
+          r.round_id,
+          r.status,
+          r.title,
+          r.hypothesis,
+          r.why,
+          r.commit,
+          r.base,
+          r.agent,
+          r.model,
+          r.strategy_arm,
+          r.parsimony_verdict,
+          r.self_challenge_verdict,
+          Array.isArray(r.run_ids) ? r.run_ids.join(" ") : "",
+          Array.isArray(r.pathology_alerts) ? r.pathology_alerts.join(" ") : "",
+          Array.isArray(r.guard_events)
+            ? r.guard_events.map((g) => String(g.decision || "") + " " + (g.rule_ids || []).join(" ") + " " + String(g.reason || "")).join(" ")
+            : "",
+        ];
+        if (!hayParts.join(" ").toLowerCase().includes(searchQ)) return false;
+      }
+      return true;
+    });
+
+    if (countMeta) {
+      countMeta.textContent = filtered.length + " / " + allRounds.length + " round(s)";
+    }
+
+    clearEl(timeline);
+    if (allRounds.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "dead-item muted";
+      empty.textContent = "No campaign rounds recorded yet. Run `nn loop start <name>` to begin an autonomous research campaign and inspect every round live.";
+      timeline.appendChild(empty);
+      return;
+    }
+    if (filtered.length === 0) {
+      const none = document.createElement("div");
+      none.className = "dead-item muted";
+      none.textContent = "No rounds match the active status or search filter.";
+      timeline.appendChild(none);
+      return;
+    }
+
+    filtered.forEach((r, idx) => {
+      const stCls = safeRoundStatusClass(r.status);
+      const ridKey = String(sum.campaign || "camp") + "::" + String(r.round_id || ("round-" + idx));
+      const bodyId = "round-body-" + String(idx) + "-" + String(r.iter != null ? r.iter : idx);
+      const isExpanded = expandedRoundIds.has(ridKey);
+
+      const card = document.createElement("article");
+      card.className = "round-card round-status-" + stCls;
+
+      const hdrBtn = document.createElement("button");
+      hdrBtn.type = "button";
+      hdrBtn.className = "round-card-hdr";
+      hdrBtn.setAttribute("aria-expanded", isExpanded ? "true" : "false");
+      hdrBtn.setAttribute("aria-controls", bodyId);
+
+      const left = document.createElement("span");
+      left.className = "round-hdr-left";
+
+      const chev = document.createElement("span");
+      chev.className = "round-chevron";
+      chev.setAttribute("aria-hidden", "true");
+      chev.textContent = isExpanded ? "▾" : "▸";
+      left.appendChild(chev);
+
+      const iterLbl = document.createElement("span");
+      iterLbl.className = "round-iter-lbl";
+      iterLbl.textContent = "Round #" + String(r.iter != null ? r.iter : idx);
+      left.appendChild(iterLbl);
+
+      const badge = document.createElement("span");
+      badge.className = "badge round-badge-" + stCls;
+      badge.textContent = ROUND_BADGE_LABELS[stCls] || "[UNKNOWN]";
+      left.appendChild(badge);
+
+      const titleEl = document.createElement("span");
+      titleEl.className = "round-title";
+      titleEl.textContent = String(r.title || r.hypothesis || r.round_id || ("Round #" + idx));
+      left.appendChild(titleEl);
+
+      const right = document.createElement("span");
+      right.className = "round-hdr-right";
+
+      const mChip = document.createElement("span");
+      mChip.className = "round-metric-chip";
+      const mvTxt = (typeof r.metric_value === "number" && Number.isFinite(r.metric_value))
+        ? fmtNum(r.metric_value, 6)
+        : "-";
+      const dTxt = formatSignedDelta(r.delta);
+      mChip.textContent = mvTxt + (dTxt ? (" (" + dTxt + ")") : "");
+      right.appendChild(mChip);
+
+      if (typeof r.p_value === "number" && Number.isFinite(r.p_value)) {
+        const pChip = document.createElement("span");
+        pChip.className = "round-meta-chip";
+        pChip.textContent = "p=" + fmtNum(r.p_value, 4);
+        right.appendChild(pChip);
+      }
+      if (typeof r.e_value === "number" && Number.isFinite(r.e_value)) {
+        const eChip = document.createElement("span");
+        eChip.className = "round-meta-chip";
+        eChip.textContent = "e=" + fmtNum(r.e_value, 4);
+        right.appendChild(eChip);
+      }
+
+      const amParts = [];
+      if (r.agent) amParts.push(String(r.agent));
+      if (r.model) amParts.push(String(r.model));
+      if (typeof r.usd === "number" && Number.isFinite(r.usd)) amParts.push("$" + r.usd.toFixed(3));
+      if (amParts.length > 0) {
+        const amChip = document.createElement("span");
+        amChip.className = "round-meta-chip";
+        amChip.textContent = amParts.join(" · ");
+        right.appendChild(amChip);
+      }
+
+      hdrBtn.appendChild(left);
+      hdrBtn.appendChild(right);
+
+      const body = document.createElement("div");
+      body.className = "round-card-body";
+      body.id = bodyId;
+      body.hidden = !isExpanded;
+
+      // Section 1: Hypothesis & Strategy / MCGS / Self-Challenge Metadata
+      const secHyp = document.createElement("div");
+      secHyp.className = "round-section";
+      const secHypTitle = document.createElement("div");
+      secHypTitle.className = "round-section-title";
+      secHypTitle.textContent = "Hypothesis & Search Metadata";
+      secHyp.appendChild(secHypTitle);
+
+      const hypP = document.createElement("div");
+      hypP.textContent = String(r.hypothesis || r.title || "-");
+      secHyp.appendChild(hypP);
+
+      if (r.why && String(r.why) !== String(r.hypothesis || "")) {
+        const whyEl = document.createElement("div");
+        whyEl.className = "muted";
+        whyEl.textContent = "Outcome note: " + String(r.why);
+        secHyp.appendChild(whyEl);
+      }
+
+      const metaGrid = document.createElement("div");
+      metaGrid.className = "round-meta-grid";
+      const metaEntries = [
+        ["round_id", r.round_id],
+        ["parent", r.parent_round],
+        ["commit", r.commit],
+        ["base", r.base],
+        ["strategy", r.strategy_arm],
+        ["mcgs_parents", (Array.isArray(r.mcgs_parents) && r.mcgs_parents.length > 0) ? r.mcgs_parents.join(", ") : null],
+        ["self_challenge", r.self_challenge_verdict],
+        ["tokens", r.tokens != null ? String(r.tokens) : null],
+        ["duration", r.duration_s != null ? (fmtNum(r.duration_s, 4) + "s") : null],
+        ["started", r.started_at],
+        ["ended", r.ended_at],
+      ];
+      for (const [k, v] of metaEntries) {
+        if (v == null || v === "") continue;
+        const sp = document.createElement("span");
+        sp.textContent = k + "=" + String(v);
+        metaGrid.appendChild(sp);
+      }
+      secHyp.appendChild(metaGrid);
+      body.appendChild(secHyp);
+
+      // Section 2: Statistical Verdict & Independent Score Breakdown
+      const secStat = document.createElement("div");
+      secStat.className = "round-section";
+      const secStatTitle = document.createElement("div");
+      secStatTitle.className = "round-section-title";
+      secStatTitle.textContent = "Statistical Verdict & Score Breakdown";
+      secStat.appendChild(secStatTitle);
+
+      const statRow = document.createElement("div");
+      statRow.className = "round-chips";
+      const srcBadge = document.createElement("span");
+      const vsrc = String(r.verified_source || "unknown").toLowerCase();
+      srcBadge.className = "badge " + (vsrc === "evaluator" ? "ok" : (vsrc === "trainer" ? "warn" : "info"));
+      srcBadge.textContent = "SOURCE: " + vsrc.toUpperCase();
+      statRow.appendChild(srcBadge);
+
+      const statDetails = [
+        r.metric_value != null ? ("metric=" + fmtNum(r.metric_value, 6)) : null,
+        r.baseline_value != null ? ("baseline=" + fmtNum(r.baseline_value, 6)) : null,
+        r.delta != null ? ("delta=" + formatSignedDelta(r.delta)) : null,
+        r.best_so_far != null ? ("best_so_far=" + fmtNum(r.best_so_far, 6)) : null,
+        r.p_value != null ? ("p=" + fmtNum(r.p_value, 5)) : null,
+        r.e_value != null ? ("e=" + fmtNum(r.e_value, 4)) : null,
+        r.parsimony_verdict ? ("parsimony=" + String(r.parsimony_verdict)) : null,
+      ].filter(Boolean);
+      for (const txt of statDetails) {
+        const chip = document.createElement("span");
+        chip.className = "round-meta-chip";
+        chip.textContent = txt;
+        statRow.appendChild(chip);
+      }
+      secStat.appendChild(statRow);
+      body.appendChild(secStat);
+
+      // Section 3: Guard & Pathology Events
+      const gEvents = Array.isArray(r.guard_events) ? r.guard_events : [];
+      const pAlerts = Array.isArray(r.pathology_alerts) ? r.pathology_alerts : [];
+      if (gEvents.length > 0 || pAlerts.length > 0) {
+        const secEvt = document.createElement("div");
+        secEvt.className = "round-section";
+        const secEvtTitle = document.createElement("div");
+        secEvtTitle.className = "round-section-title";
+        secEvtTitle.textContent = "Guard & Pathology Events";
+        secEvt.appendChild(secEvtTitle);
+
+        const chips = document.createElement("div");
+        chips.className = "round-chips";
+        for (const ge of gEvents) {
+          const dec = String(ge.decision || "guard").toLowerCase();
+          const b = document.createElement("span");
+          b.className = "badge " + (dec === "deny" ? "crit" : (dec === "ask" ? "warn" : "info"));
+          const ridsTxt = (Array.isArray(ge.rule_ids) && ge.rule_ids.length > 0) ? (" " + ge.rule_ids.join(",")) : "";
+          const toolTxt = ge.tool ? (" (" + String(ge.tool) + ")") : "";
+          b.textContent = "[" + dec.toUpperCase() + "]" + ridsTxt + toolTxt;
+          if (ge.reason) b.title = String(ge.reason);
+          chips.appendChild(b);
+        }
+        for (const code of pAlerts) {
+          const b = document.createElement("span");
+          b.className = "badge warn";
+          b.textContent = "[ALERT] " + String(code);
+          chips.appendChild(b);
+        }
+        secEvt.appendChild(chips);
+        body.appendChild(secEvt);
+      }
+
+      // Section 4: Scrubbed Inline Unified Diff
+      if (typeof r.diff_preview === "string" && r.diff_preview.trim().length > 0) {
+        const secDiff = document.createElement("div");
+        secDiff.className = "round-section";
+        const secDiffTitle = document.createElement("div");
+        secDiffTitle.className = "round-section-title";
+        secDiffTitle.textContent = "Scrubbed Unified Diff Preview";
+        secDiff.appendChild(secDiffTitle);
+
+        const pre = document.createElement("pre");
+        pre.className = "round-diff";
+        const lines = r.diff_preview.split("\n");
+        for (const ln of lines) {
+          const sp = document.createElement("span");
+          let cls = "diff-line";
+          if (ln.startsWith("+") && !ln.startsWith("+++")) cls += " diff-add";
+          else if (ln.startsWith("-") && !ln.startsWith("---")) cls += " diff-del";
+          else if (ln.startsWith("@@")) cls += " diff-hunk";
+          sp.className = cls;
+          sp.textContent = ln;
+          pre.appendChild(sp);
+        }
+        secDiff.appendChild(pre);
+        body.appendChild(secDiff);
+      }
+
+      // Section 5: Run Inspector Buttons
+      const runIds = Array.isArray(r.run_ids) ? r.run_ids : [];
+      if (runIds.length > 0) {
+        const secRuns = document.createElement("div");
+        secRuns.className = "round-section";
+        const secRunsTitle = document.createElement("div");
+        secRunsTitle.className = "round-section-title";
+        secRunsTitle.textContent = "Linked Runs";
+        secRuns.appendChild(secRunsTitle);
+
+        const rBar = document.createElement("div");
+        rBar.className = "round-runs-bar";
+        for (const runId of runIds) {
+          const rBtn = document.createElement("button");
+          rBtn.type = "button";
+          rBtn.className = "btn";
+          rBtn.textContent = "Inspect Run: " + String(runId);
+          rBtn.addEventListener("click", () => openRunDrawer(String(runId)));
+          rBar.appendChild(rBtn);
+        }
+        secRuns.appendChild(rBar);
+        body.appendChild(secRuns);
+      }
+
+      hdrBtn.addEventListener("click", () => {
+        const nowOpen = !body.hidden;
+        if (nowOpen) {
+          expandedRoundIds.delete(ridKey);
+          body.hidden = true;
+          hdrBtn.setAttribute("aria-expanded", "false");
+          chev.textContent = "▸";
+        } else {
+          expandedRoundIds.add(ridKey);
+          body.hidden = false;
+          hdrBtn.setAttribute("aria-expanded", "true");
+          chev.textContent = "▾";
+        }
+      });
+
+      card.appendChild(hdrBtn);
+      card.appendChild(body);
+      timeline.appendChild(card);
+    });
+  }
+
+  async function loadRounds(explicitCampaign) {
+    if (STATIC_SNAPSHOT) {
+      renderRounds(curRounds);
+      return;
+    }
+    const sel = $("rounds-campaign-select");
+    const camp = explicitCampaign !== undefined
+      ? String(explicitCampaign || "")
+      : String(roundsSelectedCampaign || (sel ? sel.value : "") || "");
+    const url = camp ? ("/api/campaign/" + encodeURIComponent(camp) + "/rounds") : "/api/rounds";
+    try {
+      const resp = await fetch(apiUrl(url));
+      if (resp.ok) {
+        renderRounds(await resp.json());
+      } else {
+        showErrorBanner(url, "HTTP " + resp.status);
+      }
+    } catch (err) {
+      showErrorBanner(url, err);
+    }
+  }
+
+  if ($("rounds-campaign-select")) {
+    $("rounds-campaign-select").addEventListener("change", () => {
+      roundsSelectedCampaign = $("rounds-campaign-select").value || "";
+      if (STATIC_SNAPSHOT) renderRounds(curRounds);
+      else loadRounds(roundsSelectedCampaign);
+    });
+  }
+  if ($("rounds-search")) {
+    $("rounds-search").addEventListener("input", () => renderRounds(curRounds));
+  }
+  if ($("btn-rounds-refresh")) {
+    $("btn-rounds-refresh").addEventListener("click", () => loadRounds());
+  }
+  if ($("rounds-status-pills")) {
+    const pills = Array.from($("rounds-status-pills").querySelectorAll(".filter-pill"));
+    pills.forEach((pill) => {
+      pill.addEventListener("click", () => {
+        roundsStatusFilter = String(pill.getAttribute("data-status") || "");
+        pills.forEach((p) => p.setAttribute("aria-pressed", p === pill ? "true" : "false"));
+        renderRounds(curRounds);
+      });
+    });
+  }
+
   async function refreshAll() {
     try {
       const [sR, rR, lR] = await Promise.all([
@@ -3024,6 +3524,10 @@
         const st = await sR.json();
         lastRunsRev = st.runs_rev || null;
         lastLineageRev = st.lineage_rev || null;
+        const rs0 = st.rounds_summary || null;
+        lastRoundsSig = rs0
+          ? [rs0.campaign, rs0.round_count, rs0.keep_count, rs0.revert_count, rs0.crash_count, rs0.guard_blocked_count, rs0.confirmed_count, rs0.best_metric, rs0.active_phase].join("|")
+          : null;
         renderState(st);
       } else {
         showErrorBanner("/api/state", "HTTP " + sR.status);
@@ -3032,6 +3536,7 @@
       else showErrorBanner("/api/runs", "HTTP " + rR.status);
       if (lR.ok) renderLineage(await lR.json());
       else showErrorBanner("/api/lineage", "HTTP " + lR.status);
+      if (activeTab === "rounds") loadRounds();
       if (activeTab === "compliance") refreshCompliance();
       if (activeTab === "radar") refreshRadar();
       if (activeTab === "models") refreshModels();
@@ -3045,15 +3550,29 @@
   function applySseState(st, viaRelay) {
     if (!st) return;
     renderState(st);
+    const rs = st.rounds_summary || null;
+    const roundsSig = rs
+      ? [rs.campaign, rs.round_count, rs.keep_count, rs.revert_count, rs.crash_count, rs.guard_blocked_count, rs.confirmed_count, rs.best_metric, rs.active_phase].join("|")
+      : null;
+    let needRoundsRefresh = false;
     if (st.runs_rev && st.runs_rev !== lastRunsRev) {
       lastRunsRev = st.runs_rev;
       refreshRuns();
       if (activeTab === "tables") refreshTables();
       if (activeTab === "traces") refreshSysMetrics();
+      if (activeTab === "rounds") needRoundsRefresh = true;
     }
     if (st.lineage_rev && st.lineage_rev !== lastLineageRev) {
       lastLineageRev = st.lineage_rev;
       refreshLineage();
+      if (activeTab === "rounds") needRoundsRefresh = true;
+    }
+    if (roundsSig !== null && roundsSig !== lastRoundsSig) {
+      lastRoundsSig = roundsSig;
+      if (activeTab === "rounds") needRoundsRefresh = true;
+    }
+    if (needRoundsRefresh && !STATIC_SNAPSHOT) {
+      loadRounds();
     }
     $("pill-live").textContent = viaRelay ? "SSE Shared" : "SSE Live";
     $("pill-live").className = "pill ok";
@@ -3216,6 +3735,9 @@
         activeProject = sel.value;
         lastRunsRev = null;
         lastLineageRev = null;
+        lastRoundsSig = null;
+        roundsSelectedCampaign = "";
+        expandedRoundIds.clear();
         lastAlertSig = null;
         lastControlCampSig = null;
         for (const k of Object.keys(extraCurves)) delete extraCurves[k];
@@ -3232,6 +3754,7 @@
     renderState(STATIC_SNAPSHOT.state);
     renderRunsTable(STATIC_SNAPSHOT.runs);
     renderLineage(STATIC_SNAPSHOT.lineage);
+    if (curRounds) renderRounds(curRounds);
     if (curCompliance) renderCompliance(curCompliance);
     if (curRadar) renderRadar(curRadar);
     if (curModels) renderModels(curModels);

@@ -22,6 +22,7 @@ Python 3.8+, pure standard library only.
 from __future__ import annotations
 
 import argparse
+import base64
 import ctypes
 import hashlib
 import importlib
@@ -57,9 +58,12 @@ from ._net import (
 from ._scrub import (
     SECRET_ENV_RE as _SECRET_ENV_RE,
     scrub_obj as _scrub_obj,
+    scrub_text as _scrub_text,
 )
+from .version import VERSION as _HARNESS_VERSION
 
 SCHEMA_VERSION = "nnharness.sqlite/v2"
+SCHEMA_CAMPAIGN_ROUND = "nnharness.campaign_round/v1"
 MIRROR_DRIFT_REL = ".claude/state/mirror-drift.json"
 MAX_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024
 OTEL_SCHEMA_URL = "https://opentelemetry.io/schemas/1.29.0"
@@ -1592,11 +1596,28 @@ def _has_ed25519_sig(root: Optional[Path], run_id: str) -> bool:
     return (rdir / "attestation.json.sig").is_file() or (rp / "attestation.json.sig").is_file()
 
 
+def _mlflow_auth_headers() -> Dict[str, str]:
+    """Build optional MLflow Authorization header from env vars (stripped on cross-origin redirects by _net)."""
+    token = os.environ.get("MLFLOW_TRACKING_TOKEN")
+    if token:
+        tok_s = token.strip()
+        if tok_s and not any(c in tok_s for c in ("\r", "\n", "\x00")):
+            return {"Authorization": f"Bearer {tok_s}"}
+    user = os.environ.get("MLFLOW_TRACKING_USERNAME")
+    pwd = os.environ.get("MLFLOW_TRACKING_PASSWORD")
+    if user is not None and pwd is not None:
+        raw = f"{user}:{pwd}".encode("utf-8")
+        b64 = base64.b64encode(raw).decode("ascii")
+        return {"Authorization": f"Basic {b64}"}
+    return {}
+
+
 def _make_stdlib_http_transport(
     *,
     allow_loopback: bool,
     timeout_s: float,
     max_bytes: int = MAX_HTTP_RESPONSE_BYTES,
+    allow_http: bool = True,
 ) -> Callable[[str, str, Optional[Dict[str, Any]]], Dict[str, Any]]:
     """Build an IP-pinned, DNS-SSRF-hardened, redirect-revalidating, 4 MiB-capped HTTP(S) transport."""
     cap_bytes = max(1, int(max_bytes))
@@ -1604,6 +1625,7 @@ def _make_stdlib_http_transport(
     def _transport(method: str, url: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         headers: Dict[str, str] = {"Accept": "application/json"}
+        headers.update(_mlflow_auth_headers())
         if data is not None:
             headers["Content-Type"] = "application/json"
         res = _net_safe_http_fetch(
@@ -1615,7 +1637,7 @@ def _make_stdlib_http_transport(
             max_bytes=cap_bytes,
             max_redirects=5,
             allow_loopback=allow_loopback,
-            allow_http=True,
+            allow_http=allow_http,
             max_retries=0,
         )
         if not res.get("ok"):
@@ -2071,15 +2093,20 @@ def push_to_mlflow(
         exp_q = BoundedMirrorQueue(max_queue=1, timeout_s=timeout_s)
 
         def _ensure_experiment() -> str:
-            res_get = transport(
-                "POST",
-                f"{base_uri}/api/2.0/mlflow/experiments/get-by-name",
-                {"experiment_name": experiment},
-            )
-            if isinstance(res_get, dict):
-                exp_obj = res_get.get("experiment")
-                if isinstance(exp_obj, dict) and exp_obj.get("experiment_id"):
-                    return str(exp_obj["experiment_id"])
+            try:
+                res_get = transport(
+                    "POST",
+                    f"{base_uri}/api/2.0/mlflow/experiments/get-by-name",
+                    {"experiment_name": experiment},
+                )
+                if isinstance(res_get, dict):
+                    exp_obj = res_get.get("experiment")
+                    if isinstance(exp_obj, dict) and exp_obj.get("experiment_id"):
+                        return str(exp_obj["experiment_id"])
+            except RuntimeError as exc:
+                low = str(exc).lower()
+                if "404" not in low and "resource_does_not_exist" not in low:
+                    raise
             res_create = transport(
                 "POST",
                 f"{base_uri}/api/2.0/mlflow/experiments/create",
@@ -3544,6 +3571,804 @@ def export_otlp_json(
     }
 
 
+# ------------------------------------------------------------------ Campaign Rounds Export & Nested MLflow Campaign Sync
+
+
+_CAMPAIGN_KEEP_STATUSES = frozenset({"keep", "kept"})
+
+
+def _atomic_write_text(
+    path: Path,
+    text: str,
+    *,
+    tries: int = 20,
+    sleep_s: float = 0.025,
+) -> None:
+    """Atomically write UTF-8 text to `path` via sibling temp + fsync + Windows-safe os.replace."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if _is_reparse_or_symlink(target.parent):
+        raise ValueError(f"Refusing symlink/reparse point directory: {target.parent}")
+    if target.exists() and _is_reparse_or_symlink(target):
+        raise ValueError(f"Refusing symlink/reparse point output file: {target}")
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.{os.urandom(3).hex()}.tmp")
+    replaced = False
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        max_tries = max(1, int(tries))
+        for attempt in range(max_tries):
+            try:
+                os.replace(tmp, target)
+                replaced = True
+                break
+            except PermissionError:
+                if attempt + 1 >= max_tries:
+                    raise
+                time.sleep(float(sleep_s))
+    finally:
+        if not replaced:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+
+
+def _is_campaign_round_row(row: Dict[str, Any]) -> bool:
+    rtype = row.get("type")
+    if rtype is not None:
+        return str(rtype).strip().lower() in ("iteration", "round")
+    return any(
+        k in row
+        for k in ("iter", "round", "status", "decision", "verdict", "score", "mean", "value", "metric_value", "hypothesis")
+    )
+
+
+def _extract_score_json_info(sc: Dict[str, Any]) -> Tuple[Optional[str], Optional[str], Optional[float]]:
+    """Extract `(metric_name, direction, finite_value)` from flat or nested `score.json`."""
+    if not isinstance(sc, dict) or not sc:
+        return None, None, None
+    metric_raw = sc.get("metric")
+    metric_name: Optional[str] = None
+    direction: Optional[str] = None
+    raw_val: Any = None
+    if isinstance(metric_raw, dict):
+        if metric_raw.get("name") is not None:
+            metric_name = str(metric_raw.get("name"))
+        if metric_raw.get("direction") is not None:
+            direction = str(metric_raw.get("direction")).strip().lower()
+        raw_val = metric_raw.get("value")
+    else:
+        if metric_raw is not None:
+            metric_name = str(metric_raw)
+        if sc.get("direction") is not None:
+            direction = str(sc.get("direction")).strip().lower()
+        raw_val = sc.get("value")
+        if raw_val is None and _is_finite_num(sc.get("score")):
+            raw_val = sc.get("score")
+    val = float(raw_val) if (raw_val is not None and _is_finite_num(raw_val)) else None
+    return metric_name, direction, val
+
+
+def _extract_tokens_count(raw_tokens: Any) -> int:
+    if isinstance(raw_tokens, dict):
+        total = 0
+        for v in raw_tokens.values():
+            iv = _coerce_nonneg_int(v)
+            if iv is not None:
+                total += iv
+        return total
+    return _coerce_nonneg_int(raw_tokens) or 0
+
+
+def _extract_round_e_value(raw: Any) -> Optional[float]:
+    if _is_finite_num(raw):
+        return float(raw)
+    if isinstance(raw, dict):
+        for k in ("e_value", "value"):
+            if _is_finite_num(raw.get(k)):
+                return float(raw[k])
+    return None
+
+
+def _extract_round_p_value(row: Dict[str, Any]) -> Optional[float]:
+    for k in ("p_value", "p"):
+        if _is_finite_num(row.get(k)):
+            return float(row[k])
+    for blk_k in ("stats", "e_value", "decision_stats"):
+        blk = row.get(blk_k)
+        if isinstance(blk, dict):
+            for k in ("p_value", "p"):
+                if _is_finite_num(blk.get(k)):
+                    return float(blk[k])
+    return None
+
+
+def _iter_campaign_dirs(root_p: Path, campaign: Optional[str] = None) -> List[Path]:
+    exp_dir = root_p / "experiments"
+    loop_root = exp_dir / "loop"
+    if _is_reparse_or_symlink(exp_dir) or _is_reparse_or_symlink(loop_root) or not loop_root.is_dir():
+        return []
+    if campaign is not None:
+        cname = str(campaign).strip()
+        if not cname or cname in (".", "..") or cname.startswith(".") or "/" in cname or "\\" in cname or "\x00" in cname:
+            return []
+        cand = loop_root / cname
+        if cand.is_dir() and not _is_reparse_or_symlink(cand):
+            return [cand]
+        return []
+    out: List[Path] = []
+    try:
+        with os.scandir(loop_root) as it:
+            for e in it:
+                if e.name.startswith((".", "_")):
+                    continue
+                ep = Path(e.path)
+                try:
+                    if e.is_symlink() or not e.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                if _is_reparse_or_symlink(ep):
+                    continue
+                out.append(ep)
+    except OSError:
+        return []
+    out.sort(key=lambda p: p.name)
+    return out
+
+
+def collect_exportable_rounds(
+    root: Path,
+    *,
+    campaign: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Collect normalized, scrubbed `nnharness.campaign_round/v1` records from campaign ledgers and runs."""
+    root_raw = Path(root)
+    if _is_reparse_or_symlink(root_raw):
+        return []
+    root_p = root_raw.resolve()
+    cfg = _load_config_fast(root_p)
+    rdir = _discover_runs_dir(root_p)
+    _dm_raw = cfg.get("metric")
+    default_metric_cfg: Dict[str, Any] = _dm_raw if isinstance(_dm_raw, dict) else {}
+
+    records: List[Dict[str, Any]] = []
+    for cdir in _iter_campaign_dirs(root_p, campaign=campaign):
+        st = _read_json(cdir / "state.json")
+        ledger_p = cdir / "ledger.jsonl"
+        if _is_reparse_or_symlink(ledger_p) or not ledger_p.is_file():
+            continue
+
+        cname = _scrub_text(cdir.name, cfg, redact_paths=True)
+        metric_name = str(st.get("metric") or default_metric_cfg.get("name") or "score")
+        direction = str(st.get("direction") or default_metric_cfg.get("direction") or "minimize").strip().lower()
+        if direction not in ("minimize", "maximize"):
+            direction = "minimize"
+
+        best_so_far: Optional[float] = None
+        for bk in ("start_mean", "baseline_score"):
+            if _is_finite_num(st.get(bk)):
+                best_so_far = float(st[bk])
+                break
+        default_base_commit = str(st.get("base_commit") or st.get("baseline_commit") or "")
+
+        round_idx = 0
+        try:
+            with open(ledger_p, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    s = line.strip()
+                    if not s:
+                        continue
+                    try:
+                        row = json.loads(s)
+                    except ValueError:
+                        continue
+                    if not isinstance(row, dict) or not _is_campaign_round_row(row):
+                        continue
+
+                    round_idx += 1
+                    raw_it = row.get("iter") if row.get("iter") is not None else row.get("round")
+                    it = max(0, int(raw_it)) if (raw_it is not None and _is_finite_num(raw_it)) else round_idx
+
+                    status = str(
+                        row.get("status") or row.get("decision") or row.get("verdict") or "unknown"
+                    ).strip().lower()
+
+                    raw_rids: List[str] = []
+                    for rk in ("run_ids", "runs"):
+                        rv = row.get(rk)
+                        if isinstance(rv, list):
+                            raw_rids.extend(str(x).strip() for x in rv if x)
+                    if row.get("run_id"):
+                        raw_rids.append(str(row["run_id"]).strip())
+                    seen_rids: Set[str] = set()
+                    run_ids: List[str] = []
+                    for rid in raw_rids:
+                        if not rid or "/" in rid or "\\" in rid or ".." in rid or "\x00" in rid:
+                            continue
+                        if rid not in seen_rids:
+                            seen_rids.add(rid)
+                            run_ids.append(rid)
+
+                    # Read matching runs/<id>/{score.json,result.json} safely
+                    run_scores: List[float] = []
+                    run_durations: List[float] = []
+                    row_metric_name = str(row.get("metric_name") or metric_name)
+                    row_direction = str(row.get("direction") or direction).strip().lower()
+                    if row_direction not in ("minimize", "maximize"):
+                        row_direction = direction
+                    if run_ids and rdir.is_dir() and not _is_reparse_or_symlink(rdir):
+                        for rid in run_ids:
+                            run_p = rdir / rid
+                            if _is_reparse_or_symlink(run_p) or not run_p.is_dir():
+                                continue
+                            sc_m, sc_dir, sc_val = _extract_score_json_info(_read_json(run_p / "score.json"))
+                            if sc_val is not None:
+                                run_scores.append(sc_val)
+                            if sc_m and row_metric_name == "score":
+                                row_metric_name = sc_m
+                            if sc_dir in ("minimize", "maximize") and not st.get("direction"):
+                                row_direction = sc_dir
+                            res_d = _read_json(run_p / "result.json")
+                            if _is_finite_num(res_d.get("duration_s")):
+                                run_durations.append(float(res_d["duration_s"]))
+
+                    metric_val: Optional[float] = None
+                    for mk in ("metric_value", "mean", "score", "cand_mean", "value"):
+                        if _is_finite_num(row.get(mk)):
+                            metric_val = float(row[mk])
+                            break
+                    if metric_val is None and isinstance(row.get("scores"), dict):
+                        svals = [float(v) for v in row["scores"].values() if _is_finite_num(v)]
+                        if svals:
+                            metric_val = sum(svals) / float(len(svals))
+                    if metric_val is None and run_scores:
+                        metric_val = sum(run_scores) / float(len(run_scores))
+
+                    delta_val: Optional[float] = float(row["delta"]) if _is_finite_num(row.get("delta")) else None
+                    if delta_val is None and metric_val is not None and best_so_far is not None:
+                        sign = 1.0 if row_direction == "maximize" else -1.0
+                        delta_val = round(sign * (metric_val - best_so_far), 8)
+
+                    if _is_finite_num(row.get("best_so_far")):
+                        best_so_far = float(row["best_so_far"])
+                    elif metric_val is not None and status in _CAMPAIGN_KEEP_STATUSES:
+                        if best_so_far is None:
+                            best_so_far = metric_val
+                        elif row_direction == "maximize":
+                            best_so_far = max(best_so_far, metric_val)
+                        else:
+                            best_so_far = min(best_so_far, metric_val)
+
+                    raw_hyp = str(
+                        row.get("hypothesis")
+                        or row.get("title")
+                        or row.get("note")
+                        or row.get("why")
+                        or row.get("error")
+                        or ""
+                    )
+                    clean_hyp = _scrub_text(raw_hyp, cfg, redact_paths=True)
+
+                    raw_usd = row.get("usd") if row.get("usd") is not None else row.get("cost_usd")
+                    usd_val = max(0.0, float(raw_usd)) if (raw_usd is not None and _is_finite_num(raw_usd)) else 0.0
+
+                    dur_val: Optional[float] = None
+                    for dk in ("duration_s", "elapsed_s", "eval_s"):
+                        if _is_finite_num(row.get(dk)):
+                            dur_val = float(row[dk])
+                            break
+                    if dur_val is None and run_durations:
+                        dur_val = round(sum(run_durations), 4)
+
+                    agent_raw = row.get("agent") or row.get("routed_agent") or st.get("agent")
+                    model_raw = row.get("model") or row.get("routed_model") or st.get("model")
+                    at_raw = row.get("at") or row.get("ts") or row.get("timestamp")
+
+                    raw_rec: Dict[str, Any] = {
+                        "schema": SCHEMA_CAMPAIGN_ROUND,
+                        "campaign": cname,
+                        "iter": it,
+                        "round_id": str(row.get("round_id") or f"{cname}:iter-{it:03d}"),
+                        "status": status,
+                        "hypothesis": clean_hyp,
+                        "commit": str(row.get("commit") or row.get("sha") or "").strip(),
+                        "base": str(
+                            row.get("base") or row.get("base_commit") or row.get("parent_commit") or default_base_commit
+                        ).strip(),
+                        "metric_name": row_metric_name,
+                        "direction": row_direction,
+                        "metric_value": metric_val,
+                        "delta": delta_val,
+                        "best_so_far": best_so_far,
+                        "p_value": _extract_round_p_value(row),
+                        "e_value": _extract_round_e_value(row.get("e_value")),
+                        "agent": str(agent_raw).strip() if agent_raw else None,
+                        "model": str(model_raw).strip() if model_raw else None,
+                        "usd": round(usd_val, 6),
+                        "tokens": _extract_tokens_count(row.get("tokens")),
+                        "duration_s": dur_val,
+                        "run_ids": run_ids,
+                        "at": str(at_raw) if at_raw is not None else None,
+                    }
+                    scrubbed_rec: Dict[str, Any] = _scrub_obj(raw_rec, cfg, redact_paths=True)
+                    records.append(scrubbed_rec)
+        except OSError:
+            continue
+
+    return records
+
+
+def export_campaign_rounds_jsonl(
+    root: Path,
+    out_path: Path,
+    *,
+    campaign: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Atomically write scrubbed `nnharness.campaign_round/v1` campaign rounds to a JSONL file."""
+    root_p = Path(root).resolve()
+    out_p = Path(out_path)
+    if not out_p.is_absolute():
+        out_p = root_p / out_p
+    if _is_reparse_or_symlink(out_p) or (out_p.parent.exists() and _is_reparse_or_symlink(out_p.parent)):
+        return {
+            "ok": False,
+            "schema": SCHEMA_CAMPAIGN_ROUND,
+            "path": str(out_p),
+            "rounds_exported": 0,
+            "campaigns": [],
+            "error": f"Refusing symlink/reparse point output path: {out_p}",
+        }
+
+    rounds = collect_exportable_rounds(root_p, campaign=campaign)
+    lines = [json.dumps(_clean_json_val(r), sort_keys=True) for r in rounds]
+    body = ("\n".join(lines) + "\n") if lines else ""
+    try:
+        _atomic_write_text(out_p, body)
+    except (OSError, ValueError) as exc:
+        return {
+            "ok": False,
+            "schema": SCHEMA_CAMPAIGN_ROUND,
+            "path": str(out_p),
+            "rounds_exported": 0,
+            "campaigns": [],
+            "error": str(exc),
+        }
+
+    campaigns_list = sorted({str(r["campaign"]) for r in rounds})
+    return {
+        "ok": True,
+        "schema": SCHEMA_CAMPAIGN_ROUND,
+        "path": str(out_p),
+        "rounds_exported": len(rounds),
+        "campaigns": campaigns_list,
+    }
+
+
+def _format_mlflow_round_card(rnd: Dict[str, Any]) -> str:
+    it = int(rnd.get("iter") or 0)
+    status = str(rnd.get("status") or "unknown").upper()
+    cname = str(rnd.get("campaign") or "")
+    hyp = str(rnd.get("hypothesis") or "(none recorded)")
+    mname = str(rnd.get("metric_name") or "score")
+    lines = [
+        f"# Campaign `{cname}` — Round {it:03d} ({status})",
+        "",
+        f"- **Hypothesis:** {hyp}",
+        f"- **Decision:** `{status}`",
+    ]
+    if _is_finite_num(rnd.get("metric_value")):
+        lines.append(f"- **Metric (`{mname}`):** `{float(rnd['metric_value']):.6g}`")
+    if _is_finite_num(rnd.get("delta")):
+        lines.append(f"- **Delta:** `{float(rnd['delta']):+.6g}`")
+    if _is_finite_num(rnd.get("best_so_far")):
+        lines.append(f"- **Best So Far:** `{float(rnd['best_so_far']):.6g}`")
+    if _is_finite_num(rnd.get("p_value")):
+        lines.append(f"- **p-value:** `{float(rnd['p_value']):.4g}`")
+    if _is_finite_num(rnd.get("e_value")):
+        lines.append(f"- **e-value:** `{float(rnd['e_value']):.4g}`")
+    if rnd.get("agent"):
+        lines.append(f"- **Agent:** `{rnd['agent']}`")
+    if rnd.get("model"):
+        lines.append(f"- **Model:** `{rnd['model']}`")
+    if _is_finite_num(rnd.get("usd")):
+        lines.append(f"- **Cost:** `${float(rnd['usd']):.4f}`")
+    if rnd.get("commit"):
+        lines.append(f"- **Commit:** `{rnd['commit']}`")
+    return "\n".join(lines) + "\n"
+
+
+def push_campaign_to_mlflow(
+    root: Path,
+    tracking_uri: str,
+    *,
+    experiment_name: str = "nn-training-harness",
+    campaign: Optional[str] = None,
+    upload_artifacts: bool = False,
+    allow_insecure_http: bool = False,
+    allow_loopback: Optional[bool] = None,
+    server_version: Optional[str] = None,
+    ai_gateway_enabled: Optional[bool] = None,
+    webhooks_enabled: bool = False,
+    timeout_s: float = 15.0,
+    transport_fn: Optional[Callable[[str, str, Optional[Dict[str, Any]]], Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Sync autonomous campaign parent runs and nested round child runs to MLflow (SSRF + CVE fenced)."""
+    eff_allow_loopback = bool(allow_loopback) if allow_loopback is not None else bool(allow_insecure_http)
+    eff_allow_http = bool(allow_insecure_http or eff_allow_loopback)
+
+    ok_scheme, reason_scheme = _net_validate_remote_uri_ssrf(
+        tracking_uri,
+        allow_loopback=eff_allow_loopback,
+        allow_http=eff_allow_http,
+    )
+    if not ok_scheme:
+        err_s = f"MLFLOW_SSRF_BLOCKED: {reason_scheme}"
+        return {
+            "ok": False,
+            "blocked": True,
+            "tracking_uri": tracking_uri,
+            "experiment": experiment_name,
+            "campaigns_synced": 0,
+            "rounds_synced": 0,
+            "parent_runs": {},
+            "child_runs": {},
+            "errors": [err_s],
+            "error": err_s,
+        }
+
+    sec = check_mlflow_security(
+        tracking_uri,
+        server_version=server_version,
+        ai_gateway_enabled=ai_gateway_enabled,
+        webhooks_enabled=webhooks_enabled,
+        allow_loopback=eff_allow_loopback,
+    )
+    if not sec.get("ok"):
+        sec_err = str(sec.get("error") or "MLflow target blocked by security/CVE gate")
+        return {
+            "ok": False,
+            "blocked": True,
+            "tracking_uri": tracking_uri,
+            "experiment": experiment_name,
+            "campaigns_synced": 0,
+            "rounds_synced": 0,
+            "parent_runs": {},
+            "child_runs": {},
+            "errors": [sec_err],
+            "security": sec,
+            "error": sec_err,
+        }
+
+    root_p = Path(root).resolve()
+    base_uri = str(tracking_uri).rstrip("/")
+    all_rounds = collect_exportable_rounds(root_p, campaign=campaign)
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    for rnd in all_rounds:
+        grouped.setdefault(str(rnd["campaign"]), []).append(rnd)
+
+    if not grouped:
+        return {
+            "ok": True,
+            "blocked": False,
+            "tracking_uri": base_uri,
+            "experiment": experiment_name,
+            "campaigns_synced": 0,
+            "rounds_synced": 0,
+            "parent_runs": {},
+            "child_runs": {},
+            "artifacts_uploaded": 0,
+            "artifact_proxy_status": "skipped",
+            "errors": [],
+            "security": sec,
+        }
+
+    # Read topology per campaign from experiments/loop/<cname>/state.json safely
+    cfg = _load_config_fast(root_p)
+    topologies: Dict[str, str] = {}
+    for cdir in _iter_campaign_dirs(root_p, campaign=campaign):
+        st = _read_json(cdir / "state.json")
+        cname_clean = _scrub_text(cdir.name, cfg, redact_paths=True)
+        topo = str(st.get("topology") or "linear").strip() or "linear"
+        topologies[cname_clean] = _scrub_text(topo, cfg, redact_paths=True)
+
+    transport = transport_fn or _make_stdlib_http_transport(
+        allow_loopback=eff_allow_loopback,
+        timeout_s=timeout_s,
+        allow_http=eff_allow_http,
+    )
+
+    exp_q = BoundedMirrorQueue(max_queue=1, timeout_s=timeout_s)
+
+    def _ensure_campaign_experiment() -> str:
+        try:
+            res_get = transport(
+                "POST",
+                f"{base_uri}/api/2.0/mlflow/experiments/get-by-name",
+                {"experiment_name": experiment_name},
+            )
+            if isinstance(res_get, dict):
+                exp_obj = res_get.get("experiment")
+                if isinstance(exp_obj, dict) and exp_obj.get("experiment_id"):
+                    return str(exp_obj["experiment_id"])
+        except RuntimeError as exc:
+            low = str(exc).lower()
+            if "404" not in low and "resource_does_not_exist" not in low:
+                raise
+        res_create = transport(
+            "POST",
+            f"{base_uri}/api/2.0/mlflow/experiments/create",
+            {"name": experiment_name},
+        )
+        if isinstance(res_create, dict) and res_create.get("experiment_id"):
+            return str(res_create["experiment_id"])
+        return "0"
+
+    exp_q.enqueue("ensure_experiment", _ensure_campaign_experiment)
+    exp_res = exp_q.drain()
+    if not exp_res or not exp_res[0][1]:
+        estats = exp_q.stats()
+        err_msg = estats["errors"][0]["error"] if estats["errors"] else "MLflow experiment init failed"
+        return {
+            "ok": False,
+            "blocked": False,
+            "tracking_uri": base_uri,
+            "experiment": experiment_name,
+            "campaigns_synced": 0,
+            "rounds_synced": 0,
+            "parent_runs": {},
+            "child_runs": {},
+            "errors": [err_msg],
+            "security": sec,
+            "error": err_msg,
+        }
+    exp_id = str(exp_res[0][2] or "0")
+
+    def _extract_run_id(created: Any, fallback: str) -> str:
+        if isinstance(created, dict):
+            run_obj = created.get("run")
+            if isinstance(run_obj, dict) and isinstance(run_obj.get("info"), dict) and run_obj["info"].get("run_id"):
+                return str(run_obj["info"]["run_id"])
+            if created.get("run_id"):
+                return str(created["run_id"])
+        return fallback
+
+    parent_runs: Dict[str, str] = {}
+    child_runs: Dict[str, List[str]] = {}
+    errors: List[str] = []
+    campaigns_synced = 0
+    rounds_synced = 0
+    artifacts_uploaded = 0
+    artifact_proxy_unavailable = False
+
+    for cname in sorted(grouped.keys()):
+        camp_rounds = grouped[cname]
+        topo = topologies.get(cname, "linear")
+        now_ms = int(time.time() * 1000)
+
+        try:
+            parent_created = transport(
+                "POST",
+                f"{base_uri}/api/2.0/mlflow/runs/create",
+                {
+                    "experiment_id": exp_id,
+                    "run_name": f"campaign:{cname}",
+                    "start_time": now_ms,
+                    "tags": [
+                        {"key": "nnharness.authoritative", "value": "local"},
+                        {"key": "nnharness.entity", "value": "campaign"},
+                        {"key": "nnharness.campaign", "value": cname[:250]},
+                        {"key": "nnharness.topology", "value": topo[:120]},
+                        {"key": "nnharness.harness_version", "value": _HARNESS_VERSION},
+                    ],
+                },
+            )
+            parent_run_id = _extract_run_id(parent_created, f"campaign-{cname}")
+            parent_runs[cname] = parent_run_id
+            camp_child_ids: List[str] = []
+
+            keep_count = 0
+            total_usd = 0.0
+            best_metric: Optional[float] = None
+            camp_dir_dir = "minimize"
+
+            for rnd in camp_rounds:
+                it = int(rnd.get("iter") or 0)
+                status = str(rnd.get("status") or "unknown")
+                hyp = str(rnd.get("hypothesis") or "")[:500]
+                camp_dir_dir = str(rnd.get("direction") or camp_dir_dir)
+
+                if status in _CAMPAIGN_KEEP_STATUSES:
+                    keep_count += 1
+                if _is_finite_num(rnd.get("usd")):
+                    total_usd += float(rnd["usd"])
+                if _is_finite_num(rnd.get("best_so_far")):
+                    best_metric = float(rnd["best_so_far"])
+                elif _is_finite_num(rnd.get("metric_value")) and status in _CAMPAIGN_KEEP_STATUSES:
+                    mv = float(rnd["metric_value"])
+                    if best_metric is None:
+                        best_metric = mv
+                    elif camp_dir_dir == "maximize":
+                        best_metric = max(best_metric, mv)
+                    else:
+                        best_metric = min(best_metric, mv)
+
+                child_tags: List[Dict[str, str]] = [
+                    {"key": "mlflow.parentRunId", "value": parent_run_id},
+                    {"key": "nnharness.authoritative", "value": "local"},
+                    {"key": "nnharness.entity", "value": "round"},
+                    {"key": "nnharness.campaign", "value": cname[:250]},
+                    {"key": "nnharness.round", "value": str(it)},
+                    {"key": "nnharness.round_id", "value": str(rnd.get("round_id") or f"{cname}:iter-{it:03d}")[:250]},
+                    {"key": "nnharness.decision", "value": status[:120]},
+                    {"key": "nnharness.hypothesis", "value": hyp},
+                ]
+                for tk, rk in (
+                    ("nnharness.commit", "commit"),
+                    ("nnharness.base_commit", "base"),
+                    ("nnharness.agent", "agent"),
+                    ("nnharness.model", "model"),
+                    ("nnharness.metric_name", "metric_name"),
+                    ("nnharness.direction", "direction"),
+                ):
+                    rv = rnd.get(rk)
+                    if rv:
+                        child_tags.append({"key": tk, "value": str(rv)[:500]})
+
+                child_created = transport(
+                    "POST",
+                    f"{base_uri}/api/2.0/mlflow/runs/create",
+                    {
+                        "experiment_id": exp_id,
+                        "run_name": f"{cname}:iter-{it:03d}",
+                        "start_time": int(time.time() * 1000),
+                        "tags": child_tags,
+                    },
+                )
+                child_run_id = _extract_run_id(child_created, f"{cname}-iter-{it:03d}")
+                camp_child_ids.append(child_run_id)
+
+                ts_ms = int(time.time() * 1000)
+                metrics_payload: List[Dict[str, Any]] = []
+                for mkey, rkey in (
+                    ("verified_score", "metric_value"),
+                    ("delta", "delta"),
+                    ("best_so_far", "best_so_far"),
+                    ("e_value", "e_value"),
+                    ("p_value", "p_value"),
+                    ("agent_cost_usd", "usd"),
+                    ("duration_s", "duration_s"),
+                ):
+                    mval = rnd.get(rkey)
+                    if mval is not None and _is_finite_num(mval):
+                        metrics_payload.append({
+                            "key": mkey,
+                            "value": float(mval),
+                            "timestamp": ts_ms,
+                            "step": it,
+                        })
+
+                params_payload: List[Dict[str, str]] = [
+                    {"key": "campaign", "value": cname[:250]},
+                    {"key": "round", "value": str(it)},
+                    {"key": "decision", "value": status[:250]},
+                    {"key": "metric_name", "value": str(rnd.get("metric_name") or "score")[:250]},
+                    {"key": "direction", "value": str(rnd.get("direction") or "minimize")[:50]},
+                ]
+                for pk, rk in (("agent", "agent"), ("model", "model"), ("commit", "commit")):
+                    pv = rnd.get(rk)
+                    if pv:
+                        params_payload.append({"key": pk, "value": str(pv)[:500]})
+
+                transport(
+                    "POST",
+                    f"{base_uri}/api/2.0/mlflow/runs/log-batch",
+                    {
+                        "run_id": child_run_id,
+                        "metrics": metrics_payload,
+                        "params": params_payload,
+                        "tags": [],
+                    },
+                )
+
+                if upload_artifacts and not artifact_proxy_unavailable:
+                    card_md = _format_mlflow_round_card(rnd)
+                    art_url = (
+                        f"{base_uri}/api/2.0/mlflow-artifacts/artifacts/"
+                        f"round_{it:03d}_summary.md?run_id={urllib.parse.quote(child_run_id, safe='')}"
+                    )
+                    if transport_fn is not None:
+                        try:
+                            transport_fn("PUT", art_url, {"content": card_md})
+                            artifacts_uploaded += 1
+                        except Exception as exc:  # noqa: BLE001
+                            low_e = str(exc).lower()
+                            if "404" in low_e or "405" in low_e:
+                                artifact_proxy_unavailable = True
+                            else:
+                                artifact_proxy_unavailable = True
+                    else:
+                        art_headers: Dict[str, str] = {"Content-Type": "text/markdown; charset=utf-8"}
+                        art_headers.update(_mlflow_auth_headers())
+                        art_res = _net_safe_http_fetch(
+                            art_url,
+                            method="PUT",
+                            headers=art_headers,
+                            body=card_md.encode("utf-8"),
+                            timeout_s=float(timeout_s),
+                            max_bytes=MAX_HTTP_RESPONSE_BYTES,
+                            max_redirects=5,
+                            allow_loopback=eff_allow_loopback,
+                            allow_http=eff_allow_http,
+                            max_retries=0,
+                        )
+                        if art_res.get("ok"):
+                            artifacts_uploaded += 1
+                        elif int(art_res.get("status") or 0) in (404, 405) or not art_res.get("ok"):
+                            artifact_proxy_unavailable = True
+
+                rounds_synced += 1
+
+            child_runs[cname] = camp_child_ids
+            parent_ts_ms = int(time.time() * 1000)
+            parent_metrics: List[Dict[str, Any]] = [
+                {"key": "total_rounds", "value": float(len(camp_rounds)), "timestamp": parent_ts_ms, "step": len(camp_rounds)},
+                {"key": "keep_count", "value": float(keep_count), "timestamp": parent_ts_ms, "step": len(camp_rounds)},
+                {"key": "total_usd", "value": float(round(total_usd, 6)), "timestamp": parent_ts_ms, "step": len(camp_rounds)},
+            ]
+            if best_metric is not None and math.isfinite(best_metric):
+                parent_metrics.append({
+                    "key": "best_metric",
+                    "value": float(best_metric),
+                    "timestamp": parent_ts_ms,
+                    "step": len(camp_rounds),
+                })
+            transport(
+                "POST",
+                f"{base_uri}/api/2.0/mlflow/runs/log-batch",
+                {
+                    "run_id": parent_run_id,
+                    "metrics": parent_metrics,
+                    "params": [],
+                    "tags": [],
+                },
+            )
+            campaigns_synced += 1
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"campaign '{cname}': {type(exc).__name__}: {exc}")
+
+    if not upload_artifacts:
+        artifact_status = "disabled"
+    elif artifact_proxy_unavailable:
+        artifact_status = "artifact_proxy_unavailable"
+    else:
+        artifact_status = "uploaded"
+
+    ok = len(errors) == 0
+    return {
+        "ok": ok,
+        "blocked": False,
+        "tracking_uri": base_uri,
+        "experiment": experiment_name,
+        "campaigns_synced": campaigns_synced,
+        "rounds_synced": rounds_synced,
+        "parent_runs": parent_runs,
+        "child_runs": child_runs,
+        "artifacts_uploaded": artifacts_uploaded,
+        "artifact_proxy_status": artifact_status,
+        "errors": errors,
+        "security": sec,
+        "error": errors[0] if errors else None,
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(
         description="Sync nn-training-harness runs into WAL SQLite and optional crash-isolated Trackio/MLflow mirrors."
@@ -3567,6 +4392,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--allow-loopback", action="store_true", help="Permit loopback MLflow URI (127.0.0.1/localhost)")
     ap.add_argument("--mlflow-version", default=None, help="Known MLflow server version for CVE-2026-53995 check")
     ap.add_argument("--ai-gateway", action="store_true", help="Indicate MLflow AI Gateway is enabled (blocked by CVE-2026-142248)")
+    ap.add_argument("--include-campaigns", action="store_true", help="Also sync campaign parent/child rounds when --mirror mlflow is set")
+    ap.add_argument("--upload-artifacts", action="store_true", help="Best-effort upload scrubbed round Markdown cards to MLflow artifact proxy")
+    ap.add_argument("--campaign", default=None, help="Optional single campaign name filter for campaign sync/export")
     ap.add_argument("--timeout", type=float, default=5.0, help="Per-request mirror isolation timeout in seconds (default: 5.0)")
     ap.add_argument("--max-queue", type=int, default=1000, help="Max bounded mirror queue depth (default: 1000)")
     ap.add_argument("--validate-schema", action="store_true", help="Run metric schema consistency validation")
@@ -3577,6 +4405,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--otlp-out", default=None, help="Optional file path to atomically write OTLP/HTTP JSON export")
     ap.add_argument("--otlp-run-id", default=None, help="Optional single run_id to export with --export-otlp")
     ap.add_argument("--otlp-signals", default=None, help="Optional comma-separated OTLP signals to POST (traces,metrics)")
+    ap.add_argument("--export-tensorboard", default=None, metavar="LOGDIR", help="Export runs and campaigns to pure-stdlib TensorBoard .tfevents logdir")
+    ap.add_argument("--export-rounds-jsonl", default=None, metavar="PATH", help="Export scrubbed campaign rounds to nnharness.campaign_round/v1 JSONL")
     ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
     a = ap.parse_args(argv)
 
@@ -3629,6 +4459,24 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not ml_res.get("ok"):
             res["ok"] = False
             exit_code = 1
+
+        if a.include_campaigns and a.tracking_uri:
+            camp_res = push_campaign_to_mlflow(
+                root,
+                a.tracking_uri,
+                experiment_name=a.experiment,
+                campaign=a.campaign,
+                upload_artifacts=bool(a.upload_artifacts),
+                allow_insecure_http=bool(a.allow_loopback),
+                allow_loopback=bool(a.allow_loopback),
+                server_version=a.mlflow_version,
+                ai_gateway_enabled=True if a.ai_gateway else None,
+                timeout_s=float(a.timeout),
+            )
+            res["mlflow_campaigns"] = camp_res
+            if not camp_res.get("ok"):
+                res["ok"] = False
+                exit_code = 1
 
     if a.mirror_plugin:
         from .plugins import PluginSecurityError
@@ -3702,6 +4550,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             res["ok"] = False
             exit_code = 1
 
+    if a.export_tensorboard:
+        from .tb_export import export_to_tensorboard
+
+        tb_res = export_to_tensorboard(root, Path(a.export_tensorboard), include_campaigns=True)
+        res["tensorboard"] = tb_res
+        if not tb_res.get("ok"):
+            res["ok"] = False
+            exit_code = 1
+
+    if a.export_rounds_jsonl:
+        rj_res = export_campaign_rounds_jsonl(root, Path(a.export_rounds_jsonl), campaign=a.campaign)
+        res["rounds_jsonl"] = rj_res
+        if not rj_res.get("ok"):
+            res["ok"] = False
+            exit_code = 1
+
     if a.json:
         print(json.dumps(res, indent=2))
     else:
@@ -3728,6 +4592,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
             else:
                 sys.stderr.write(f"MLflow push blocked/failed: {ml.get('error') or ml.get('errors')}\n")
+        if "mlflow_campaigns" in res:
+            mc = res["mlflow_campaigns"]
+            if mc.get("ok"):
+                print(
+                    f"Synced {mc.get('campaigns_synced', 0)} campaign(s), "
+                    f"{mc.get('rounds_synced', 0)} round(s) to MLflow '{mc.get('tracking_uri')}'"
+                )
+            else:
+                sys.stderr.write(f"MLflow campaign sync blocked/failed: {mc.get('error') or mc.get('errors')}\n")
         if "plugin_mirror" in res:
             pm = res["plugin_mirror"]
             if pm.get("ok"):
@@ -3749,6 +4622,24 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
             else:
                 sys.stderr.write(f"OTLP export failed: {ot.get('error')}\n")
+        if "tensorboard" in res:
+            tb = res["tensorboard"]
+            if tb.get("ok"):
+                print(
+                    f"Exported TensorBoard .tfevents -> {tb.get('logdir')} "
+                    f"(runs={tb.get('run_files', 0)}, campaigns={tb.get('campaign_files', 0)}, "
+                    f"events={tb.get('total_events', 0)})"
+                )
+            else:
+                sys.stderr.write(f"TensorBoard export failed: {tb.get('error')}\n")
+        if "rounds_jsonl" in res:
+            rj = res["rounds_jsonl"]
+            if rj.get("ok"):
+                print(
+                    f"Exported {rj.get('rounds_exported', 0)} campaign round(s) -> {rj.get('path')}"
+                )
+            else:
+                sys.stderr.write(f"Campaign rounds JSONL export failed: {rj.get('error')}\n")
     return exit_code
 
 

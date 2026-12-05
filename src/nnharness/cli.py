@@ -324,6 +324,15 @@ COMMAND_REGISTRY: Dict[str, Dict[str, Any]] = {
     "env": _cmd_entry("setup", "Capture hardware, Python, git, and ML stack environment snapshot", "expctl", True),
     "selftest": _cmd_entry("setup", "Run fast built-in harness integrity and CLI self-checks", "expctl", True),
     "handbook": _cmd_entry("setup", "Generate behavior-guided HARNESS_HANDBOOK.json & CI doc-drift audit", "entrypoint", True),
+    "tcb-audit": _cmd_entry("verify", "Audit Trusted Computing Base (TCB) AST import boundary & LOC budget", "entrypoint", True),
+    "gdpr": _cmd_entry(
+        "control",
+        "Live crypto-shreddable off-chain GDPR Art. 17 payload vault (store | verify | erase | audit)",
+        "entrypoint",
+        True,
+        ("store", "verify", "erase", "audit"),
+    ),
+    "release-check": _cmd_entry("setup", "Run PyPI PEP 621/639/740 wheel/sdist & Trusted Publisher preflight", "entrypoint", True),
 }
 
 _INTERNAL_EXPCTL_CMDS: FrozenSet[str] = frozenset(("_supervise",))
@@ -334,25 +343,26 @@ _VALUE_TAKING_FLAGS: FrozenSet[str] = frozenset((
     "-a", "-b", "-c", "-d", "-f", "-k", "-m", "-n", "-o", "-p", "-q", "-r", "-s", "-t", "-u", "-w",
     "--a", "--advisory-db", "--agent-pool", "--agents", "--alias", "--alpha",
     "--b", "--backend", "--bad-baseline", "--base", "--benchmark", "--bootstrap", "--branch", "--budget",
-    "--campaign", "--cand", "--candidate", "--charter", "--checkpoint", "--ckpt", "--cluster-key", "--cmd",
+    "--campaign", "--cand", "--candidate", "--category", "--charter", "--checkpoint", "--ckpt", "--cluster-key", "--cmd",
     "--command", "--commits", "--config", "--constraints", "--copy-to",
-    "--dataset", "--dir", "--direction",
+    "--dataset", "--dir", "--direction", "--dist-dir",
     "--embargo", "--eval-cmd", "--expected", "--expires", "--export-cmd", "--export-hf-space", "--export-pages",
+    "--export-rounds-jsonl", "--export-tensorboard",
     "--file", "--filter", "--format",
     "--good-baseline", "--group", "--group-col",
     "--host", "--hours",
-    "--id", "--identity", "--in", "--interval",
+    "--id", "--identity", "--in", "--infer-cmd", "--inputs-path", "--interval",
     "--key", "--kind",
-    "--lane", "--lease-s", "--limit", "--llm-mode", "--log", "--log-path",
-    "--margin", "--max-disk-gb", "--max-gpu-hours", "--max-hours", "--max-rules", "--max-runs", "--max-time", "--max-usd",
+    "--labels-path", "--lane", "--lease-s", "--limit", "--llm-mode", "--log", "--log-path",
+    "--margin", "--max-disk-gb", "--max-gpu-hours", "--max-hours", "--max-loc", "--max-rules", "--max-runs", "--max-time", "--max-usd",
     "--message", "--method", "--metric", "--metrics", "--model", "--msg",
     "--n-val", "--name", "--node-id", "--noise-sd", "--note", "--notes",
     "--offline-fixture", "--on", "--operator", "--out", "--output",
-    "--path", "--pattern", "--policy", "--port", "--profile", "--project", "--prompt-file", "--pubkey", "--python-cmd",
+    "--path", "--pattern", "--payload-file", "--payload-json", "--policy", "--port", "--profile", "--project", "--prompt-file", "--pubkey", "--python-cmd",
     "--quantile", "--queries", "--query",
-    "--reason", "--reference-prompt-hash", "--remote", "--repo", "--results", "--retries", "--rope", "--rule",
+    "--reason", "--record-id", "--reference-prompt-hash", "--remote", "--repo", "--results", "--retries", "--rope", "--rule",
     "--run", "--run-id", "--runs", "--runs-dir",
-    "--sandbox", "--scope", "--search-strategy", "--seed", "--seeds", "--sig", "--sign-key", "--signature",
+    "--sandbox", "--scope", "--score-cmd", "--search-strategy", "--seed", "--seeds", "--sig", "--sign-key", "--signature",
     "--sort", "--source", "--span-id", "--spec", "--split", "--state", "--steps", "--story", "--subject",
     "--svg-out", "--sweep",
     "--tag", "--tags", "--target", "--task", "--template", "--threshold", "--tier", "--timeout", "--title",
@@ -1293,6 +1303,26 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .handbook import main as _hb_main
 
         return _with_nn_prog("nn handbook", _hb_main, _with_root_front(rest))
+    if cmd == "tcb-audit":
+        from .tcb import main as _tcb_main
+
+        return _with_nn_prog("nn tcb-audit", _tcb_main, _with_root_front(rest))
+    if cmd == "gdpr":
+        from .gdpr_vault import main as _gdpr_main
+
+        return _with_nn_prog("nn gdpr", _gdpr_main, _with_root_front(rest))
+    if cmd == "release-check":
+        import subprocess as _sp
+
+        from .version import find_kit_root as _find_kit_root
+
+        kit_r = _find_kit_root()
+        preflight = (kit_r / "tools" / "pypi_preflight.py") if kit_r is not None else None
+        if preflight is None or not preflight.is_file():
+            sys.stderr.write("nn release-check: tools/pypi_preflight.py is only available in a source repository checkout.\n")
+            return 2
+        proc = _sp.run([sys.executable, str(preflight), *_with_root_front(rest)])
+        return int(proc.returncode)
     if cmd == "reliability":
         from .reliability import main as _rel_main
 

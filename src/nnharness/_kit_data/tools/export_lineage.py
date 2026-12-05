@@ -23,7 +23,7 @@ if _SRC.is_dir() and str(_SRC) not in sys.path:
 try:
     from nnharness.version import VERSION as _VERSION
 except ImportError:
-    _VERSION = "9.1.0"
+    _VERSION = "9.2.0"
 
 try:
     from nnharness._scrub import scrub_obj as _scrub_obj, scrub_text as _scrub_text

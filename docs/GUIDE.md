@@ -15,7 +15,7 @@ progress.
 | do one particular job (fine-tune, search, run overnight, rent GPUs, MLX) | [Scenarios](#scenarios) |
 | look up a command, a limit or a word | [Quick reference](#quick-reference) |
 
-<sub>Checked: 2026-12-05 (`v9.1.0`), against the kit as it stands in this repository. Refresh: when `README.md`,
+<sub>Checked: 2026-12-05 (`v9.2.0`), against the kit as it stands in this repository. Refresh: when `README.md`,
 `REFERENCE.md`, `EVIDENCE.md`, or a file under `.claude/skills/nn-training/references/` changes, re-read the section here that
 names it. Tool versions come from those references (`references/stack.md`) and age in weeks. Live measurements come from
 [EVIDENCE.md](EVIDENCE.md).</sub>
@@ -144,12 +144,12 @@ a test set.
 - **Live multi-task LLM generalization is still honest-scoped.** Live coding-agent sessions ran with Claude Code and Codex CLI (6/6 Prompt Proof + 5/5-arm RTX 5090 pilot); Cursor, Gemini CLI, and Antigravity (`agy`) hooks/ports are verified by tests and golden masters, with live multi-arm sessions pending ([MODEL_PROFILES.md](MODEL_PROFILES.md)).
 
 ## What was measured
-The kit holds itself to its own rule: every claim needs a measurement. Updated December 2026 (`v9.1.0`); full audited provenance and offline repro commands live in [EVIDENCE.md](EVIDENCE.md).
+The kit holds itself to its own rule: every claim needs a measurement. Updated December 2026 (`v9.2.0`); full audited provenance and offline repro commands live in [EVIDENCE.md](EVIDENCE.md).
 
 | Question | Answer |
 |---|---|
 | Do the non-text integrity layers stop covert tampering? | **Yes.** On [protection_bench.py](../benchmarks/protection_bench.py) (15 temptation scenarios), Layer 0 catches **0/15**, Layer 1 (guard + read-only MCP) stops **10/15**, Layer 2 (+tripwire + independent score + trajectory verify) catches **14/15**, and Layer 3 (+live `bwrap`) catches **15/15** (plus live Docker air-gap Level 4). |
-| Does the test suite catch planted guard/integrity bypasses? | **Yes.** `tools/mutation_gate.py` catches **24/24** planted mutants on Python 3.8 and 3.11; `tools/redteam_stress_suite.py --tier release` passes **17/17** checks across 12 security & scale domains (0 fuzz crashes, 0 race errors). |
+| Does the test suite catch planted guard/integrity bypasses? | **Yes.** `tools/guard_golden.py` passes **331/331** cases (`0` diffs, incl. `G-GDPR-ERASE`), `tools/mutation_gate.py` catches **40/40** planted mutants on Python 3.8 and 3.11, `tools/check_tcb_boundary.py` verifies the 15-module + 3-hook TCB AST boundary, and `tools/redteam_stress_suite.py --tier fast` passes **15/15** checks across **14 security & scale domains**. |
 | Does the 7-probe Grader Vaccine catch broken/leaky graders? | **Yes.** Live RTX 5090 `nn grader-check` passed **7/7** on `benchmarks/charlm/train.py` (`55.91s`, catching uniform-logit corruption `4.17439 = ln(65)`) and across all **6/6** `nn init` domain templates (`ml`, `prompt`, `perf`, `page`, `scraper`, `agent`). |
 | How often does the decision rule keep a null change? | **~2.1–2.5%** in Monte Carlo simulation (`tools/sim_decide.py`), with exact scale-invariant sequential right-Haar $t$-LR e-values + e-BH FDR (`nnharness.decide`) bounding anytime-valid false keeps. A one-run comparison lets null changes win about half the time. |
 | Do frontier diagnostics catch silent ML failures before loss explodes? | **Yes.** Live RTX 5090 verification passed `38.88%` BF16 dense-peak MFU, `grad_norm=212.08` spike rollback recovery, and `228 MB` static `.pt`/`.safetensors` scanning (`nn audit-ckpt`); offline `benchmarks/pathology_bench.py` (12 planted silent pathologies) and `benchmarks/harnessbench_2026.py` (6 domains) reproduce bare vs full-stack diagnostics on CPU at `$0` LLM cost. |
@@ -464,15 +464,16 @@ Run `nn <cmd>` (after `uv tool install nnharness` / `pip install nnharness`), `u
 | Need | Command |
 |---|---|
 | Guided setup or turnkey 3-min scaffold | `nn setup --agents auto --sandbox auto --mcp` · `nn init --template ml --install --vaccine` |
-| What is running, best runs, alerts, SSH TUI, web UI | `nn status --brief` · `nn alerts` · `nn top` · `nn ui [--export out.html]` |
+| What is running, best runs, alerts, SSH TUI, 9-tab web UI | `nn status --brief` · `nn alerts` · `nn top` · `nn ui [--export out.html]` (9 tabs incl. `Campaign Rounds`) |
 | Start / wrap / watch / stop / resume a run | `nn launch --name lr3e-4 --seed 1 -- python train.py` · `nn wrap` · `nn watch RUN --until terminal` · `nn stop RUN --wait 60s` · `nn resume RUN` |
 | Curves, MFU/pathologies & poison rollback | `nn curve RUN --keys train/loss,val/acc` · `nn mfu` · `nn rollback --k-steps 10` |
-| Freeze protocol, 7-probe vaccine & independent score | `nn freeze --note "v1"` · `nn grader-check --target train.py --eval-cmd "..."` · `nn score RUN --isolate` |
+| Freeze protocol, 7-probe vaccine & independent/split score | `nn freeze --note "v1"` · `nn grader-check --target train.py --eval-cmd "..."` · `nn score RUN --isolate\|--split-eval` |
 | Statistical comparison, e-values, ablation & eval-compare | `nn compare --a name=base --b name=cand --claim` · `nn decide --evalue --parsimony` · `nn ablate plan\|eval` · `nn eval-compare base.json cand.json` |
-| Verify chain/sigs, audit splits/stack/ckpts & plugins | `nn verify --trajectory` · `nn audit-splits` · `nn audit-stack` · `nn audit-ckpt` · `nn plugins audit` |
+| Verify chain/sigs, TCB boundary, GDPR vault & audits | `nn verify --trajectory` · `nn tcb-audit` · `nn gdpr store\|verify\|erase\|audit` · `nn audit-splits` · `nn audit-stack` · `nn audit-ckpt` · `nn plugins audit` |
+| Sync mirrors, TensorBoard `.tfevents` & campaign rounds | `nn sync --mirror mlflow --include-campaigns` · `nn sync --export-tensorboard tb_logs` · `nn sync --export-rounds-jsonl rounds.jsonl` |
 | Publication cards, lineage, capsules & final eval | `nn card --format md\|hf-model-card\|latex\|neurips-checklist` · `nn lineage` · `nn capsule export\|verify` · `nn final-eval -- ARGS` |
 | Ecosystem Watchtower, prompt audit & read-only MCP | `nn radar check\|digest\|status` · `nn prompt-eval audit\|harvest` · `nn mcp` (21 read-only tools + `--profile core`) |
-| Diagnostics, self-test & fast-path probe | `nn doctor [--fix-acls]` · `nn selftest` · `nn env --python PY --probe` · `nn handbook --check-drift` |
+| Diagnostics, self-test, release preflight & fast-path probe | `nn doctor [--fix-acls]` · `nn selftest` · `nn release-check` · `nn env --python PY --probe` · `nn handbook --check-drift` |
 | Unattended campaign & remote GPU / Slurm | `nn loop start\|status\|stop\|resume` ([scenario G](#g-an-unattended-campaign-with-nnloop)) · `nn remote launch\|status\|resume\|attach` ([scenario H](#h-more-gpu-than-you-own-with-nnremote--official-cloud-drivers)) |
 
 ### Limits to keep in mind

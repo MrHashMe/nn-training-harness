@@ -31,6 +31,7 @@ tbody tr.run-row:focus-visible, .dead-item[tabindex="0"]:focus-visible, .svg-nod
 
 <nav class="tab-bar" role="tablist" aria-label="Dashboard Views">
   <button class="tab-btn" role="tab" id="tab-btn-overview" data-tab="overview" aria-selected="true" aria-controls="tab-overview" type="button">Overview &amp; Curves</button>
+  <button class="tab-btn" role="tab" id="tab-btn-rounds" data-tab="rounds" aria-selected="false" aria-controls="tab-rounds" type="button">Campaign Rounds</button>
   <button class="tab-btn" role="tab" id="tab-btn-lineage" data-tab="lineage" aria-selected="false" aria-controls="tab-lineage" type="button">Lineage &amp; Traces</button>
   <button class="tab-btn" role="tab" id="tab-btn-compare" data-tab="compare" aria-selected="false" aria-controls="tab-compare" type="button">Compare &amp; Visuals</button>
   <button class="tab-btn" role="tab" id="tab-btn-models" data-tab="models" aria-selected="false" aria-controls="tab-models" type="button">Logged Models</button>
@@ -166,7 +167,69 @@ tbody tr.run-row:focus-visible, .dead-item[tabindex="0"]:focus-visible, .svg-nod
     </section>
   </div>
 
-  <!-- TAB 2: Lineage & Traces -->
+  <!-- TAB 2: Campaign Rounds Timeline -->
+  <div class="tab-panel" id="tab-rounds" role="tabpanel" aria-labelledby="tab-btn-rounds" hidden>
+    <section class="card" id="rounds-progress-card">
+      <h2>
+        <span>Live Campaign Progress</span>
+        <span class="controls-inline">
+          <label class="muted" for="rounds-campaign-select">Campaign:</label>
+          <select id="rounds-campaign-select" aria-label="Select campaign for rounds timeline"></select>
+          <button class="btn" id="btn-rounds-refresh" type="button">Refresh</button>
+        </span>
+      </h2>
+      <div class="rounds-progress-track" role="progressbar" aria-label="Campaign progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="rounds-progress-track">
+        <span class="rounds-progress-fill" id="rounds-progress-bar" style="width:0%"></span>
+      </div>
+      <div class="muted" id="rounds-progress-meta" aria-live="polite" style="margin-top:8px">No campaign rounds recorded yet.</div>
+      <div class="grid-4" style="margin-top:12px">
+        <div class="card">
+          <h2><span>Best Metric</span><span class="muted" id="rounds-kpi-best-round"></span></h2>
+          <div class="kpi" id="rounds-kpi-best">-</div>
+          <div class="muted" id="rounds-kpi-best-sub">No verified rounds yet</div>
+        </div>
+        <div class="card">
+          <h2><span>Keeps / Reverts</span></h2>
+          <div class="kpi" id="rounds-kpi-keeps">0 / 0</div>
+          <div class="muted" id="rounds-kpi-keeps-sub">0 crash | 0 clone | 0 confirmed</div>
+        </div>
+        <div class="card">
+          <h2><span>Spend USD</span></h2>
+          <div class="kpi" id="rounds-kpi-usd">$0.00</div>
+          <div class="muted" id="rounds-kpi-usd-sub">0 tokens | 0s</div>
+        </div>
+        <div class="card">
+          <h2><span>Guard Blocks</span></h2>
+          <div class="kpi" id="rounds-kpi-guards">0</div>
+          <div class="muted" id="rounds-kpi-guards-sub">0 guard events matched</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>
+        <span>Chronological Campaign Rounds</span>
+        <span class="muted" id="rounds-count-meta">0 round(s)</span>
+      </h2>
+      <div class="controls">
+        <div class="filter-pills" id="rounds-status-pills" role="group" aria-label="Filter rounds by status">
+          <button class="btn filter-pill" type="button" data-status="" aria-pressed="true">All</button>
+          <button class="btn filter-pill" type="button" data-status="keep" aria-pressed="false">keep</button>
+          <button class="btn filter-pill" type="button" data-status="revert" aria-pressed="false">revert</button>
+          <button class="btn filter-pill" type="button" data-status="crash" aria-pressed="false">crash</button>
+          <button class="btn filter-pill" type="button" data-status="clone_skipped" aria-pressed="false">clone_skipped</button>
+          <button class="btn filter-pill" type="button" data-status="guard_blocked" aria-pressed="false">guard_blocked</button>
+          <button class="btn filter-pill" type="button" data-status="confirmed" aria-pressed="false">confirmed</button>
+        </div>
+        <input id="rounds-search" type="text" placeholder="Search hypothesis, commit, strategy, agent, run ID..." aria-label="Search campaign rounds" style="flex:1 1 240px;min-width:min(220px, 100%)">
+      </div>
+      <div class="rounds-timeline" id="rounds-timeline">
+        <div class="dead-item muted">No campaign rounds yet. Run <code>nn loop start &lt;name&gt;</code> to launch a campaign and watch every round live.</div>
+      </div>
+    </section>
+  </div>
+
+  <!-- TAB 3: Lineage & Traces -->
   <div class="tab-panel" id="tab-lineage" role="tabpanel" aria-labelledby="tab-btn-lineage" hidden>
     <section class="grid-2">
       <div class="card">

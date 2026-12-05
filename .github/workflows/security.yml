@@ -179,3 +179,5 @@ jobs:
           category: "bandit"
       - name: Run mypy type check (src/nnharness — blocking)
         run: mypy --config-file pyproject.toml src/nnharness
+      - name: Enforce Trusted Computing Base (TCB) import boundary
+        run: python3 tools/check_tcb_boundary.py --json

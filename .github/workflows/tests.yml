@@ -60,6 +60,8 @@ jobs:
           "
       - name: Verify vendored wheel _kit_data mirror is in sync
         run: python tools/sync_kit_data.py --check
+      - name: Enforce Trusted Computing Base (TCB) import boundary
+        run: python3 tools/check_tcb_boundary.py --json
       - name: Verify Behavior-Guided Harness Handbook has zero doc drift
         run: PYTHONPATH=src python -m nnharness.cli handbook --root . --check-drift
       - name: Standalone wheel-layout cold-start smoke (empty temp dir, zero repo fallback)

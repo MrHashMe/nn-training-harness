@@ -12,6 +12,7 @@
       "Bash(nn radar snooze *)",
       "Bash(nn team-sync *)",
       "Bash(nn evolve-harness *)",
+      "Bash(nn gdpr erase*)",
       "Bash(nn audit-stack *--allow-unsigned-overlay*)",
       "Bash(nn audit-stack *--advisory-db*)",
       "Bash(nn * --apply*)",

@@ -172,7 +172,7 @@ if _HAS_NNHARNESS:
     from nnharness.version import VERSION as HARNESS_VERSION  # noqa: E402
     from nnharness.winjob import JobObject as _WinJobObject  # noqa: E402
 else:
-    HARNESS_VERSION = "9.1.0"
+    HARNESS_VERSION = "9.2.0"
 
     def _nh_missing(*_a, **_kw):
         raise RuntimeError("nnharness package not found in .claude/nnharness or src/nnharness; run install.py")
@@ -3804,6 +3804,10 @@ def cmd_score(args):
     cfg = load_config(root)
     d = resolve_run(root, cfg, args.run)
     eval_cmd = _split_cmd(args.eval_cmd) if getattr(args, "eval_cmd", None) else None
+    infer_cmd = _split_cmd(args.infer_cmd) if getattr(args, "infer_cmd", None) else None
+    score_cmd = _split_cmd(args.score_cmd) if getattr(args, "score_cmd", None) else None
+    inputs_path = Path(args.inputs_path) if getattr(args, "inputs_path", None) else None
+    labels_path = Path(args.labels_path) if getattr(args, "labels_path", None) else None
     out = _nh_score_run(
         root, cfg, d,
         eval_cmd=eval_cmd,
@@ -3813,6 +3817,11 @@ def cmd_score(args):
         allow_tampered=bool(args.allow_tampered),
         visual_artifacts=getattr(args, "visual_artifact", None) or None,
         lock_fn=locked,
+        split_eval=bool(getattr(args, "split_eval", False)),
+        infer_command=infer_cmd,
+        score_command=score_cmd,
+        inputs_path=inputs_path,
+        labels_path=labels_path,
     )
     print(json.dumps(clean(out), indent=1))
     return 0 if out.get("ok") else 1
@@ -5130,6 +5139,12 @@ def main(argv=None):
     s.add_argument("--timeout", type=float, default=300.0, help="evaluator timeout in seconds (default: 300)")
     s.add_argument("--isolate", action="store_true",
                    help="Harbor-style isolated artifact handoff: copy only checkpoint + manifest to a clean temp dir")
+    s.add_argument("--split-eval", action="store_true",
+                   help="two-process split inference (X_test only) vs frozen scoring (sealed y_test)")
+    s.add_argument("--infer-cmd", help="Process A inference command for --split-eval")
+    s.add_argument("--score-cmd", help="Process B frozen scorer command for --split-eval")
+    s.add_argument("--inputs-path", help="unsealed X_test input path staged for Process A (--split-eval)")
+    s.add_argument("--labels-path", help="sealed y_test labels path visible only to Process B (--split-eval)")
     s.add_argument("--visual-artifact", action="append",
                    help="register a visual artifact path (PNG/JPEG/WebP/SVG) inside run_dir into score.json (repeatable)")
     s.add_argument("--allow-tampered", action="store_true")
@@ -5380,6 +5395,10 @@ def main(argv=None):
          "generate behavior-guided HARNESS_HANDBOOK.json & CI doc-drift audit"),
         ("eval-audit", "eval_audit_main", "nnharness.eval_audits", "main", (), False, False,
          "frontier evaluation audits (denominator, rendered-date, quant-slice, judge calibration, ATIF v1.8)"),
+        ("tcb-audit", "tcb_audit_main", "nnharness.tcb", "main", (), True, False,
+         "audit Trusted Computing Base (TCB) AST import boundary & LOC budget"),
+        ("gdpr", "gdpr_main", "nnharness.gdpr_vault", "main", (), True, False,
+         "live crypto-shreddable off-chain GDPR Art. 17 payload vault (store | verify | erase | audit)"),
     )
     for cname, ep_attr, fb_mod, fb_fn, f_pref, inj_root, sc_root, chelp in _PARITY_SPECS:
         ps = sub.add_parser(cname, add_help=False, help=chelp)

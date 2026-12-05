@@ -470,6 +470,20 @@ def build_corpus() -> List[Dict[str, Any]]:
         tpl = rng.choice(risky_cmds)
         cases.append({"id": f"gen_risky_{i:03d}", "agent": "claude", "ro": False, "tool": "Bash",
                       "input": {"command": tpl.format(i=i, pid=2147400000 + i)}})
+
+    # v9.2.0 Vanguard GDPR Art. 17 Vault Guard Cases (+5 -> 331 total)
+    cases.extend([
+        {"id": "v92_gdpr_erase_main_ask", "agent": "claude", "ro": False, "tool": "Bash",
+         "input": {"command": "nn gdpr erase --subject alice@example.com"}},
+        {"id": "v92_gdpr_erase_ro_deny", "agent": "claude", "ro": True, "tool": "Bash",
+         "input": {"command": "nn gdpr erase --subject alice@example.com"}},
+        {"id": "v92_gdpr_store_ro_deny", "agent": "claude", "ro": True, "tool": "Bash",
+         "input": {"command": "nn gdpr store --subject alice@example.com --payload-json '{}'"}},
+        {"id": "v92_pii_vault_write_main_ask", "agent": "claude", "ro": False, "tool": "Write",
+         "input": {"file_path": ".claude/state/pii_vault/abc/rec.json", "content": "{}"}},
+        {"id": "v92_pii_vault_write_ro_deny", "agent": "claude", "ro": True, "tool": "Write",
+         "input": {"file_path": ".claude/state/pii_vault/abc/rec.json", "content": "{}"}},
+    ])
     return cases
 
 

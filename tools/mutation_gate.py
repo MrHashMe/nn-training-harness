@@ -49,6 +49,7 @@ MUTANTS = [
         "rel_path": "src/nnharness/score.py",
         "find": "if status == \"ok\" and not constraints_ok:",
         "replace": "if False:  # MUTANT: ignore constraint gate failure",
+        "replace_all": True,
         "probe": "test_score_constraint_gate",
     },
     {
@@ -302,6 +303,72 @@ MUTANTS = [
             "        overall = round(sum(dim_vals) / float(len(dim_vals)), 4) if dim_vals else 1.0"
         ),
         "probe": "test_reliability_zero_pass_gate",
+    },
+    {
+        "id": "M37_tcb_allows_non_tcb_import",
+        "rel_path": "src/nnharness/tcb.py",
+        "find": (
+            "                    if sub not in tcb_modules:\n"
+            "                        _add(\n"
+            "                            lineno,\n"
+            "                            \"non_tcb_import\",\n"
+            "                            f\"nnharness.{sub}\",\n"
+            "                            f\"TCB module imports non-TCB sibling `.{mod}`.\",\n"
+            "                        )"
+        ),
+        "replace": (
+            "                    if False:  # MUTANT: disable non_tcb_import violation appending\n"
+            "                        pass"
+        ),
+        "probe": "test_tcb_non_tcb_import",
+    },
+    {
+        "id": "M38_split_eval_skips_pred_validation",
+        "rel_path": "src/nnharness/score.py",
+        "find": (
+            "        pred_val = validate_predictions_jsonl(pred_file)\n"
+            "        if not pred_val.get(\"ok\"):\n"
+            "            return _finalize(\n"
+            "                status=\"invalid_predictions\",\n"
+            "                err=str(pred_val.get(\"error\") or \"Invalid predictions.jsonl\"),\n"
+            "                infer_elapsed=infer_elapsed,\n"
+            "                eval_script_sha=eval_script_sha,\n"
+            "            )\n"
+            "        pred_sha256 = str(pred_val[\"sha256\"])\n"
+            "        pred_count = int(pred_val[\"count\"])"
+        ),
+        "replace": (
+            "        pred_val = {\"ok\": True, \"sha256\": \"0\" * 64, \"count\": 1}  # MUTANT: bypass validate_predictions_jsonl\n"
+            "        if False:\n"
+            "            return _finalize(status=\"invalid_predictions\", err=\"\")\n"
+            "        pred_sha256 = str(pred_val[\"sha256\"])\n"
+            "        pred_count = int(pred_val[\"count\"])"
+        ),
+        "probe": "test_split_eval_pred_validation",
+    },
+    {
+        "id": "M39_gdpr_skips_salt_shred",
+        "rel_path": "src/nnharness/gdpr_vault.py",
+        "find": (
+            "            for fp in files_to_shred:\n"
+            "                _crypto_shred_file(fp)\n"
+            "                erased_records += 1\n"
+            "            for d in dirs_to_remove:\n"
+            "                d.rmdir()\n"
+            "            subj_dir.rmdir()"
+        ),
+        "replace": (
+            "            for fp in files_to_shred:\n"
+            "                erased_records += 1  # MUTANT: skip file shred/unlink in erase_subject"
+        ),
+        "probe": "test_gdpr_salt_shred",
+    },
+    {
+        "id": "M40_tb_export_corrupts_crc32c",
+        "rel_path": "src/nnharness/tb_export.py",
+        "find": "_CRC32C_POLY = 0x82F63B78",
+        "replace": "_CRC32C_POLY = 0xEDB88320  # MUTANT: corrupt Castagnoli CRC32C polynomial",
+        "probe": "test_tb_export_crc32c",
     },
 ]
 
@@ -808,6 +875,71 @@ def _run_probe(copy_root: Path, probe: str) -> bool:
             "assert r1['overall_reliability'] is None, f'LEAKED1: {r1}'\n"
             "r2 = compute_reliability_profile([{'task_id': 't1', 'passed': False, 'severity': 0.0}, {'task_id': 't1', 'passed': False, 'severity': 0.0}])\n"
             "assert r2['overall_reliability'] == 0.0, f'LEAKED2: {r2}'\n"
+        )
+    elif probe == "test_tcb_non_tcb_import":
+        code = (
+            "import shutil, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.tcb import TCB_HOOK_FILES, TCB_MODULES, audit_tcb_boundary\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    troot = Path(td)\n"
+            "    for mod in sorted(TCB_MODULES):\n"
+            "        dst = troot/'src'/'nnharness'/f'{mod}.py'\n"
+            "        dst.parent.mkdir(parents=True, exist_ok=True)\n"
+            "        shutil.copy2(root/'src'/'nnharness'/f'{mod}.py', dst)\n"
+            "    for rel_h in TCB_HOOK_FILES:\n"
+            "        dst_h = troot/rel_h\n"
+            "        dst_h.parent.mkdir(parents=True, exist_ok=True)\n"
+            "        shutil.copy2(root/rel_h, dst_h)\n"
+            "    sp = troot/'src'/'nnharness'/'score.py'\n"
+            "    sp.write_text(sp.read_text(encoding='utf-8') + '\\nfrom .webui import collect_dashboard_state\\n', encoding='utf-8')\n"
+            "    res = audit_tcb_boundary(troot)\n"
+            "    assert (not res['ok']) and any(v['kind'] == 'non_tcb_import' and 'webui' in v['target'] for v in res['violations']), f'LEAKED: {res}'\n"
+        )
+    elif probe == "test_split_eval_pred_validation":
+        code = (
+            "import json, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.score import score_run_split\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); rd = p/'runs'/'r1'; rd.mkdir(parents=True)\n"
+            "    (p/'data'/'val').mkdir(parents=True); (p/'data'/'test').mkdir(parents=True)\n"
+            "    (p/'data'/'val'/'x.csv').write_text('id,x\\n1,0.5\\n', encoding='utf-8')\n"
+            "    (p/'data'/'test'/'y.csv').write_text('id,y\\n1,1\\n', encoding='utf-8')\n"
+            "    (rd/'manifest.json').write_text('{\"run_id\":\"r1\"}', encoding='utf-8')\n"
+            "    cfg = {'metric': {'name': 'val/acc', 'direction': 'maximize'}, 'runs_dir': 'runs'}\n"
+            "    res = score_run_split(\n"
+            "        p, rd, cfg,\n"
+            "        infer_command=[sys.executable, '-c', 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_text(\\'{\"id\":\"1\",\"prediction\":NaN}\\\\n\\', encoding=\"utf-8\")', '{predictions_out}'],\n"
+            "        score_command=[sys.executable, '-c', 'import json; print(json.dumps({\"val/acc\": 1.0}))'],\n"
+            "        inputs_path=Path('data/val/x.csv'),\n"
+            "        labels_path=Path('data/test/y.csv'),\n"
+            "        allow_tampered=True,\n"
+            "    )\n"
+            "    assert (not res['ok']) and res['status'] == 'invalid_predictions', f'LEAKED: {res}'\n"
+        )
+    elif probe == "test_gdpr_salt_shred":
+        code = (
+            "import json, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.gdpr_vault import VAULT_REL, audit_vault, erase_subject, hash_subject_id, store_subject_payload\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); (p/'.claude').mkdir()\n"
+            "    (p/'.claude'/'nn-training.json').write_text(json.dumps({'runs_dir': 'runs'}), encoding='utf-8')\n"
+            "    st = store_subject_payload(p, 'alice@example.com', {'prompt': 'secret'})\n"
+            "    rec_p = p/VAULT_REL/hash_subject_id('alice@example.com')/f\"{st['record_id']}.json\"\n"
+            "    assert rec_p.is_file(), f'missing stored record: {rec_p}'\n"
+            "    er = erase_subject(p, 'alice@example.com')\n"
+            "    aud = audit_vault(p)\n"
+            "    assert er['ok'] and (not rec_p.exists()) and aud['ok'] is True, f'LEAKED: exists={rec_p.exists()} aud={aud}'\n"
+        )
+    elif probe == "test_tb_export_crc32c":
+        code = (
+            "import sys; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.tb_export import crc32c\n"
+            "got = crc32c(b'123456789')\n"
+            "assert got == 0xE3069283, f'LEAKED: expected 0xE3069283, got 0x{got:08X}'\n"
         )
     else:
         raise ValueError(probe)

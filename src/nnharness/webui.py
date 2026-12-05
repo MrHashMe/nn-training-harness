@@ -12,6 +12,8 @@ Endpoints:
   GET /api/state                    Protection Level, integrity chain, spend/ROI, cache pacing, alerts
   GET /api/runs                     Ranked runs (with ?limit=&offset= pagination), downsampled curves, O(N log N) Pareto frontier
   GET /api/lineage                  Linear / branch-on-stall / MAP-Elites / UCT tree + FailureMemory/DEAD_ENDS
+  GET /api/rounds                   Unified Campaign Rounds timeline (ledger + runs + guard.log + scrubbed diffs)
+  GET /api/campaign/<name>/rounds   Campaign-scoped unified rounds timeline (strict campaign name validation)
   GET /api/diff?a=..&b=..           Bounded sealed-path-safe unified diff between two runs/commits
   GET /api/run/<id>                 Run detail (manifest, score, export check, scrubbed stdout tail)
   GET /api/curve/<id>               Uncapped per-run step & wall-time curve series
@@ -54,15 +56,18 @@ import time
 import urllib.parse
 import webbrowser
 import zlib
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from ._common import (
     atomic_write_json as _atomic_write_json,
     is_finite_num as _is_finite_num,
     is_reparse_or_symlink as _is_reparse_or_symlink,
+    load_config_fast as _load_config_fast,
+    safe_git as _safe_git,
     safe_json_loads as _safe_json_loads,
     safe_resolve_under as _safe_resolve_under,
 )
@@ -70,6 +75,7 @@ from ._scrub import (
     is_sensitive_path as _is_sensitive_path,
     path_or_suffix_sensitive as _path_or_suffix_sensitive,
     scrub_config_fingerprint as _scrub_config_fingerprint,
+    scrub_diff_text as _scrub_diff_text,
     scrub_obj as _scrub_obj,
     scrub_text as _scrub_text,
 )
@@ -115,6 +121,13 @@ _TPL_TOKEN_RE = re.compile(
     r"__(?:TITLE|PROJECT|MODE_LABEL|INLINE_CSS|STATIC_SNAPSHOT|INTERACTIVE_ENABLED|INLINE_JS)__"
 )
 _SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,160}$")
+_ROUND_CAMPAIGN_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+_HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+_TZ_COMPACT_RE = re.compile(r"([+-]\d{2})(\d{2})$")
+_MAX_ROUND_DIFF_CHARS = 4000
+_COUNTED_ROUND_STATUSES = ("keep", "revert", "crash", "clone_skipped", "guard_blocked", "confirmed")
+_ROUND_DIFF_CACHE_LOCK = threading.Lock()
+_ROUND_DIFF_CACHE: "collections.OrderedDict[Tuple[str, str, str, str], Optional[str]]" = collections.OrderedDict()
 
 
 def _safe_json_for_script(obj: Any) -> str:
@@ -699,6 +712,7 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
     drift_sig = _stat_sig(root / MIRROR_DRIFT_REL)
     sqlite_sig = _stat_sig(runs_dir / "metrics.sqlite")
     guard_sig = _stat_sig(root / _GUARD_LOG_REL)
+    loop_sig = _stat_sig(root / "experiments" / "loop")
     fast_sig = (
         _stat_sig(root / INTEGRITY_REL),
         _stat_sig(root / FREEZE_REL),
@@ -709,6 +723,7 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
         drift_sig,
         sqlite_sig,
         guard_sig,
+        loop_sig,
         scrub_fp,
     )
     skey = (str(root), bool(verify_checkpoints))
@@ -980,6 +995,7 @@ def _build_dashboard_state_locked(
         "ospo_audit": ospo_audit,
         "mirror_sync": mirror_sync,
         "campaigns": campaigns,
+        "rounds_summary": _collect_rounds_summary_compact(root, cfg),
         "alerts": {
             "count": alerts_res["alert_count"],
             "has_critical": alerts_res["has_critical"],
@@ -1186,13 +1202,13 @@ def collect_lineage_payload(root: Path) -> Dict[str, Any]:
                 nodes.append({
                     "id": nid,
                     "iter": it,
-                    "label": str(row.get("title") or f"iter {it}")[:60],
+                    "label": _scrub_text(str(row.get("title") or f"iter {it}"), cfg, redact_paths=True)[:60],
                     "status": status,
                     "commit": commit[:10] if isinstance(commit, str) else None,
                     "score": row.get("mean") if row.get("mean") is not None else row.get("score"),
                     "delta": row.get("delta"),
                     "parent": parent_id,
-                    "why": str(row.get("why") or "")[:160],
+                    "why": _scrub_text(str(row.get("why") or ""), cfg, redact_paths=True)[:160],
                 })
                 edges.append({"from": parent_id, "to": nid, "status": status})
 
@@ -1252,6 +1268,1457 @@ def collect_lineage_payload(root: Path) -> Dict[str, Any]:
         "dead_ends_md": dead_ends_md,
     }
     return _scrub_obj(payload, cfg, redact_paths=False)
+
+
+# ------------------------------------------------------------------ Unified Campaign Rounds Timeline Collector
+
+
+def _validate_campaign_name_param(raw_name: str) -> Tuple[Optional[str], Optional[str]]:
+    """Strictly validate a campaign name parameter against path traversal and `^[A-Za-z0-9._-]{1,80}$`."""
+    if not isinstance(raw_name, str):
+        return None, "campaign must be a string"
+    low = raw_name.lower()
+    if "%2f" in low or "%5c" in low or "%00" in low:
+        return None, "Encoded path separator or null byte rejected"
+    cname = urllib.parse.unquote(raw_name).strip()
+    if (
+        not cname
+        or cname in (".", "..")
+        or cname.startswith(".")
+        or "/" in cname
+        or "\\" in cname
+        or ".." in cname
+        or "\x00" in cname
+        or not _ROUND_CAMPAIGN_NAME_RE.match(cname)
+    ):
+        return None, f"Invalid campaign name rejected: {cname!r}"
+    return cname, None
+
+
+def _parse_ts_epoch(val: Any) -> Optional[float]:
+    """Parse epoch seconds or ISO-8601 timestamp strings into UTC epoch float (Python 3.8+ stdlib)."""
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return float(val) if _is_finite_num(val) else None
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    if not s:
+        return None
+    if s[0].isdigit() and ":" not in s and "-" not in s and "T" not in s and "t" not in s:
+        try:
+            f = float(s)
+            return f if _is_finite_num(f) else None
+        except ValueError:
+            return None
+    norm = s
+    if norm.endswith(("Z", "z")):
+        norm = norm[:-1] + "+00:00"
+    else:
+        norm = _TZ_COMPACT_RE.sub(r"\1:\2", norm)
+    try:
+        dt = datetime.fromisoformat(norm)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return float(dt.timestamp())
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            dt2 = datetime.strptime(s[:19], fmt).replace(tzinfo=timezone.utc)
+            return float(dt2.timestamp())
+        except ValueError:
+            continue
+    return None
+
+
+def _epoch_to_iso(ts: Optional[float]) -> Optional[str]:
+    if ts is None or not _is_finite_num(ts):
+        return None
+    try:
+        return datetime.fromtimestamp(float(ts), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
+def _discover_campaign_dirs(root_res: Path) -> Tuple[List[str], Dict[str, Path], Optional[str]]:
+    """Discover non-symlink campaign directories under `experiments/loop/` and return `(names, map, latest)`."""
+    loop_root = root_res / "experiments" / "loop"
+    if not loop_root.is_dir() or _is_reparse_or_symlink(loop_root):
+        return [], {}, None
+    loop_res = loop_root.resolve()
+    cdir_map: Dict[str, Path] = {}
+    mtime_rank: List[Tuple[float, str]] = []
+    try:
+        entries = list(loop_root.iterdir())
+    except OSError:
+        return [], {}, None
+    for d in entries:
+        if not d.is_dir() or _is_reparse_or_symlink(d):
+            continue
+        cname, cerr = _validate_campaign_name_param(d.name)
+        if cerr or not cname:
+            continue
+        resolved = _safe_resolve_under(loop_res, Path(cname), allow_missing=False)
+        if resolved is None or resolved.parent != loop_res or not resolved.is_dir() or _is_reparse_or_symlink(resolved):
+            continue
+        cdir_map[cname] = resolved
+        best_mt = 0.0
+        for probe in (resolved / "ledger.jsonl", resolved / "state.json", resolved):
+            try:
+                if not _is_reparse_or_symlink(probe) and probe.exists():
+                    mt = float(probe.stat().st_mtime)
+                    if mt > best_mt:
+                        best_mt = mt
+            except OSError:
+                continue
+        mtime_rank.append((best_mt, cname))
+    names = sorted(cdir_map.keys())
+    if not mtime_rank:
+        return names, cdir_map, None
+    mtime_rank.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return names, cdir_map, mtime_rank[0][1]
+
+
+def _normalize_round_status(
+    raw_status: Any,
+    *,
+    why: str = "",
+    guard_denials: int = 0,
+    guard_events: Optional[List[Dict[str, Any]]] = None,
+    row_type: str = "",
+) -> str:
+    """Normalize ledger/trace status values into canonical round timeline statuses."""
+    st = str(raw_status or "").strip().lower()
+    why_low = str(why or "").lower()
+    if row_type == "baseline" and st in ("", "ok", "baseline", "pass", "passed", "completed"):
+        return "baseline"
+    if row_type == "confirm":
+        if st == "confirmed":
+            return "confirmed"
+        if st in ("failed", "crash", "error", "timeout"):
+            return "crash"
+        if st in ("unclear", "not_reproduced", "unfinished", "revert", "reverted", "discard", "not_run"):
+            return "revert"
+    if st in ("keep", "revert", "crash", "clone_skipped", "guard_blocked", "confirmed", "baseline"):
+        return st
+    if st in ("kept", "accept", "accepted", "improve", "branch_candidate"):
+        return "keep"
+    if st in ("duplicate", "clone", "duplicate_skipped", "cloned"):
+        return "clone_skipped"
+    if st in ("blocked", "denied", "guard_denied", "policy_blocked"):
+        return "guard_blocked"
+    if st == "invalid":
+        has_deny = guard_denials > 0 or any(
+            str(g.get("decision") or "").lower() == "deny" for g in (guard_events or [])
+        )
+        if has_deny or "guard" in why_low or "denied" in why_low or "outside editable_paths" in why_low:
+            return "guard_blocked"
+        if "duplicate" in why_low or "clone" in why_low:
+            return "clone_skipped"
+        return "revert"
+    if st in (
+        "discard",
+        "discarded",
+        "reverted",
+        "inconclusive",
+        "reject",
+        "rejected",
+        "declined",
+        "no_change",
+        "unfinished",
+        "unclear",
+        "not_reproduced",
+        "pruned",
+    ):
+        return "revert"
+    if st in ("crashed", "failed", "error", "timeout", "agent_error", "oom", "nan", "diverged"):
+        return "crash"
+    if st == "confirm":
+        return "confirmed"
+    if st == "start":
+        return "baseline"
+    return "unknown"
+
+
+def _empty_rounds_summary(
+    *,
+    campaign: Optional[str] = None,
+    topology: str = "linear",
+    metric_name: str = "metric",
+    direction: str = "minimize",
+) -> Dict[str, Any]:
+    return {
+        "campaign": campaign,
+        "topology": topology,
+        "metric_name": metric_name,
+        "direction": direction,
+        "current_round": 0,
+        "max_runs": None,
+        "progress_pct": None,
+        "best_metric": None,
+        "best_round": None,
+        "counts": {k: 0 for k in _COUNTED_ROUND_STATUSES},
+        "total_usd": 0.0,
+        "total_tokens": 0,
+        "total_duration_s": 0.0,
+        "active_phase": "idle",
+    }
+
+
+def _as_finite_float(val: Any) -> Optional[float]:
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and _is_finite_num(val):
+        return float(val)
+    return None
+
+
+def _extract_finite_metric_from_score(sc: Optional[Dict[str, Any]], m_name: str) -> Optional[float]:
+    if not isinstance(sc, dict):
+        return None
+    for k in ("metric_value", "value", "score"):
+        if _is_finite_num(sc.get(k)):
+            return float(sc[k])
+    met_obj = sc.get("metric")
+    if isinstance(met_obj, dict) and _is_finite_num(met_obj.get("value")):
+        return float(met_obj["value"])
+    mets = sc.get("metrics")
+    if isinstance(mets, dict):
+        if m_name and _is_finite_num(mets.get(m_name)):
+            return float(mets[m_name])
+        for v in mets.values():
+            if _is_finite_num(v):
+                return float(v)
+    return None
+
+
+def _extract_finite_metric_from_result(res: Optional[Dict[str, Any]], m_name: str) -> Optional[float]:
+    if not isinstance(res, dict):
+        return None
+    best_obj = res.get("best")
+    if isinstance(best_obj, dict) and _is_finite_num(best_obj.get("value")):
+        return float(best_obj["value"])
+    mets = res.get("metrics")
+    if isinstance(mets, dict) and m_name and _is_finite_num(mets.get(m_name)):
+        return float(mets[m_name])
+    for k in ("metric_value", "value", "score"):
+        if _is_finite_num(res.get(k)):
+            return float(res[k])
+    return None
+
+
+def _extract_run_manifest_commit(man: Optional[Dict[str, Any]]) -> Optional[str]:
+    if not isinstance(man, dict):
+        return None
+    snap = man.get("snapshot")
+    snap_git = snap.get("git") if isinstance(snap, dict) else None
+    git_obj = man.get("git")
+    for cand in (
+        snap_git.get("commit") if isinstance(snap_git, dict) else None,
+        snap_git.get("head") if isinstance(snap_git, dict) else None,
+        git_obj.get("commit") if isinstance(git_obj, dict) else None,
+        git_obj.get("head") if isinstance(git_obj, dict) else None,
+        man.get("commit"),
+        man.get("git_commit"),
+    ):
+        if isinstance(cand, str) and cand.strip():
+            return cand.strip()
+    return None
+
+
+def _index_runs_for_rounds(
+    root_res: Path,
+    cfg: Dict[str, Any],
+    m_name: str,
+    extra_run_ids: Sequence[str],
+) -> Dict[str, Dict[str, Any]]:
+    """Safely index `runs/<id>/{manifest.json,score.json,result.json,exit.json}` strictly read-only."""
+    runs_dir = (root_res / (cfg.get("runs_dir") or "runs")).resolve()
+    if not runs_dir.is_dir() or _is_reparse_or_symlink(runs_dir):
+        return {}
+
+    run_dirs: List[Path] = _list_safe_run_dirs(root_res, cfg)[:500]
+    seen_ids: Set[str] = {rd.name for rd in run_dirs}
+    for raw_rid in extra_run_ids:
+        rid, rerr = _validate_run_id_param(str(raw_rid))
+        if rerr or not rid or rid in seen_ids:
+            continue
+        rdir = _safe_resolve_under(runs_dir, Path(rid), allow_missing=False)
+        if rdir is not None and rdir.parent == runs_dir and rdir.is_dir() and not _is_reparse_or_symlink(rdir):
+            run_dirs.append(rdir)
+            seen_ids.add(rid)
+
+    out: Dict[str, Dict[str, Any]] = {}
+    for rdir in run_dirs:
+        rid = rdir.name
+        man = _safe_read_json_under(rdir, rdir / "manifest.json", root_res, cfg)
+        sc = _safe_read_json_under(rdir, rdir / "score.json", root_res, cfg)
+        res = _safe_read_json_under(rdir, rdir / "result.json", root_res, cfg)
+        ex = _safe_read_json_under(rdir, rdir / "exit.json", root_res, cfg)
+
+        raw_tags = man.get("tags") if isinstance(man, dict) else None
+        tags: Dict[str, Any] = raw_tags if isinstance(raw_tags, dict) else {}
+        camp_raw = (
+            (man.get("campaign") if isinstance(man, dict) else None)
+            or tags.get("campaign")
+        )
+        iter_raw = (
+            (man.get("iter") if isinstance(man, dict) else None)
+            or (man.get("iteration") if isinstance(man, dict) else None)
+            or (man.get("round") if isinstance(man, dict) else None)
+            or tags.get("iter")
+            or tags.get("iteration")
+        )
+        iter_num: Optional[int] = None
+        if iter_raw is not None and not isinstance(iter_raw, bool):
+            try:
+                iter_num = int(iter_raw)
+            except (TypeError, ValueError):
+                iter_num = None
+
+        eval_metric = _extract_finite_metric_from_score(sc, m_name)
+        trainer_metric = _extract_finite_metric_from_result(res, m_name)
+        has_score = isinstance(sc, dict) and (eval_metric is not None or sc.get("ok") is True)
+        has_result = isinstance(res, dict) and (trainer_metric is not None or bool(res))
+
+        started_ts: Optional[float] = None
+        if isinstance(man, dict):
+            for k in ("started_ts", "started_at", "created_ts", "created_at", "ts"):
+                started_ts = _parse_ts_epoch(man.get(k))
+                if started_ts is not None:
+                    break
+        ended_ts: Optional[float] = None
+        for src in (ex, res, sc):
+            if isinstance(src, dict):
+                for k in ("ended_ts", "ended_at", "finished_at", "scored_at", "ts"):
+                    ended_ts = _parse_ts_epoch(src.get(k))
+                    if ended_ts is not None:
+                        break
+            if ended_ts is not None:
+                break
+
+        dur_s: Optional[float] = None
+        for src in (ex, res, sc, man):
+            if isinstance(src, dict):
+                for k in ("duration_s", "elapsed_s"):
+                    if _is_finite_num(src.get(k)) and float(src[k]) >= 0.0:
+                        dur_s = float(src[k])
+                        break
+            if dur_s is not None:
+                break
+        if dur_s is None and started_ts is not None and ended_ts is not None and ended_ts >= started_ts:
+            dur_s = round(ended_ts - started_ts, 3)
+
+        rc_val: Optional[int] = None
+        if isinstance(ex, dict):
+            for k in ("returncode", "exit_code", "code"):
+                v = ex.get(k)
+                if isinstance(v, int) and not isinstance(v, bool):
+                    rc_val = int(v)
+                    break
+
+        constraints_ok: Optional[bool] = None
+        if isinstance(sc, dict):
+            if isinstance(sc.get("constraints_ok"), bool):
+                constraints_ok = bool(sc["constraints_ok"])
+            elif isinstance(sc.get("constraints"), dict) and isinstance(sc["constraints"].get("ok"), bool):
+                constraints_ok = bool(sc["constraints"]["ok"])
+        if constraints_ok is None and isinstance(res, dict) and isinstance(res.get("constraints_ok"), bool):
+            constraints_ok = bool(res["constraints_ok"])
+
+        run_alerts: List[str] = []
+        if rc_val is not None and rc_val != 0:
+            run_alerts.append("RUN_FAILED")
+        if constraints_ok is False:
+            run_alerts.append("CONSTRAINT_VIOLATED")
+        for src in (sc, res):
+            if isinstance(src, dict):
+                for al_key in ("pathology_alerts", "alerts"):
+                    raw_als = src.get(al_key)
+                    if isinstance(raw_als, list):
+                        for item in raw_als[:20]:
+                            if isinstance(item, str) and item.strip():
+                                run_alerts.append(item.strip()[:64])
+                            elif isinstance(item, dict) and item.get("code"):
+                                run_alerts.append(str(item["code"]).strip()[:64])
+
+        out[rid] = {
+            "run_id": rid,
+            "commit": _extract_run_manifest_commit(man),
+            "campaign": str(camp_raw).strip() if isinstance(camp_raw, str) and camp_raw.strip() else None,
+            "iter": iter_num,
+            "eval_metric": eval_metric,
+            "trainer_metric": trainer_metric,
+            "has_score": has_score,
+            "has_result": has_result,
+            "started_ts": started_ts,
+            "ended_ts": ended_ts,
+            "duration_s": dur_s,
+            "returncode": rc_val,
+            "constraints_ok": constraints_ok,
+            "alerts": run_alerts,
+        }
+    return out
+
+
+def _index_campaign_traces(
+    root_res: Path,
+    cfg: Dict[str, Any],
+    campaign_name: str,
+) -> Tuple[Dict[int, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    """Safely index bounded scrubbed traces from `experiments/traces/*.jsonl` and `experiments/traces/<campaign>/`."""
+    traces_root = root_res / "experiments" / "traces"
+    if not traces_root.is_dir() or _is_reparse_or_symlink(traces_root):
+        return {}, {}
+    traces_res = traces_root.resolve()
+    by_iter: Dict[int, Dict[str, Any]] = {}
+    by_commit: Dict[str, Dict[str, Any]] = {}
+
+    def _ingest_row(row: Dict[str, Any], *, implicit_match: bool) -> None:
+        row_camp = str(row.get("campaign") or "").strip()
+        if row_camp and row_camp != campaign_name:
+            return
+        if not row_camp and not implicit_match:
+            return
+        raw_it = row.get("iter") if row.get("iter") is not None else row.get("iteration")
+        it_num: Optional[int] = None
+        if raw_it is not None and not isinstance(raw_it, bool):
+            try:
+                it_num = int(raw_it)
+            except (TypeError, ValueError):
+                it_num = None
+        raw_commit = str(row.get("commit") or "").strip()
+        raw_diff = str(row.get("diff") or row.get("patch") or row.get("diff_preview") or "")
+        clean_diff = ""
+        if raw_diff:
+            clean_diff, _ = _scrub_diff_text(raw_diff, cfg, redact_paths=True)
+            if len(clean_diff) > _MAX_ROUND_DIFF_CHARS:
+                clean_diff = clean_diff[: _MAX_ROUND_DIFF_CHARS - 16] + "\n... [truncated]"
+        rec = {
+            "iter": it_num,
+            "commit": raw_commit,
+            "title": _scrub_text(str(row.get("title") or ""), cfg, redact_paths=True)[:300],
+            "hypothesis": _scrub_text(str(row.get("hypothesis") or ""), cfg, redact_paths=True)[:1000],
+            "verdict": str(row.get("verdict") or row.get("status") or "").strip().lower(),
+            "score": float(row["score"]) if _is_finite_num(row.get("score")) else None,
+            "delta": float(row["delta"]) if _is_finite_num(row.get("delta")) else None,
+            "diff": clean_diff if clean_diff.strip() else None,
+            "ts": row.get("ts") or row.get("at"),
+        }
+        if it_num is not None:
+            by_iter[it_num] = rec
+        if raw_commit:
+            by_commit[raw_commit] = rec
+            if len(raw_commit) >= 7:
+                by_commit[raw_commit[:10]] = rec
+                by_commit[raw_commit[:7]] = rec
+
+    # 1. Index `experiments/traces/*.jsonl` (bounded)
+    try:
+        top_jsonl = sorted(
+            (p for p in traces_root.iterdir() if p.is_file() and p.suffix == ".jsonl" and not _is_reparse_or_symlink(p)),
+            key=lambda p: p.name,
+        )
+    except OSError:
+        top_jsonl = []
+    for tf in top_jsonl[:64]:
+        rows = _read_jsonl_safe(tf, max_bytes=2 * 1024 * 1024, max_rows=2000, base_dir=traces_res, root=root_res, cfg=cfg)
+        stem_match = (tf.stem == campaign_name)
+        for row in rows:
+            _ingest_row(row, implicit_match=stem_match or (not row.get("campaign")))
+
+    # 2. Index `experiments/traces/<campaign>/*.json` and `*.jsonl` (bounded)
+    cdir = _safe_resolve_under(traces_res, Path(campaign_name), allow_missing=False)
+    if cdir is not None and cdir.parent == traces_res and cdir.is_dir() and not _is_reparse_or_symlink(cdir):
+        try:
+            cfiles = sorted(
+                (p for p in cdir.iterdir() if p.is_file() and p.suffix in (".json", ".jsonl") and not _is_reparse_or_symlink(p)),
+                key=lambda p: p.name,
+            )
+        except OSError:
+            cfiles = []
+        for cf in cfiles[:500]:
+            if cf.suffix == ".jsonl":
+                for row in _read_jsonl_safe(cf, max_bytes=2 * 1024 * 1024, max_rows=2000, base_dir=cdir, root=root_res, cfg=cfg):
+                    _ingest_row(row, implicit_match=True)
+            else:
+                obj = _safe_read_json_under(cdir, cf, root_res, cfg)
+                if isinstance(obj, dict):
+                    _ingest_row(obj, implicit_match=True)
+
+    return by_iter, by_commit
+
+
+def _load_guard_events_for_rounds(root_res: Path, cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Read tail-bounded `.claude/state/guard.log` entries with parsed epoch timestamps & scrubbed metadata."""
+    raw = _safe_read_text_under(root_res, root_res / _GUARD_LOG_REL, root_res, cfg, max_bytes=256 * 1024, tail=True)
+    if not raw:
+        return []
+    events: List[Dict[str, Any]] = []
+    for ln in raw.splitlines()[-2000:]:
+        s = ln.strip()
+        if not s or not s.startswith("{"):
+            continue
+        try:
+            obj = json.loads(s)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        ts_raw = obj.get("ts") or obj.get("at") or obj.get("timestamp")
+        ts_ep = _parse_ts_epoch(ts_raw)
+        dec = str(obj.get("decision") or "unknown").strip().lower()
+        rids_raw = obj.get("rule_ids")
+        rids: List[str] = []
+        if isinstance(rids_raw, list):
+            for x in rids_raw[:12]:
+                xs = _scrub_text(str(x or "").strip(), cfg, redact_paths=True)[:64]
+                if xs and xs not in rids:
+                    rids.append(xs)
+        elif obj.get("rule_id"):
+            xs = _scrub_text(str(obj["rule_id"]).strip(), cfg, redact_paths=True)[:64]
+            if xs:
+                rids.append(xs)
+        raw_it = obj.get("iter") if obj.get("iter") is not None else obj.get("iteration")
+        it_num: Optional[int] = None
+        if raw_it is not None and not isinstance(raw_it, bool):
+            try:
+                it_num = int(raw_it)
+            except (TypeError, ValueError):
+                it_num = None
+        events.append({
+            "ts_epoch": ts_ep,
+            "ts": str(ts_raw or _epoch_to_iso(ts_ep) or ""),
+            "decision": dec,
+            "rule_ids": rids,
+            "tool": _scrub_text(str(obj.get("tool") or ""), cfg, redact_paths=True)[:80],
+            "reason": _scrub_text(str(obj.get("reason") or ""), cfg, redact_paths=True)[:240],
+            "campaign": str(obj.get("campaign") or "").strip() or None,
+            "iter": it_num,
+            "round_id": str(obj.get("round_id") or "").strip() or None,
+        })
+    return events
+
+
+def _compute_round_diff_preview(
+    root_res: Path,
+    cfg: Dict[str, Any],
+    scrub_fp: str,
+    *,
+    base_sha: Optional[str],
+    commit_sha: Optional[str],
+    trace_diff: Optional[str],
+    iter_diff_patch: Optional[str],
+) -> Optional[str]:
+    """Return bounded (`<= 4000` chars) strictly scrubbed unified diff via safe git or trace fallback."""
+    def _bound_scrubbed(cleaned: str) -> Optional[str]:
+        if not cleaned or not cleaned.strip():
+            return None
+        if len(cleaned) > _MAX_ROUND_DIFF_CHARS:
+            return cleaned[: _MAX_ROUND_DIFF_CHARS - 16] + "\n... [truncated]"
+        return cleaned
+
+    if (
+        isinstance(base_sha, str)
+        and isinstance(commit_sha, str)
+        and _HEX_SHA_RE.match(base_sha)
+        and _HEX_SHA_RE.match(commit_sha)
+        and base_sha != commit_sha
+    ):
+        ckey = (str(root_res), base_sha, commit_sha, scrub_fp)
+        with _ROUND_DIFF_CACHE_LOCK:
+            if ckey in _ROUND_DIFF_CACHE:
+                _ROUND_DIFF_CACHE.move_to_end(ckey)
+                cached = _ROUND_DIFF_CACHE[ckey]
+                if cached is not None:
+                    return cached
+        rc, out, _err = _safe_git(
+            root_res,
+            "diff",
+            "--no-ext-diff",
+            f"{base_sha}..{commit_sha}",
+            "--",
+            timeout=3.0,
+        )
+        if rc == 0:
+            cleaned_git, _red = _scrub_diff_text(out, cfg, redact_paths=True)
+            bounded_git = _bound_scrubbed(cleaned_git)
+            with _ROUND_DIFF_CACHE_LOCK:
+                while len(_ROUND_DIFF_CACHE) >= 256:
+                    _ROUND_DIFF_CACHE.popitem(last=False)
+                _ROUND_DIFF_CACHE[ckey] = bounded_git
+            if bounded_git is not None:
+                return bounded_git
+            # If git diff succeeded cleanly (e.g. only touched sealed files, all redacted), never leak fallback
+            if out.strip():
+                return None
+
+    for fallback in (trace_diff, iter_diff_patch):
+        if isinstance(fallback, str) and fallback.strip():
+            cleaned_fb, _ = _scrub_diff_text(fallback, cfg, redact_paths=True)
+            bounded_fb = _bound_scrubbed(cleaned_fb)
+            if bounded_fb is not None:
+                return bounded_fb
+    return None
+
+
+def _collect_rounds_summary_compact(root: Path, cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Fast zero-subprocess summary of active campaign rounds for `collect_dashboard_state()` / SSE ticks."""
+    root_res = Path(root).resolve()
+    names, cdir_map, latest = _discover_campaign_dirs(root_res)
+    if not latest or latest not in cdir_map:
+        return {
+            "campaign": None,
+            "campaigns": names,
+            "round_count": 0,
+            "keep_count": 0,
+            "revert_count": 0,
+            "crash_count": 0,
+            "clone_skipped_count": 0,
+            "guard_blocked_count": 0,
+            "confirmed_count": 0,
+            "best_metric": None,
+            "best_round": None,
+            "active_phase": "idle",
+        }
+    cdir = cdir_map[latest]
+    st = _safe_read_json_under(cdir, cdir / "state.json", root_res, cfg) or {}
+    led = _read_jsonl_safe(cdir / "ledger.jsonl", base_dir=cdir, root=root_res, cfg=cfg)
+    _mcfg = cfg.get("metric")
+    mcfg: Dict[str, Any] = _mcfg if isinstance(_mcfg, dict) else {}
+    direction = str(st.get("direction") or mcfg.get("direction") or "minimize").lower()
+    maximize = direction == "maximize"
+
+    counts: Dict[str, int] = {k: 0 for k in _COUNTED_ROUND_STATUSES}
+    round_cnt = 0
+    best_metric: Optional[float] = None
+    best_round: Optional[int] = None
+    has_baseline_rows = any(r.get("type") == "baseline" for r in led)
+    if has_baseline_rows:
+        round_cnt += 1
+        sm_f = _as_finite_float(st.get("start_mean"))
+        if sm_f is not None:
+            best_metric = sm_f
+            best_round = 0
+
+    max_it = 0
+    for row in led:
+        rtype = str(row.get("type") or "")
+        if rtype == "iteration" or (rtype == "" and row.get("iter") is not None):
+            round_cnt += 1
+            try:
+                it_n = int(row.get("iter") or round_cnt)
+            except (TypeError, ValueError):
+                it_n = round_cnt
+            max_it = max(max_it, it_n)
+            cst = _normalize_round_status(
+                row.get("status"),
+                why=str(row.get("why") or ""),
+                guard_denials=int(row.get("guard_denials") or 0),
+                row_type="iteration",
+            )
+            if cst in counts:
+                counts[cst] += 1
+            mv: Optional[float] = None
+            for k in ("metric_value", "mean", "score"):
+                if _is_finite_num(row.get(k)):
+                    mv = float(row[k])
+                    break
+            if mv is None and isinstance(row.get("scores"), dict):
+                vals = [float(v) for v in row["scores"].values() if _is_finite_num(v)]
+                if vals:
+                    mv = sum(vals) / float(len(vals))
+            if cst == "keep" and mv is not None:
+                if best_metric is None or (maximize and mv > best_metric) or ((not maximize) and mv < best_metric):
+                    best_metric = round(mv, 6)
+                    best_round = it_n
+        elif rtype == "confirm":
+            round_cnt += 1
+            cst = _normalize_round_status(row.get("status"), why=str(row.get("why") or ""), row_type="confirm")
+            if cst in counts:
+                counts[cst] += 1
+            km_f = _as_finite_float(row.get("kept_mean"))
+            if cst == "confirmed" and km_f is not None:
+                if best_metric is None or (maximize and km_f > best_metric) or ((not maximize) and km_f < best_metric):
+                    best_metric = round(km_f, 6)
+                    best_round = max_it + 1
+
+    if best_metric is None:
+        base_obj = st.get("baseline")
+        bm_f = _as_finite_float(base_obj.get("mean") if isinstance(base_obj, dict) else st.get("start_mean"))
+        if bm_f is not None:
+            best_metric = round(bm_f, 6)
+
+    phase = str(st.get("active_phase") or "")
+    if not phase:
+        if (cdir / "stop.request").is_file():
+            phase = "stopping"
+        elif (cdir / "pause.request").is_file():
+            phase = "paused"
+        else:
+            phase = str(st.get("status") or ("iterating" if round_cnt > 0 else "idle"))
+
+    return {
+        "campaign": latest,
+        "campaigns": names,
+        "round_count": round_cnt,
+        "keep_count": counts["keep"],
+        "revert_count": counts["revert"],
+        "crash_count": counts["crash"],
+        "clone_skipped_count": counts["clone_skipped"],
+        "guard_blocked_count": counts["guard_blocked"],
+        "confirmed_count": counts["confirmed"],
+        "best_metric": best_metric,
+        "best_round": best_round,
+        "active_phase": phase,
+    }
+
+
+def collect_campaign_rounds(
+    root: Path,
+    *,
+    campaign: Optional[str] = None,
+    status: Optional[str] = None,
+    limit: int = 200,
+) -> Dict[str, Any]:
+    """Collect unified chronological Campaign Rounds Timeline merging ledger, traces, runs, guard.log & scrubbed diffs.
+
+    Strictly read-only (creates zero files on disk) and scrubbed via `_scrub` + `load_config_fast(root)`.
+    """
+    root_res = Path(root).resolve()
+    cfg = _load_config_fast(root_res)
+    scrub_fp = _scrub_config_fingerprint(cfg)
+    _mcfg = cfg.get("metric")
+    mcfg: Dict[str, Any] = _mcfg if isinstance(_mcfg, dict) else {}
+    cfg_m_name = str(mcfg.get("name") or "metric")
+    cfg_m_dir = str(mcfg.get("direction") or "minimize").lower()
+
+    campaigns, cdir_map, latest_camp = _discover_campaign_dirs(root_res)
+    eff_limit = max(1, min(500, int(limit)))
+
+    selected_campaign: Optional[str] = None
+    if campaign is not None and str(campaign).strip():
+        req_name, req_err = _validate_campaign_name_param(str(campaign))
+        if not req_err and req_name and req_name in cdir_map:
+            selected_campaign = req_name
+    elif latest_camp and latest_camp in cdir_map:
+        selected_campaign = latest_camp
+
+    if not selected_campaign or selected_campaign not in cdir_map:
+        return _scrub_obj(
+            {
+                "ok": True,
+                "campaigns": campaigns,
+                "selected_campaign": None,
+                "summary": _empty_rounds_summary(
+                    campaign=None,
+                    metric_name=cfg_m_name,
+                    direction=cfg_m_dir,
+                ),
+                "rounds": [],
+                "total_rounds": 0,
+            },
+            cfg,
+            redact_paths=True,
+        )
+
+    cdir = cdir_map[selected_campaign]
+    st = _safe_read_json_under(cdir, cdir / "state.json", root_res, cfg) or {}
+    led = _read_jsonl_safe(cdir / "ledger.jsonl", base_dir=cdir, root=root_res, cfg=cfg)
+
+    m_name = str(st.get("metric_name") or cfg_m_name or "metric")
+    direction = str(st.get("direction") or cfg_m_dir or "minimize").lower()
+    maximize = direction == "maximize"
+    topology = str(
+        st.get("topology")
+        or (
+            "tree"
+            if (cdir / "uct_tree.json").is_file()
+            else ("map-elites" if (cdir / "map_elites.json").is_file() else "linear")
+        )
+    )
+    default_agent = str(st.get("agent") or "").strip() or None
+    default_model = str(st.get("model") or "").strip() or None
+    base_commit_full = str(st.get("base_commit") or "").strip() or None
+
+    # Gather explicit run IDs referenced anywhere in ledger so direct lookups never miss
+    explicit_rids: List[str] = []
+    for row in led:
+        for rk in ("runs", "run_ids"):
+            rv = row.get(rk)
+            if isinstance(rv, list):
+                for item in rv:
+                    if isinstance(item, str) and item.strip():
+                        explicit_rids.append(item.strip())
+        for rk in ("run", "run_id"):
+            rv = row.get(rk)
+            if isinstance(rv, str) and rv.strip():
+                explicit_rids.append(rv.strip())
+    base_state_obj = st.get("baseline")
+    if isinstance(base_state_obj, dict) and isinstance(base_state_obj.get("run"), str):
+        explicit_rids.append(base_state_obj["run"].strip())
+
+    runs_idx = _index_runs_for_rounds(root_res, cfg, m_name, explicit_rids)
+    traces_by_iter, traces_by_commit = _index_campaign_traces(root_res, cfg, selected_campaign)
+    guard_all = _load_guard_events_for_rounds(root_res, cfg)
+
+    # Index pathology alerts per run_id (strictly read-only)
+    alerts_by_run: Dict[str, List[str]] = {}
+    try:
+        alerts_res = scan_alerts(root_res, cfg, verify_checkpoints=False)
+        for al in alerts_res.get("alerts") or []:
+            if not isinstance(al, dict):
+                continue
+            al_rid = al.get("run_id")
+            al_code = str(al.get("code") or "").strip()
+            if al_rid and al_code:
+                bucket = alerts_by_run.setdefault(str(al_rid), [])
+                if al_code not in bucket:
+                    bucket.append(al_code)
+    except Exception:  # noqa: BLE001
+        pass
+    for rid_k, rinfo in runs_idx.items():
+        for code in rinfo.get("alerts") or []:
+            bucket = alerts_by_run.setdefault(rid_k, [])
+            if code not in bucket:
+                bucket.append(code)
+
+    # Partition ledger rows into baseline, iteration, and confirm entries
+    baseline_rows: List[Dict[str, Any]] = []
+    iter_rows: List[Dict[str, Any]] = []
+    confirm_rows: List[Dict[str, Any]] = []
+    for row in led:
+        rtype = str(row.get("type") or "").strip().lower()
+        if rtype == "baseline":
+            baseline_rows.append(row)
+        elif rtype == "confirm":
+            confirm_rows.append(row)
+        elif rtype == "iteration" or (rtype == "" and row.get("iter") is not None):
+            iter_rows.append(row)
+
+    # Raw chronological candidate tuples: (iter_num, row_type, raw_row_dict)
+    raw_entries: List[Tuple[int, str, Dict[str, Any]]] = []
+    if baseline_rows:
+        b_runs: List[str] = []
+        b_scores: Dict[str, float] = {}
+        b_ts_list: List[float] = []
+        b_whys: List[str] = []
+        b_status = "baseline"
+        for br in baseline_rows:
+            rid_b = br.get("run") or br.get("run_id")
+            if isinstance(rid_b, str) and rid_b.strip() and rid_b.strip() not in b_runs:
+                b_runs.append(rid_b.strip())
+            if isinstance(br.get("runs"), list):
+                for rr in br["runs"]:
+                    if isinstance(rr, str) and rr.strip() and rr.strip() not in b_runs:
+                        b_runs.append(rr.strip())
+            if _is_finite_num(br.get("score")):
+                b_scores[str(br.get("seed") if br.get("seed") is not None else len(b_scores))] = float(br["score"])
+            bt = _parse_ts_epoch(br.get("ts") or br.get("ended_at") or br.get("at"))
+            if bt is not None:
+                b_ts_list.append(bt)
+            if br.get("why"):
+                b_whys.append(str(br["why"]))
+            if str(br.get("status") or "").lower() in ("failed", "crash", "error"):
+                b_status = "crash"
+        b_mean: Optional[float] = None
+        if b_scores:
+            b_mean = sum(b_scores.values()) / float(len(b_scores))
+        elif _is_finite_num(st.get("start_mean")):
+            b_mean = float(st["start_mean"])
+        raw_entries.append((
+            0,
+            "baseline",
+            {
+                "iter": 0,
+                "status": b_status,
+                "title": "Baseline evaluation",
+                "hypothesis": "Initial baseline measurement on seed panel",
+                "why": "; ".join(b_whys)[:400],
+                "commit": base_commit_full,
+                "base": None,
+                "runs": b_runs,
+                "mean": b_mean,
+                "scores": b_scores,
+                "delta": 0.0,
+                "started_ts": min(b_ts_list) if b_ts_list else None,
+                "ended_ts": max(b_ts_list) if b_ts_list else None,
+            },
+        ))
+
+    max_iter_seen = 0
+    for seq_idx, irow in enumerate(iter_rows, start=1):
+        raw_it_val = irow.get("iter")
+        if raw_it_val is None or isinstance(raw_it_val, bool):
+            it_n = seq_idx
+        else:
+            try:
+                it_n = int(raw_it_val)
+            except (TypeError, ValueError):
+                it_n = seq_idx
+        max_iter_seen = max(max_iter_seen, it_n)
+        raw_entries.append((it_n, "iteration", irow))
+
+    for c_idx, crow in enumerate(confirm_rows, start=1):
+        c_it = max_iter_seen + c_idx
+        raw_entries.append((c_it, "confirm", crow))
+
+    # If ledger had no rows yet but state.json already captured baseline, show baseline round #0
+    bm_f0 = _as_finite_float(st.get("start_mean"))
+    if bm_f0 is None and isinstance(base_state_obj, dict):
+        bm_f0 = _as_finite_float(base_state_obj.get("mean"))
+    if not raw_entries and bm_f0 is not None:
+        b_run_s = [str(base_state_obj["run"])] if (isinstance(base_state_obj, dict) and base_state_obj.get("run")) else []
+        raw_entries.append((
+            0,
+            "baseline",
+            {
+                "iter": 0,
+                "status": "baseline",
+                "title": "Baseline evaluation",
+                "hypothesis": "Initial baseline measurement",
+                "commit": base_commit_full,
+                "runs": b_run_s,
+                "mean": bm_f0,
+                "delta": 0.0,
+                "ts": st.get("created") or st.get("updated"),
+            },
+        ))
+
+    raw_entries.sort(key=lambda item: item[0])
+
+    # Build chronological rounds with running baseline, best_so_far, parent_round & guard-event matching
+    rounds_full: List[Dict[str, Any]] = []
+    round_diff_inputs: List[Dict[str, Optional[str]]] = []
+    commit_to_round: Dict[str, str] = {}
+    if base_commit_full:
+        commit_to_round[base_commit_full] = "round-000"
+        commit_to_round[base_commit_full[:10]] = "round-000"
+
+    running_baseline: Optional[float] = float(st["start_mean"]) if _is_finite_num(st.get("start_mean")) else None
+    running_best: Optional[float] = running_baseline
+    best_round_num: Optional[int] = 0 if (running_best is not None and baseline_rows) else None
+    prev_ended_ts: Optional[float] = _parse_ts_epoch(st.get("created") or st.get("started_at"))
+    matched_guard_indices: Set[int] = set()
+    all_seen_run_ids: Set[str] = set()
+
+    for it_num, rtype, row in raw_entries:
+        round_id = str(row.get("round_id") or f"round-{it_num:03d}")
+        commit_full = str(row.get("commit") or "").strip() or None
+        base_full = str(row.get("base") or row.get("parent_commit") or "").strip() or None
+        if rtype == "confirm" and base_full is None:
+            base_full = base_commit_full
+        commit_short = commit_full[:10] if commit_full else None
+        base_short = base_full[:10] if base_full else None
+
+        trace_rec = traces_by_iter.get(it_num)
+        if trace_rec is None and commit_full:
+            trace_rec = traces_by_commit.get(commit_full) or traces_by_commit.get(commit_full[:10])
+
+        # Resolve matched run_ids from ledger + runs/<id>/manifest.json
+        rids_ordered: List[str] = []
+
+        def _add_rid(cand_r: Any, target_list: List[str] = rids_ordered) -> None:
+            if not isinstance(cand_r, str):
+                return
+            cleaned_r, cerr = _validate_run_id_param(cand_r)
+            if cerr or not cleaned_r:
+                return
+            if cleaned_r not in target_list:
+                target_list.append(cleaned_r)
+
+        for rk in ("runs", "run_ids"):
+            rv = row.get(rk)
+            if isinstance(rv, list):
+                for x in rv:
+                    _add_rid(x)
+        for rk in ("run", "run_id"):
+            _add_rid(row.get(rk))
+
+        # Auto-discover runs linked by manifest campaign+iter or unique commit SHA
+        for rid_k, rinfo in runs_idx.items():
+            if rid_k in rids_ordered:
+                continue
+            if rinfo.get("campaign") == selected_campaign and rinfo.get("iter") == it_num:
+                _add_rid(rid_k)
+            elif (
+                not rids_ordered
+                and commit_full
+                and len(commit_full) >= 7
+                and rinfo.get("commit")
+                and (rinfo["commit"] == commit_full or str(rinfo["commit"]).startswith(commit_full[:10]))
+                and rinfo.get("campaign") in (None, selected_campaign)
+                and rid_k not in all_seen_run_ids
+            ):
+                _add_rid(rid_k)
+
+        for rid_k in rids_ordered:
+            all_seen_run_ids.add(rid_k)
+
+        matched_runs = [runs_idx[rid_k] for rid_k in rids_ordered if rid_k in runs_idx]
+
+        # Determine timestamps [started_ts, ended_ts] and duration_s
+        ended_ts = _parse_ts_epoch(
+            row.get("ended_ts") or row.get("ended_at") or row.get("end_ts") or row.get("end_at") or row.get("ts")
+        )
+        started_ts = _parse_ts_epoch(
+            row.get("started_ts") or row.get("started_at") or row.get("start_ts") or row.get("start_at")
+        )
+        run_starts = [r["started_ts"] for r in matched_runs if r.get("started_ts") is not None]
+        run_ends = [r["ended_ts"] for r in matched_runs if r.get("ended_ts") is not None]
+        if started_ts is None and run_starts:
+            started_ts = min(run_starts)
+        if ended_ts is None and run_ends:
+            ended_ts = max(run_ends)
+        if ended_ts is None and trace_rec is not None:
+            ended_ts = _parse_ts_epoch(trace_rec.get("ts"))
+
+        dur_s: Optional[float] = None
+        for dk in ("duration_s", "elapsed_s"):
+            if _is_finite_num(row.get(dk)) and float(row[dk]) >= 0.0:
+                dur_s = round(float(row[dk]), 2)
+                break
+        if dur_s is None and started_ts is not None and ended_ts is not None and ended_ts >= started_ts:
+            dur_s = round(ended_ts - started_ts, 2)
+        if dur_s is None:
+            run_durs = [float(r["duration_s"]) for r in matched_runs if _is_finite_num(r.get("duration_s"))]
+            if run_durs:
+                dur_s = round(sum(run_durs), 2)
+
+        if started_ts is None and ended_ts is not None:
+            if dur_s is not None and dur_s > 0.0:
+                started_ts = ended_ts - dur_s
+            elif prev_ended_ts is not None and prev_ended_ts <= ended_ts:
+                started_ts = prev_ended_ts
+            else:
+                started_ts = ended_ts
+        if ended_ts is None and started_ts is not None:
+            ended_ts = started_ts + (dur_s or 0.0)
+        if ended_ts is not None:
+            prev_ended_ts = ended_ts
+
+        # Match `.claude/state/guard.log` events occurring during `[started_ts, ended_ts]`
+        round_guard_events: List[Dict[str, Any]] = []
+        raw_embedded_ge = row.get("guard_events")
+        if isinstance(raw_embedded_ge, list):
+            for g in raw_embedded_ge[:50]:
+                if isinstance(g, dict):
+                    raw_rids_g = g.get("rule_ids")
+                    rids_g: List[Any] = raw_rids_g if isinstance(raw_rids_g, list) else ([g["rule_id"]] if g.get("rule_id") else [])
+                    round_guard_events.append({
+                        "ts": str(g.get("ts") or ""),
+                        "decision": str(g.get("decision") or "unknown").lower(),
+                        "rule_ids": [_scrub_text(str(x), cfg, redact_paths=True)[:64] for x in rids_g[:12] if x],
+                        "tool": _scrub_text(str(g.get("tool") or ""), cfg, redact_paths=True)[:80],
+                        "reason": _scrub_text(str(g.get("reason") or ""), cfg, redact_paths=True)[:240],
+                    })
+                elif isinstance(g, str) and g.strip():
+                    round_guard_events.append({
+                        "ts": "",
+                        "decision": "deny",
+                        "rule_ids": [_scrub_text(g.strip(), cfg, redact_paths=True)[:64]],
+                        "tool": "",
+                        "reason": "",
+                    })
+
+        for ge_idx, ge in enumerate(guard_all):
+            if ge_idx in matched_guard_indices:
+                continue
+            if ge.get("campaign") and ge["campaign"] != selected_campaign:
+                continue
+            matched_ge = False
+            if ge.get("round_id") and ge["round_id"] == round_id:
+                matched_ge = True
+            elif ge.get("iter") is not None and ge["iter"] == it_num and ge.get("campaign") == selected_campaign:
+                matched_ge = True
+            elif ge.get("ts_epoch") is not None and started_ts is not None and ended_ts is not None:
+                lo_t = min(started_ts, ended_ts)
+                hi_t = max(started_ts, ended_ts)
+                if lo_t <= float(ge["ts_epoch"]) <= hi_t:
+                    matched_ge = True
+            if matched_ge:
+                matched_guard_indices.add(ge_idx)
+                round_guard_events.append({
+                    "ts": ge["ts"],
+                    "decision": ge["decision"],
+                    "rule_ids": list(ge["rule_ids"]),
+                    "tool": ge["tool"],
+                    "reason": ge["reason"],
+                })
+                if len(round_guard_events) >= 50:
+                    break
+
+        why_raw = str(row.get("why") or "").strip()
+        status_norm = _normalize_round_status(
+            row.get("status"),
+            why=why_raw,
+            guard_denials=int(row.get("guard_denials") or 0),
+            guard_events=round_guard_events,
+            row_type=rtype,
+        )
+
+        # Metric value, verified_source, baseline_value, delta, best_so_far
+        eval_vals = [float(r["eval_metric"]) for r in matched_runs if _is_finite_num(r.get("eval_metric"))]
+        trainer_vals = [float(r["trainer_metric"]) for r in matched_runs if _is_finite_num(r.get("trainer_metric"))]
+        has_eval_score = any(bool(r.get("has_score")) for r in matched_runs)
+        has_trainer_res = any(bool(r.get("has_result")) for r in matched_runs)
+
+        metric_val: Optional[float] = None
+        for mk in ("metric_value", "mean", "kept_mean", "score"):
+            if _is_finite_num(row.get(mk)):
+                metric_val = round(float(row[mk]), 6)
+                break
+        if metric_val is None and isinstance(row.get("scores"), dict):
+            sc_dict_vals = [float(v) for v in row["scores"].values() if _is_finite_num(v)]
+            if sc_dict_vals:
+                metric_val = round(sum(sc_dict_vals) / float(len(sc_dict_vals)), 6)
+        if metric_val is None and eval_vals:
+            metric_val = round(sum(eval_vals) / float(len(eval_vals)), 6)
+        if metric_val is None and trainer_vals:
+            metric_val = round(sum(trainer_vals) / float(len(trainer_vals)), 6)
+        if metric_val is None and trace_rec is not None and _is_finite_num(trace_rec.get("score")):
+            metric_val = round(float(trace_rec["score"]), 6)
+
+        explicit_vsrc = str(row.get("verified_source") or "").strip().lower()
+        if has_eval_score or explicit_vsrc == "evaluator" or row.get("independently_scored") is True:
+            verified_source = "evaluator"
+        elif explicit_vsrc == "trainer" or has_trainer_res:
+            verified_source = "trainer"
+        elif metric_val is not None:
+            verified_source = "evaluator" if isinstance(row.get("scores"), dict) and bool(row.get("scores")) else "trainer"
+        else:
+            verified_source = "unknown"
+
+        baseline_val: Optional[float] = None
+        for bk in ("baseline_value", "start_mean"):
+            if _is_finite_num(row.get(bk)):
+                baseline_val = round(float(row[bk]), 6)
+                break
+        if baseline_val is None:
+            baseline_val = round(running_baseline, 6) if running_baseline is not None else None
+
+        delta_val: Optional[float] = None
+        if _is_finite_num(row.get("delta")):
+            delta_val = round(float(row["delta"]), 6)
+        elif trace_rec is not None and _is_finite_num(trace_rec.get("delta")):
+            delta_val = round(float(trace_rec["delta"]), 6)
+        elif metric_val is not None and baseline_val is not None:
+            delta_val = round(metric_val - baseline_val, 6)
+
+        if status_norm == "baseline" and metric_val is not None:
+            if running_baseline is None:
+                running_baseline = metric_val
+            if running_best is None:
+                running_best = metric_val
+                best_round_num = it_num
+        elif status_norm in ("keep", "confirmed") and metric_val is not None:
+            running_baseline = metric_val
+            if (
+                running_best is None
+                or (maximize and metric_val > running_best)
+                or ((not maximize) and metric_val < running_best)
+            ):
+                running_best = metric_val
+                best_round_num = it_num
+        best_so_far = round(running_best, 6) if running_best is not None else None
+
+        # Statistical & search metadata
+        p_value: Optional[float] = None
+        for p_cand in (
+            row.get("p_value"),
+            row["stats"].get("p_value") if isinstance(row.get("stats"), dict) else None,
+            row["decision"].get("p_value") if isinstance(row.get("decision"), dict) else None,
+            row["e_value"].get("p_value") if isinstance(row.get("e_value"), dict) else None,
+        ):
+            p_f = _as_finite_float(p_cand)
+            if p_f is not None:
+                p_value = round(p_f, 6)
+                break
+
+        e_value: Optional[float] = None
+        raw_ev = row.get("e_value")
+        if isinstance(raw_ev, dict):
+            ev_f = _as_finite_float(raw_ev.get("e_value"))
+            if ev_f is not None:
+                e_value = round(ev_f, 4)
+        else:
+            ev_f = _as_finite_float(raw_ev)
+            if ev_f is not None:
+                e_value = round(ev_f, 4)
+
+        parsimony_verdict: Optional[str] = None
+        if isinstance(row.get("parsimony_verdict"), str) and row["parsimony_verdict"].strip():
+            parsimony_verdict = _scrub_text(row["parsimony_verdict"].strip(), cfg, redact_paths=True)[:120]
+        elif isinstance(row.get("parsimony"), dict):
+            pv = row["parsimony"].get("decision") or row["parsimony"].get("verdict")
+            if pv:
+                parsimony_verdict = _scrub_text(str(pv).strip(), cfg, redact_paths=True)[:120]
+        elif isinstance(row.get("parsimony"), str) and row["parsimony"].strip():
+            parsimony_verdict = _scrub_text(row["parsimony"].strip(), cfg, redact_paths=True)[:120]
+
+        agent_val = str(row.get("routed_agent") or row.get("agent") or default_agent or "").strip() or None
+        model_val = str(row.get("routed_model") or row.get("model") or default_model or "").strip() or None
+        strategy_arm = (
+            str(
+                row.get("strategy_arm")
+                or row.get("meta_strategy")
+                or row.get("ada_strategy")
+                or row.get("tree_action")
+                or ""
+            ).strip()
+            or None
+        )
+
+        raw_mcgs = row.get("mcgs_parents") if row.get("mcgs_parents") is not None else row.get("mcgs_parent_ids")
+        mcgs_parents: List[str] = []
+        if isinstance(raw_mcgs, list):
+            for mp in raw_mcgs[:12]:
+                mps = str(mp or "").strip()
+                if mps:
+                    mcgs_parents.append(_scrub_text(mps, cfg, redact_paths=True)[:80])
+
+        self_challenge_verdict: Optional[str] = None
+        if isinstance(row.get("self_challenge_verdict"), str) and row["self_challenge_verdict"].strip():
+            self_challenge_verdict = _scrub_text(row["self_challenge_verdict"].strip(), cfg, redact_paths=True)[:200]
+        elif isinstance(row.get("self_challenge"), dict):
+            sc_obj = row["self_challenge"]
+            scv = sc_obj.get("verdict") or sc_obj.get("reason") or ("triggered" if sc_obj.get("triggered") else None)
+            if scv:
+                self_challenge_verdict = _scrub_text(str(scv).strip(), cfg, redact_paths=True)[:200]
+        elif isinstance(row.get("self_challenge"), str) and row["self_challenge"].strip():
+            self_challenge_verdict = _scrub_text(row["self_challenge"].strip(), cfg, redact_paths=True)[:200]
+
+        usd_val: Optional[float] = round(float(row["usd"]), 6) if _is_finite_num(row.get("usd")) else None
+        tok_val: Optional[int] = None
+        if _is_finite_num(row.get("tokens")):
+            tok_val = int(row["tokens"])
+
+        # Pathology alerts for this round's runs
+        pathology_alerts: List[str] = []
+        raw_row_al = row.get("pathology_alerts")
+        if isinstance(raw_row_al, list):
+            for al_item in raw_row_al[:20]:
+                al_s = _scrub_text(str(al_item or "").strip(), cfg, redact_paths=True)[:64]
+                if al_s and al_s not in pathology_alerts:
+                    pathology_alerts.append(al_s)
+        for rid_k in rids_ordered:
+            for code in alerts_by_run.get(rid_k) or []:
+                al_s = _scrub_text(str(code).strip(), cfg, redact_paths=True)[:64]
+                if al_s and al_s not in pathology_alerts:
+                    pathology_alerts.append(al_s)
+
+        # Parent round tracking
+        parent_round: Optional[str] = None
+        if isinstance(row.get("parent_round"), str) and row["parent_round"].strip():
+            parent_round = str(row["parent_round"]).strip()[:64]
+        elif base_full and base_full in commit_to_round:
+            parent_round = commit_to_round[base_full]
+        elif base_short and base_short in commit_to_round:
+            parent_round = commit_to_round[base_short]
+
+        if status_norm in ("baseline", "keep") and commit_full:
+            commit_to_round[commit_full] = round_id
+            commit_to_round[commit_full[:10]] = round_id
+
+        title_raw = str(row.get("title") or (trace_rec.get("title") if trace_rec else "") or "").strip()
+        if not title_raw:
+            title_raw = "Fresh-seed Confirmation" if rtype == "confirm" else (
+                "Baseline evaluation" if rtype == "baseline" else f"Round #{it_num}"
+            )
+        hyp_raw = str(
+            row.get("hypothesis")
+            or (trace_rec.get("hypothesis") if trace_rec else "")
+            or why_raw
+            or title_raw
+        ).strip()
+
+        started_at_str = (
+            str(row.get("started_at")) if isinstance(row.get("started_at"), str) and row["started_at"].strip() else _epoch_to_iso(started_ts)
+        )
+        ended_at_str = (
+            str(row.get("ended_at") or row.get("ts"))
+            if isinstance(row.get("ended_at") or row.get("ts"), str) and str(row.get("ended_at") or row.get("ts")).strip()
+            else _epoch_to_iso(ended_ts)
+        )
+
+        # Collect optional iter-NNN/diff.patch fallback path safely
+        iter_patch_txt: Optional[str] = None
+        if rtype == "iteration":
+            p_cand_file = cdir / f"iter-{it_num:03d}" / "diff.patch"
+            iter_patch_txt = _safe_read_text_under(cdir, p_cand_file, root_res, cfg, max_bytes=64 * 1024)
+
+        rounds_full.append({
+            "iter": it_num,
+            "round_id": round_id,
+            "status": status_norm,
+            "title": _scrub_text(title_raw, cfg, redact_paths=True)[:300],
+            "hypothesis": _scrub_text(hyp_raw, cfg, redact_paths=True)[:1000],
+            "why": _scrub_text(why_raw, cfg, redact_paths=True)[:500],
+            "commit": commit_short,
+            "base": base_short,
+            "parent_round": parent_round,
+            "run_ids": rids_ordered,
+            "metric_value": metric_val,
+            "baseline_value": baseline_val,
+            "delta": delta_val,
+            "best_so_far": best_so_far,
+            "verified_source": verified_source,
+            "p_value": p_value,
+            "e_value": e_value,
+            "parsimony_verdict": parsimony_verdict,
+            "agent": _scrub_text(agent_val, cfg, redact_paths=True)[:120] if agent_val else None,
+            "model": _scrub_text(model_val, cfg, redact_paths=True)[:120] if model_val else None,
+            "strategy_arm": _scrub_text(strategy_arm, cfg, redact_paths=True)[:120] if strategy_arm else None,
+            "mcgs_parents": mcgs_parents,
+            "self_challenge_verdict": self_challenge_verdict,
+            "usd": usd_val,
+            "tokens": tok_val,
+            "duration_s": dur_s,
+            "started_at": started_at_str,
+            "ended_at": ended_at_str,
+            "guard_events": round_guard_events,
+            "pathology_alerts": pathology_alerts,
+            "diff_preview": None,
+        })
+        round_diff_inputs.append({
+            "base_full": base_full,
+            "commit_full": commit_full,
+            "trace_diff": trace_rec.get("diff") if isinstance(trace_rec, dict) else None,
+            "iter_patch": iter_patch_txt,
+        })
+
+    # Compute campaign progress summary across ALL rounds before filtering
+    counts: Dict[str, int] = {k: 0 for k in _COUNTED_ROUND_STATUSES}
+    sum_usd = 0.0
+    sum_tokens = 0
+    sum_dur = 0.0
+    for r in rounds_full:
+        st_k = str(r.get("status") or "unknown")
+        if st_k in counts:
+            counts[st_k] += 1
+        if _is_finite_num(r.get("usd")):
+            sum_usd += float(r["usd"])
+        if isinstance(r.get("tokens"), int):
+            sum_tokens += int(r["tokens"])
+        if _is_finite_num(r.get("duration_s")):
+            sum_dur += float(r["duration_s"])
+
+    _ctrs = st.get("counters")
+    ctrs: Dict[str, Any] = _ctrs if isinstance(_ctrs, dict) else {}
+    _lims = st.get("limits")
+    lims: Dict[str, Any] = _lims if isinstance(_lims, dict) else {}
+
+    total_usd = round(max(sum_usd, float(ctrs.get("usd") or 0.0)), 4)
+    total_tokens = max(sum_tokens, int(ctrs.get("tokens") or 0))
+    total_dur = round(max(sum_dur, float(ctrs.get("elapsed_s") or 0.0)), 2)
+
+    current_round = max((int(r["iter"]) for r in rounds_full), default=int(st.get("iteration") or 0))
+    max_runs_raw = lims.get("max_runs") if lims.get("max_runs") is not None else (
+        lims.get("runs") if lims.get("runs") is not None else st.get("max_runs")
+    )
+    max_runs: Optional[int] = None
+    if max_runs_raw is not None and not isinstance(max_runs_raw, bool):
+        try:
+            mr_i = int(max_runs_raw)
+            if mr_i > 0:
+                max_runs = mr_i
+        except (TypeError, ValueError):
+            max_runs = None
+
+    runs_used_cnt = int(ctrs.get("runs") or 0)
+    if runs_used_cnt <= 0:
+        runs_used_cnt = len(all_seen_run_ids) if all_seen_run_ids else sum(1 for r in rounds_full if r["status"] != "baseline")
+    progress_pct: Optional[float] = None
+    if max_runs is not None and max_runs > 0:
+        progress_pct = min(100.0, round((float(runs_used_cnt) / float(max_runs)) * 100.0, 1))
+    else:
+        max_it_raw = lims.get("max_iterations") or lims.get("max_rounds") or lims.get("iterations")
+        if max_it_raw is not None and not isinstance(max_it_raw, bool):
+            try:
+                mi_i = int(max_it_raw)
+                if mi_i > 0:
+                    progress_pct = min(100.0, round((float(current_round) / float(mi_i)) * 100.0, 1))
+            except (TypeError, ValueError):
+                pass
+        elif str(st.get("status") or "").lower() in ("done", "completed", "finished", "stopped", "confirmed"):
+            progress_pct = 100.0
+
+    best_metric: Optional[float] = round(running_best, 6) if running_best is not None else None
+    if best_metric is None:
+        bm_s_f = _as_finite_float(base_state_obj.get("mean") if isinstance(base_state_obj, dict) else st.get("start_mean"))
+        if bm_s_f is not None:
+            best_metric = round(bm_s_f, 6)
+
+    active_phase = str(st.get("active_phase") or "").strip()
+    if not active_phase:
+        if (cdir / "stop.request").is_file():
+            active_phase = "stopping"
+        elif (cdir / "pause.request").is_file():
+            active_phase = "paused"
+        else:
+            st_str = str(st.get("status") or "").strip().lower()
+            if st_str in ("done", "completed", "finished"):
+                active_phase = "confirmed" if counts["confirmed"] > 0 else "completed"
+            elif st_str in ("running", "active"):
+                active_phase = "iterating" if current_round > 0 else "baseline"
+            elif st_str:
+                active_phase = st_str
+            else:
+                active_phase = "completed" if rounds_full else "idle"
+
+    summary = {
+        "campaign": selected_campaign,
+        "topology": topology,
+        "metric_name": m_name,
+        "direction": direction,
+        "current_round": current_round,
+        "max_runs": max_runs,
+        "progress_pct": progress_pct,
+        "best_metric": best_metric,
+        "best_round": best_round_num,
+        "counts": counts,
+        "total_usd": total_usd,
+        "total_tokens": total_tokens,
+        "total_duration_s": total_dur,
+        "active_phase": active_phase,
+    }
+
+    # Optional status filter + limit cap (1 <= limit <= 500)
+    status_filter: Optional[str] = None
+    if status is not None and str(status).strip():
+        s_clean = str(status).strip().lower()
+        if s_clean != "all":
+            status_filter = _normalize_round_status(s_clean) if s_clean not in _COUNTED_ROUND_STATUSES and s_clean not in ("baseline", "unknown") else s_clean
+
+    indexed_pairs = list(zip(rounds_full, round_diff_inputs))
+    if status_filter is not None:
+        indexed_pairs = [(r, di) for r, di in indexed_pairs if r["status"] == status_filter]
+    total_rounds = len(indexed_pairs)
+    selected_pairs = indexed_pairs[:eff_limit]
+
+    # Populate bounded scrubbed `diff_preview` for the returned rounds
+    rounds_out: List[Dict[str, Any]] = []
+    for r, di in selected_pairs:
+        r["diff_preview"] = _compute_round_diff_preview(
+            root_res,
+            cfg,
+            scrub_fp,
+            base_sha=di["base_full"],
+            commit_sha=di["commit_full"],
+            trace_diff=di["trace_diff"],
+            iter_diff_patch=di["iter_patch"],
+        )
+        rounds_out.append(r)
+
+    payload = {
+        "ok": True,
+        "campaigns": campaigns,
+        "selected_campaign": selected_campaign,
+        "summary": summary,
+        "rounds": rounds_out,
+        "total_rounds": total_rounds,
+    }
+    return _scrub_obj(payload, cfg, redact_paths=True)
 
 
 # ------------------------------------------------------------------ Cockpit Read-Only Detail / Compare / Traces / Compliance / Radar
@@ -2548,6 +4015,7 @@ def export_static_html(root: Path, out_path: Path) -> Dict[str, Any]:
         "state": _scrub_obj(collect_dashboard_state(root), cfg, redact_paths=False),
         "runs": _scrub_obj(runs_payload, cfg, redact_paths=False),
         "lineage": _scrub_obj(collect_lineage_payload(root), cfg, redact_paths=False),
+        "rounds": collect_campaign_rounds(root),
         "compliance": _scrub_obj(collect_compliance_payload(root), cfg, redact_paths=False),
         "radar": _scrub_obj(collect_radar_payload(root), cfg, redact_paths=False),
         "models": _scrub_obj(collect_models_payload(root), cfg, redact_paths=False),
@@ -2600,6 +4068,7 @@ def export_static_site(
         "state": _scrub_obj(collect_dashboard_state(root), cfg, redact_paths=False),
         "runs": _scrub_obj(runs_payload, cfg, redact_paths=False),
         "lineage": _scrub_obj(collect_lineage_payload(root), cfg, redact_paths=False),
+        "rounds": collect_campaign_rounds(root),
         "compliance": _scrub_obj(collect_compliance_payload(root), cfg, redact_paths=False),
         "radar": _scrub_obj(collect_radar_payload(root), cfg, redact_paths=False),
         "models": _scrub_obj(collect_models_payload(root), cfg, redact_paths=False),
@@ -3382,6 +4851,56 @@ class _DashboardHandler(BaseHTTPRequestHandler):
 
         if route == "/api/lineage":
             self._send_json(HTTPStatus.OK, collect_lineage_payload(root))
+            return
+
+        if route == "/api/rounds":
+            camp_raw = self._qs_first(qs, "campaign")
+            camp_clean: Optional[str] = None
+            if camp_raw is not None and str(camp_raw).strip():
+                camp_clean, cerr = _validate_campaign_name_param(camp_raw)
+                if cerr or not camp_clean:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": cerr or "Invalid campaign name"})
+                    return
+            st_val = self._qs_first(qs, "status")
+            lim_raw = self._qs_first(qs, "limit")
+            lim_val = 200
+            if lim_raw is not None:
+                try:
+                    lim_val = int(lim_raw)
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid integer 'limit'"})
+                    return
+                if lim_val < 1:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'limit' must be >= 1"})
+                    return
+            self._send_json(
+                HTTPStatus.OK,
+                collect_campaign_rounds(root, campaign=camp_clean, status=st_val, limit=lim_val),
+            )
+            return
+
+        if route.startswith("/api/campaign/") and route.endswith("/rounds") and len(route) >= len("/api/campaign/") + len("/rounds"):
+            raw_camp = route[len("/api/campaign/") : -len("/rounds")]
+            camp_clean, cerr = _validate_campaign_name_param(raw_camp)
+            if cerr or not camp_clean:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": cerr or "Invalid campaign name"})
+                return
+            st_val = self._qs_first(qs, "status")
+            lim_raw = self._qs_first(qs, "limit")
+            lim_val = 200
+            if lim_raw is not None:
+                try:
+                    lim_val = int(lim_raw)
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid integer 'limit'"})
+                    return
+                if lim_val < 1:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'limit' must be >= 1"})
+                    return
+            self._send_json(
+                HTTPStatus.OK,
+                collect_campaign_rounds(root, campaign=camp_clean, status=st_val, limit=lim_val),
+            )
             return
 
         if route == "/api/diff":

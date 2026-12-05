@@ -988,6 +988,7 @@ def install(plan: Plan, a, agents, py: str, old: dict):
         ".claude/state/mirror-drift.json",
         ".claude/state/sweeps.sqlite*",
         ".claude/state/team_sync/**",
+        ".claude/state/pii_vault/**",
         ".claude/state/eval_quarantine.json",
         ".claude/nnharness_thin_pin.json",
         ".nnharness/cas/**",

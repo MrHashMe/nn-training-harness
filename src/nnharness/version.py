@@ -7,8 +7,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-VERSION = "6.0.3"
-SCHEMA_VERSION = 6
+VERSION = "7.0.0"
+SCHEMA_VERSION = 7
 MIN_PYTHON: Tuple[int, int] = (3, 8)
 
 # Agent host versions last checked against the harness hook contracts (drift canary baseline).
@@ -28,7 +28,7 @@ KNOWN_SCHEMAS: Dict[str, int] = {
     "expctl.integrity": 1,
     "expctl.plan": 1,
     "expctl.export": 1,
-    "nnloop.state": 6,
+    "nnloop.state": 7,
     "nnharness.vaccine": 1,
     "nnharness.trace": 1,
     "nnharness.cache_pacing": 1,
@@ -45,6 +45,17 @@ KNOWN_SCHEMAS: Dict[str, int] = {
     "nnharness.human_hint": 1,
     "nnharness.pinned_candidate": 1,
     "nnharness.signing": 1,
+    "nnharness.advisories": 1,
+    "nnharness.waivers": 1,
+    "nnharness.audit_stack": 1,
+    "nnharness.ckpt_audit": 1,
+    "nnharness.rollback_plan": 1,
+    "nnharness.mirror_drift": 1,
+    "nnharness.closure": 1,
+    "nnharness.eval_import": 1,
+    "nnharness.data_manifest": 1,
+    "nnharness.compliance_scorecard": 1,
+    "nnharness.capsule": 1,
 }
 
 

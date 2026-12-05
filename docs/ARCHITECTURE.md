@@ -1,12 +1,12 @@
-# How the kit works (`v6.0.0`)
+# How the kit works (`v7.0.0`)
 
 For an AI or a person who will read, change, or extend `nn-training-harness`. It describes the live
-`v6.0.0` architecture (`feat/v6-sota`, December 2026). Where this page and the code disagree, the
+`v7.0.0` architecture (`feat/v7-control-plane`, December 2026). Where this page and the code disagree, the
 code is right: correct the page in the same commit.
 
 To use the kit, read the [front page](../README.md) and the [guide](GUIDE.md). For threat-model
 boundaries read [SECURITY.md](SECURITY.md), for measured evidence read [EVIDENCE.md](EVIDENCE.md),
-for zero-edit wrappers and the 8 opt-in SOTA packs read [RECIPES.md](RECIPES.md), for prompt
+for zero-edit wrappers and the 9 opt-in SOTA packs read [RECIPES.md](RECIPES.md), for prompt
 engineering budgets read [PROMPT_PROOF_AUDIT.md](PROMPT_PROOF_AUDIT.md), and for maintainer gates
 read [MAINTAINER_GUIDE.md](dev/MAINTAINER_GUIDE.md). Historical pre-v2 notes live under
 `docs/upgrade/`.
@@ -50,22 +50,29 @@ gives coding agents (Claude Code, Codex, Cursor, or Gemini):
   (`PostStallBrancher`), per-worker isolated ephemeral `git worktree` `--gpus` (`GpuSlotPool`),
   human-only interactive steering (`pause.request`, `human_hints.jsonl`, `pinned_candidate.json`),
   constant-size 5K-char context + `DEAD_ENDS.md`, and cross-campaign `LessonStore`.
-- **Control Plane, Zero-Trust Signing & Verified Delivery**: `nn sign` (`nnharness.signing` zero-dep
-  OpenSSH Ed25519 keygen/sign/verify guarded by `G-SIGNING-KEY`), `nn alerts` (structured
-  NaN/divergence/throughput/stagnation/budget/val-budget/tamper alerts), `nn finalize` (fail-closed
-  trajectory verification, clean branch + `PR_SUMMARY.md` + optional Ed25519-signed `attestation.json`,
-  draft-only PR gated by `G-FINALIZE-PR`), strictly read-only `nn mcp` (8 JSON-RPC 2.0 stdio tools),
-  zero-dep `nn ui` (`127.0.0.1` read-only SSE + opt-in `--interactive` memory-only Bearer-token human
-  controls + offline `--export` HTML), `nnharness.notify` two-way HITL payloads (Generic/Slack/Discord/Telegram),
-  reusable GitHub Action `.github/actions/verify-ml-pr`, PyPI Trusted Publishing `.github/workflows/release.yml`,
-  and `.claude-plugin/` marketplace manifests.
+- **Control Plane, Enterprise OSPO Firewall, Telemetry & Compliance (`v7.0.0`)**:
+  `nn audit-stack` (`nnharness.audit_stack` offline CVE + 4-rule OSPO license firewall + SSRF URI gate +
+  human-only Ed25519-signed expiring waivers), `nn audit-ckpt` / `nn gc-checkpoints` (`nnharness.ckpt_guard`
+  pure-stdlib `pickletools` RCE scanner + safetensors header check + atomic SHA-256 GC), `nn mfu` /
+  `nn rollback` (`nnharness.telemetry` dense-peak MFU/HFU, Goodput, bottleneck classifier, grad-norm spike
+  K-step rollback + toxic-batch quarantine), `nn sync` (`nnharness.mirrors` WAL SQLite + crash-isolated
+  Trackio/MLflow mirrors + `--audit-drift` split-brain reconciliation), `nn closure` / `nn determinism-check`
+  (`nnharness.determinism`), `nn eval-import` / `nn rescore` (`nnharness.eval_bridge` Inspect AI / lm-eval /
+  Giskard v3), `nn scaling` (`nnharness.scaling` CompleteP / Dion3 / MuonH validator), `nn data-manifest` /
+  `nn capsule` (`nnharness.compliance` zero-PII salted Merkle manifests & signed ISO/IEC 42001 / OWASP AISVS /
+  HarnessRisk / RH-Detect audit capsules), `nn sign` (`nnharness.signing`), `nn alerts` (incl. `GRAD_NORM_SPIKE`,
+  `GOODPUT_COLLAPSE`, `GREY_FAILURE_HANG`, `SPLIT_BRAIN_DRIFT`), `nn finalize` (fail-closed on tamper,
+  failed/dev-fast/expired-waiver `audit-stack.json`, or broken chains), strictly read-only **12-tool**
+  `nn mcp` (adding `nn_audit_stack`, `nn_mfu_report`, `nn_capsule_status`), zero-dep `nn ui` (`127.0.0.1`
+  SSE + telemetry/OSPO/drift cards + opt-in `--interactive` human Bearer controls), reusable GitHub Action
+  `.github/actions/verify-ml-pr`, PyPI Trusted Publishing, and `.claude-plugin/` marketplace manifests.
 - **Remote & HPC Execution (`nnremote`)**: SSH, Hugging Face Jobs, and no-daemon **Slurm** HPC
   (`sbatch`/`squeue`/`scancel`/`sacct` with `--dependency=afterany` segment chaining) under a shared
   cross-worktree spending cap (`<git-common-dir>/nn-training-remote-ledger.jsonl`), idempotent
   settlement, and `dry-run` pre-upload secret scanning.
-- **Opt-In Isolated `uv` SOTA ML & Interop Packs (`recipes/`)**: 8 framework-specific packs (incl.
-  bidirectional Harbor / Terminal-Bench `recipes/harbor/`) plus pure-stdlib `tools/sync_trackio.py`
-  SQLite metric warehouse, keeping core 100% **Python 3.8+ standard library only**.
+- **Opt-In Isolated `uv` SOTA ML, Interop & Cluster IaC Packs (`recipes/`)**: 9 framework-specific packs
+  (incl. bidirectional OpenEnv 0.13.0 / Harbor 0.26.0 `recipes/harbor/` and Kueue 0.21.0 / OpenTofu 1.13.5 /
+  Apptainer 1.6.0 `recipes/cluster/`), keeping core 100% **Python 3.8+ standard library only**.
 
 ## 2. Repository Layout and an Installed Project
 
@@ -75,7 +82,7 @@ gives coding agents (Claude Code, Codex, Cursor, or Gemini):
 
 | In this repository | In an installed target |
 |---|---|
-| `src/nnharness/` (29 pure-stdlib modules + `static/` UI assets + `_kit_data/` wheel mirror) | `.claude/nnharness/` (vendored top-level modules + `static/` with `owned=True` in manifest) |
+| `src/nnharness/` (37 pure-stdlib modules + `data/` advisory DB + `static/` UI assets + `_kit_data/` wheel mirror) | `.claude/nnharness/` (vendored modules + `data/` + `static/` with `owned=True` in manifest) |
 | `.claude/hooks/` (5 files, incl. `nn_posttool.py`) | same paths, registered in agent hook settings (`.claude/`, `.codex/`, `.cursor/`, `.gemini/settings.json`, `.agents/hooks.json`) |
 | `.claude/agents/` (2 read-only subagents) | same paths, ported to Codex/Cursor/Gemini/Antigravity formats as selected |
 | `.claude/skills/nn-training/` (`SKILL.md`, 15 references, 4 scripts, journal template) | same paths; `.md` files receive configured Python command; `.agents/skills/nn-training/` for Codex/Gemini/Antigravity (`--agents agy` also writes `.agents/rules/nn-training.md`) |
@@ -91,7 +98,7 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 
 ## 3. Module Map
 
-### 3.1 Core Stdlib Package (`src/nnharness/` — 29 modules + `static/` + `_kit_data/`)
+### 3.1 Core Stdlib Package (`src/nnharness/` — 37 modules + `data/` + `static/` + `_kit_data/`)
 
 | Module | Responsibility | Key symbols |
 |---|---|---|
@@ -114,8 +121,8 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 | `evolve_blocks.py` | Sub-file `# EVOLVE-BLOCK` region locking & skeleton SHA-256 | `parse_evolve_blocks`, `outer_skeleton_sha256`, `check_proposed_content`, `diff_touches_outside_blocks` |
 | `alerts.py` | Structured health, val-budget, cache-TTL & tamper alert scanner | `scan_alerts`, `main` (`nn alerts`) |
 | `finalize.py` | Verified clean branch, attestation & draft PR builder | `finalize_campaign`, `main` (`nn finalize`) |
-| `mcp_server.py` | Strictly read-only strict-schema JSON-RPC 2.0 stdio MCP server (9 tools) | `TOOLS` (incl. `nn_search_traces`), `handle_request`, `serve_stdio`, `main` (`nn mcp`) |
-| `webui.py` + `static/` | Zero-dep `127.0.0.1` SSE UI (`static/{index.html,app.css,app.js}`), cache gauges, visual compare, search/Log-Y/Pareto & HITL controls | `collect_dashboard_state`, `export_static_html`, `create_server`, `main` (`nn ui`) |
+| `mcp_server.py` | Strictly read-only strict-schema JSON-RPC 2.0 stdio MCP server (12 tools) | `TOOLS` (incl. `nn_search_traces`, `nn_audit_stack`, `nn_mfu_report`, `nn_capsule_status`), `handle_request`, `serve_stdio`, `main` (`nn mcp`) |
+| `webui.py` + `static/` | Zero-dep `127.0.0.1` SSE UI (`static/{index.html,app.css,app.js}`), telemetry/OSPO/drift cards, cache gauges, visual compare, search/Log-Y/Pareto & HITL controls | `collect_dashboard_state`, `export_static_html`, `create_server`, `main` (`nn ui`) |
 | `signing.py` | Zero-dep OpenSSH Ed25519 attestation & vaccine signing/verification | `generate_keypair`, `sign_file`, `verify_signature`, `VACCINE_NAMESPACE`, `main` (`nn sign`) |
 | `vaccine.py` | 7-probe ephemeral-worktree Grader Vaccine (`nn grader-check`) | `run_grader_vaccine`, `check_vaccine_gate`, `main` |
 | `parsimony.py` | Language-aware AST/LOC complexity & Karpathy Occam ratchet | `measure_complexity`, `compare_complexity`, `parsimony_decision` |
@@ -124,6 +131,14 @@ prior files before atomic replacement, and cleanly removes only unchanged owned 
 | `traces.py` | Zero-leakage redacted/scrubbed iteration trace store & search | `record_iteration_trace`, `search_traces`, `redact_text` |
 | `templates.py` | 6 turnkey autoresearch domain templates (`nn init`) | `TEMPLATES` (`ml`, `prompt`, `perf`, `page`, `scraper`, `agent`), `init_project`, `main` |
 | `rl_export.py` | Tamper-gated attested SFT/DPO/RLVR JSONL trace exporter (`nn export-rl`) | `export_rl_dataset`, `main` |
+| `audit_stack.py` + `data/` | Offline ML stack CVE auditor, 4-rule OSPO license firewall, SSRF URI guard & Ed25519 signed waivers (`advisories_2026_12.json`) | `load_advisory_db`, `validate_remote_uri_ssrf`, `audit_mlflow_target`, `audit_stack`, `add_waiver`, `main` (`nn audit-stack`) |
+| `ckpt_guard.py` | Pure-stdlib `pickletools` RCE scanner, safetensors header verifier, atomic SHA-256 checkpoints & GC | `scan_checkpoint`, `verify_safetensors_header`, `atomic_write_checkpoint`, `verify_checkpoint_integrity`, `gc_checkpoints`, `main` (`nn audit-ckpt`, `nn gc-checkpoints`) |
+| `telemetry.py` | Dense-peak MFU/HFU, Goodput, 4-class bottleneck taxonomy, grad-norm spike detection & K-step rollback + batch quarantine | `compute_mfu_hfu`, `compute_goodput`, `classify_bottleneck`, `detect_grad_norm_spike`, `plan_rollback`, `summarize_project_telemetry`, `main` (`nn mfu`), `rollback_main` (`nn rollback`) |
+| `mirrors.py` | WAL SQLite warehouse + crash-isolated bounded Trackio/MLflow mirror queue + split-brain drift reconciliation | `BoundedMirrorQueue`, `push_to_trackio`, `push_to_mlflow`, `audit_mirror_drift`, `main` (`nn sync`) |
+| `determinism.py` | Canonical SHA-256 reproducibility closure + elastic world-size & RLVR rollout invariance verifier | `canonical_json_bytes`, `compute_closure`, `check_elastic_determinism`, `check_rollout_invariance`, `main_closure` (`nn closure`), `main_determinism` (`nn determinism-check`) |
+| `eval_bridge.py` | External eval importer (Inspect AI, lm-eval, Giskard v3), prompt-hash pinning, 8-class failure taxonomy & offline rescoring | `ERROR_TAXONOMY`, `hash_eval_prompt`, `import_inspect_ai`, `import_lm_eval`, `import_giskard_v3`, `rescore_run`, `main_import` (`nn eval-import`), `main_rescore` (`nn rescore`) |
+| `scaling.py` | CompleteP / Complete Scion width-depth transfer & Dion3 / MuonH parameter-geometry optimizer validator | `validate_complete_scaling`, `partition_params_by_geometry`, `validate_dion_muon_config`, `main` (`nn scaling`) |
+| `compliance.py` | Zero-PII salted Merkle data manifest, ISO/IEC 42001 / OWASP AISVS / HarnessRisk / RH-Detect scorecard & signed audit capsule export/verify | `build_data_manifest`, `evaluate_compliance_scorecard`, `export_capsule`, `verify_capsule`, `main_data_manifest` (`nn data-manifest`), `main_capsule` (`nn capsule`) |
 
 ### 3.2 Hooks, Scripts & Installer (`.claude/` and `install.py`)
 
@@ -254,9 +269,10 @@ nnloop status [--campaign NAME]       nnloop stop --campaign NAME
 
 | Script | Purpose |
 |---|---|
-| `tools/guard_golden.py` | 234-case guard golden-master regression suite & `<30 ms` latency verifier |
-| `tools/mutation_gate.py` | 12-mutant fault-injection gate proving tests catch security/integrity/fencing/export bypasses |
-| `tools/sync_trackio.py` | Pure-stdlib SQLite run/metric warehouse (`runs/metrics.sqlite`) + lazy `--push-trackio` |
+| `tools/guard_golden.py` | 264-case guard golden-master regression suite & `<15 ms` latency verifier |
+| `tools/mutation_gate.py` | 13-mutant fault-injection gate proving tests catch security/integrity/fencing/export/SVG bypasses |
+| `tools/update_advisories.py` | Advisory DB integrity & refresh helper for `src/nnharness/data/advisories_2026_12.json` |
+| `tools/sync_trackio.py` | Pure-stdlib WAL SQLite run/metric warehouse (`runs/metrics.sqlite`) + crash-isolated Trackio/MLflow mirrors (`nnharness.mirrors`) |
 | `tools/replay_scheduler.py` | Offline CPU replay of Salesforce ComputeWise `pkg-halving` (4 trajectories) |
 | `tools/sim_decide.py` | Reproducible Monte Carlo A/A simulator (normal, heavy-tailed, unequal-var, correlated) |
 | `tools/reliability_drills.py` | 4 drills: torn ledger mend, corrupt run isolation, clock-step heartbeat, `StatefulDataLoader` replay |
@@ -275,28 +291,31 @@ nnloop status [--campaign NAME]       nnloop stop --campaign NAME
 
 ### Opt-In Isolated `uv` SOTA Recipe Packs (`recipes/`)
 
-Seven self-contained packs with isolated `pyproject.toml`, `expctl.task/v2` schemas, and executable
-verification/smoke scripts: `pretrain` (`smoke_pretrain.py`, `check_preflight.py`), `rlvr`
+Nine self-contained packs with isolated `pyproject.toml`, `expctl.task/v2` schemas, and executable
+verification/smoke/IaC scripts: `pretrain` (`smoke_pretrain.py`, `check_preflight.py`), `rlvr`
 (`check_tito_parity.py`), `flora-floodgates` (`smoke_flora.py`, `flora_export_verify.py`),
 `autoresearch` (`adapter_train.py`, `independent_eval.py`, `model_factory.py`), `tabular-ts`
-(`license_guard.py` blocking commercial use of TabPFN-3.5 NC weights), `gepa` (`gepa_handoff.py`),
-and `autokernel` (`bench_5stage.py`). See [RECIPES.md](RECIPES.md).
+(`license_guard.py` blocking commercial use of TabPFN-3.5 NC weights), `gepa` (`export_traces.py`,
+`gepa_handoff.py`), `autokernel` (`bench_5stage.py`), `harbor` (`harbor_adapter.py`,
+`cloud_sandboxes.py`), and `cluster` (`cluster_blueprints.py` for Kueue 0.21.0 / OpenTofu 1.13.5 /
+Apptainer 1.6.0). See [RECIPES.md](RECIPES.md).
 
 ## 9. Tests and CI
 
-Pure-stdlib parallel test runner `tests/run.py` orchestrates 23 test suites with per-suite timeouts
+Pure-stdlib parallel test runner `tests/run.py` orchestrates 27 test suites with per-suite timeouts
 and `--json-out` summaries:
 
 ```bash
-python tests/run.py --tier quick -j 4          # 18 fast suites (~45-90 s)
-python tests/run.py --tier full -j 2           # all 23 suites
-python tests/run.py --group tier11,tier12,tier13,tier14 -j 4   # targeted v5 subset
+python tests/run.py --tier quick -j 4                          # 22 fast suites
+python tests/run.py --tier full -j 2                           # all 27 suites
+python tests/run.py --group tier15,tier16,tier17,tier18 -j 4   # targeted v7 subset
 ```
 
-- **Quick tier (18 suites):** `runlog`, `tier0`, `tier1`, `tier2`, `tier3`, `prompt_proof`, `tier5`,
-  `tier6_v3_integrity`, `tier7_v3_control`, `tier8_v3_search`, `tier9_v3_scale`, `tier10_v4_evalue_signing`,
+- **Quick tier (22 suites):** `runlog`, `tier0`, `tier1`, `tier2`, `tier3`, `prompt_proof`, `tier5`,
+  `tier6_v3_integrity`, `tier7_v3_control`, `tier8_v3_search`, `tier9_v3_scale`, `tier10_v4_epistemic_signing`,
   `tier11_v5_vaccine_parsimony`, `tier12_v5_cache_traces_ui`, `tier13_v5_adaevolve_rpm`,
-  `tier14_v5_templates_rlexport`, `review_fixes`, `ports`.
+  `tier14_v5_templates_rlexport`, `tier15_v7_audit_ckpt`, `tier16_v7_telemetry_mirrors`,
+  `tier17_v7_determinism_eval_scaling`, `tier18_v7_compliance_recipes`, `review_fixes`, `ports`.
 - **Full tier (+5 suites):** `guard_live`, `remote`, `benchmarks`, `loop`, `kit`.
 - **Stand-ins & helpers:** `tests/kitlib.py`, `tests/fake_agent.py`, `tests/fake_ssh.py`,
   `tests/fake_hf.py`, and upgrade fixtures (`tests/fixtures/`).

@@ -698,7 +698,7 @@ def install(plan: Plan, a, agents, py: str, old: dict):
                 data = localize(data.decode("utf-8"), py)
             plan.put(target / src.relative_to(KIT), data, owned=True)
 
-    # Vendor pure-stdlib nnharness package (+ static WebUI assets, excluding _kit_data) into .claude/nnharness/
+    # Vendor pure-stdlib nnharness package (+ static WebUI assets + offline advisory data, excluding _kit_data) into .claude/nnharness/
     pkg_src = KIT / "src" / "nnharness"
     if not pkg_src.is_dir():
         import nnharness as _nnh
@@ -706,10 +706,11 @@ def install(plan: Plan, a, agents, py: str, old: dict):
     if pkg_src.is_dir():
         for src in sorted(p for p in pkg_src.glob("*.py") if p.is_file()):
             plan.put(target / ".claude" / "nnharness" / src.name, src.read_bytes(), owned=True)
-        static_src = pkg_src / "static"
-        if static_src.is_dir():
-            for src in sorted(p for p in static_src.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
-                plan.put(target / ".claude" / "nnharness" / src.relative_to(pkg_src), src.read_bytes(), owned=True)
+        for sub_name in ("static", "data"):
+            sub_src = pkg_src / sub_name
+            if sub_src.is_dir():
+                for src in sorted(p for p in sub_src.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+                    plan.put(target / ".claude" / "nnharness" / src.relative_to(pkg_src), src.read_bytes(), owned=True)
 
     cfg_path = target / ".claude" / "nn-training.json"
     default_cfg = json.loads((KIT / ".claude" / "nn-training.json").read_text(encoding="utf-8"))
@@ -728,6 +729,11 @@ def install(plan: Plan, a, agents, py: str, old: dict):
         ".gemini/settings.json",
         ".claude/state/grader-vaccine.json",
         ".claude/state/allowed_signers",
+        ".claude/state/waivers.json",
+        ".claude/state/waivers.json.sig",
+        ".claude/state/audit-stack.json",
+        ".claude/state/mirror-drift.json",
+        "experiments/data_manifest.json",
     ]
     added = [p for p in dict.fromkeys(must_harness) if p not in cfg.get("harness_paths", [])]
     if added:  # a list the user may have extended: new protected paths are added, none removed
@@ -951,6 +957,7 @@ def uninstall(plan: Plan, old: dict):
             target / ".agents" / "skills" / "nn-training",
             target / ".gemini",
             target / ".claude" / "nnharness" / "static",
+            target / ".claude" / "nnharness" / "data",
         }
         for d in sorted(cleanup_dirs, key=lambda p: -len(p.parts)):
             if d.is_dir():

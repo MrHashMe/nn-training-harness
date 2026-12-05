@@ -1,6 +1,6 @@
 # Evaluation: harnesses, contamination, judges, comparing models, generated text
 
-Checked: 2026-11-11 (judge estimates, seed escalation: 2026-11-12)
+Checked: 2026-12-05 (Inspect AI 0.3.292, OpenEnv 0.13.0, Harbor 0.26.0, TRL 1.18.1 RL-audit/Detent, eval-import/rescore, determinism closure)
 Refresh: re-check on PyPI the pinned versions (lm-eval, sacreBLEU, inspect-ai), the lm-eval release notes and the
 open advisories for `datasets` and LiteLLM; re-run scouting (`scouting.md`) for error-bar and judge guidance.
 
@@ -130,7 +130,7 @@ Pretraining contamination cannot be reliably detected; disclose what was not che
 - Per-item scores, McNemar, clustered error, power:
   (source: https://ar5iv.labs.arxiv.org/html/2411.00640, 1 Nov 2024)
 - Contamination disclosure fields: (source: https://arxiv.org/abs/2608.29463, 6 Nov 2026)
-- Inspect AI 0.3.289 with inspect-evals 0.28.0: (source: https://pypi.org/pypi/inspect-ai/0.3.289/json, 10 Nov 2026)
+- Inspect AI 0.3.292 with inspect-evals 0.28.0: (source: https://pypi.org/pypi/inspect-ai/0.3.292/json, 2026-12-05)
 - Certified promotion accounting (REUSE): (source: https://arxiv.org/html/2609.33180v2, 29 Sep 2026)
 - LLM judge behind a calibration gate (30+ human labels, squared correlation 0.4+, one preprint):
   (source: https://arxiv.org/html/2609.35815, 20 Sep 2026). If a judge is used at all, report it as a bias-corrected
@@ -138,3 +138,8 @@ Pretraining contamination cannot be reliably detected; disclose what was not che
   judge score is never a keep rule. Methods papers by their authors, no replication found.
   (source: https://arxiv.org/abs/2511.21140, v4 31 May 2026; https://arxiv.org/abs/2601.05420, 8 Jan 2026;
   read 2026-11-12)
+
+## 6. v7.0.0 Eval Interoperability, Prompt-Hash Pinning & Determinism Closure (Checked: 2026-12-05)
+- **External Eval Bridge (`nn eval-import`, `nn rescore`):** Import Inspect AI (`0.3.292`), `lm-evaluation-harness` (`0.4.13`), or Giskard v3 logs into anchored `runs/<id>/score.json` records with rendered-prompt SHA-256 pinning (detects hidden date/template drift) and an 8-class structured error taxonomy (`eval_bridge.ERROR_TAXONOMY`). Re-score archived predictions offline without re-running inference via `nn rescore`.
+- **Agentic & RLVR Verifier Parity (`OpenEnv 0.13.0`, `Harbor 0.26.0`, `TRL 1.18.1`):** Pin `OpenEnv 0.13.0` + `Harbor 0.26.0` container contracts in `recipes/harbor/`; verify Token-In-Token-Out (TITO) logprob parity (`RL-audit` + `Detent`) in `recipes/rlvr/check_tito_parity.py`.
+- **Deterministic Closure & Elastic Invariance (`nn closure`, `nn determinism-check`):** Compute a canonical SHA-256 closure over code, lockfile, data manifest, tokenizer, eval prompt hash, and precision flags (`--tier dev-fast` vs `prod-verified`); verify elastic world-size invariance and RLVR rollout invariance via `nn determinism-check`.

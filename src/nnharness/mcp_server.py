@@ -8,7 +8,7 @@ Hard security invariants:
 - Auto-detects both `Content-Length` framed JSON-RPC and newline-delimited JSON-RPC
   over stdio (matching both standard MCP clients and test harnesses).
 
-Exposes exactly 9 strictly read-only tools:
+Exposes exactly 12 strictly read-only tools:
   1. nn_status
   2. nn_leaderboard
   3. nn_run_curve
@@ -18,6 +18,9 @@ Exposes exactly 9 strictly read-only tools:
   7. nn_verify_integrity
   8. nn_evolve_blocks
   9. nn_search_traces
+  10. nn_audit_stack
+  11. nn_mfu_report
+  12. nn_capsule_status
 
 Python 3.8+, pure standard library only.
 """
@@ -56,9 +59,12 @@ from .alerts import (
     unescape_git_path,
     verify_chain_readonly,
 )
+from .audit_stack import AUDIT_STATE_REL, audit_stack
+from .compliance import evaluate_compliance_scorecard
 from .integrity import read_tamper
 from .protection import detect_protection_level, protection_banner
 from .search import FailureMemory
+from .telemetry import summarize_project_telemetry
 from .traces import search_traces
 from .version import VERSION
 
@@ -241,6 +247,53 @@ TOOLS: List[Dict[str, Any]] = [
         },
         "annotations": dict(_READ_ONLY_ANNOTATIONS),
     },
+    {
+        "name": "nn_audit_stack",
+        "description": "Read-only OSPO 4-rule license firewall, ML stack CVE, and signed-waiver audit report (reads cached audit-stack.json or evaluates offline with write_state=False).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "policy": {
+                    "type": "string",
+                    "enum": ["commercial", "research", "internal"],
+                    "description": "Optional OSPO policy override (default commercial or cached policy).",
+                },
+                "refresh": {
+                    "type": "boolean",
+                    "description": "If true, recompute read-only dev-fast audit instead of returning cached .claude/state/audit-stack.json.",
+                },
+            },
+            "additionalProperties": False,
+        },
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
+    },
+    {
+        "name": "nn_mfu_report",
+        "description": "Read-only hardware efficiency telemetry summary: MFU/HFU, Goodput, bottleneck classification, and grad-norm spikes across recent runs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "max_runs": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "Max recent runs to scan (default 40).",
+                },
+            },
+            "additionalProperties": False,
+        },
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
+    },
+    {
+        "name": "nn_capsule_status",
+        "description": "Read-only automated compliance scorecard across ISO/IEC 42001, OWASP AISVS, HarnessRisk, and RH-Detect.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
+    },
 ]
 
 TOOL_NAMES = frozenset(t["name"] for t in TOOLS)
@@ -261,6 +314,12 @@ RESOURCES: List[Dict[str, Any]] = [
      "description": "Editable # EVOLVE-BLOCK regions inside region_locked_paths."},
     {"uri": "nn://traces", "name": "Iteration Traces", "mimeType": "application/json",
      "description": "Recent sealed-scrubbed filesystem iteration traces."},
+    {"uri": "nn://audit-stack", "name": "Stack CVE & OSPO Audit", "mimeType": "application/json",
+     "description": "Offline ML stack CVE, OSPO 4-rule license firewall, and signed-waiver report."},
+    {"uri": "nn://mfu-report", "name": "MFU/HFU & Telemetry Report", "mimeType": "application/json",
+     "description": "Project-wide MFU/HFU, Goodput, bottleneck taxonomy, and grad-norm spike summary."},
+    {"uri": "nn://capsule-status", "name": "Compliance Scorecard", "mimeType": "application/json",
+     "description": "Automated ISO/IEC 42001, OWASP AISVS, HarnessRisk, and RH-Detect scorecard."},
 ]
 
 _EVOLVE_START_RE = re.compile(r"^\s*(?:#|//)\s*EVOLVE-BLOCK-START(?::([A-Za-z0-9_.\-/]+))?\s*$")
@@ -850,7 +909,7 @@ def list_evolve_blocks_safe(
     }
 
 
-# ------------------------------------------------------------------ 8 Read-Only Tool Dispatchers
+# ------------------------------------------------------------------ 12 Read-Only Tool Dispatchers
 
 def _tool_nn_status(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     limit = max(1, min(int(args.get("limit", 15)), 100))
@@ -1024,6 +1083,34 @@ def _tool_nn_search_traces(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]
         raise _RpcError(ERR_INVALID_PARAMS, str(e))
 
 
+def _tool_nn_audit_stack(root: Path, _cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    req_policy = args.get("policy")
+    refresh = bool(args.get("refresh", False))
+    state_p = root / AUDIT_STATE_REL
+    if not refresh and state_p.is_file():
+        cached = read_json_safe(state_p)
+        if isinstance(cached, dict) and (
+            req_policy is None or str(cached.get("policy") or "").lower() == str(req_policy).lower()
+        ):
+            out = dict(cached)
+            out["source"] = "cached_state"
+            return out
+    eff_policy = str(req_policy or "commercial")
+    res = audit_stack(root, policy=eff_policy, tier="dev-fast", write_state=False)
+    out = dict(res)
+    out["source"] = "live_readonly"
+    return out
+
+
+def _tool_nn_mfu_report(root: Path, cfg: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    max_runs = max(1, min(int(args.get("max_runs", 40)), 200))
+    return summarize_project_telemetry(root, cfg, max_runs=max_runs)
+
+
+def _tool_nn_capsule_status(root: Path, cfg: Dict[str, Any], _args: Dict[str, Any]) -> Dict[str, Any]:
+    return evaluate_compliance_scorecard(root, cfg)
+
+
 def _validate_tool_args(tool_name: str, targs: Dict[str, Any]) -> None:
     """Enforce strict JSON-schema input validation (additionalProperties, required, types, enum, bounds)."""
     schema = _TOOL_SCHEMA_MAP.get(tool_name)
@@ -1092,6 +1179,9 @@ _DISPATCH = {
     "nn_verify_integrity": _tool_nn_verify_integrity,
     "nn_evolve_blocks": _tool_nn_evolve_blocks,
     "nn_search_traces": _tool_nn_search_traces,
+    "nn_audit_stack": _tool_nn_audit_stack,
+    "nn_mfu_report": _tool_nn_mfu_report,
+    "nn_capsule_status": _tool_nn_capsule_status,
 }
 
 
@@ -1113,6 +1203,12 @@ def _read_resource(root: Path, cfg: Dict[str, Any], uri: Any) -> Dict[str, Any]:
         data = _tool_nn_evolve_blocks(root, cfg, {})
     elif u == "nn://traces":
         data = _tool_nn_search_traces(root, cfg, {"limit": 20})
+    elif u == "nn://audit-stack":
+        data = _tool_nn_audit_stack(root, cfg, {})
+    elif u == "nn://mfu-report":
+        data = _tool_nn_mfu_report(root, cfg, {})
+    elif u == "nn://capsule-status":
+        data = _tool_nn_capsule_status(root, cfg, {})
     else:
         raise _RpcError(
             ERR_INVALID_PARAMS,

@@ -101,3 +101,75 @@ def export_rl_main(argv: Optional[List[str]] = None) -> int:
     from .rl_export import main as _main
 
     return int(_main(argv) or 0)
+
+
+def audit_stack_main(argv: Optional[List[str]] = None) -> int:
+    from .audit_stack import main as _main
+
+    return int(_main(argv) or 0)
+
+
+def ckpt_guard_main(argv: Optional[List[str]] = None) -> int:
+    from .ckpt_guard import main as _main
+
+    return int(_main(argv) or 0)
+
+
+def mfu_main(argv: Optional[List[str]] = None) -> int:
+    from .telemetry import main as _main
+
+    return int(_main(argv) or 0)
+
+
+def rollback_main(argv: Optional[List[str]] = None) -> int:
+    from .telemetry import rollback_main as _main
+
+    return int(_main(argv) or 0)
+
+
+def sync_main(argv: Optional[List[str]] = None) -> int:
+    from .mirrors import main as _main
+
+    return int(_main(argv) or 0)
+
+
+def closure_main(argv: Optional[List[str]] = None) -> int:
+    from .determinism import main_closure as _main
+
+    return int(_main(argv) or 0)
+
+
+def determinism_main(argv: Optional[List[str]] = None) -> int:
+    from .determinism import main_determinism as _main
+
+    return int(_main(argv) or 0)
+
+
+def eval_import_main(argv: Optional[List[str]] = None) -> int:
+    from .eval_bridge import main_import as _main
+
+    return int(_main(argv) or 0)
+
+
+def rescore_main(argv: Optional[List[str]] = None) -> int:
+    from .eval_bridge import main_rescore as _main
+
+    return int(_main(argv) or 0)
+
+
+def scaling_main(argv: Optional[List[str]] = None) -> int:
+    from .scaling import main as _main
+
+    return int(_main(argv) or 0)
+
+
+def data_manifest_main(argv: Optional[List[str]] = None) -> int:
+    from .compliance import main_data_manifest as _main
+
+    return int(_main(argv) or 0)
+
+
+def capsule_main(argv: Optional[List[str]] = None) -> int:
+    from .compliance import main_capsule as _main
+
+    return int(_main(argv) or 0)

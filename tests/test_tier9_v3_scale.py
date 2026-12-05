@@ -1813,7 +1813,7 @@ def test_v6_scale_supply_chain_and_community(s: kitlib.Suite) -> None:
         and plug.get("icon") == "./.claude-plugin/icon.png"
         and "python3" not in json.dumps(plug.get("hooks") or {})
         and (plug.get("mcpServers") or {}).get("nn-training", {}).get("command") == "python"
-        and "9 read-only inspection tools" in str((plug.get("mcpServers") or {}).get("nn-training", {}).get("description"))
+        and "12 read-only inspection tools" in str((plug.get("mcpServers") or {}).get("nn-training", {}).get("description"))
         and "homepage" not in (mkt.get("metadata") or {})
         and "components" not in (mkt.get("plugins") or [{}])[0]
         and live_val_ok,

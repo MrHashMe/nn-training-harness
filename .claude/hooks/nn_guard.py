@@ -306,13 +306,25 @@ SIGN_CTL = _LazyRegex(lambda: re.compile(
     r"|\bsigning\.py\b[^;&|\n]{0,120}?\b(?:sign|keygen)\b"
     r"|\bnnharness\.signing\b[^;&|\n]{0,120}?\b(?:sign|keygen)\b"
     r"|\bssh-keygen(?:\.exe)?\b[^;&|\n]{0,200}?-Y\s*sign\b"
-    r"|(?:finalize(?:\.py)?\b|\bnnharness\.finalize\b|\bgrader-check\b|\bvaccine(?:\.py)?\b|\bnnharness\.vaccine\b)[^;&|\n]{0,300}?(?:--sign-key\b|\bsign_key\s*=\s*(?!None\b))"
-    r")|\bnnharness\.(?:finalize|vaccine)\b.{0,400}?\bsign_key\s*=\s*(?!None\b)"
-    r"|\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\b(?:finalize|vaccine)\b.{0,400}?(?:--sign-key\b|\bsign_key\s*=\s*(?!None\b))"
-    r"|\b(?:finalize_campaign|run_grader_vaccine)\s*\([^)\n]{0,400}?\bsign_key\s*=\s*(?!None\b)"
+    r"|(?:finalize(?:\.py)?\b|\bnnharness\.finalize\b|\bgrader-check\b|\bvaccine(?:\.py)?\b|\bnnharness\.vaccine\b|\bcapsule\b|\bcompliance(?:\.py)?\b|\bnnharness\.compliance\b|\baudit-stack\b|\baudit_stack(?:\.py)?\b|\bnnharness\.audit_stack\b)[^;&|\n]{0,300}?(?:--sign-key\b|\bsign_key\s*=\s*(?!None\b))"
+    r")|\bnnharness\.(?:finalize|vaccine|compliance|audit_stack)\b.{0,400}?\bsign_key\s*=\s*(?!None\b)"
+    r"|\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\b(?:finalize|vaccine|compliance|audit_stack)\b.{0,400}?(?:--sign-key\b|\bsign_key\s*=\s*(?!None\b))"
+    r"|\b(?:finalize_campaign|run_grader_vaccine|export_capsule)\s*\([^)\n]{0,400}?\bsign_key\s*=\s*(?!None\b)"
     r"|\bnnharness\.signing\b.{0,300}?\b(?:sign_file|generate_keypair|main)\s*\("
     r"|\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\bsigning\b.{0,300}?\b(?:sign|keygen|sign_file|generate_keypair|main)\b"
     r"|\b(?:sign_file|generate_keypair)\s*\(",
+    re.S))
+WAIVER_CTL = _LazyRegex(lambda: re.compile(
+    r"(?:"
+    + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!audit-stack\b)[^\s;&|]+)?\s+)*audit-stack\b[^;&|\n]{0,200}?\bwaive\b"
+    r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\baudit-stack\b[^;&|\n]{0,200}?\bwaive\b"
+    r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\baudit-stack\b[^;&|\n]{0,200}?\bwaive\b"
+    r"|\baudit_stack\.py\b[^;&|\n]{0,200}?\bwaive\b"
+    r"|\bnnharness\.audit_stack\b[^;&|\n]{0,200}?\b(?:waive|add_waiver)\b"
+    r")|\bnnharness\.audit_stack\b.{0,300}?\badd_waiver\s*\("
+    r"|\bfrom\s+nnharness(?:\.audit_stack)?\s+import\b[^;\n]{0,200}?\badd_waiver\b"
+    r"|\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\baudit_stack\b.{0,300}?\badd_waiver\b"
+    r"|\badd_waiver\s*\(",
     re.S))
 
 
@@ -335,12 +347,12 @@ PIPE_TO_SHELL = re.compile(
     r"python3?\s*-?\s*(?=$|[;&|]))|\b(?:ba|z)?sh\s+(?:-c\s+)?[\"']?(?:<\(|\$\()\s*" + _FETCH, re.I)
 # what the read-only subagents may not run (the shell rules above apply to them as well)
 MUTATING = _LazyRegex(lambda: re.compile(
-    r"\bexpctl(?:\.py)?\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui|grader-check|export-rl|init)\b)[^\s;&|]+)?\s+)*(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui|grader-check|export-rl|init)\b|"
+    r"\bexpctl(?:\.py)?\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui|grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync)\b)[^\s;&|]+)?\s+)*(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui|grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync)\b|"
     r"\bexpctl(?:\.py)?\b[^;&|\n]{0,300}?\bcompare\b[^;&|\n]{0,300}?--claim\b|"
-    + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|grader-check|export-rl|init|loop|remote)\b)[^\s;&|]+)?\s+)*(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|grader-check|export-rl|init|"
-    r"(?:loop|remote)\s+(?!status\b)\w)\b|"
+    + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|grader-check|export-rl|init|loop|remote|gc-checkpoints|rollback|data-manifest|sync|capsule)\b)[^\s;&|]+)?\s+)*(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync|"
+    r"capsule\s+export\b|(?:loop|remote)\s+(?!status\b)\w)\b|"
     + _NN_CMD + r"\b[^;&|\n]{0,300}?\bcompare\b[^;&|\n]{0,300}?--claim\b|"
-    r"\bnnharness\.cli\b[^;&|\n]{0,120}?\b(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|grader-check|export-rl|init)\b|"
+    r"\bnnharness\.cli\b[^;&|\n]{0,120}?\b(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync)\b|"
     r"\bnnharness\.(?:finalize|webui|vaccine|rl_export|templates)\b|\b(?:finalize|webui|vaccine|rl_export|templates)\.py\b|"
     r"\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\b(?:integrity|finalize|webui|vaccine|rl_export|templates|signing)\b|"
     r"\bfrom\s+nnharness\.(?:integrity|finalize|webui|vaccine|rl_export|templates|signing)\s+import\b[^;\n]{0,200}?\b(?:clear_tamper|freeze_state|finalize_campaign|create_server|serve|run_grader_vaccine|export_rl_dataset|init_template|sign_file|generate_keypair)\b|"
@@ -671,6 +683,10 @@ ALWAYS_HARNESS = (
     ".claude/state/integrity.jsonl",
     ".claude/state/tamper.json",
     ".claude/state/allowed_signers",
+    ".claude/state/waivers.json",
+    ".claude/state/waivers.json.sig",
+    ".claude/state/audit-stack.json",
+    ".claude/state/mirror-drift.json",
     ".claude/state/grader-vaccine.json",
     ".claude/state/grader-vaccine.json.sig",
     ".claude/nn-training.manifest.json",
@@ -691,6 +707,7 @@ ALWAYS_HARNESS = (
     ".agents/rules/**",
     ".agents/skills/nn-training/**",
     ".gemini/settings.json",
+    "experiments/data_manifest.json",
     "experiments/loop/**",
     "experiments/traces/**",
 )
@@ -3599,6 +3616,9 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
         results.append((DENY, "Invoking attestation signing (`nn sign`/`nnharness sign`/`expctl sign`/`signing.py sign`/"
                               "`ssh-keygen -Y sign`/`--sign-key`/`generate_keypair`) is reserved for the human or "
                               "external verifier; agents may only verify signatures (`nn verify --signature`)."))
+    if WAIVER_CTL.search(c) or (c != c_noq and WAIVER_CTL.search(_unquote_words(c))):
+        results.append((DENY, "Adding or modifying OSPO/CVE waivers (`nn audit-stack waive` / `audit_stack.add_waiver`) "
+                              "is reserved for human operators; agents may run read-only `nn audit-stack` to inspect findings."))
     cred = next((hits_credential(t, rel) for t, rel in resolved if hits_credential(t, rel)), None)
     if cred and not skey_hit:
         results.append((ASK, f"Accesses a credential or secret file ('{cred}'). Reading secrets via Bash needs "
@@ -3851,7 +3871,7 @@ def check_readonly(tool, ti):
         elif KILL.search(c) or PS_KILL.search(c):
             why = why or "signals processes"
         elif any(MUTATING.search(s) or LOOP_CTL.search(s) or FINAL_CTL.search(s) or FREEZE_CTL.search(s)
-                 or FINALIZE_PR_CTL.search(s) or SIGN_CTL.search(s) for s in ro_forms):
+                 or FINALIZE_PR_CTL.search(s) or SIGN_CTL.search(s) or WAIVER_CTL.search(s) for s in ro_forms):
             why = why or "launches or stops work, or changes the repository or environment"
         elif any(AUDIT_CTL.search(s) for s in ro_forms):
             why = why or "audits the data splits, which is the main session's step and the user's decision"

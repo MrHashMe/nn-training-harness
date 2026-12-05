@@ -1,6 +1,6 @@
 # Performance: measure first, adopt only measured end-to-end wins
 
-Checked: 2026-12-04 (Throughput-first profiling, MXFP8 & 4-pillar NVFP4, FA4, Triton v3.9, TileLang v0.1.15, Liger-Kernel v0.8.5)
+Checked: 2026-12-05 (MFU/HFU & Goodput bottleneck telemetry, TE 2.21.0, Zephon 0.2.1, MXFP8 & 4-pillar NVFP4, FA4, Triton v3.9, TileLang v0.1.15, Liger-Kernel v0.8.5, live macOS Seatbelt)
 Refresh: check the PyTorch release notes of the installed version, its MPS notes and the NVIDIA CUDA on WSL guide;
 wheel tags, driver floors and platform gaps change per release. The adoption rule (measure end to end) does not age.
 
@@ -192,10 +192,7 @@ Take each line as a thing to check on your machine.
 - Files: Finder writes a `.DS_Store` file into a folder a person opens. The installer names it in `.gitignore`, and
   the loop does not count a real one as a changed protected file. Keep a training project out of a folder that iCloud
   Drive syncs: it can replace a file with a placeholder while a run reads it (from memory, not checked).
-- The unattended loop does not confine a run on a Mac. macOS has a sandbox of its own (Seatbelt, started with
-  `sandbox-exec`), and `nnloop` does not use it yet: a profile for it has to be tried on a Mac, a run on the Apple
-  GPU inside it included, and no Mac was at hand. Until then a Mac has what Windows has, the checks after the fact
-  in the right-hand column of the table in `references/loop.md` ("What is enforced, and where").
+- OS confinement on macOS: `nnloop` now supports live Apple Seatbelt (`.sb` profiles via `sandbox-exec`, verified on `macos-latest` CI since v6.0.3) with deny-read on `sealed_paths`, write confinement to the worktree/run directory, private `0700` cache isolation, and zero network by default.
 - Shell: the guard reads zsh's own patterns as the wildcards they are (`data/(test|x)/f`, `da(ta)/f`, `[^a]`, and
   with `extendedglob` `^name` in a path, `pattern~other` and a flag such as `(#i)`), so a line that reaches sealed
   data through one is refused as its sh form is. What they do was run in zsh 5.9 in a container; the guard's answers
@@ -203,11 +200,12 @@ Take each line as a thing to check on your machine.
   shell settings would have to change: `x#`, a `^name` that is a whole word or stands inside a name, a group
   without `|` that ends a word, and a pattern under an option that ignores case.
 
-## Late-2026 Low-Bit Microscaling & Kernel Stack (Checked: 2026-12-04)
+## December 2026 Low-Bit Microscaling, Kernel Stack & MFU Telemetry (Checked: 2026-12-05)
 
+- **Dense-Peak MFU/HFU, Goodput & Bottleneck Taxonomy (`nn mfu`):** Never trust raw `nvidia-smi` GPU utilization (a busy kernel waiting on HBM can show 98% util at <15% MFU). Compute **MFU** against **dense** peak TFLOPS (never sparse 2:4 vendor peaks) via `nn mfu --params <N> --tok-s <T> --gpu H100_SXM5|B200_SXM|RTX_5090|MI355X --json`, track **HFU** (activation recomputation overhead) and **Goodput** (`valid_gpu_hours / total_gpu_hours`), and classify bottlenecks into `Compute-bound`, `Kernel/sync-bound`, `Data-starved`, or `Comms/straggler-bound` before making architecture tweaks.
 - **Throughput First (316-run Autonomous Empirical Lesson):** In low-MFU regimes (<20% MFU), profiling (`expctl profile`), enabling `torch.compile(model, mode="max-autotune")`, fusing QKV & Gate/Up MLP projections, and Inductor coordinate-descent tuning outperform hundreds of architectural guesses on fixed wall-clock budgets.
-- **Microscaling Formats:**
-  - **Hopper (SM90):** DeepSeek-V3 Block FP8 (`1×128` act / `128×128` wt, FP32 tile scales). Note: FlashMLA main dropped SM90/DS-V3 on 2026-09-30 to target Blackwell SM100/103 & Ascend 950—pin earlier commits on H100/H800!
-  - **Blackwell (SM100/SM120) & AMD CDNA4 (MI350X/355X):** **OCP MXFP8** (`1×32` & `32×1` UE8M0 scales, dual-orientation quantization from high-precision inputs to prevent double-quantization drift) is the production default for pretraining and end-to-end RL (TorchTitan / Miles).
+- **Microscaling Formats & Preflight (`Transformer Engine 2.21.0`, `Zephon 0.2.1`):**
+  - **Hopper (SM90):** DeepSeek-V3 Block FP8 (`1×128` act / `128×128` wt, FP32 tile scales) with `Transformer Engine 2.21.0`. Note: FlashMLA main dropped SM90/DS-V3 on 2026-09-30 to target Blackwell SM100/103 & Ascend 950—pin earlier commits on H100/H800!
+  - **Blackwell (SM100/SM120) & AMD CDNA4 (MI350X/355X):** **OCP MXFP8** (`1×32` & `32×1` UE8M0 scales, dual-orientation quantization from high-precision inputs to prevent double-quantization drift) is the production default for pretraining and end-to-end RL (TorchTitan / Miles / `Zephon 0.2.1`).
   - **4-Pillar NVFP4 Pretraining (arXiv:2509.25149, validated 12B / 10T tokens):** Outperforms MXFP4 via 16-element blocks + two-level FP8 E4M3 block / FP32 tensor scales ONLY when all 4 pillars are active: (1) `16×16` Random Hadamard Transform on Wgrad inputs, (2) square 2D `16×16` weight block scaling (`1×16` act/grad), (3) **Stochastic Rounding strictly on gradients** (RTNE on forward activations), and (4) keeping ~15% sensitive linear layers (final blocks / routers / MLA projections) in MXFP8/BF16.
 - **Kernel Ecosystem:** FlashAttention-4 (CuTe-DSL, Blackwell), DeepSeek Kernel Suite (DeepEP v2.5 / FlashMLA / DeepGEMM), OpenAI Triton v3.9.0 + Gluon, TileLang v0.1.15 (CUDA SM120 / ROCm gfx950 / Metal M5 / Ascend 950), Liger-Kernel v0.8.5 (fused chunked CE, GRPO/CISPO/DAPO, mHC, JSD).

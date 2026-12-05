@@ -6,6 +6,7 @@ Stdlib only, Python 3.8+.
 from __future__ import annotations
 
 import csv
+import datetime
 import html
 import json
 import math
@@ -788,6 +789,102 @@ def run_doctor(root: Path, cfg: Dict[str, Any], lock_fn=None) -> Dict[str, Any]:
             drift_note = f" [DRIFT: newer/different from verified {verified}; run `expctl selftest`]" if drifted else f" (matches verified {verified})"
             add(f"agent_{agent_bin}", True, f"installed={ver_s}{drift_note}")
 
+    # 10. Advisory DB freshness (warn if bundled snapshot_date > 180 days old)
+    adv_info: Dict[str, Any] = {"ok": True, "snapshot_date": None, "age_days": None}
+    try:
+        from .audit_stack import load_advisory_db, parse_iso_date
+        db = load_advisory_db()
+        snap_s = str(db.get("snapshot_date") or "").strip()
+        snap_d = parse_iso_date(snap_s)
+        if snap_d is None:
+            adv_info = {"ok": False, "snapshot_date": snap_s or None, "age_days": None}
+            add("advisory_db_freshness", False, f"invalid snapshot_date {snap_s!r}", "Run `python tools/update_advisories.py`")
+        else:
+            today_d = datetime.datetime.now(datetime.timezone.utc).date()
+            age_days = (today_d - snap_d).days
+            fresh = age_days <= 180
+            adv_info = {
+                "ok": fresh,
+                "snapshot_date": snap_s,
+                "age_days": age_days,
+                "cves": len(db.get("cves") or []),
+                "license_rules": len(db.get("license_rules") or []),
+            }
+            add(
+                "advisory_db_freshness",
+                fresh,
+                f"snapshot_date={snap_s} (age={age_days}d, {adv_info['cves']} CVEs, {adv_info['license_rules']} OSPO rules)"
+                + (" [STALE >180d]" if not fresh else ""),
+                "Run `python tools/update_advisories.py` or upgrade nn-training-harness to refresh CVEs/licenses",
+            )
+    except Exception as e:  # noqa: BLE001
+        adv_info = {"ok": False, "error": str(e)}
+        add("advisory_db_freshness", False, f"advisory DB unavailable: {e}", "Reinstall package with bundled data/advisories_2026_12.json")
+
+    # 11. OSPO / Stack CVE audit state health (if recorded)
+    audit_state_info: Dict[str, Any] = {"present": False, "ok": True}
+    audit_state_p = root / ".claude" / "state" / "audit-stack.json"
+    if audit_state_p.is_file():
+        try:
+            ast_doc = json.loads(audit_state_p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            ast_doc = None
+        if not isinstance(ast_doc, dict):
+            audit_state_info = {"present": True, "ok": False, "error": "unreadable"}
+            add("audit_stack", False, ".claude/state/audit-stack.json unreadable", "Run `nn audit-stack --tier prod-verified`")
+        else:
+            exp_w = ast_doc.get("expired_waivers") if isinstance(ast_doc.get("expired_waivers"), list) else []
+            ast_ok = bool(ast_doc.get("ok")) and len(exp_w) == 0
+            tier_s = str(ast_doc.get("verification_tier") or "unknown")
+            pol_s = str(ast_doc.get("policy") or "unknown")
+            audit_state_info = {
+                "present": True,
+                "ok": ast_ok,
+                "policy": pol_s,
+                "verification_tier": tier_s,
+                "expired_waivers": len(exp_w),
+                "blocking_findings": int(ast_doc.get("blocking_count") or 0),
+            }
+            add(
+                "audit_stack",
+                ast_ok,
+                f"ok={ast_ok}, policy={pol_s}, tier={tier_s}, expired_waivers={len(exp_w)}",
+                "Remediate CVE/OSPO findings or renew expired waivers and re-run `nn audit-stack --tier prod-verified`",
+            )
+    else:
+        add("audit_stack", True, "not recorded yet (run `nn audit-stack --tier prod-verified`)")
+
+    # 12. Mirror split-brain drift health (if recorded)
+    mirror_drift_info: Dict[str, Any] = {"present": False, "ok": True}
+    mirror_drift_p = root / ".claude" / "state" / "mirror-drift.json"
+    if mirror_drift_p.is_file():
+        try:
+            md_doc = json.loads(mirror_drift_p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            md_doc = None
+        if not isinstance(md_doc, dict):
+            mirror_drift_info = {"present": True, "ok": False, "error": "unreadable"}
+            add("mirror_drift", False, ".claude/state/mirror-drift.json unreadable", "Run `nn sync --audit-drift`")
+        else:
+            has_drift = bool(md_doc.get("has_drift")) or (md_doc.get("ok") is False)
+            d_cnt = int(md_doc.get("drift_count") or 0)
+            mirror_drift_info = {
+                "present": True,
+                "ok": not has_drift,
+                "has_drift": has_drift,
+                "drift_count": d_cnt,
+                "checked_at": md_doc.get("checked_at"),
+            }
+            add(
+                "mirror_drift",
+                not has_drift,
+                f"clean (checked {md_doc.get('remote_runs_checked', 0)} remote runs)" if not has_drift
+                else f"SPLIT_BRAIN_DRIFT detected ({d_cnt} discrepancy(ies) vs local ledger)",
+                "Run `nn sync --audit-drift` to reconcile remote Trackio/MLflow mirror against authoritative local ledger",
+            )
+    else:
+        add("mirror_drift", True, "no mirror drift recorded (run `nn sync --audit-drift` when mirroring)")
+
     acc = detect_accelerators()
     ok_all = all(c["ok"] for c in checks)
     return {
@@ -797,5 +894,8 @@ def run_doctor(root: Path, cfg: Dict[str, Any], lock_fn=None) -> Dict[str, Any]:
         "protection_banner": protection_banner(pinfo),
         "accelerators": acc,
         "platform_capabilities": platform_capabilities().get(pinfo["platform"], {}),
+        "advisory_db": adv_info,
+        "audit_stack": audit_state_info,
+        "mirror_drift": mirror_drift_info,
         "checks": checks,
     }

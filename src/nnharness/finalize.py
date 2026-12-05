@@ -58,7 +58,12 @@ _PROTECTED_FINALIZE_PATTERNS: Tuple[str, ...] = (
     ".claude/settings.json",
     ".claude/settings.local.json",
     ".claude/state/allowed_signers",
+    ".claude/state/waivers.json",
+    ".claude/state/waivers.json.sig",
+    ".claude/state/audit-stack.json",
+    ".claude/state/mirror-drift.json",
     ".claude/state/**",
+    "experiments/data_manifest.json",
     ".agents/**",
     ".agent/**",
     ".gemini/settings.json",
@@ -702,6 +707,59 @@ def finalize_campaign(
             "error": "Refusing to finalize: integrity verification failed: " + "; ".join((vinfo.get("issues") or [])[:5]),
             "verification": vinfo,
         }
+
+    # 1b. Fail-closed OSPO / Stack CVE Gate (when `.claude/state/audit-stack.json` exists)
+    audit_state_p = root / ".claude" / "state" / "audit-stack.json"
+    if audit_state_p.is_file():
+        ast_doc = read_json_safe(audit_state_p)
+        if not isinstance(ast_doc, dict):
+            return {
+                "ok": False,
+                "status": "audit_stack_failed",
+                "error": "Refusing to finalize: .claude/state/audit-stack.json is unreadable or malformed; run `nn audit-stack --tier prod-verified`.",
+            }
+        exp_waivers = ast_doc.get("expired_waivers")
+        if isinstance(exp_waivers, list) and len(exp_waivers) > 0:
+            exp_ids = [
+                str(w.get("rule_id") or w.get("id") or w) if isinstance(w, dict) else str(w)
+                for w in exp_waivers[:5]
+            ]
+            return {
+                "ok": False,
+                "status": "expired_waiver_blocked",
+                "error": (
+                    "Refusing to finalize: expired OSPO/CVE waiver(s) in .claude/state/audit-stack.json "
+                    f"({', '.join(exp_ids)}). Remediate or renew signed waivers and re-run `nn audit-stack --tier prod-verified`."
+                ),
+                "audit_stack": ast_doc,
+            }
+        ver_tier = str(ast_doc.get("verification_tier") or "").strip().lower()
+        if ver_tier == "dev-fast":
+            return {
+                "ok": False,
+                "status": "dev_fast_tier_blocked",
+                "error": (
+                    "Refusing to finalize: .claude/state/audit-stack.json was produced with verification_tier='dev-fast'. "
+                    "Run `nn audit-stack --tier prod-verified` before finalizing."
+                ),
+                "audit_stack": ast_doc,
+            }
+        if ast_doc.get("ok") is not True:
+            blocking = [
+                str(f.get("rule_id") or f.get("summary") or "finding")
+                for f in (ast_doc.get("findings") or [])
+                if isinstance(f, dict) and not f.get("waived")
+            ][:5]
+            detail = f" ({', '.join(blocking)})" if blocking else ""
+            return {
+                "ok": False,
+                "status": "audit_stack_failed",
+                "error": (
+                    f"Refusing to finalize: .claude/state/audit-stack.json reports ok=False{detail}. "
+                    "Remediate blocking CVE/OSPO findings and re-run `nn audit-stack --tier prod-verified`."
+                ),
+                "audit_stack": ast_doc,
+            }
 
     mcfg = cfg.get("metric") if isinstance(cfg.get("metric"), dict) else {}
     lcfg = cfg.get("loop") if isinstance(cfg.get("loop"), dict) else {}

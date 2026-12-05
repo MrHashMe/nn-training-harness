@@ -1,6 +1,6 @@
 # Data: quality, duplicates, versions, licences, privacy, synthetic data
 
-Checked: 2026-12-04 (FAISS 1.16 e-means scaling laws + CPU caveat; near-dup, single-column AUC & held-out-label perturbation audits)
+Checked: 2026-12-05 (LanceDB 0.42.1, Vortex 0.96.0, Daft 0.8.0rc1, salted Merkle `nn data-manifest`, lakeFS BSL & AlbumentationsX AGPL license cliffs, FAISS 1.16 e-means)
 Refresh: scout (`scouting.md`) for data tooling; re-check each version, licence and the datasets CVE fix named here.
 
 Read when you add, filter, split, download or generate training data, or fill the Project card's data line.
@@ -162,13 +162,17 @@ Looked at only:
   https://dvc.org/blog/dvc-joins-lakefs-your-questions-answered/, 18 Nov 2025)
 
 ## Reached for, but not recommended
-- lakeFS: source-available licence since 1.87.0, needs a server. fastdup, deepchecks: non-standard licence.
+- **lakeFS (`>= 1.87.0`):** BSL source-available licence cliff (blocked under `commercial` by `nn audit-stack`), needs a server.
+- **AlbumentationsX:** AGPL-3.0 copyleft licence cliff (blocked under `commercial` by `nn audit-stack`); use Apache-2.0/MIT alternatives (`torchvision`, `kornia`).
+- fastdup, deepchecks: non-standard licence.
 - text-dedup, distilabel, synthetic-data-kit, detect-secrets: stale. DataFlow: pins can break the environment.
 - huggingface/skills dataset skill, hf-mcp-server: add upload, repo-creation, paid-job actions; hub text enters context.
 - AI-Dataset-Generator, data-construction skills: pipe-to-shell or no licence. Autodata: unreleased, costly.
 
-## Late-2026 Data Curation & Leak-Audit Upgrades (Checked: 2026-12-04)
+## December 2026 Multimodal Storage, Data Lineage & Leak-Audit Upgrades (Checked: 2026-12-05)
 
+- **Modern Columnar & Multimodal Data Stack (Permissive Apache-2.0):** Prefer `LanceDB 0.42.1` (random-access multimodal embeddings/lance tables), `Vortex 0.96.0` (compressed Arrow-native columnar storage), and `Daft 0.8.0rc1` (distributed Rust-backed multimodal preprocessing) over BSL/AGPL-encumbered tools (`lakeFS`, `AlbumentationsX`).
+- **Zero-PII Salted Merkle Data Manifest (`nn data-manifest`):** Generates `experiments/data_manifest.json` with order-independent domain-separated SHA-256 Merkle roots (NEVER XOR) over salted record commitments (`pii_mode="salted_commitment_only"`), split counts, and explicit `data_license` / `model_weight_license` / `code_license` declarations audited by `nn audit-stack` and bundled into `nn capsule export`.
 - **FAISS 1.16.0 `e-means` (arXiv:2611.09501):** Replaces full-pass Lloyd k-means with mini-batch EMA centroid updates + dead-centroid revival using tuning-free scaling laws `B = 0.035 k^0.13 n^0.88 T^0.81` (divided by 8 for `n > 2M`) and cosine-decayed `alpha_0`, yielding 10–45× GPU speedups at million-to-billion scale (`DINO10B`). **Caveat:** independent small-CPU NumPy reproductions (<100k synthetic vectors without fused CuTe/Triton kernels) saw only 0.64×–1.51× speed; use FAISS 1.16's native GPU kernels on large structured corpora (`n >= 1M`).
 - **Automated Multi-Mode Split Audit (`expctl audit-splits`):**
   - `--near-dup`: 5-gram shingle Jaccard near-duplicate audit across splits (reports `examined/total`, never prints raw rows).

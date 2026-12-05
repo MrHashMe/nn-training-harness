@@ -489,6 +489,26 @@ def test_finalize(s: kitlib.Suite) -> None:
             "t7.finalize.cli",
         )
 
+        # 2g. v7.0.0 Fail-closed audit-stack.json gate (absent=compat, failed/dev-fast/expired=refuse, prod-verified ok=pass)
+        ast_p = proj / ".claude" / "state" / "audit-stack.json"
+        ast_p.write_text(json.dumps({"ok": False, "verification_tier": "prod-verified", "findings": [{"rule_id": "CVE-2026-142248", "waived": False}]}), encoding="utf-8")
+        r_ast_fail = mod_finalize.finalize_campaign(proj, campaign="demo-camp", dry_run=True)
+        ast_p.write_text(json.dumps({"ok": True, "verification_tier": "dev-fast", "expired_waivers": []}), encoding="utf-8")
+        r_ast_dev = mod_finalize.finalize_campaign(proj, campaign="demo-camp", dry_run=True)
+        ast_p.write_text(json.dumps({"ok": True, "verification_tier": "prod-verified", "expired_waivers": [{"rule_id": "OSPO-BSL-LAKEFS", "expires": "2025-01-01"}]}), encoding="utf-8")
+        r_ast_exp = mod_finalize.finalize_campaign(proj, campaign="demo-camp", dry_run=True)
+        ast_p.write_text(json.dumps({"ok": True, "verification_tier": "prod-verified", "expired_waivers": []}), encoding="utf-8")
+        r_ast_ok = mod_finalize.finalize_campaign(proj, campaign="demo-camp", dry_run=True)
+        ast_p.unlink()
+        s.check(
+            not r_ast_fail["ok"] and r_ast_fail["status"] == "audit_stack_failed"
+            and not r_ast_dev["ok"] and r_ast_dev["status"] == "dev_fast_tier_blocked"
+            and not r_ast_exp["ok"] and r_ast_exp["status"] == "expired_waiver_blocked"
+            and r_ast_ok["ok"] and r_ast_ok["status"] == "dry_run",
+            "v7 finalize audit-stack gate blocks ok=False, dev-fast, and expired waivers fail-closed; allows prod-verified ok=True",
+            "t7.finalize.v7_audit_stack_gate",
+        )
+
 
 # ------------------------------------------------------------------ 3. MCP Server Tests
 
@@ -588,11 +608,11 @@ def test_mcp_server(s: kitlib.Suite) -> None:
             len(nd_resps) == 5
             and nd_resps[0]["result"]["serverInfo"]["readOnly"] is True
             and nd_resps[1]["result"] == {}
-            and len(tools_list) == 9
+            and len(tools_list) == 12
             and all(t["annotations"]["readOnlyHint"] is True and t["annotations"]["destructiveHint"] is False for t in tools_list)
-            and len(nd_resps[3]["result"]["resources"]) >= 6
+            and len(nd_resps[3]["result"]["resources"]) >= 9
             and nd_resps[4]["result"]["contents"][0]["uri"] == "nn://status",
-            "NDJSON stdio round-trip: initialize, silent notification, ping, 9 read-only tools, resources/list+read",
+            "NDJSON stdio round-trip: initialize, silent notification, ping, 12 read-only tools, resources/list+read",
             "t7.mcp.ndjson_protocol",
         )
 
@@ -606,6 +626,9 @@ def test_mcp_server(s: kitlib.Suite) -> None:
             {"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "nn_failure_memory", "arguments": {"query": "lr nan"}}},
             {"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "nn_verify_integrity", "arguments": {}}},
             {"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "nn_evolve_blocks", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 18, "method": "tools/call", "params": {"name": "nn_audit_stack", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 19, "method": "tools/call", "params": {"name": "nn_mfu_report", "arguments": {"max_runs": 10}}},
+            {"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "nn_capsule_status", "arguments": {}}},
         ]
         cl_buf = bytearray()
         for r in cl_reqs:
@@ -624,8 +647,12 @@ def test_mcp_server(s: kitlib.Suite) -> None:
         cl_resps = _parse_content_length_stream(proc.stdout)
         by_id = {r["id"]: r["result"]["structuredContent"] for r in cl_resps if "result" in r}
         s.check(
-            proc.returncode == 0 and len(by_id) == 8,
-            f"Live Content-Length stdio subprocess handled all 8 read-only tools ({len(by_id)}/8)",
+            proc.returncode == 0
+            and len(by_id) == 11
+            and by_id[18].get("schema") == "nnharness.audit_stack/v1"
+            and by_id[19].get("ok") is True
+            and by_id[20].get("schema") == "nnharness.compliance_scorecard/v1",
+            f"Live Content-Length stdio subprocess handled all 11 tested read-only tools incl. v7 audit/mfu/capsule ({len(by_id)}/11)",
             "t7.mcp.content_length_all8",
         )
 

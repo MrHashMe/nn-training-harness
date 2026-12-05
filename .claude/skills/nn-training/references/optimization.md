@@ -1,6 +1,6 @@
 # Optimization: optimizers, schedules, warmup, weight decay and scaling rules
 
-Checked: 2026-12-04 (2026 SOTA optimizer audit: Polar Express Muon, NorMuon+CWD, MuonClip, ANVIL2, KL-SOAP/REKLS, WSD)
+Checked: 2026-12-05 (December 2026 SOTA optimizer & scaling audit: CompleteP/Complete Scion, Dion3/MuonH, Polar Express Muon, NorMuon+CWD, MuonClip, ANVIL2, KL-SOAP/REKLS, tyro 1.0.17, `nn scaling`)
 Muon measured on the kit's benchmark: 2026-11-15)
 Refresh: re-read the cited papers and the PyTorch optimizer docs of the installed version; scout the AlgoPerf rolling
 leaderboard (https://github.com/mlcommons/algorithmic-efficiency) for newer optimizer results.
@@ -112,15 +112,17 @@ Run each as one change under the protocol above.
 ## Held or rejected: do not reach for these
 - Lion: near the bottom in AlgoPerf v1, diverged on one diffusion task, trails Adam after tuning.
   (source: https://arxiv.org/abs/2610.13036, 9 Oct 2026)
-- AdEMAMix, Cautious optimizers (the masked update of C-AdamW and its kin), MARS and MARS-M, Dion3, SAMuon and
+- AdEMAMix, Cautious optimizers (the masked update of C-AdamW and its kin), MARS and MARS-M, SAMuon and
   similar: single-source or no better than plain NAdamW in AlgoPerf v1. Single-worker DiLoCo had the lowest score.
 - Global-norm clipping as a blanket default: it can hide a too-high LR unless the clipped fraction is logged.
 - Optimizer collections (pytorch_optimizer v4.1.0, HeavyBall v3.2.1): extra supply-chain surface; individual
   implementations not checked. (source: https://github.com/kozistr/pytorch_optimizer/releases, 25 Oct 2026)
 
-## Late-2026 SOTA Update (Checked: 2026-12-04)
+## December 2026 SOTA Update: Geometry Partitioning & Scaling-Law Hygiene (Checked: 2026-12-05)
 
-Partition parameters by tensor geometry: keep 1D norms, token embeddings, and `lm_head` on AdamW (with vocab-aware LR scaling), and test matrix-orthogonalized or eigenbasis preconditioners on hidden 2D linear projections:
+Partition parameters by tensor geometry and verify scaling rules automatically with `nn scaling` (plus `tyro 1.0.17` for typed CLI hyperparameter schemas): keep 1D norms, token embeddings, and `lm_head` on AdamW (with vocab-aware LR scaling), and test matrix-orthogonalized or eigenbasis preconditioners on hidden 2D linear projections:
+- **CompleteP / Complete(d)P & Complete Scion (`nn scaling`):** When scaling both width (`m_width`) and depth (`m_depth`), validate residual branch scale (`alpha_depth = m_depth^(-alpha)`), learning-rate transfer, and initialization variance before running full-scale jobs (`nn scaling --width-base ... --width-target ... --depth-base ... --depth-target ...`).
+- **Dion3 & MuonH (Distributed Geometry-Aware Matrix Optimizers):** Validate per-parameter geometry partitioning (`partition_params_by_geometry`), orthonormalized 2D matrix updates vs scalar/embedding AdamW groups, and low-rank/sharded sync hyperparameters with `nn scaling` before multi-node launches (`recipes/pretrain/`).
 - **Muon (Polar Express, arXiv:2505.16932, ICLR 2026 Oral):** Replace 5 fixed quintic Newton-Schulz steps with 8 adaptive minimax polynomial `polar_express` steps (BF16-stable; NVIDIA Emerging-Optimizers v0.5.0 default: momentum 0.9, wd 0.1, `extra_scale_factor=0.2`). Always pair Muon with late LR cooldown or mid-training batch expansion (arXiv:2608.04607 shows constant-momentum fixed-LR Muon does not converge asymptotically).
 - **NorMuon + Cautious Weight Decay (CWD, arXiv:2510.12402):** Adds 1D per-row second-moment EMA normalization to orthogonalized momentum + sign-masked weight decay; cuts steps to target loss by ~21.7% vs AdamW and ~11.3% vs Muon on 1.1B SlimPajama with ~50% lower optimizer memory than AdamW (~3% FSDP2 latency overhead).
 - **MuonClip (arXiv:2507.20534):** Post-update QK-Clip (`gamma_h = min(1, tau / S_max^h)`, `tau=100`) rescales per-head `W_q, W_k` (and MLA unshared `q^C, k^C, q^R` without touching shared `k^R`) to stop 100B–1T+ MoE attention logit explosions without probability softcapping.

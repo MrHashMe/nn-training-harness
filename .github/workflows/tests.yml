@@ -27,11 +27,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.11"
-      - name: Python 3.8 AST compatibility check (all core scripts & v3/v4/v5/v6 packs)
+      - name: Python 3.8 AST compatibility check (all core scripts & v3-v7 packs)
         run: |
           python -c "
           import ast, pathlib
-          roots = ['src', '.claude/hooks', '.claude/skills/nn-training/scripts', 'tools', 'recipes/harbor']
+          roots = ['src', '.claude/hooks', '.claude/skills/nn-training/scripts', 'tools', 'recipes/harbor', 'recipes/cluster']
           files = [pathlib.Path('install.py'), pathlib.Path('benchmarks/run_v3_gpu_bench.py'), pathlib.Path('benchmarks/run_live_pilot.py'), pathlib.Path('benchmarks/demo_cpu.py'), pathlib.Path('recipes/gepa/export_traces.py')]
           for r in roots:
               files.extend(pathlib.Path(r).rglob('*.py'))
@@ -66,6 +66,11 @@ jobs:
               run_nn('status', '--root', str(proj))
               run_nn('freeze', '--root', str(proj), '--note', 'ci wheel smoke')
               run_nn('doctor', '--root', str(proj))
+              run_nn('audit-stack', '--root', str(proj), '--tier', 'dev-fast', '--json')
+              run_nn('mfu', '--params', '7e9', '--tok-s', '200000', '--gpu', 'H100_SXM5', '--json')
+              run_nn('closure', '--root', str(proj), '--tier', 'dev-fast', '--json')
+              r_sc = subprocess.run([sys.executable, '-m', 'nnharness.cli', 'capsule', 'scorecard', '--root', str(proj), '--json'], cwd=str(empty), env=env, capture_output=True, text=True, timeout=60)
+              assert r_sc.returncode in (0, 1) and 'nnharness.compliance_scorecard/v1' in r_sc.stdout, (r_sc.returncode, r_sc.stdout, r_sc.stderr)
               run_nn('demo')
               run_nn('loop', '--help')
               run_nn('remote', '--help')
@@ -74,7 +79,7 @@ jobs:
               assert (td_p / 'ui.html').is_file()
               print('Standalone wheel-layout cold-start smoke PASS')
           "
-      - name: Guard golden master & latency budget (246 cases)
+      - name: Guard golden master & latency budget (264 cases)
         run: python tools/guard_golden.py --verify
       - name: Protection benchmark (15 scenarios)
         run: python benchmarks/protection_bench.py
@@ -186,7 +191,7 @@ jobs:
               assert blocked.returncode != 0, 'Seatbelt failed to block sealed file read!'
               print('macOS Seatbelt live smoke PASS')
           "
-      - name: Run full test runner (23 suites incl. v3/v4/v5/v6 tier6-tier14)
+      - name: Run full test runner (27 suites incl. v3-v7 tier6-tier18)
         shell: bash
         run: |
           py=python

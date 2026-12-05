@@ -1,6 +1,6 @@
 {
   "name": "nn-training-harness",
-  "version": "6.0.3",
+  "version": "7.0.0",
   "description": "Zero-dependency integrity, experiment control, independent verification, and autonomous ML workflow harness for AI coding agents.",
   "author": {
     "name": "MrHashMe",
@@ -75,7 +75,7 @@
         "mcp"
       ],
       "readOnly": true,
-      "description": "Strictly read-only JSON-RPC 2.0 MCP server (`nn mcp`: 9 read-only inspection tools, zero filesystem writes, sealed paths excluded)."
+      "description": "Strictly read-only JSON-RPC 2.0 MCP server (`nn mcp`: 12 read-only inspection tools, zero filesystem writes, sealed paths excluded)."
     }
   }
 }

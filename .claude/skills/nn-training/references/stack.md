@@ -1,6 +1,6 @@
 # Stack: what to use, when, and how
 
-Checked: 2026-12-04 (Late-2026 audited Top 30 stack, 4 retirements, license warnings, Hardware-to-Stack matrix, 7 uv recipe packs)
+Checked: 2026-12-05 (December 2026 audited stack, OSPO license firewall, MLflow/CVE pins, Hardware-to-Stack matrix, 9 isolated uv recipe packs incl. recipes/cluster)
 Refresh: re-check every version and command below on the vendor's release page before installing; run the scouting step
 (`scouting.md`) for tools that appeared since. "Tried" means: installed at the pin into a throwaway environment
 (`uv venv --python 3.12`, `uv pip install NAME==VERSION`) in WSL2 on 2026-11-11 and smoke-tested as the row says; no
@@ -14,9 +14,9 @@ controller. An install or upgrade during an active run or study needs the user's
 For a new project the research supports this set. Pins are the versions read on the dates shown; verify the installed version.
 | Layer | Choice | Source |
 |---|---|---|
-| Environment | uv 0.13.7 (3 Nov 2026) with a committed `uv.lock`; `uv sync --locked`, `uv run --frozen` during runs. Tried: 0.13.7 from PyPI in a throwaway environment ran `uv add`, `uv sync --locked` and `uv run --frozen` on a one-package project. (The other try environments here were built with uv 0.11.26, the version on the test machine.) | (source: https://raw.githubusercontent.com/astral-sh/uv/main/docs/concepts/projects/sync.md, 2026-11-11) |
+| Environment | uv 0.13.9 (Dec 2026) with a committed `uv.lock` / PEP 751 `pylock.toml` (or Pixi 0.85.0 for conda/CUDA stacks); `uv sync --locked`, `uv run --frozen` during runs; `tyro 1.0.17` for typed CLI configs. | (source: https://raw.githubusercontent.com/astral-sh/uv/main/docs/concepts/projects/sync.md, 2026-12-05) |
 | Framework | PyTorch 2.15.0 (28 Oct 2026): Python 3.11 or newer, CUDA 13.2 wheels (`cu132`), NVIDIA driver 580+. 2.14.x also carries a silent dropout bug under compile + checkpointing. Keep Lightning or HF Trainer if the project uses them. Tried, and not shown to work on a GPU: in WSL2 (RTX 5090, driver 596.49) 2.15.0+cu132 installs, runs on the CPU and has `torch.optim.Muon`, but the first CUDA call crashes the interpreter (segmentation fault inside the `cuda-bindings` package; cause not found), while 2.9.1+cu128 trains on the same GPU. Keep the build your project runs today until `expctl env --python <new interpreter> --probe` reports `cuda: ok` for the new one (each path is tried in a process of its own, so a crash is a line of the report); 2.9.1+cu128 in WSL2 and 2.9.1+cu130 on native Windows passed it on that GPU on 2026-11-14. | (source: https://github.com/pytorch/pytorch/releases/tag/v2.15.0, 2026-11-11) |
-| Tracker | The kit's run directory and `runlog.py` are the record. Keep an existing tracker as a mirror; with none, Trackio 0.45.0 (2 Nov 2026) as an opt-in mirror (a candidate, see below). Tried: it logged two points to a local project with no sync; not tried as a `runlog` mirror. | (source: https://github.com/gradio-app/trackio/releases, 2026-11-11) |
+| Tracker | The kit's run directory and `runlog.py` are the authoritative ledger. Mirror optionally via `nn sync --mirror trackio` (Trackio 0.46.0) or `--mirror mlflow` (MLflow 3.18.0+, SSRF/CVE gated by `nn audit-stack`) and verify with `nn sync --audit-drift`. | (source: https://github.com/gradio-app/trackio/releases, 2026-12-05) |
 | Search | Optuna 5.0.0 (7 Sep 2026): multivariate TPE with constant liar by default (constant liar seen on in the installed version; the multivariate default is from the release notes); record its version per study. Tried: a 15-trial TPE study with SQLite storage, an enqueued first trial and `MaxTrialsCallback`. | (source: https://github.com/optuna/optuna/releases/tag/v5.0.0, 2026-11-11) |
 | Evaluation | lm-evaluation-harness 0.4.13 (31 Aug 2026) for language-model tasks, in its own pinned environment; sacreBLEU 2.6.0 with its signature for translation. Tried: `lm_eval[hf]==0.4.13` installs in its own environment and the `lm-eval` command starts (no task was run); sacreBLEU gave a score with its signature. | (source: https://github.com/EleutherAI/lm-evaluation-harness/releases/tag/v0.4.13, 2026-11-11; https://pypi.org/pypi/sacrebleu/2.6.0/json, 2026-11-11) |
 | Remote compute | `nnremote` over ssh (any reachable machine; run live once on 2026-11-11, Windows to WSL) or Hugging Face Jobs (huggingface_hub 2.4.0; tested against a stand-in CLI only, it still needs one paid canary against the real service; the real `hf` CLI of that version was installed and its help lists every `jobs run` flag and `buckets` command that `nnremote` calls). | (source: https://huggingface.co/docs/hub/jobs-pricing, 2026-11-11) |
@@ -57,7 +57,7 @@ Off until the user enables them.
 | Hugging Face hub search, repo details | Hugging Face MCP server v0.4.34 (hosted, logged in): `--mcp` flag. Login exposes create_repo, hf_jobs and write tools: use a read-only token; the kit's Claude Code settings ask before each of its seven write tools, and a question that nobody can answer is a refusal. Merge tested; no connection made here. | (source: https://github.com/huggingface/hf-mcp-server/releases, 2026-11-10) |
 | Scoring language-model tasks | lm-evaluation-harness 0.4.13, pinned in its own environment (`uv pip install "lm_eval[hf]==0.4.13"`); report the task versions. Tried: installs, the `lm-eval` command starts; no task was run. | (source: https://pypi.org/pypi/lm-eval/0.4.13/json, 2026-11-11) |
 | Translation-like tasks | sacreBLEU 2.6.0 (`uv pip install sacrebleu==2.6.0`); report the signature string with every score. Tried: a corpus score with its signature. | (source: https://pypi.org/pypi/sacrebleu/2.6.0/json, 2026-11-11) |
-| Fine-tuning Hugging Face models | Transformers 5.22.2, TRL 1.17.1, PEFT 0.21.2, bitsandbytes 0.50.2 (QLoRA); one framework per environment, they pin each other. Tried: the four install together and import (PEFT `LoraConfig`, TRL `SFTTrainer`), with the GPU hidden because of the PyTorch result above; no model was trained. | (source: package index and release notes, 2026-11-11) |
+| Fine-tuning Hugging Face models | Transformers 5.22.2, TRL 1.18.1 (with RL-audit / Detent TITO parity), PEFT 0.21.2, bitsandbytes 0.50.2 (QLoRA); one framework per environment, they pin each other. | (source: package index and release notes, 2026-12-05) |
 | Supply-chain cooldown with uv | `[tool.uv] exclude-newer = "1 week"` or `UV_EXCLUDE_NEWER`; recorded in the lock. Tried with uv 0.13.7: the lock was resolved again, a dependency released that week went back one release, and the lock records `exclude-newer-span = "P1W"`. | (source: https://github.com/astral-sh/uv/blob/main/docs/concepts/resolution.md, 2026-11-11) |
 | pip users, hash-checked installs | `pip install --require-hashes --only-binary :all:`. Not tried here. | (source: https://pip.pypa.io/en/stable/topics/secure-installs/, 2026-11-11) |
 | Scouting step enabled | AlgoPerf rolling leaderboard as a source for optimizer ideas. Not tried here. | (source: https://github.com/mlcommons/algorithmic-efficiency, 2026-11-11) |
@@ -77,11 +77,11 @@ Each line names the test still missing. Not tried here, except that Trackio 0.45
 | openai/plugins plugin-eval | The same check on the Codex side | (source: https://github.com/openai/plugins/tree/main/plugins/plugin-eval, 2026-11-11) |
 | Optuna GPSampler, reduced start-up trials | Gain on neural-network training (evidence is from other tasks) | (source: https://optuna.readthedocs.io/en/stable/reference/samplers/index.html, 2026-11-11) |
 | NePS 0.17.0 | Prior-guided multi-fidelity search on a real budget | (source: https://pypi.org/project/neural-pipeline-search/, 2026-11-11) |
-| Inspect AI 0.3.289 with inspect-evals 0.28.0 | Trial on generative or judge-based evaluation before naming a pin (heavy, fast-moving) | (source: https://pypi.org/pypi/inspect-ai/0.3.289/json, 2026-11-11) |
+| Inspect AI 0.3.292 with inspect-evals 0.28.0 | Import logs into harness via `nn eval-import --format inspect-ai`; calibrate judges before keep rules | (source: https://pypi.org/pypi/inspect-ai/0.3.292/json, 2026-12-05) |
 | Unsloth 2026.11.3 | Measured speed and memory on native Windows (vendor figures unverified) | (source: README, 2026-11-11) |
 | Liger Kernel 0.8.5 | Numerics check with the corrected TRL flag | (source: TRL v1.15.0 release notes, 2026-11-11) |
 | ntfy; Slack and Discord webhooks | One live notification from the stdlib notifier | (source: https://github.com/binwiederhier/ntfy/releases, 2026-11-11) |
-| MLflow 3.18.0; MLflow MCP (>= 3.5.1) | Only where MLflow exists; confirm the MCP tool set from source | (source: https://pypi.org/project/mlflow/, 2026-11-11) |
+| MLflow 3.18.0; MLflow MCP (>= 3.5.1) | Gate remote tracking URIs with `nn audit-stack` (blocks SSRF + CVE-2026-142248/64849 AI Gateway/webhook/path-traversal flaws on older servers) | (source: https://pypi.org/project/mlflow/, 2026-12-05) |
 | TensorBoard 2.21.0 | Existing-project mirror only | (source: https://pypi.org/project/tensorboard/, 2026-11-11) |
 | Modal 1.6.3; Runpod Pods (REST v2) | Build only after the Jobs route proves the cap and ledger design | (source: https://modal.com/docs/guide/timeouts, 2026-11-11) |
 | Apprise 2.2.0 | Needed only for email or Telegram | (source: https://pypi.org/project/apprise/, 2026-11-11) |
@@ -126,16 +126,19 @@ None of these was tried here.
 - Interactive Claude Code asks before connecting project `.mcp.json` servers, but `claude -p` loads them without asking: use
   `--strict-mcp-config --mcp-config <file>` for headless runs. Keep Claude Code updated.
 
-## Late-2026 Ecosystem Audit, Retirements & Hardware Matrix (Checked: 2026-12-04)
+## December 2026 Ecosystem Audit, OSPO Firewall & Hardware Matrix (Checked: 2026-12-05)
 
-### Retirements & Exclusions (Do Not Start New Projects On)
+### Retirements, License Cliffs & CVE Floor (`nn audit-stack`)
 - **Retired / consolidated:** `torchtune` (maintenance mode since Jul 2025), Stanford `Levanter` (merged into `marin-community/marin`), `torchforge` (absorbed into `TorchTitan` / TitanRL), standalone `TorchAO` feature expansion (low-bit primitives upstreamed into core `torch` after v0.18.0). Note `LightGBM` moved to `lightgbm-org/LightGBM`.
 - **Excluded false positives / closed code:** `666ghj/MiroFish` (social GraphRAG simulation, not an ML trainer), Baidu `ERNIE Evolve` (closed-source agent codebase).
-- **Split-license warnings:** `PriorLabs/TabPFN` v9.0+ Python code is Apache-2.0, **but TabPFN-2.5/3/3.5 checkpoints are non-commercial only**; `Auto-Research Arena` carries a non-commercial Adobe Research License (use its scientific design, never bundle its licensed code/data into commercial projects).
+- **OSPO license cliffs (enforced offline by `nn audit-stack --policy commercial`):**
+  - **AGPL / BSL cliffs:** `AlbumentationsX` (AGPL-3.0 copyleft; use Apache/MIT/kornia/torchvision), `lakeFS >= 1.87.0` (BSL source-available; use `nn data-manifest` + Parquet/Vortex/LanceDB).
+  - **Split code-vs-weight/dataset terms:** `PriorLabs/TabPFN` v9.0+ Python code is Apache-2.0, **but TabPFN-2.5/3/3.5 weights are non-commercial only** (`recipes/tabular-ts/license_guard.py`); `Auto-Research Arena` carries a non-commercial Adobe Research License; `UNKNOWN` licenses fail closed under `commercial`.
+- **CVE floors:** `MLflow 3.18.0+` (fixes CVE-2026-142248 & CVE-2026-64849 SSRF/auth/path-traversal), `PyTorch >= 2.10.0` (pickle `weights_only=True` bypass CVE-2026-24747), `datasets >= 5.2.0` (CVE-2026-57845), `Claude Code >= 2.1.179` (CVE-2026-86063).
 
-### Hardware-to-Stack Matrix (Isolated Opt-In `uv` Packs in `recipes/`)
-| Compute Tier | Recommended Stack | Core SOTA Methods | Recipe Pack(s) |
+### Hardware-to-Stack Matrix (9 Isolated Opt-In `uv` Packs in `recipes/`)
+| Compute Tier | Recommended Stack (Dec-2026 Pins) | Core SOTA Methods | Recipe Pack(s) |
 |---|---|---|---|
-| **Single Workstation (8–32 GB RTX / RDNA4 / Apple M-Series)** | Unsloth, MLX-LM, Liger-Kernel v0.8.5, AutoGluon 1.6, Trackio MCP | NorMuon+CWD+WSD, GSPO/OPSD, `max-autotune`, GroupKFold `<0.90` AUC | `recipes/autoresearch`, `recipes/rlvr`, `recipes/tabular-ts`, `recipes/flora-floodgates` |
-| **Single 8× Node (H100 / H200 / B200 / MI355X)** | Axolotl v0.21.1, HF TRL v1.0, veRL + verl-SpeCo, Triton v3.9 / TileLang v0.1.15, DSPy v3.5 GEPA | 501B MoE QLoRA, Merge-Aware LoRA, DAPO/CISPO/GSPO, OPSD, MAP-Elites | `recipes/rlvr`, `recipes/gepa`, `recipes/autokernel`, `recipes/pretrain` |
-| **Multi-Node Cluster (32–2,048+ GPUs / TPUs)** | TorchTitan v0.4 + TitanRL, Megatron-Core v0.20, SLIME/Miles v0.1, NeMo-RL v0.8, Prime-RL, MaxText, FAISS 1.16 e-means | 3:1 GDN/KDA/Mamba-3 + MLA/DSA + Engram + mHC, MuonClip/KL-SOAP, MXFP8/NVFP4, async AIPO+TITO | `recipes/pretrain`, `recipes/rlvr`, Harbor verifier air-gap |
+| **Single Workstation (8–32 GB RTX / RDNA4 / Apple M-Series)** | `uv 0.13.9` / `Pixi 0.85.0`, `tyro 1.0.17`, Unsloth, MLX-LM, Liger-Kernel v0.8.5, AutoGluon 1.6, Trackio 0.46.0 | NorMuon+CWD+WSD, GSPO/OPSD, `max-autotune`, GroupKFold `<0.90` AUC, `nn audit-stack` | `recipes/autoresearch`, `recipes/rlvr`, `recipes/tabular-ts`, `recipes/flora-floodgates` |
+| **Single 8× Node (H100 / H200 / B200 / MI355X)** | `TRL 1.18.1` (RL-audit/Detent), `OpenEnv 0.13.0`, `Harbor 0.26.0`, `Inspect AI 0.3.292`, `LanceDB 0.42.1`, `Vortex 0.96.0`, `Daft 0.8.0rc1`, Triton v3.9 / TileLang v0.1.15, DSPy v3.5 GEPA | 501B MoE QLoRA, Merge-Aware LoRA, DAPO/CISPO/GSPO, TITO parity, MAP-Elites | `recipes/rlvr`, `recipes/harbor`, `recipes/gepa`, `recipes/autokernel`, `recipes/pretrain` |
+| **Multi-Node Cluster (32–2,048+ GPUs / TPUs)** | `Transformer Engine 2.21.0`, `Zephon 0.2.1`, `Kueue 0.21.0`, `OpenTofu 1.13.5`, `Apptainer 1.6.0`, TorchTitan v0.4, Megatron-Core v0.20, FAISS 1.16 e-means | CompleteP/Dion3/MuonH/Complete Scion, MXFP8/NVFP4, elastic determinism closure, Kueue gang scheduling | `recipes/pretrain`, `recipes/cluster`, `recipes/rlvr`, `recipes/harbor` |

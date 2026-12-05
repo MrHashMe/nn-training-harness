@@ -28,21 +28,33 @@ from typing import List, Optional
 
 from ._entrypoints import (
     alerts_main,
+    audit_stack_main,
+    capsule_main,
+    ckpt_guard_main,
+    closure_main,
+    data_manifest_main,
+    determinism_main,
+    eval_import_main,
     expctl_main,
     export_rl_main,
     finalize_main,
     grader_check_main,
     init_main,
     mcp_main,
+    mfu_main,
     nnloop_main,
     nnremote_main,
+    rescore_main,
+    rollback_main,
+    scaling_main,
     signing_main,
+    sync_main,
     ui_main,
     val_budget_main,
 )
 from .version import VERSION, kit_commit
 
-HELP = f"""nn (nn-training-harness v{VERSION}) — integrity, experiment control & SOTA ML CLI.
+HELP = f"""nn (nn-training-harness v{VERSION}) — frontier control plane, integrity & SOTA ML CLI.
 
 Usage:
   nn [--root PATH] <command> [args...]   (--root works before OR after any subcommand)
@@ -55,17 +67,31 @@ Core experiment control (expctl):
   final-eval | audit-splits [--group-col C --embargo E] | plan | profile | export-check | wrap | report
   doctor | demo | hash | env | selftest
 
+Security, Supply-Chain, Telemetry & Compliance (v7 Frontier Control Plane):
+  nn audit-stack [args]  -> offline OSPO license & ML CVE firewall (with signed waivers & SSRF guard)
+  nn audit-ckpt [paths]  -> zero-execution static pickle/zip-slip/Safetensors checkpoint scanner
+  nn gc-checkpoints      -> ledger-pinned checkpoint garbage collector (dry-run by default)
+  nn mfu [args...]       -> dense-peak MFU/HFU/Goodput calculator & bottleneck classifier
+  nn rollback [args...]  -> poison-aware K-step verified checkpoint rollback & batch quarantine
+  nn closure [args...]   -> cross-OS canonical execution closure SHA-256 (dev-fast / prod-verified)
+  nn determinism-check   -> elastic cross-world-size & RLVR rollout batch-invariance checks
+  nn eval-import [args]  -> lossless Inspect AI / lm-eval / Giskard v3 importer & date-drift pin
+  nn rescore <run> ...   -> zero-GPU offline archived-trace re-scoring anchored in integrity.jsonl
+  nn scaling [args...]   -> CompleteP / Complete(d)P / Complete Scion & Dion3/MuonH geometry validator
+  nn data-manifest       -> PII-free order-independent Merkle split & license provenance manifest
+  nn capsule [cmd]       -> NovaFabric/ReproBridge Run Capsule export / offline verify / scorecard
+
 Control plane, verification, delivery & live dashboard:
   nn grader-check [args] -> 7-probe ephemeral-worktree Grader Vaccine (anti-reward-hack)
   nn init [args...]      -> 6 turnkey 3-minute autoresearch starters (ml|prompt|perf|page|scraper|agent)
   nn export-rl [args...] -> attested tamper-checked SFT / DPO / RLVR trajectory dataset exporter
-  nn alerts [args...]    -> structured run/campaign health, val-budget, cache-TTL & tamper alerts
+  nn alerts [args...]    -> structured run/campaign health, grad-norm, grey-failure, drift & tamper alerts
   nn finalize [args...]  -> verified clean branch, signed attestation.json & draft PR
   nn sign [args...]      -> zero-dep OpenSSH Ed25519 keygen / sign / verify
   nn val-budget [args..] -> adaptive overfitting validation-query budget & margin report
-  nn mcp [--root PATH]   -> strictly read-only 9-tool JSON-RPC 2.0 MCP stdio server (incl. nn_search_traces)
-  nn ui [args...]        -> zero-dep live SSE local dashboard (cache gauges, visual diff, --interactive, --export)
-  nn sync [args...]      -> sync run metrics into pure-stdlib SQLite warehouse (and optional Trackio push)
+  nn mcp [--root PATH]   -> strictly read-only 12-tool JSON-RPC 2.0 MCP stdio server
+  nn ui [args...]        -> zero-dep live SSE local dashboard (MFU/OSPO/drift, visual diff, --export)
+  nn sync [args...]      -> WAL SQLite warehouse & crash-isolated Trackio / hardened MLflow mirror
 
 Controllers & setup:
   nn loop <args...>      -> nnloop (linear|map-elites|tree|pareto|ada-evolve, agy/gemini/--agent-pool)
@@ -152,6 +178,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         eff = trail_root if trail_root is not None else leading_root
         return (["--root", eff] + cleaned) if eff is not None else cleaned
 
+    def _with_subcmd_root(sub_args: List[str], root_subcmds: tuple) -> List[str]:
+        trail_root, cleaned = _extract_root_flag(sub_args, stop_at_ddash=True)
+        eff = trail_root if trail_root is not None else leading_root
+        if cleaned and cleaned[0] in root_subcmds:
+            return ([cleaned[0], "--root", eff] + cleaned[1:]) if eff is not None else cleaned
+        if eff is not None and (not cleaned or not cleaned[0].startswith("-")):
+            # If subcommand doesn't take --root (e.g. `verify`, `audit`), drop leading_root cleanly
+            if cleaned and cleaned[0] not in root_subcmds:
+                return cleaned
+        return (["--root", eff] + cleaned) if eff is not None else cleaned
+
     if cmd == "loop":
         return nnloop_main(_with_root_front(rest))
     if cmd == "remote":
@@ -174,12 +211,46 @@ def main(argv: Optional[List[str]] = None) -> int:
         return init_main(rest)
     if cmd == "export-rl":
         return export_rl_main(_with_root_front(rest))
+    if cmd == "audit-stack":
+        trail_root, cleaned = _extract_root_flag(rest, stop_at_ddash=True)
+        eff = trail_root if trail_root is not None else leading_root
+        if cleaned and cleaned[0] in ("waive", "audit"):
+            as_args = ([cleaned[0], "--root", eff] + cleaned[1:]) if eff is not None else cleaned
+        else:
+            as_args = (["--root", eff] + cleaned) if eff is not None else cleaned
+        return audit_stack_main(as_args)
+    if cmd == "audit-ckpt":
+        trail_root, cleaned = _extract_root_flag(rest, stop_at_ddash=True)
+        eff = trail_root if trail_root is not None else leading_root
+        if cleaned and cleaned[0] == "gc":
+            cg_args = (["gc", "--root", eff] + cleaned[1:]) if eff is not None else cleaned
+        elif cleaned and cleaned[0] in ("audit", "-h", "--help"):
+            cg_args = cleaned
+        else:
+            cg_args = ["audit"] + cleaned
+        return ckpt_guard_main(cg_args)
+    if cmd == "gc-checkpoints":
+        return ckpt_guard_main(["gc"] + _with_root_front(rest))
+    if cmd == "mfu":
+        return mfu_main(_with_root_front(rest))
+    if cmd == "rollback":
+        return rollback_main(_with_root_front(rest))
+    if cmd == "closure":
+        return closure_main(_with_root_front(rest))
+    if cmd == "determinism-check":
+        return determinism_main(rest)
+    if cmd == "eval-import":
+        return eval_import_main(rest)
+    if cmd == "rescore":
+        return rescore_main(_with_root_front(rest))
+    if cmd == "scaling":
+        return scaling_main(rest)
+    if cmd == "data-manifest":
+        return data_manifest_main(_with_root_front(rest))
+    if cmd == "capsule":
+        return capsule_main(_with_subcmd_root(rest, ("export", "scorecard")))
     if cmd == "sync":
-        sync_sc = _find_root_file("tools/sync_trackio.py")
-        if not sync_sc:
-            sys.stderr.write("nn sync: tools/sync_trackio.py not found in kit or wheel data.\n")
-            return 2
-        return _run_root_script(sync_sc, _with_root_front(rest), prog_name="nn sync")
+        return sync_main(_with_root_front(rest))
     if cmd == "install":
         inst = _find_root_file("install.py")
         if not inst:

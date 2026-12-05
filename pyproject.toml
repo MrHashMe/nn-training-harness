@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nnharness"
-version = "6.0.3"
+version = "7.0.0"
 description = "Integrity, experiment control, independent verification, and SOTA ML workflow harness for AI coding agents (pure Python 3.8+ stdlib)."
 readme = "README.md"
 license = {text = "MIT"}
@@ -21,6 +21,9 @@ keywords = [
     "mcp",
     "attestation",
     "pareto",
+    "ospo",
+    "compliance",
+    "determinism",
 ]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
@@ -62,6 +65,7 @@ exclude = ["nnharness._kit_data*"]
 
 [tool.setuptools.package-data]
 nnharness = [
+    "data/*.json",
     "static/*",
     "_kit_data/*",
     "_kit_data/benchmarks/*",

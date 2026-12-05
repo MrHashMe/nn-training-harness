@@ -1,6 +1,6 @@
 # Operations: provenance, recovery, cost, observability, unattended runs and security
 
-Checked: 2026-11-11
+Checked: 2026-12-05 (v7.0.0 Control Plane: uv 0.13.9, Pixi 0.85.0, Trackio 0.46.0, MLflow 3.18.0 CVE/SSRF gating, Kueue 0.21.0, OpenTofu 1.13.5, Apptainer 1.6.0, rollback & checkpoint guard)
 Refresh: re-read each cited page for the version named; scout (`scouting.md`) for changes in agent CLIs and for new
 supply-chain advisories; run `expctl selftest` after a kit upgrade.
 
@@ -101,9 +101,8 @@ the variables the user names; a plain `expctl launch` hands the run the whole en
 - Third-party skills, plugins, MCP servers: the agent never enables them; pin each to a reviewed commit or exact
   version, load MCP only through `--strict-mcp-config`, run Claude Code 2.1.179+ (pin-bypass CVE-2026-86063).
   (source: https://github.com/anthropics/claude-code/security/advisories, 2026-11-11)
-- Python locks: `uv.lock` with `uv sync --locked` (uv 0.13.7) gives hash-pinned environments. Add `exclude-newer`
-  (such as "1 week") under `[tool.uv]` to skip fresh releases; risk: urgent fixes wait.
-  (source: https://raw.githubusercontent.com/astral-sh/uv/main/docs/concepts/projects/sync.md, 2026-11-11)
+- Python locks: `uv.lock` / PEP 751 `pylock.toml` with `uv sync --locked` (uv 0.13.9) or `Pixi 0.85.0` gives hash-pinned environments with PEP 740 provenance checks via `nn audit-stack --tier prod-verified`. Add `exclude-newer` (such as "1 week") under `[tool.uv]` to skip fresh releases; risk: urgent fixes wait.
+  (source: https://raw.githubusercontent.com/astral-sh/uv/main/docs/concepts/projects/sync.md, 2026-12-05)
 - pip projects: `--require-hashes`, `--only-binary :all:`, `--uploaded-prior-to P7D` (pip 26.1+; 26.3 current).
   Risk: hashes come from another tool; wheels-only fails where no wheel exists.
   (source: https://pip.pypa.io/en/stable/topics/secure-installs/, 2026-11-11)
@@ -131,7 +130,7 @@ the variables the user names; a plain `expctl launch` hands the run the whole en
 
 ## Candidates to test, not adopted
 Try each locally first; each needs the user's approval.
-- Trackio 0.45.0 (https://pypi.org/project/trackio/, 2026-11-11); ntfy v2.37.2 (https://docs.ntfy.sh/, 2026-11-11).
+- Trackio 0.46.0 (https://pypi.org/project/trackio/, 2026-12-05); ntfy v2.37.2 (https://docs.ntfy.sh/, 2026-11-11).
 - Claude Code Notification/Stop hooks, http handler, v2.1.322 (https://code.claude.com/docs/en/hooks, 2026-11-11).
 - Claude Code Bash sandbox: shell only, hides GPU (https://code.claude.com/docs/en/sandboxing, 2026-11-10).
 - bubblewrap 0.13.1 wrapper, no network, GPU bound (https://github.com/anthropics/claude-code/issues/13108, 2026-11-11).
@@ -141,5 +140,12 @@ Try each locally first; each needs the user's approval.
   (https://code.claude.com/docs/en/env-vars, 2026-11-11).
 - WSL2 `instanceIdleTimeout=-1` (idle shutdown under detached runs; activity effect unverified)
   (https://learn.microsoft.com/en-us/windows/wsl/wsl-config, 2026-10-16).
-- Looked at only: MLflow 3.18.0, TensorBoard 2.21.0, Apprise 2.2.0 (https://pypi.org/project/mlflow/, 2026-11-11).
+- Looked at only: MLflow 3.18.0 (gate with `nn audit-stack` for CVE-2026-142248 & CVE-2026-64849 + SSRF protection), TensorBoard 2.21.0, Apprise 2.2.0 (https://pypi.org/project/mlflow/, 2026-12-05).
 - gitleaks v8.30.1 secret scan (https://github.com/gitleaks/gitleaks, 2026-03-21).
+
+## 7. v7.0.0 Control Plane, Recovery & Cluster Operations (Checked: 2026-12-05)
+- **Offline Stack CVE & OSPO Firewall (`nn audit-stack`):** Run `nn audit-stack --tier prod-verified --policy commercial` before finalization. Blocks known CVEs (`MLflow < 3.18.0` CVE-2026-142248/64849, `PyTorch < 2.10.0`, `datasets < 5.2.0`), SSRF tracking URIs, and AGPL/BSL/UNKNOWN licenses; supports human-only Ed25519-signed expiring waivers (`nn audit-stack waive`, blocked for agents by `nn_guard.py`).
+- **Checkpoint Integrity & GC (`nn audit-ckpt`, `nn gc-checkpoints`):** Pure-stdlib `pickletools` opcode scanner catches pickle RCE (`os.system`, `subprocess`, `eval`, `exec`, `posix.system`) without unpickling; verifies `.safetensors` headers + atomic `.sha256` sidecars; `nn gc-checkpoints` retains `best`, `last`, and rollback-anchor checkpoints while pruning stale files.
+- **Grad-Norm Spike Rollback & Toxic-Batch Quarantine (`nn rollback`):** `RunLog.record_healthy_checkpoint()` + `quarantine_batch()` + `nn rollback --run <id> --k-steps <K> --execute` select the verified healthy checkpoint `<= spike_step - K`, append toxic batch IDs to `quarantined_batches.jsonl`, and anchor the rollback in `.claude/state/integrity.jsonl`.
+- **Crash-Isolated Mirrors & Split-Brain Audit (`nn sync`):** Local WAL SQLite (`runs/metrics.sqlite`) + local ledger remain authoritative. `nn sync --mirror trackio|mlflow` drains a bounded queue without crashing training on network failure; `nn sync --audit-drift` detects `SPLIT_BRAIN_DRIFT` and writes `.claude/state/mirror-drift.json`.
+- **Cluster IaC & Compliance Capsules (`recipes/cluster/`, `nn capsule`):** Portable `Kueue 0.21.0` gang-scheduled workloads, `OpenTofu 1.13.5` ephemeral GPU pools, and `Apptainer 1.6.0` rootless HPC recipes in `recipes/cluster/`; export signed ISO/IEC 42001 / OWASP AISVS / HarnessRisk / RH-Detect audit capsules via `nn capsule export` & `nn capsule verify`.

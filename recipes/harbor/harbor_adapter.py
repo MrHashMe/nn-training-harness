@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Bidirectional Harbor / Terminal-Bench <-> nn-training-harness task adapter (pure stdlib, Python 3.8+).
+"""Bidirectional Harbor / Terminal-Bench / OpenEnv 0.13 <-> nn-training-harness task adapter (pure stdlib, Python 3.8+).
 
-Converts standard Harbor (`task.toml`, `instruction.md`, `environment/Dockerfile`, `tests/test.sh`)
-and Terminal-Bench (`task.yaml`, `Dockerfile`, `tests/test.sh`) task directories into self-contained
+Converts standard Harbor (`task.toml`, `instruction.md`, `environment/Dockerfile`, `tests/test.sh`),
+Terminal-Bench (`task.yaml`, `Dockerfile`, `tests/test.sh`), and OpenEnv 0.13.0 (`openenv.yaml`,
+WebSocket `reset()/step()/state()` contract) task directories into self-contained
 `nn-training-harness` task packages (`nn-training.task.json`, frozen `evaluate_harbor.py`, `KICKOFF_TASK.md`),
-and exports `nn-training-harness` tasks back into standard Harbor v1 layout.
+and exports `nn-training-harness` tasks back into standard Harbor v1 and OpenEnv 0.13.0 layouts.
 
 CLI:
     python recipes/harbor/harbor_adapter.py import --src HARBOR_DIR --out OUT_DIR [--json]
     python recipes/harbor/harbor_adapter.py export --src NN_DIR --out OUT_DIR [--task-name NAME] [--json]
     python recipes/harbor/harbor_adapter.py validate --src HARBOR_DIR [--json]
+    python recipes/harbor/harbor_adapter.py export-openenv --src SRC_DIR --out OUT_DIR [--task-name NAME] [--json]
+    python recipes/harbor/harbor_adapter.py import-openenv --src OPENENV_DIR --out OUT_DIR [--json]
+    python recipes/harbor/harbor_adapter.py validate-openenv --src OPENENV_DIR [--json]
 """
 from __future__ import annotations
 
@@ -1082,6 +1086,534 @@ def export_to_harbor(nn_project_dir: Path, out_dir: Path, *, task_name: str = "n
     }
 
 
+# --------------------------------------------------------------------------- OpenEnv 0.13.0 bidirectional interop
+
+OPENENV_SPEC_VERSION = "0.13.0"
+OPENENV_REQUIRED_RPC = ("reset", "step", "state")
+
+
+def _yaml_fmt_scalar(v: Any) -> str:
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    s = str(v)
+    if (
+        not s
+        or any(ch in s for ch in (":", "#", "\n", "\r", "\t", '"', "'", "[", "]", "{", "}", ","))
+        or s.strip() != s
+        or s.lower() in ("true", "false", "null", "yes", "no", "~")
+    ):
+        esc = s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+        return f'"{esc}"'
+    return s
+
+
+def _dump_yaml_simple(data: Dict[str, Any], indent: int = 0) -> str:
+    """Deterministic pure-stdlib YAML serializer compatible with `_parse_yaml_simple`."""
+    pad = " " * indent
+    lines: List[str] = []
+    for k, v in data.items():
+        if v is None:
+            continue
+        if isinstance(v, dict):
+            lines.append(f"{pad}{k}:")
+            sub = _dump_yaml_simple(v, indent + 2)
+            if sub:
+                lines.append(sub.rstrip("\n"))
+        elif isinstance(v, (list, tuple)):
+            if not v:
+                lines.append(f"{pad}{k}: []")
+            else:
+                lines.append(f"{pad}{k}:")
+                for item in v:
+                    lines.append(f"{pad}  - {_yaml_fmt_scalar(item)}")
+        else:
+            lines.append(f"{pad}{k}: {_yaml_fmt_scalar(v)}")
+    return "\n".join(lines) + "\n"
+
+
+OPENENV_CONTRACT_TEMPLATE = '''#!/usr/bin/env python3
+"""OpenEnv 0.13.0 WebSocket JSON-RPC task contract (pure stdlib, Python 3.8+).
+
+Implements the standard OpenEnv `reset()` / `step()` / `state()` contract for task __TASK_NAME__
+and dispatches JSON WebSocket text frames deterministically without external dependencies.
+"""
+from __future__ import annotations
+
+import json
+import time
+from typing import Any, Dict, Optional
+
+OPENENV_VERSION = "0.13.0"
+TASK_NAME = __TASK_NAME__
+METRIC_NAME = __METRIC_NAME__
+METRIC_DIRECTION = __METRIC_DIRECTION__
+WS_PATH = "/ws"
+
+
+class OpenEnvContract:
+    """In-process & WebSocket JSON-RPC state machine implementing OpenEnv 0.13 reset/step/state."""
+
+    def __init__(self, task_name: str = TASK_NAME, max_steps: int = 100):
+        self.task_name = str(task_name)
+        self.max_steps = max(1, int(max_steps))
+        self._episode_id = 0
+        self._step_idx = 0
+        self._seed: Optional[int] = None
+        self._done = False
+        self._last_reward = 0.0
+        self._cumulative_reward = 0.0
+        self._last_observation: Dict[str, Any] = {}
+
+    def reset(self, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        self._episode_id += 1
+        self._step_idx = 0
+        self._seed = int(seed) if seed is not None else None
+        self._done = False
+        self._last_reward = 0.0
+        self._cumulative_reward = 0.0
+        self._last_observation = {
+            "task_name": self.task_name,
+            "episode_id": self._episode_id,
+            "step": 0,
+            "metric": METRIC_NAME,
+            "direction": METRIC_DIRECTION,
+            "options": dict(options or {}),
+        }
+        return {
+            "ok": True,
+            "openenv_version": OPENENV_VERSION,
+            "observation": dict(self._last_observation),
+            "reward": 0.0,
+            "done": False,
+            "info": {"seed": self._seed, "episode_id": self._episode_id},
+        }
+
+    def step(self, action: Any) -> Dict[str, Any]:
+        if self._episode_id == 0:
+            self.reset()
+        if self._done:
+            return {
+                "ok": False,
+                "error": "episode_done: call reset() before stepping again",
+                "observation": dict(self._last_observation),
+                "reward": 0.0,
+                "done": True,
+                "info": {"step": self._step_idx},
+            }
+        self._step_idx += 1
+        reward = 0.0
+        done = self._step_idx >= self.max_steps
+        if isinstance(action, dict):
+            if "reward" in action and isinstance(action["reward"], (int, float)):
+                reward = float(action["reward"])
+            if action.get("done") is True or action.get("type") == "submit":
+                done = True
+        self._last_reward = reward
+        self._cumulative_reward += reward
+        self._done = done
+        self._last_observation = {
+            "task_name": self.task_name,
+            "episode_id": self._episode_id,
+            "step": self._step_idx,
+            "last_action": action,
+            "cumulative_reward": round(self._cumulative_reward, 6),
+        }
+        return {
+            "ok": True,
+            "openenv_version": OPENENV_VERSION,
+            "observation": dict(self._last_observation),
+            "reward": round(self._last_reward, 6),
+            "done": self._done,
+            "info": {"step": self._step_idx, "max_steps": self.max_steps},
+        }
+
+    def state(self) -> Dict[str, Any]:
+        return {
+            "ok": True,
+            "openenv_version": OPENENV_VERSION,
+            "task_name": self.task_name,
+            "transport": "websocket",
+            "ws_path": WS_PATH,
+            "episode_id": self._episode_id,
+            "step": self._step_idx,
+            "done": self._done,
+            "seed": self._seed,
+            "cumulative_reward": round(self._cumulative_reward, 6),
+            "timestamp": round(time.time(), 3),
+        }
+
+    def handle_ws_frame(self, raw_json: str) -> str:
+        """Dispatch a single WebSocket JSON-RPC frame (`reset`, `step`, or `state`)."""
+        try:
+            msg = json.loads(raw_json)
+            if not isinstance(msg, dict):
+                raise ValueError("WebSocket frame must be a JSON object")
+        except ValueError as e:
+            return json.dumps({"ok": False, "error": f"invalid_json: {e}"})
+        method = str(msg.get("method") or "").strip().lower()
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        req_id = msg.get("id")
+        if method == "reset":
+            res = self.reset(seed=params.get("seed"), options=params.get("options"))
+        elif method == "step":
+            res = self.step(params.get("action"))
+        elif method == "state":
+            res = self.state()
+        else:
+            res = {"ok": False, "error": f"unsupported_method: {method!r}"}
+        if req_id is not None:
+            res["id"] = req_id
+        return json.dumps(res)
+
+
+if __name__ == "__main__":
+    env = OpenEnvContract()
+    r0 = env.reset(seed=0)
+    r1 = env.step({"type": "submit", "reward": 1.0})
+    st = env.state()
+    print(json.dumps({"ok": bool(r0["ok"] and r1["ok"] and st["done"]), "state": st}, indent=2))
+'''
+
+
+def _render_openenv_contract(task_name: str, metric_name: str, metric_direction: str) -> str:
+    return (
+        OPENENV_CONTRACT_TEMPLATE
+        .replace("__TASK_NAME__", json.dumps(task_name))
+        .replace("__METRIC_NAME__", json.dumps(metric_name))
+        .replace("__METRIC_DIRECTION__", json.dumps(metric_direction))
+    )
+
+
+def validate_openenv_dir(openenv_dir: Path) -> Dict[str, Any]:
+    """Validate an OpenEnv 0.13.0 task directory (`openenv.yaml` + WebSocket `reset/step/state` contract)."""
+    odir = Path(openenv_dir).resolve()
+    errors: List[str] = []
+    warnings: List[str] = []
+    parsed: Dict[str, Any] = {}
+
+    yml_p = odir / "openenv.yaml"
+    if not yml_p.is_file():
+        errors.append("missing openenv.yaml")
+    else:
+        try:
+            parsed = _parse_yaml_simple(yml_p.read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"failed to parse openenv.yaml: {e}")
+
+    spec_ver = str(parsed.get("openenv_version") or parsed.get("spec_version") or "")
+    if not spec_ver:
+        errors.append("openenv.yaml missing openenv_version")
+    elif not spec_ver.startswith("0.13"):
+        warnings.append(f"openenv_version {spec_ver!r} differs from target {OPENENV_SPEC_VERSION!r}")
+
+    ws_cfg = parsed.get("websocket") if isinstance(parsed.get("websocket"), dict) else {}
+    transport = str(parsed.get("transport") or ws_cfg.get("transport") or "").lower()
+    if transport != "websocket":
+        errors.append(f"OpenEnv 0.13 requires transport='websocket', got {transport!r}")
+
+    methods_raw = ws_cfg.get("rpc_methods") if "rpc_methods" in ws_cfg else parsed.get("rpc_methods")
+    methods = [str(m).strip().lower() for m in methods_raw] if isinstance(methods_raw, list) else []
+    missing_rpc = [m for m in OPENENV_REQUIRED_RPC if m not in methods]
+    if missing_rpc:
+        errors.append(f"openenv.yaml missing required WebSocket RPC methods: {missing_rpc}")
+
+    contract_p = odir / "server" / "openenv_contract.py"
+    if not contract_p.is_file():
+        warnings.append("server/openenv_contract.py not found (runtime contract stub recommended)")
+
+    dockerfile = odir / "environment" / "Dockerfile"
+    if not dockerfile.is_file():
+        dockerfile = odir / "Dockerfile"
+    if not dockerfile.is_file():
+        errors.append("missing environment/Dockerfile or Dockerfile")
+
+    harbor_valid = (odir / "task.toml").is_file()
+    return {
+        "ok": len(errors) == 0,
+        "format": "openenv_0.13",
+        "openenv_version": spec_ver or None,
+        "openenv_dir": str(odir),
+        "harbor_compat": harbor_valid,
+        "rpc_methods": methods,
+        "contract_file": str(contract_p) if contract_p.is_file() else None,
+        "dockerfile": str(dockerfile) if dockerfile.is_file() else None,
+        "errors": errors,
+        "warnings": warnings,
+        "config": parsed,
+    }
+
+
+def export_to_openenv(src_dir: Path, out_dir: Path, *, task_name: str = "nn-task") -> Dict[str, Any]:
+    """Export an nn-training-harness or Harbor task into OpenEnv 0.13.0 layout alongside Harbor `task.toml`."""
+    sdir = Path(src_dir).resolve()
+    odir = Path(out_dir).resolve()
+
+    # Support exporting from either a Harbor dir (`task.toml`) or an nn-training task dir
+    task_cfg: Dict[str, Any] = {}
+    if (sdir / "task.toml").is_file() and not (sdir / "nn-training.task.json").is_file():
+        h_val = validate_harbor_dir(sdir)
+        if not h_val["ok"]:
+            raise ValueError(f"invalid Harbor source {sdir}: {'; '.join(h_val['errors'])}")
+        h_cfg = h_val["config"]
+        meta = h_cfg.get("metadata") if isinstance(h_cfg.get("metadata"), dict) else {}
+        env_c = h_cfg.get("environment") if isinstance(h_cfg.get("environment"), dict) else {}
+        ver_c = h_cfg.get("verifier") if isinstance(h_cfg.get("verifier"), dict) else {}
+        ag_c = h_cfg.get("agent") if isinstance(h_cfg.get("agent"), dict) else {}
+        eff_name = _slug(task_name if task_name != "nn-task" else str(meta.get("name") or sdir.name))
+        mem_mb = _parse_size_mb(env_c.get("memory") if env_c.get("memory") is not None else env_c.get("memory_mb"), 4096)
+        stor_mb = _parse_size_mb(env_c.get("storage") if env_c.get("storage") is not None else env_c.get("storage_mb"), 10240)
+        task_cfg = {
+            "schema": "expctl.task/v2",
+            "name": eff_name,
+            "upstream": {
+                "version": str(h_cfg.get("version") or "1.0"),
+                "author_name": str(meta.get("author_name") or "nn-training-harness"),
+                "difficulty": str(meta.get("difficulty") or "medium"),
+                "category": str(meta.get("category") or "general"),
+                "tags": list(meta.get("tags") or ["openenv", "harbor"]),
+            },
+            "metric": {
+                "name": str(meta.get("nn_metric") or "reward"),
+                "direction": str(meta.get("nn_direction") or "maximize"),
+            },
+            "resource_limits": {
+                "max_wall_s": int(ag_c.get("timeout_sec") or 600),
+                "verifier_timeout_s": int(ver_c.get("timeout_sec") or 300),
+                "cpus": int(env_c.get("cpus") or 2),
+                "memory_mb": mem_mb,
+                "storage_mb": stor_mb,
+                "gpus": int(env_c.get("gpus") or 0),
+            },
+            "environment": {
+                "allow_internet": bool(env_c.get("allow_internet", False)),
+                "docker_image": env_c.get("docker_image"),
+            },
+        }
+        # First mirror standard Harbor layout cleanly into odir
+        odir.mkdir(parents=True, exist_ok=True)
+        _write_lf(odir / "task.toml", (sdir / "task.toml").read_text(encoding="utf-8"))
+        instr_src = sdir / "instruction.md"
+        _write_lf(odir / "instruction.md", instr_src.read_text(encoding="utf-8") if instr_src.is_file() else _extract_instruction(sdir, task_cfg, eff_name))
+        src_df = Path(str(h_val["dockerfile"]))
+        _write_lf(odir / "environment" / "Dockerfile", src_df.read_text(encoding="utf-8"))
+        src_ts = Path(str(h_val["test_script"]))
+        _write_lf(odir / "tests" / "test.sh", src_ts.read_text(encoding="utf-8"), executable=True)
+        harbor_files = ["task.toml", "instruction.md", "environment/Dockerfile", "tests/test.sh"]
+    else:
+        h_res = export_to_harbor(sdir, odir, task_name=task_name)
+        eff_name = str(h_res["task_name"])
+        harbor_files = list(h_res["files"])
+        for cand in (sdir / "nn-training.task.json", sdir / ".claude" / "nn-training.json"):
+            if cand.is_file():
+                raw = json.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    task_cfg = raw
+                    break
+
+    metric = task_cfg.get("metric") if isinstance(task_cfg.get("metric"), dict) else {}
+    res_lim = task_cfg.get("resource_limits") if isinstance(task_cfg.get("resource_limits"), dict) else {}
+    env_cfg = task_cfg.get("environment") if isinstance(task_cfg.get("environment"), dict) else {}
+    upstream = task_cfg.get("upstream") if isinstance(task_cfg.get("upstream"), dict) else {}
+    m_name = str(metric.get("name") or "reward")
+    m_dir = str(metric.get("direction") or "maximize")
+    mem_mb = _parse_size_mb(res_lim.get("memory") if res_lim.get("memory") is not None else res_lim.get("memory_mb"), 4096)
+
+    openenv_obj: Dict[str, Any] = {
+        "openenv_version": OPENENV_SPEC_VERSION,
+        "name": eff_name,
+        "transport": "websocket",
+        "harbor_compat": True,
+        "websocket": {
+            "transport": "websocket",
+            "ws_path": "/ws",
+            "port": 8000,
+            "rpc_methods": list(OPENENV_REQUIRED_RPC),
+            "framing": "json-rpc",
+        },
+        "metric": {
+            "name": m_name,
+            "direction": m_dir,
+        },
+        "resources": {
+            "cpus": int(res_lim.get("cpus") or 2),
+            "memory": _format_harbor_size(mem_mb),
+            "memory_mb": mem_mb,
+            "gpus": int(res_lim.get("gpus") or 0),
+            "timeout_sec": int(res_lim.get("max_wall_s") or 600),
+            "verifier_timeout_sec": int(res_lim.get("verifier_timeout_s") or 300),
+            "allow_internet": bool(env_cfg.get("allow_internet", False)),
+        },
+        "environment": {
+            "dockerfile": "environment/Dockerfile",
+            "contract": "server/openenv_contract.py",
+            "test_script": "tests/test.sh",
+            "harbor_manifest": "task.toml",
+        },
+        "metadata": {
+            "author_name": str(upstream.get("author_name") or "nn-training-harness"),
+            "difficulty": str(upstream.get("difficulty") or "medium"),
+            "category": str(upstream.get("category") or "ml-training"),
+            "tags": [str(t) for t in (upstream.get("tags") or ["openenv-0.13", "nn-training-harness"])],
+        },
+    }
+    openenv_yml = odir / "openenv.yaml"
+    _write_lf(openenv_yml, _dump_yaml_simple(openenv_obj))
+
+    contract_p = odir / "server" / "openenv_contract.py"
+    _write_lf(contract_p, _render_openenv_contract(eff_name, m_name, m_dir), executable=True)
+
+    all_files = sorted(set(harbor_files + ["openenv.yaml", "server/openenv_contract.py"]))
+    return {
+        "ok": True,
+        "format": "openenv_0.13",
+        "openenv_version": OPENENV_SPEC_VERSION,
+        "task_name": eff_name,
+        "out_dir": str(odir),
+        "openenv_yaml": str(openenv_yml),
+        "contract": str(contract_p),
+        "task_toml": str(odir / "task.toml"),
+        "files": all_files,
+    }
+
+
+def import_openenv_task(openenv_dir: Path, out_dir: Path) -> Dict[str, Any]:
+    """Import an OpenEnv 0.13.0 task directory (`openenv.yaml`) into an nn-training-harness task package."""
+    sdir = Path(openenv_dir).resolve()
+    odir = Path(out_dir).resolve()
+    val = validate_openenv_dir(sdir)
+    if not val["ok"]:
+        raise ValueError(f"invalid OpenEnv 0.13 directory {sdir}: {'; '.join(val['errors'])}")
+
+    cfg = val["config"]
+    ws_cfg = cfg.get("websocket") if isinstance(cfg.get("websocket"), dict) else {}
+    res_cfg = cfg.get("resources") if isinstance(cfg.get("resources"), dict) else {}
+    met_cfg = cfg.get("metric") if isinstance(cfg.get("metric"), dict) else {}
+    meta_cfg = cfg.get("metadata") if isinstance(cfg.get("metadata"), dict) else {}
+
+    task_name = _slug(str(cfg.get("name") or sdir.name))
+    m_name = str(met_cfg.get("name") or "reward")
+    m_dir = str(met_cfg.get("direction") or "maximize")
+    cpus = int(res_cfg.get("cpus") or 2)
+    mem_mb = _parse_size_mb(res_cfg.get("memory") if res_cfg.get("memory") is not None else res_cfg.get("memory_mb"), 4096)
+    gpus = int(res_cfg.get("gpus") or 0)
+    agent_timeout = float(res_cfg.get("timeout_sec") or 600.0)
+    ver_timeout = float(res_cfg.get("verifier_timeout_sec") or 300.0)
+    allow_internet = bool(res_cfg.get("allow_internet", False))
+
+    odir.mkdir(parents=True, exist_ok=True)
+    _write_lf(odir / "openenv.yaml", (sdir / "openenv.yaml").read_text(encoding="utf-8"))
+
+    src_docker = Path(str(val["dockerfile"]))
+    _write_lf(odir / "environment" / "Dockerfile", src_docker.read_text(encoding="utf-8"))
+
+    frozen_paths = ["evaluate_harbor.py", "environment/Dockerfile", "openenv.yaml"]
+    src_contract = sdir / "server" / "openenv_contract.py"
+    if src_contract.is_file():
+        _write_lf(odir / "server" / "openenv_contract.py", src_contract.read_text(encoding="utf-8"), executable=True)
+        frozen_paths.append("server/openenv_contract.py")
+    else:
+        _write_lf(odir / "server" / "openenv_contract.py", _render_openenv_contract(task_name, m_name, m_dir), executable=True)
+        frozen_paths.append("server/openenv_contract.py")
+
+    src_test = sdir / "tests" / "test.sh"
+    if src_test.is_file():
+        _write_lf(odir / "tests" / "test.sh", src_test.read_text(encoding="utf-8"), executable=True)
+    else:
+        _write_lf(
+            odir / "tests" / "test.sh",
+            "#!/usr/bin/env bash\nset -euo pipefail\npython3 server/openenv_contract.py\n",
+            executable=True,
+        )
+    frozen_paths.append("tests/test.sh")
+
+    eval_p = odir / "evaluate_harbor.py"
+    _write_lf(eval_p, _render_evaluate_harbor(task_name, "tests/test.sh", ver_timeout), executable=True)
+
+    instr_p = sdir / "instruction.md"
+    instr_md = instr_p.read_text(encoding="utf-8").strip() if instr_p.is_file() else f"Complete OpenEnv 0.13 task `{task_name}`."
+
+    task_json: Dict[str, Any] = {
+        "schema": "expctl.task/v2",
+        "name": task_name,
+        "upstream": {
+            "format": "openenv_0.13",
+            "openenv_version": str(cfg.get("openenv_version") or OPENENV_SPEC_VERSION),
+            "source_dir": sdir.name,
+            "author_name": str(meta_cfg.get("author_name") or "unknown"),
+            "difficulty": str(meta_cfg.get("difficulty") or "medium"),
+            "category": str(meta_cfg.get("category") or "general"),
+            "tags": [str(t) for t in (meta_cfg.get("tags") or ["openenv-0.13"])],
+        },
+        "openenv": {
+            "version": str(cfg.get("openenv_version") or OPENENV_SPEC_VERSION),
+            "transport": "websocket",
+            "ws_path": str(ws_cfg.get("ws_path") or "/ws"),
+            "rpc_methods": list(val["rpc_methods"]),
+            "contract": "server/openenv_contract.py",
+        },
+        "objective_mode": "quality_at_budget",
+        "metric": {"name": m_name, "direction": m_dir, "select": "evaluator"},
+        "resource_limits": {
+            "max_wall_s": int(agent_timeout),
+            "verifier_timeout_s": int(ver_timeout),
+            "cpus": cpus,
+            "memory_mb": mem_mb,
+            "storage_mb": 10240,
+            "gpus": gpus,
+        },
+        "environment": {
+            "dockerfile": "environment/Dockerfile",
+            "allow_internet": allow_internet,
+        },
+        "evaluator": {
+            "command": ["{python}", "evaluate_harbor.py", "--run-dir", "{run_dir}"],
+            "require_checkpoint": False,
+        },
+        "sealed_paths": ["tests/**"],
+        "frozen_paths": sorted(set(frozen_paths)),
+        "editable_paths": ["solution/**"],
+    }
+    tj_p = odir / "nn-training.task.json"
+    _write_lf(tj_p, json.dumps(task_json, indent=2) + "\n")
+
+    kickoff_p = odir / "KICKOFF_TASK.md"
+    _write_lf(
+        kickoff_p,
+        "\n".join([
+            f"# Task: {task_name}",
+            "",
+            f"> Imported from OpenEnv `{task_json['upstream']['openenv_version']}` (WebSocket RPC: `{', '.join(val['rpc_methods'])}`).",
+            "",
+            "## Instruction",
+            "",
+            "<!-- HARBOR-INSTRUCTION-START -->",
+            instr_md,
+            "<!-- HARBOR-INSTRUCTION-END -->",
+            "",
+            "## Evaluation Contract (`nn-training-harness`)",
+            f"- **Metric:** `{m_name}` (`{m_dir}`)",
+            f"- **WebSocket Contract:** `server/openenv_contract.py` (`{task_json['openenv']['ws_path']}`)",
+            "",
+        ]),
+    )
+    return {
+        "ok": True,
+        "task_name": task_name,
+        "source_format": "openenv_0.13",
+        "openenv_version": task_json["openenv"]["version"],
+        "out_dir": str(odir),
+        "task_json": str(tj_p),
+        "evaluator": str(eval_p),
+        "kickoff": str(kickoff_p),
+        "contract": str(odir / "server" / "openenv_contract.py"),
+        "frozen_paths": task_json["frozen_paths"],
+    }
+
+
 # --------------------------------------------------------------------------- CLI
 
 def _resolve_src_out(a: argparse.Namespace) -> Tuple[Path, Path]:
@@ -1116,6 +1648,26 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_val.add_argument("--src", help="Harbor task directory")
     p_val.add_argument("--json", action="store_true", help="Emit JSON output")
 
+    p_eo = sub.add_parser("export-openenv", help="Export an nn-training or Harbor task into OpenEnv 0.13.0 layout.")
+    p_eo.add_argument("pos_src", nargs="?", help="Source task directory")
+    p_eo.add_argument("pos_out", nargs="?", help="Output OpenEnv directory")
+    p_eo.add_argument("--src", help="Source task directory")
+    p_eo.add_argument("--out", help="Output OpenEnv directory")
+    p_eo.add_argument("--task-name", default="nn-task", help="Task name override")
+    p_eo.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    p_io = sub.add_parser("import-openenv", help="Import an OpenEnv 0.13.0 task into nn-training-harness format.")
+    p_io.add_argument("pos_src", nargs="?", help="OpenEnv task directory")
+    p_io.add_argument("pos_out", nargs="?", help="Output nn-training task directory")
+    p_io.add_argument("--src", help="OpenEnv task directory")
+    p_io.add_argument("--out", help="Output nn-training task directory")
+    p_io.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    p_vo = sub.add_parser("validate-openenv", help="Validate an OpenEnv 0.13.0 task directory.")
+    p_vo.add_argument("pos_src", nargs="?", help="OpenEnv task directory")
+    p_vo.add_argument("--src", help="OpenEnv task directory")
+    p_vo.add_argument("--json", action="store_true", help="Emit JSON output")
+
     a = ap.parse_args(argv)
     if not a.command:
         ap.print_help()
@@ -1133,6 +1685,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             if not src_s:
                 raise ValueError("source Harbor directory is required")
             res = validate_harbor_dir(Path(src_s))
+        elif a.command == "export-openenv":
+            src, out = _resolve_src_out(a)
+            res = export_to_openenv(src, out, task_name=a.task_name)
+        elif a.command == "import-openenv":
+            src, out = _resolve_src_out(a)
+            res = import_openenv_task(src, out)
+        elif a.command == "validate-openenv":
+            src_s = a.src or a.pos_src
+            if not src_s:
+                raise ValueError("source OpenEnv directory is required")
+            res = validate_openenv_dir(Path(src_s))
         else:
             return 2
     except Exception as e:  # noqa: BLE001

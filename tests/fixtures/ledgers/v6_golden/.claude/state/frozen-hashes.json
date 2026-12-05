@@ -1,0 +1,19 @@
+{
+  "bundle_hash": "d56390604621f5e59ec907af56396d987132c250cfddccf310da6d7634033021",
+  "files": {
+    ".claude/nn-training.json": {
+      "sha256": "4406a1cd2432d58904d6c777c7898d2e4c53fa727f2acc155415f6ffd99377fb",
+      "size": 287
+    },
+    "eval.py": {
+      "sha256": "a91e0d61fef03b016228e8a5cd1882e19ec18f56d289ba6751d437be9ef55059",
+      "size": 134
+    }
+  },
+  "frozen_at": "2026-12-04T12:00:00+0000",
+  "frozen_ts": 1796385600.0,
+  "harness_version": "6.0.3",
+  "note": "frozen v6.0.3 golden backward-compatibility fixture",
+  "region_hashes": {},
+  "schema": "expctl.freeze/v1"
+}

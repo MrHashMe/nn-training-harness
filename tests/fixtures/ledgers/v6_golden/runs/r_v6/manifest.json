@@ -1,0 +1,16 @@
+{
+  "created_at": "2026-12-04T12:05:00+0000",
+  "frozen_hash": "d56390604621f5e59ec907af56396d987132c250cfddccf310da6d7634033021",
+  "harness_version": "6.0.3",
+  "run_id": "r_v6",
+  "schema": "expctl.manifest/v2",
+  "seed": 42,
+  "snapshot": {
+    "git": {
+      "commit": "f522649"
+    },
+    "source_hash": "dfe1058b1f0f32dfbc274152b70928aac1fb99e9ebba139e92178831d4a44c21"
+  },
+  "source_hash": "dfe1058b1f0f32dfbc274152b70928aac1fb99e9ebba139e92178831d4a44c21",
+  "status": "completed"
+}

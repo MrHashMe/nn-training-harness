@@ -1,0 +1,33 @@
+{
+  "schema": "expctl.task/v2",
+  "name": "cluster-blueprints",
+  "upstream": {
+    "format": "kueue_opentofu_apptainer",
+    "kueue_version": "0.21.0",
+    "opentofu_version": "1.13.5",
+    "apptainer_version": "1.6.0",
+    "nvidia_container_toolkit_min": "1.20.2",
+    "notes": "Read-only pure-stdlib declarative blueprint generator for Kueue 0.21.0, MPL-2.0 OpenTofu 1.13.5, and BSD-3 Apptainer 1.6.0 integrating nnremote spend-cap and RunLog hooks."
+  },
+  "objective_mode": "quality_at_budget",
+  "metric": {
+    "name": "blueprint_valid",
+    "direction": "maximize",
+    "select": "evaluator"
+  },
+  "resource_limits": {
+    "max_wall_s": 60,
+    "verifier_timeout_s": 30,
+    "cpus": 1,
+    "memory_mb": 512,
+    "storage_mb": 1024,
+    "gpus": 0
+  },
+  "evaluator": {
+    "command": ["{python}", "recipes/cluster/cluster_blueprints.py", "--self-check"],
+    "require_checkpoint": false
+  },
+  "sealed_paths": [],
+  "frozen_paths": ["recipes/cluster/cluster_blueprints.py"],
+  "editable_paths": ["cluster/**"]
+}

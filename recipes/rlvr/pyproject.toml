@@ -1,14 +1,16 @@
 [project]
 name = "nnharness-recipe-rlvr"
-version = "0.1.0"
-description = "Opt-in 2026 SOTA RLVR & Post-Training Pack (Unsloth / TRL v1.0 / veRL GSPO + DAPO + CISPO + OPSD + Merge-Aware LoRA + TITO + Trackio MCP)."
+version = "0.2.0"
+description = "Opt-in Dec-2026 SOTA RLVR & Post-Training Pack (TRL>=1.18.1 / veRL>=0.9.1 / GSPO + DAPO + CISPO + RL-audit + Detent/FlashInfer batch-invariance + TITO; note Unsloth carries a Dual Apache-2.0 / AGPL-3.0 licensing boundary)."
 requires-python = ">=3.10"
 dependencies = [
     "torch>=2.5.0",
-    "trl>=1.0.0",
+    "trl>=1.18.1",
 ]
 
 [project.optional-dependencies]
+verl = ["verl>=0.9.1"]
+# NOTE: Unsloth uses a Dual Apache-2.0 / AGPL-3.0 boundary — review commercial obligations before enabling.
 unsloth = ["unsloth"]
 trackio = ["trackio[mcp]"]
 

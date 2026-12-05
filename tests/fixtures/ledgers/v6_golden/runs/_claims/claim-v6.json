@@ -1,0 +1,22 @@
+{
+  "better": "b",
+  "claim_id": "claim-v6",
+  "created_at": "2026-12-04T12:07:00+0000",
+  "created_ts": 1796386020.0,
+  "direction": "minimize",
+  "frozen_bundle_hash": "d56390604621f5e59ec907af56396d987132c250cfddccf310da6d7634033021",
+  "harness_version": "6.0.3",
+  "meta": {
+    "fixture": "v6_golden"
+  },
+  "metric": "val/loss",
+  "run_digests": {
+    "r_v6": {
+      "exists": true,
+      "manifest.json": "0428aebe312e2775b8c1baf21218f06b2f95865e72eb2a556ad543ec4f8a7985",
+      "score.json": "6b78c35bb9b07d52c6392cfefd032600d9e7f70280c498c1f92923e307030250"
+    }
+  },
+  "schema": "expctl.claim/v1",
+  "verdict": "verified_v6_golden"
+}

@@ -1,10 +1,19 @@
 [project]
 name = "nnharness-recipe-pretrain"
-version = "0.1.0"
-description = "Opt-in 2026 SOTA Pretraining Pack (TorchTitan v0.4 / NorMuon + Polar Express + CWD + WSD + MXFP8/NVFP4 + preflight_check)."
+version = "0.2.0"
+description = "Opt-in Dec-2026 SOTA Pretraining Pack (TE 2.21.0 UE5M3 NVFP4 / SM120-121 RHT / nvidia-cutlass-dsl>=4.8.0, CompleteP/Complete(d)P/Complete Scion, Dion3/MuonH, opt-in Zephon 0.2.1 Trial dataloader)."
 requires-python = ">=3.10"
 dependencies = [
     "torch>=2.5.0",
+]
+
+[project.optional-dependencies]
+te = [
+    "transformer-engine>=2.21.0",
+    "nvidia-cutlass-dsl>=4.8.0",
+]
+zephon = [
+    "zephon>=0.2.1",
 ]
 
 [tool.uv]

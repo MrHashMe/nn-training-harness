@@ -1,0 +1,14 @@
+{
+  "checkpoint": null,
+  "checkpoint_sha256": null,
+  "direction": "minimize",
+  "frozen_hash": "d56390604621f5e59ec907af56396d987132c250cfddccf310da6d7634033021",
+  "harness_version": "6.0.3",
+  "manifest_sha256": "0428aebe312e2775b8c1baf21218f06b2f95865e72eb2a556ad543ec4f8a7985",
+  "metric": "val/loss",
+  "run_id": "r_v6",
+  "schema": "expctl.score/v1",
+  "scored_at": "2026-12-04T12:06:00+0000",
+  "source_hash": "dfe1058b1f0f32dfbc274152b70928aac1fb99e9ebba139e92178831d4a44c21",
+  "value": 1.42
+}

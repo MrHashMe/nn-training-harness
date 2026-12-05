@@ -1,0 +1,20 @@
+{
+  "evaluator": {
+    "command": [
+      "{python}",
+      "eval.py"
+    ]
+  },
+  "frozen_paths": [
+    "eval.py"
+  ],
+  "metric": {
+    "direction": "minimize",
+    "name": "val/loss",
+    "select": "evaluator"
+  },
+  "runs_dir": "runs",
+  "sealed_paths": [
+    "data/sealed/**"
+  ]
+}

@@ -1,0 +1,9 @@
+[project]
+name = "nnharness-recipe-cluster"
+version = "0.1.0"
+description = "Read-only declarative GPU cluster blueprint pack: Kueue 0.21.0 (TAS + gang scheduling + partial preemption), OpenTofu 1.13.5 (MPL-2.0 with client-side state encryption), and Apptainer 1.6.0 (BSD-3 rootless HPC)."
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.uv]
+managed = true

@@ -304,22 +304,44 @@ def validate_remote_uri_ssrf(uri: str, *, allow_loopback: bool = False) -> Tuple
 
     ip = _try_parse_obfuscated_ip(host)
     if ip is not None:
-        # Unwrap IPv4-mapped, 6to4, and Teredo embedded IPv4 addresses (e.g. ::ffff:169.254.169.254)
-        check_ips = [ip]
-        if isinstance(ip, ipaddress.IPv6Address):
-            if ip.ipv4_mapped is not None:
-                check_ips.append(ip.ipv4_mapped)
-            if ip.sixtofour is not None:
-                check_ips.append(ip.sixtofour)
-            if ip.teredo is not None:
-                check_ips.extend(ip.teredo)
+        # Unwrap IPv4-mapped (::ffff:a.b.c.d), 6to4, Teredo, and NAT64 (64:ff9b::/96) FIRST
+        # so [::ffff:127.0.0.1] resolves cleanly to loopback when allow_loopback=True!
+        nat64_net = ipaddress.IPv6Network("64:ff9b::/96")
+        check_ips: List[Any] = []
+        queue: List[Any] = [ip]
+        seen_ips: Set[str] = set()
+        while queue:
+            cur = queue.pop(0)
+            cs = str(cur)
+            if cs in seen_ips:
+                continue
+            seen_ips.add(cs)
+            if isinstance(cur, ipaddress.IPv6Address):
+                if cur.ipv4_mapped is not None:
+                    # Pure IPv4-mapped IPv6: evaluate the unwrapped IPv4 directly
+                    queue.append(cur.ipv4_mapped)
+                    continue
+                if cur.sixtofour is not None:
+                    queue.append(cur.sixtofour)
+                if cur.teredo is not None:
+                    queue.extend(cur.teredo)
+                if cur in nat64_net:
+                    queue.append(ipaddress.IPv4Address(int(cur) & 0xFFFFFFFF))
+            check_ips.append(cur)
+
+        all_loopback = bool(check_ips) and all(c.is_loopback for c in check_ips)
+        if all_loopback:
+            if allow_loopback:
+                return True, "ok (loopback explicitly allowed)"
+            return False, f"loopback IP {str(check_ips[0])!r} blocked (pass allow_loopback=True for local tracking servers)"
+
         for cur in check_ips:
             cur_s = str(cur)
             if cur_s in _METADATA_IPS:
                 return False, f"blocked cloud metadata IP {cur_s!r}"
             if cur.is_loopback:
                 if allow_loopback:
-                    return True, "ok (loopback explicitly allowed)"
+                    continue
                 return False, f"loopback IP {cur_s!r} blocked (pass allow_loopback=True for local tracking servers)"
             if cur.is_link_local:
                 return False, f"link-local IP {cur_s!r} blocked (SSRF risk)"
@@ -331,6 +353,8 @@ def validate_remote_uri_ssrf(uri: str, *, allow_loopback: bool = False) -> Tuple
                 return False, f"multicast IP {cur_s!r} blocked"
             if cur.is_reserved:
                 return False, f"reserved IP {cur_s!r} blocked"
+            if not cur.is_global:
+                return False, f"non-global/shared IP {cur_s!r} blocked (SSRF risk, e.g. RFC 6598 CGNAT)"
         return True, "ok"
 
     # Reject local mDNS/link-local hostnames
@@ -732,15 +756,21 @@ def add_waiver(
         "operator": op,
         "created_at": iso_now(),
     }
+    if sign_key is not None:
+        if not signing._valid_identity(identity):
+            return {"ok": False, "error": f"invalid signing identity {identity!r}"}
+        entry["identity"] = identity
     # Replace any previous waiver for the same rule_id so the file stays canonical and unambiguous
     waivers_list = [w for w in waivers_list if not (isinstance(w, dict) and str(w.get("rule_id", "")).upper() == rid.upper())]
     waivers_list.append(entry)
 
-    doc = {
+    doc: Dict[str, Any] = {
         "schema": WAIVERS_SCHEMA,
         "updated_at": iso_now(),
         "waivers": waivers_list,
     }
+    if sign_key is not None:
+        doc["signing_identity"] = identity
     atomic_write_json(waivers_p, doc)
     waivers_sha = sha256_file(waivers_p)
 
@@ -760,6 +790,11 @@ def add_waiver(
             }
         sig_path_str = str(sig_res["signature"])
 
+    # Never write raw email PII into the immutable hash-chained integrity.jsonl
+    # (export_capsule must never mutate integrity.jsonl rows post-hoc).
+    op_sha = hashlib.sha256(op.encode("utf-8")).hexdigest()
+    safe_op = "[REDACTED:EMAIL]" if "@" in op else op
+    reason_sha = hashlib.sha256(rsn.encode("utf-8")).hexdigest()
     seq: Optional[int] = None
     try:
         ev = integrity.append_integrity_event(
@@ -768,8 +803,9 @@ def add_waiver(
             {
                 "rule_id": rid,
                 "expires": exp_s,
-                "operator": op,
-                "reason": rsn,
+                "operator": safe_op,
+                "operator_sha256": op_sha,
+                "reason_sha256": reason_sha,
                 "waivers_sha256": waivers_sha,
                 "signed": sig_path_str is not None,
                 "namespace": WAIVER_NAMESPACE if sig_path_str is not None else None,
@@ -785,6 +821,7 @@ def add_waiver(
         "waivers_path": str(waivers_p),
         "waivers_sha256": waivers_sha,
         "signature_path": sig_path_str,
+        "identity": identity if sig_path_str is not None else None,
         "namespace": WAIVER_NAMESPACE if sig_path_str is not None else None,
         "integrity_seq": seq,
     }
@@ -794,6 +831,7 @@ def _load_and_validate_waivers(
     root: Path,
     *,
     allowed_signers: Optional[Path] = None,
+    identity: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Load `.claude/state/waivers.json`, verify Ed25519 signature if `allowed_signers` exists, and partition active vs expired."""
     waivers_p = root / WAIVERS_REL
@@ -829,15 +867,34 @@ def _load_and_validate_waivers(
             sig_ok = False
             sig_err = f"allowed_signers is configured ({signers_p.name}) but {sig_p.name} is missing"
         else:
-            ver = signing.verify_signature(
-                waivers_p,
-                sig_p,
-                signers_p,
-                namespace=WAIVER_NAMESPACE,
-            )
-            if not ver.get("ok") or not ver.get("verified"):
+            eff_id: Optional[str] = None
+            if identity is not None:
+                eff_id = str(identity).strip()
+            else:
+                doc_id = doc.get("signing_identity")
+                if isinstance(doc_id, str) and doc_id.strip():
+                    eff_id = doc_id.strip()
+                else:
+                    for item in reversed(doc["waivers"]):
+                        if isinstance(item, dict) and isinstance(item.get("identity"), str) and item["identity"].strip():
+                            eff_id = item["identity"].strip()
+                            break
+                if not eff_id:
+                    eff_id = signing.DEFAULT_IDENTITY
+            if not signing._valid_identity(eff_id):
                 sig_ok = False
-                sig_err = str(ver.get("error") or "Ed25519 waiver signature verification failed")
+                sig_err = f"invalid signing identity {eff_id!r}"
+            else:
+                ver = signing.verify_signature(
+                    waivers_p,
+                    sig_p,
+                    signers_p,
+                    identity=eff_id,
+                    namespace=WAIVER_NAMESPACE,
+                )
+                if not ver.get("ok") or not ver.get("verified"):
+                    sig_ok = False
+                    sig_err = str(ver.get("error") or "Ed25519 waiver signature verification failed")
 
     if not sig_ok:
         return {
@@ -931,6 +988,7 @@ def audit_stack(
     allow_loopback: bool = False,
     write_state: bool = True,
     allowed_signers: Optional[Path] = None,
+    identity: Optional[str] = None,
     scan_env: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Run offline ML stack CVE, OSPO 4-rule license firewall, SSRF, and signed waiver audit."""
@@ -956,6 +1014,7 @@ def audit_stack(
         "ai_gateway_enabled": ai_gateway_enabled,
         "webhooks_enabled": webhooks_enabled,
         "allow_loopback": allow_loopback,
+        "identity": identity,
         "scan_env": scan_env,
         "snapshot_date": db.get("snapshot_date"),
         "utc_date": _today_utc().isoformat(),
@@ -1244,7 +1303,7 @@ def audit_stack(
         })
 
     # 7. Load, signature-verify, and apply operator waivers (EXPIRED_WAIVER & INVALID_WAIVER_SIGNATURE fail closed!)
-    waiver_info = _load_and_validate_waivers(root_p, allowed_signers=allowed_signers)
+    waiver_info = _load_and_validate_waivers(root_p, allowed_signers=allowed_signers, identity=identity)
     waivers_applied: List[Dict[str, Any]] = []
     expired_waivers: List[Dict[str, Any]] = list(waiver_info["expired"])
 
@@ -1423,6 +1482,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--webhooks", action="store_true", help="Flag MLflow webhooks enabled.")
     ap.add_argument("--allow-loopback", action="store_true", help="Allow localhost/127.0.0.1 tracking URIs.")
     ap.add_argument("--advisory-db", default=None, help="Custom offline advisory JSON database path.")
+    ap.add_argument("--identity", default=None, help="Expected OpenSSH signer principal for signed waivers.")
     ap.add_argument("--model", action="append", default=[], help="Model/weight identifier to check (repeatable).")
     ap.add_argument("--dataset", action="append", default=[], help="Dataset identifier to check (repeatable).")
     ap.add_argument("--no-write-state", action="store_true", help="Do not write .claude/state/audit-stack.json.")
@@ -1442,6 +1502,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         ai_gateway_enabled=True if args.ai_gateway else None,
         webhooks_enabled=bool(args.webhooks),
         allow_loopback=bool(args.allow_loopback),
+        identity=args.identity,
         write_state=not args.no_write_state,
     )
     if args.as_json:

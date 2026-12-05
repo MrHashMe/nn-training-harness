@@ -392,13 +392,28 @@ def test_crash_isolated_mlflow_trackio_and_drift(s: kitlib.Suite) -> None:
         b_old = mod_mirrors.push_to_mlflow(db_p, "http://127.0.0.1:5000", allow_loopback=True, server_version="3.17.9", transport_fn=_should_never_run)
         b_gw = mod_mirrors.push_to_mlflow(db_p, "http://127.0.0.1:5000", allow_loopback=True, server_version="3.18.0", ai_gateway_enabled=True, transport_fn=_should_never_run)
         b_wh = mod_mirrors.push_to_mlflow(db_p, "http://127.0.0.1:5000", allow_loopback=True, server_version="3.18.0", webhooks_enabled=True, transport_fn=_should_never_run)
+        b_cgnat = mod_mirrors.push_to_mlflow(db_p, "http://100.64.0.1/", allow_loopback=True, server_version="3.18.0", transport_fn=_should_never_run)
+        # Wave 5.5 SSRF regression: RFC 6598 CGNAT (100.64.0.0/10) blocked + [::ffff:127.0.0.1] loopback parity
+        fb_cgnat_ok, _ = mod_mirrors._validate_remote_uri_ssrf_fallback("http://100.64.0.1/", allow_loopback=True)
+        fb_cgnat_v6_ok, _ = mod_mirrors._validate_remote_uri_ssrf_fallback("http://[::ffff:100.64.0.1]:5000", allow_loopback=True)
+        fb_v6_loop_deny, _ = mod_mirrors._validate_remote_uri_ssrf_fallback("http://[::ffff:127.0.0.1]:5000", allow_loopback=False)
+        fb_v6_loop_allow, _ = mod_mirrors._validate_remote_uri_ssrf_fallback("http://[::ffff:127.0.0.1]:5000", allow_loopback=True)
+        fb_nat64_meta, _ = mod_mirrors._validate_remote_uri_ssrf_fallback("http://[64:ff9b::169.254.169.254]/", allow_loopback=True)
+        fb_6to4_cgnat, _ = mod_mirrors._validate_remote_uri_ssrf_fallback("http://[2002:6440:0001::]/", allow_loopback=True)
+        pub_cgnat_ok, _ = mod_mirrors.validate_remote_uri_ssrf("http://100.64.0.1/", allow_loopback=True)
+        pub_v6_loop_deny, _ = mod_mirrors.validate_remote_uri_ssrf("http://[::ffff:127.0.0.1]:5000", allow_loopback=False)
+        pub_v6_loop_allow, _ = mod_mirrors.validate_remote_uri_ssrf("http://[::ffff:127.0.0.1]:5000", allow_loopback=True)
         s.check(
             called_on_blocked[0] == 0
-            and all(x.get("blocked") is True and x.get("ok") is False for x in (b_meta, b_priv, b_loop, b_file, b_old, b_gw, b_wh))
+            and all(x.get("blocked") is True and x.get("ok") is False for x in (b_meta, b_priv, b_loop, b_file, b_old, b_gw, b_wh, b_cgnat))
             and "CVE-2026-53995" in str(b_old.get("error", ""))
             and "CVE-2026-142248" in str(b_gw.get("error", ""))
-            and "CVE-2026-64849" in str(b_wh.get("error", "")),
-            "MLflow security gate blocks metadata/private/loopback SSRF, file://, <3.18.0 (CVE-2026-53995), AI Gateway (CVE-2026-142248) & webhooks (CVE-2026-64849) with 0 transport calls",
+            and "CVE-2026-64849" in str(b_wh.get("error", ""))
+            and fb_cgnat_ok is False and fb_cgnat_v6_ok is False
+            and fb_nat64_meta is False and fb_6to4_cgnat is False
+            and fb_v6_loop_deny is False and fb_v6_loop_allow is True
+            and pub_cgnat_ok is False and pub_v6_loop_deny is False and pub_v6_loop_allow is True,
+            "MLflow security gate & SSRF fallback block CGNAT 100.64.0.1, metadata/private/loopback/NAT64/6to4, allow [::ffff:127.0.0.1] only with allow_loopback=True, and block CVEs with 0 transport calls",
             "t16.mirrors.mlflow_cve_ssrf_fence",
         )
 

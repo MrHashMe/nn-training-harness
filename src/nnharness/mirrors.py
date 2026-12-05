@@ -693,20 +693,50 @@ def _parse_semver(ver: Optional[str]) -> Optional[Tuple[int, int, int]]:
     return (int(m.group(1)), int(m.group(2) or 0), int(m.group(3) or 0))
 
 
-def validate_remote_uri_ssrf(uri: str, *, allow_loopback: bool = False) -> Tuple[bool, str]:
-    """Validate remote tracking URI against SSRF (metadata, link-local, private, non-HTTP schemes).
+_NAT64_WK_NET = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_LOCAL_NET = ipaddress.IPv6Network("64:ff9b:1::/48")
 
-    Uses `nnharness.audit_stack.validate_remote_uri_ssrf` when available, with identical stdlib fallback.
-    """
+
+def _parse_ip_loose(host: str) -> Optional[Any]:
+    """Parse standard IPv4/IPv6 plus legacy 1/2/3/4-part decimal/hex/octal IPv4 literals."""
     try:
-        from . import audit_stack as _as  # type: ignore
-        if hasattr(_as, "validate_remote_uri_ssrf"):
-            res = _as.validate_remote_uri_ssrf(uri, allow_loopback=allow_loopback)
-            if isinstance(res, tuple) and len(res) == 2:
-                return bool(res[0]), str(res[1])
-    except Exception:  # noqa: BLE001
+        return ipaddress.ip_address(host)
+    except ValueError:
         pass
+    parts = host.split(".")
+    if not (1 <= len(parts) <= 4) or any(not p for p in parts):
+        return None
+    vals: List[int] = []
+    for p in parts:
+        try:
+            if p.startswith(("0x", "0X")):
+                vals.append(int(p, 16))
+            elif p.startswith("0") and len(p) > 1 and all(c in "01234567" for c in p):
+                vals.append(int(p, 8))
+            elif p.isdigit():
+                vals.append(int(p, 10))
+            else:
+                return None
+        except ValueError:
+            return None
+    if len(vals) == 1:
+        n = vals[0]
+        if 0 <= n <= 0xFFFFFFFF:
+            return ipaddress.IPv4Address(n)
+    elif len(vals) == 2:
+        if 0 <= vals[0] <= 0xFF and 0 <= vals[1] <= 0xFFFFFF:
+            return ipaddress.IPv4Address((vals[0] << 24) | vals[1])
+    elif len(vals) == 3:
+        if 0 <= vals[0] <= 0xFF and 0 <= vals[1] <= 0xFF and 0 <= vals[2] <= 0xFFFF:
+            return ipaddress.IPv4Address((vals[0] << 24) | (vals[1] << 16) | vals[2])
+    elif len(vals) == 4:
+        if all(0 <= v <= 0xFF for v in vals):
+            return ipaddress.IPv4Address((vals[0] << 24) | (vals[1] << 16) | (vals[2] << 8) | vals[3])
+    return None
 
+
+def _validate_remote_uri_ssrf_fallback(uri: str, *, allow_loopback: bool = False) -> Tuple[bool, str]:
+    """Pure-stdlib SSRF validator fallback with full parity (CGNAT, IPv4-mapped/6to4/Teredo/NAT64 unwrap)."""
     raw = str(uri or "").strip()
     if not raw:
         return False, "Empty tracking URI"
@@ -723,22 +753,67 @@ def validate_remote_uri_ssrf(uri: str, *, allow_loopback: bool = False) -> Tuple
         if allow_loopback:
             return True, "loopback_allowed"
         return False, f"Blocked loopback host {host!r} (pass allow_loopback=True to opt in)"
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
+
+    ip = _parse_ip_loose(host)
+    if ip is None:
         return True, "ok"
 
-    # Handle IPv4-mapped IPv6 addresses like ::ffff:169.254.169.254
-    mapped = getattr(ip, "ipv4_mapped", None)
-    check_ips = [ip] + ([mapped] if mapped is not None else [])
-    for cip in check_ips:
-        if cip.is_loopback:
-            if not allow_loopback:
-                return False, f"Blocked loopback IP {host!r} (pass allow_loopback=True to opt in)"
-            continue
-        if cip.is_link_local or cip.is_private or cip.is_multicast or cip.is_reserved or cip.is_unspecified:
-            return False, f"Blocked non-public/link-local IP {host!r} (SSRF protection)"
+    # Unwrap IPv4-mapped (::ffff:a.b.c.d), 6to4 (2002::/16), NAT64 (64:ff9b::/96), and Teredo FIRST
+    # before evaluating is_loopback / is_global so [::ffff:127.0.0.1] allows loopback when opted in
+    # and embedded RFC 6598 CGNAT (100.64.0.0/10) / private / link-local IPs are always blocked.
+    cur = ip
+    for _ in range(4):
+        if isinstance(cur, ipaddress.IPv6Address):
+            if cur.ipv4_mapped is not None:
+                cur = cur.ipv4_mapped
+                continue
+            if cur.sixtofour is not None:
+                cur = cur.sixtofour
+                continue
+            if cur in _NAT64_WK_NET:
+                cur = ipaddress.IPv4Address(int(cur) & 0xFFFFFFFF)
+                continue
+            if cur in _NAT64_LOCAL_NET:
+                return False, f"Blocked NAT64 local-use IP {host!r} (SSRF protection)"
+            if cur.teredo is not None:
+                for t_ip in cur.teredo:
+                    if t_ip.is_loopback:
+                        if not allow_loopback:
+                            return False, f"Blocked Teredo loopback IP {host!r} (pass allow_loopback=True to opt in)"
+                    elif not t_ip.is_global:
+                        return False, f"Blocked Teredo non-global IP {host!r} (SSRF protection)"
+                return True, "ok"
+        break
+
+    if cur.is_loopback:
+        if allow_loopback:
+            return True, "loopback_allowed"
+        return False, f"Blocked loopback IP {host!r} (pass allow_loopback=True to opt in)"
+    if not cur.is_global:
+        return False, f"Blocked non-global/private/CGNAT/link-local IP {host!r} (SSRF protection)"
     return True, "ok"
+
+
+def validate_remote_uri_ssrf(uri: str, *, allow_loopback: bool = False) -> Tuple[bool, str]:
+    """Validate remote tracking URI against SSRF (metadata, CGNAT, link-local, private, non-HTTP schemes).
+
+    Runs the built-in strict validator (unwrapping IPv4-mapped/6to4/NAT64/Teredo and rejecting `not is_global`),
+    and layers `nnharness.audit_stack.validate_remote_uri_ssrf` for non-loopback targets when available.
+    """
+    fb_ok, fb_reason = _validate_remote_uri_ssrf_fallback(uri, allow_loopback=allow_loopback)
+    if not fb_ok:
+        return False, fb_reason
+    if fb_reason == "loopback_allowed":
+        return True, fb_reason
+    try:
+        from . import audit_stack as _as  # type: ignore
+        if hasattr(_as, "validate_remote_uri_ssrf"):
+            res = _as.validate_remote_uri_ssrf(uri, allow_loopback=allow_loopback)
+            if isinstance(res, tuple) and len(res) == 2:
+                return bool(res[0]), str(res[1])
+    except Exception:  # noqa: BLE001
+        pass
+    return True, fb_reason
 
 
 def check_mlflow_security(
@@ -750,6 +825,21 @@ def check_mlflow_security(
     allow_loopback: bool = False,
 ) -> Dict[str, Any]:
     """Fail-closed SSRF + CVE-2026-53995 / CVE-2026-142248 / CVE-2026-64849 / CVE-2026-2652 gate."""
+    uri_ok, uri_reason = validate_remote_uri_ssrf(tracking_uri, allow_loopback=allow_loopback)
+    if not uri_ok:
+        return {
+            "ok": False,
+            "tracking_uri": tracking_uri,
+            "server_version": server_version,
+            "ai_gateway_enabled": ai_gateway_enabled,
+            "webhooks_enabled": webhooks_enabled,
+            "findings": [{
+                "rule_id": "MLFLOW_SSRF_BLOCKED",
+                "severity": "critical",
+                "message": uri_reason,
+            }],
+            "error": f"MLFLOW_SSRF_BLOCKED: {uri_reason}",
+        }
     try:
         from . import audit_stack as _as  # type: ignore
         if hasattr(_as, "audit_mlflow_target"):
@@ -778,13 +868,6 @@ def check_mlflow_security(
         pass
 
     findings: List[Dict[str, Any]] = []
-    uri_ok, uri_reason = validate_remote_uri_ssrf(tracking_uri, allow_loopback=allow_loopback)
-    if not uri_ok:
-        findings.append({
-            "rule_id": "MLFLOW_SSRF_BLOCKED",
-            "severity": "critical",
-            "message": uri_reason,
-        })
 
     sv = _parse_semver(server_version)
     if sv is not None and sv < (3, 18, 0):

@@ -63,7 +63,7 @@ import cluster_blueprints  # noqa: E402
 import harbor_adapter  # noqa: E402
 import kitlib  # noqa: E402
 import license_guard  # noqa: E402
-from nnharness import compliance, integrity, signing  # noqa: E402
+from nnharness import audit_stack, compliance, integrity, signing  # noqa: E402
 
 
 def _load_py_module(path: Path, mod_name: str) -> Any:
@@ -337,6 +337,66 @@ def test_scorecard_and_run_capsules(s: kitlib.Suite) -> None:
                 "Run Capsule Ed25519 signature passes under nnharness.capsule/v1 and rejects cross-namespace attestation/v1 replay",
                 "t18.compliance.capsule_signing_ns",
             )
+
+        # 2f. Regression #6: email operator in audit_stack.add_waiver() -> export_capsule() -> verify_capsule()
+        w_res = audit_stack.add_waiver(
+            proj,
+            rule_id="LIC-AGPL-ALBUMENTATIONSX",
+            reason="approved internal benchmark waiver",
+            expires="2099-01-01",
+            operator="alice@company.com",
+        )
+        chain_after_waiver = (proj / ".claude" / "state" / "integrity.jsonl").read_text(encoding="utf-8")
+        cap_waiver = proj.parent / "waiver_email_capsule.tar.gz"
+        exp_w = compliance.export_capsule(proj, cap_waiver, run_id="r_cap_1")
+        ver_w = compliance.verify_capsule(cap_waiver)
+        cap_blob_parts = []
+        with tarfile.open(cap_waiver, "r:gz") as tf:
+            for member in tf.getmembers():
+                if member.isfile():
+                    fh = tf.extractfile(member)
+                    if fh is not None:
+                        cap_blob_parts.append(fh.read().decode("utf-8", errors="replace"))
+        cap_all_text = "\n".join(cap_blob_parts)
+        s.check(
+            w_res.get("ok") is True
+            and exp_w.get("ok") is True
+            and not (exp_w.get("warnings") or [])
+            and ver_w.get("ok") is True
+            and ver_w.get("chain_ok") is True
+            and ver_w.get("integrity_chain_ok") is True
+            and ver_w.get("pii_clean") is True
+            and "alice@company.com" not in chain_after_waiver
+            and "alice@company.com" not in cap_all_text,
+            "add_waiver(operator='alice@company.com') -> export_capsule() -> verify_capsule() keeps integrity chain intact with zero raw email PII",
+            "t18.compliance.waiver_email_capsule_e2e",
+        )
+
+        # 2g. Regression #6b: legacy integrity.jsonl with raw PII is preserved byte-for-byte (never corrupting hash chain) with explicit warning
+        integrity.append_integrity_event(
+            proj,
+            "legacy_note",
+            {"note": "legacy operator legacy.user@example.org"},
+        )
+        orig_chain_bytes = (proj / ".claude" / "state" / "integrity.jsonl").read_bytes()
+        cap_legacy = proj.parent / "legacy_pii_capsule.tar.gz"
+        exp_leg = compliance.export_capsule(proj, cap_legacy, run_id="r_cap_1")
+        ver_leg = compliance.verify_capsule(cap_legacy)
+        with tarfile.open(cap_legacy, "r:gz") as tf:
+            bundled_chain_bytes = tf.extractfile("integrity.jsonl").read()  # type: ignore[union-attr]
+            bundled_sc = json.loads(tf.extractfile("scorecard.json").read().decode("utf-8"))  # type: ignore[union-attr]
+        s.check(
+            exp_leg.get("ok") is True
+            and bundled_chain_bytes == orig_chain_bytes
+            and any("integrity.jsonl" in w for w in (exp_leg.get("warnings") or []))
+            and any("integrity.jsonl" in w for w in (bundled_sc.get("warnings") or []))
+            and ver_leg.get("chain_ok") is True
+            and ver_leg.get("integrity_chain_ok") is True
+            and ver_leg.get("pii_clean") is False
+            and ver_leg.get("ok") is False,
+            "export_capsule preserves legacy integrity.jsonl byte-for-byte with warning instead of breaking SHA-256 chain; verify_capsule reports chain_ok=True, pii_clean=False",
+            "t18.compliance.legacy_chain_pii_preserved",
+        )
 
 
 def test_v6_golden_backward_compat(s: kitlib.Suite) -> None:

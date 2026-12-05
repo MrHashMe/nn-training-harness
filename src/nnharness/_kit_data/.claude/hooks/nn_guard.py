@@ -307,9 +307,9 @@ SIGN_CTL = _LazyRegex(lambda: re.compile(
     r"|\bnnharness\.signing\b[^;&|\n]{0,120}?\b(?:sign|keygen)\b"
     r"|\bssh-keygen(?:\.exe)?\b[^;&|\n]{0,200}?-Y\s*sign\b"
     r"|(?:finalize(?:\.py)?\b|\bnnharness\.finalize\b|\bgrader-check\b|\bvaccine(?:\.py)?\b|\bnnharness\.vaccine\b|\bcapsule\b|\bcompliance(?:\.py)?\b|\bnnharness\.compliance\b|\baudit-stack\b|\baudit_stack(?:\.py)?\b|\bnnharness\.audit_stack\b)[^;&|\n]{0,300}?(?:--sign-key\b|\bsign_key\s*=\s*(?!None\b))"
-    r")|\bnnharness\.(?:finalize|vaccine|compliance|audit_stack)\b.{0,400}?\bsign_key\s*=\s*(?!None\b)"
+    r")|\bnnharness\.(?:finalize|vaccine|compliance|audit_stack)\b.{0,400}?(?:--sign-key\b|\bsign_key\s*=\s*(?!None\b))"
     r"|\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\b(?:finalize|vaccine|compliance|audit_stack)\b.{0,400}?(?:--sign-key\b|\bsign_key\s*=\s*(?!None\b))"
-    r"|\b(?:finalize_campaign|run_grader_vaccine|export_capsule)\s*\([^)\n]{0,400}?\bsign_key\s*=\s*(?!None\b)"
+    r"|\b(?:finalize_campaign|run_grader_vaccine|export_capsule|main_capsule)\s*\([^)\n]{0,400}?(?:--sign-key\b|\bsign_key\s*=\s*(?!None\b))"
     r"|\bnnharness\.signing\b.{0,300}?\b(?:sign_file|generate_keypair|main)\s*\("
     r"|\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\bsigning\b.{0,300}?\b(?:sign|keygen|sign_file|generate_keypair|main)\b"
     r"|\b(?:sign_file|generate_keypair)\s*\(",
@@ -321,9 +321,8 @@ WAIVER_CTL = _LazyRegex(lambda: re.compile(
     r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\baudit-stack\b[^;&|\n]{0,200}?\bwaive\b"
     r"|\baudit_stack\.py\b[^;&|\n]{0,200}?\bwaive\b"
     r"|\bnnharness\.audit_stack\b[^;&|\n]{0,200}?\b(?:waive|add_waiver)\b"
-    r")|\bnnharness\.audit_stack\b.{0,300}?\badd_waiver\s*\("
-    r"|\bfrom\s+nnharness(?:\.audit_stack)?\s+import\b[^;\n]{0,200}?\badd_waiver\b"
-    r"|\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\baudit_stack\b.{0,300}?\badd_waiver\b"
+    r")|(?:nnharness\.)?audit_stack\b.{0,300}?(?:\badd_waiver\s*\(|\bwaive\b)"
+    r"|\bfrom\s+nnharness(?:\.audit_stack)?\s+import\b.{0,300}?(?:\badd_waiver\b|\bwaive\b)"
     r"|\badd_waiver\s*\(",
     re.S))
 

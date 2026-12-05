@@ -404,16 +404,39 @@ def test_eval_bridge_and_rescore(s: kitlib.Suite) -> None:
             ],
         }), encoding="utf-8")
 
+        gk_litellm_sbom_p = work / "giskard_litellm_sbom.json"
+        gk_litellm_sbom_p.write_text(json.dumps({
+            "giskard_version": "3.0.1",
+            "packages": [{"name": "litellm", "version": "1.107.0"}],
+            "checks": [
+                {"name": "groundedness", "category": "groundedness", "pass_rate": 1.0, "threshold": 0.90, "passed": True},
+            ],
+        }), encoding="utf-8")
+        gk_litellm_nested_p = work / "giskard_litellm_nested.json"
+        gk_litellm_nested_p.write_text(json.dumps({
+            "giskard_version": "3.0.1",
+            "metadata": {"sbom": {"components": [{"PKG": "LiteLLM", "Version": "1.107.0"}]}},
+            "checks": [
+                {"name": "groundedness", "category": "groundedness", "pass_rate": 1.0, "threshold": 0.90, "passed": True},
+            ],
+        }), encoding="utf-8")
+
         r_gk_ok = import_giskard_v3(gk_ok_p)
         r_gk_fail = import_giskard_v3(gk_fail_p)
         r_gk_bad_llm = import_giskard_v3(gk_litellm_p)
+        r_gk_bad_sbom = import_giskard_v3(gk_litellm_sbom_p)
+        r_gk_bad_nested = import_giskard_v3(gk_litellm_nested_p)
         s.check(
             r_gk_ok["ok"] is True and r_gk_ok["constraints_ok"] is True and len(r_gk_ok["constraints"]) == 3
             and r_gk_fail["ok"] is False and r_gk_fail["constraints_ok"] is False
             and r_gk_bad_llm["ok"] is False and r_gk_bad_llm["constraints_ok"] is False
             and r_gk_bad_llm["metadata"]["litellm_compromised"] is True
-            and any("1.107.0" in x for x in r_gk_bad_llm["issues"]),
-            "import_giskard_v3 maps safety checks to hard constraints and blocks compromised litellm==1.107.0",
+            and any("1.107.0" in x for x in r_gk_bad_llm["issues"])
+            and r_gk_bad_sbom["ok"] is False and r_gk_bad_sbom["constraints_ok"] is False
+            and r_gk_bad_sbom["metadata"]["litellm_compromised"] is True
+            and r_gk_bad_nested["ok"] is False and r_gk_bad_nested["constraints_ok"] is False
+            and r_gk_bad_nested["metadata"]["litellm_compromised"] is True,
+            "import_giskard_v3 maps safety checks to hard constraints and blocks compromised litellm==1.107.0 (dict & SBOM/pip-list shapes)",
             "t17.eval.giskard_v3",
         )
 

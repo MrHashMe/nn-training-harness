@@ -833,7 +833,14 @@ def run_doctor(root: Path, cfg: Dict[str, Any], lock_fn=None) -> Dict[str, Any]:
             audit_state_info = {"present": True, "ok": False, "error": "unreadable"}
             add("audit_stack", False, ".claude/state/audit-stack.json unreadable", "Run `nn audit-stack --tier prod-verified`")
         else:
-            exp_w = ast_doc.get("expired_waivers") if isinstance(ast_doc.get("expired_waivers"), list) else []
+            waivers_blk = ast_doc.get("waivers") if isinstance(ast_doc.get("waivers"), dict) else {}
+            raw_exp = waivers_blk.get("expired") if isinstance(waivers_blk.get("expired"), list) else ast_doc.get("expired_waivers")
+            exp_w = raw_exp if isinstance(raw_exp, list) else []
+            summary_blk = ast_doc.get("summary") if isinstance(ast_doc.get("summary"), dict) else {}
+            raw_blk_cnt = summary_blk.get("blocking_count")
+            if raw_blk_cnt is None:
+                raw_blk_cnt = ast_doc.get("blocking_count")
+            blk_cnt = int(raw_blk_cnt or 0)
             ast_ok = bool(ast_doc.get("ok")) and len(exp_w) == 0
             tier_s = str(ast_doc.get("verification_tier") or "unknown")
             pol_s = str(ast_doc.get("policy") or "unknown")
@@ -843,12 +850,12 @@ def run_doctor(root: Path, cfg: Dict[str, Any], lock_fn=None) -> Dict[str, Any]:
                 "policy": pol_s,
                 "verification_tier": tier_s,
                 "expired_waivers": len(exp_w),
-                "blocking_findings": int(ast_doc.get("blocking_count") or 0),
+                "blocking_findings": blk_cnt,
             }
             add(
                 "audit_stack",
                 ast_ok,
-                f"ok={ast_ok}, policy={pol_s}, tier={tier_s}, expired_waivers={len(exp_w)}",
+                f"ok={ast_ok}, policy={pol_s}, tier={tier_s}, blocking={blk_cnt}, expired_waivers={len(exp_w)}",
                 "Remediate CVE/OSPO findings or renew expired waivers and re-run `nn audit-stack --tier prod-verified`",
             )
     else:

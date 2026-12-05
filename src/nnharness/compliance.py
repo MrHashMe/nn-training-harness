@@ -676,10 +676,14 @@ def _scrub_file_bytes_for_capsule(
     """Return `(safe_bytes, was_scrubbed)` for bundling into a Run Capsule.
 
     Preserves exact original bytes when no secrets or PII are detected (keeping `integrity.jsonl`
-    and anchored `score.json` hashes byte-exact). Scrubs text/JSON artifacts whenever raw secrets
-    or PII markers appear.
+    and anchored `score.json` hashes byte-exact). When `preserve_chain=True`, NEVER mutates bytes
+    in-place (preserving cryptographic hash chains verbatim); callers validate and report any
+    legacy PII/secret markers without corrupting row hashes. Scrubs non-chain text/JSON artifacts
+    whenever raw secrets or PII markers appear.
     """
     raw = src_path.read_bytes()
+    if preserve_chain:
+        return raw, False
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -690,11 +694,6 @@ def _scrub_file_bytes_for_capsule(
         cfg_scrub = _scrub.scrub_text(text, cfg, redact_paths=False)
         if cfg_scrub == text:
             return raw, False
-
-    if preserve_chain:
-        # Even in chain files, never leak raw secrets/PII into a shareable capsule
-        cleaned = scrub_pii_and_secrets_text(text, cfg, redact_paths=False)
-        return cleaned.encode("utf-8"), (cleaned != text)
 
     if src_path.suffix.lower() == ".json":
         try:
@@ -813,6 +812,7 @@ def export_capsule(
 
         bundled_files: Dict[str, Dict[str, Any]] = {}
         scrubbed_files: List[str] = []
+        export_warnings: List[str] = []
 
         def _add_bytes(arc_rel: str, data: bytes, *, was_scrubbed: bool = False) -> None:
             dest = stage_dir / arc_rel
@@ -829,6 +829,19 @@ def export_capsule(
             if not src.is_file():
                 return
             data, was_sc = _scrub_file_bytes_for_capsule(src, cfg, preserve_chain=preserve_chain)
+            if preserve_chain:
+                try:
+                    chain_txt = data.decode("utf-8")
+                    hits = detect_pii_or_secrets(chain_txt)
+                    if _scrub.scrub_text(chain_txt, cfg, redact_paths=False) != chain_txt and "sealed_token" not in hits:
+                        hits.append("sealed_token")
+                    if hits:
+                        export_warnings.append(
+                            f"{arc_rel}: immutable hash chain contains raw secret/PII markers "
+                            f"({', '.join(hits)}); bytes preserved verbatim to avoid breaking row hashes"
+                        )
+                except UnicodeDecodeError:
+                    pass
             _add_bytes(arc_rel, data, was_scrubbed=was_sc)
 
         # Core provenance artifacts
@@ -849,6 +862,8 @@ def export_capsule(
 
         # Compliance scorecard (scrubbed defensively)
         sc_clean = scrub_pii_and_secrets_obj(scorecard, cfg, redact_paths=False)
+        if export_warnings:
+            sc_clean["warnings"] = list(export_warnings)
         _add_bytes("scorecard.json", (json.dumps(sc_clean, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
         # REPRODUCE.md guide
@@ -874,8 +889,9 @@ def export_capsule(
             "chain_tip": chain_tip,
             "freeze_hash": freeze_hash,
             "data_manifest_merkle": data_merkle,
-            "pii_scrubbed": True,
+            "pii_scrubbed": len(export_warnings) == 0,
             "scrubbed_files": sorted(set(scrubbed_files)),
+            "warnings": list(export_warnings),
             "signed": False,
             "signature_namespace": CAPSULE_NAMESPACE if sign_key is not None else None,
             "files": dict(sorted(bundled_files.items())),
@@ -934,6 +950,7 @@ def export_capsule(
             "file_count": len(bundled_files),
             "files": sorted(bundled_files.keys()),
             "scrubbed_files": sorted(set(scrubbed_files)),
+            "warnings": list(export_warnings),
             "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
             "scorecard": {
                 "ok": sc_clean["ok"],
@@ -1173,6 +1190,7 @@ def verify_capsule(
             "run_id": man.get("run_id"),
             "files_verified": files_verified,
             "chain_ok": chain_ok,
+            "integrity_chain_ok": chain_ok,
             "chain_tip": chain_tip,
             "pii_clean": pii_clean,
             "signature_verified": sig_verified,

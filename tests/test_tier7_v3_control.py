@@ -490,22 +490,54 @@ def test_finalize(s: kitlib.Suite) -> None:
         )
 
         # 2g. v7.0.0 Fail-closed audit-stack.json gate (absent=compat, failed/dev-fast/expired=refuse, prod-verified ok=pass)
+        # Include REAL audit_stack.audit_stack() output (waivers.expired + summary.blocking_count) AND run_doctor() schema check!
+        from nnharness import audit_stack as mod_audit_stack
+        from nnharness import lifecycle as mod_lifecycle
+
         ast_p = proj / ".claude" / "state" / "audit-stack.json"
+        waiv_p = proj / ".claude" / "state" / "waivers.json"
         ast_p.write_text(json.dumps({"ok": False, "verification_tier": "prod-verified", "findings": [{"rule_id": "CVE-2026-142248", "waived": False}]}), encoding="utf-8")
         r_ast_fail = mod_finalize.finalize_campaign(proj, campaign="demo-camp", dry_run=True)
-        ast_p.write_text(json.dumps({"ok": True, "verification_tier": "dev-fast", "expired_waivers": []}), encoding="utf-8")
+        ast_p.write_text(json.dumps({"ok": True, "verification_tier": "dev-fast", "waivers": {"expired": []}}), encoding="utf-8")
         r_ast_dev = mod_finalize.finalize_campaign(proj, campaign="demo-camp", dry_run=True)
-        ast_p.write_text(json.dumps({"ok": True, "verification_tier": "prod-verified", "expired_waivers": [{"rule_id": "OSPO-BSL-LAKEFS", "expires": "2025-01-01"}]}), encoding="utf-8")
+
+        # Real audit_stack() run with an expired waiver + blocked package writes exact nested `waivers.expired` & `summary.blocking_count`
+        waiv_p.write_text(json.dumps({
+            "schema": "nnharness.waivers/v1",
+            "waivers": [
+                {"rule_id": "OSPO-BSL-LAKEFS", "reason": "old waiver", "expires": "2020-01-01", "operator": "dev"},
+            ],
+        }), encoding="utf-8")
+        real_ast_res = mod_audit_stack.audit_stack(
+            proj,
+            policy="commercial",
+            tier="prod-verified",
+            packages={"lakefs": "1.87.0", "albumentationsx": "2.6.1"},
+            write_state=True,
+        )
+        r_ast_real_exp = mod_finalize.finalize_campaign(proj, campaign="demo-camp", dry_run=True)
+        doc_blocked = mod_lifecycle.run_doctor(proj, cfg)
+        doc_ast = doc_blocked.get("audit_stack") or {}
+        waiv_p.unlink()
+
+        # Also check edge case: ok=True with non-empty waivers.expired still blocked as expired_waiver_blocked
+        ast_p.write_text(json.dumps({"ok": True, "verification_tier": "prod-verified", "waivers": {"expired": [{"rule_id": "OSPO-BSL-LAKEFS", "expires": "2025-01-01"}]}}), encoding="utf-8")
         r_ast_exp = mod_finalize.finalize_campaign(proj, campaign="demo-camp", dry_run=True)
-        ast_p.write_text(json.dumps({"ok": True, "verification_tier": "prod-verified", "expired_waivers": []}), encoding="utf-8")
+        ast_p.write_text(json.dumps({"ok": True, "verification_tier": "prod-verified", "waivers": {"expired": []}, "summary": {"blocking_count": 0}}), encoding="utf-8")
         r_ast_ok = mod_finalize.finalize_campaign(proj, campaign="demo-camp", dry_run=True)
         ast_p.unlink()
         s.check(
             not r_ast_fail["ok"] and r_ast_fail["status"] == "audit_stack_failed"
             and not r_ast_dev["ok"] and r_ast_dev["status"] == "dev_fast_tier_blocked"
+            and not real_ast_res["ok"]
+            and not r_ast_real_exp["ok"] and r_ast_real_exp["status"] == "expired_waiver_blocked"
             and not r_ast_exp["ok"] and r_ast_exp["status"] == "expired_waiver_blocked"
+            and doc_ast.get("present") is True
+            and doc_ast.get("ok") is False
+            and doc_ast.get("expired_waivers", 0) >= 1
+            and doc_ast.get("blocking_findings", 0) >= 3
             and r_ast_ok["ok"] and r_ast_ok["status"] == "dry_run",
-            "v7 finalize audit-stack gate blocks ok=False, dev-fast, and expired waivers fail-closed; allows prod-verified ok=True",
+            "v7 finalize & run_doctor handle real audit_stack() nested waivers.expired & summary.blocking_count fail-closed; allow prod-verified ok=True",
             "t7.finalize.v7_audit_stack_gate",
         )
 

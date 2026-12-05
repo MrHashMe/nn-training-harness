@@ -269,7 +269,7 @@ nnloop status [--campaign NAME]       nnloop stop --campaign NAME
 
 | Script | Purpose |
 |---|---|
-| `tools/guard_golden.py` | 264-case guard golden-master regression suite & `<15 ms` latency verifier |
+| `tools/guard_golden.py` | 268-case guard golden-master regression suite & `<15 ms` latency verifier |
 | `tools/mutation_gate.py` | 13-mutant fault-injection gate proving tests catch security/integrity/fencing/export/SVG bypasses |
 | `tools/update_advisories.py` | Advisory DB integrity & refresh helper for `src/nnharness/data/advisories_2026_12.json` |
 | `tools/sync_trackio.py` | Pure-stdlib WAL SQLite run/metric warehouse (`runs/metrics.sqlite`) + crash-isolated Trackio/MLflow mirrors (`nnharness.mirrors`) |

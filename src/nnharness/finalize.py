@@ -718,8 +718,10 @@ def finalize_campaign(
                 "status": "audit_stack_failed",
                 "error": "Refusing to finalize: .claude/state/audit-stack.json is unreadable or malformed; run `nn audit-stack --tier prod-verified`.",
             }
-        exp_waivers = ast_doc.get("expired_waivers")
-        if isinstance(exp_waivers, list) and len(exp_waivers) > 0:
+        waivers_blk = ast_doc.get("waivers") if isinstance(ast_doc.get("waivers"), dict) else {}
+        raw_exp = waivers_blk.get("expired") if isinstance(waivers_blk.get("expired"), list) and waivers_blk.get("expired") else ast_doc.get("expired_waivers")
+        exp_waivers = raw_exp if isinstance(raw_exp, list) else []
+        if len(exp_waivers) > 0:
             exp_ids = [
                 str(w.get("rule_id") or w.get("id") or w) if isinstance(w, dict) else str(w)
                 for w in exp_waivers[:5]

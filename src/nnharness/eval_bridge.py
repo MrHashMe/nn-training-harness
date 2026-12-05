@@ -721,13 +721,27 @@ def import_lm_eval(
 # ------------------------------------------------------------------ Importer 3: Giskard v3 (Trial Safety Adapter)
 
 def _has_compromised_litellm(obj: Any) -> bool:
-    """Recursively inspect Giskard report metadata for compromised `litellm == 1.107.0`."""
+    """Recursively inspect Giskard report metadata/SBOM entries for compromised `litellm == 1.107.0`."""
     if isinstance(obj, str):
         return bool(_COMPROMISED_LITELLM_RE.search(obj))
     if isinstance(obj, dict):
+        low_map = {str(k).strip().lower(): v for k, v in obj.items()}
+        # Detect CycloneDX / `pip list --format=json` / SBOM dict shapes:
+        # e.g. {"name": "litellm", "version": "1.107.0"} or {"package": "LiteLLM", "version": "1.107.0"}
+        pkg_name = None
+        for nk in ("name", "package", "pkg", "package_name", "component"):
+            val = low_map.get(nk)
+            if isinstance(val, str) and val.strip():
+                pkg_name = val.strip().lower()
+                break
+        if pkg_name == "litellm":
+            for vk in ("version", "ver", "package_version", "pkg_version"):
+                vval = low_map.get(vk)
+                if isinstance(vval, str) and vval.strip().lstrip("vV") == "1.107.0":
+                    return True
         for k, v in obj.items():
             kl = str(k).strip().lower()
-            if kl == "litellm" and str(v).strip() == "1.107.0":
+            if kl == "litellm" and isinstance(v, str) and v.strip().lstrip("vV") == "1.107.0":
                 return True
             if _has_compromised_litellm(v):
                 return True
@@ -761,6 +775,8 @@ def import_giskard_v3(path: Path) -> Dict[str, Any]:
         "environment": raw.get("environment"),
         "dependencies": raw.get("dependencies"),
         "packages": raw.get("packages"),
+        "components": raw.get("components"),
+        "sbom": raw.get("sbom"),
         "versions": raw.get("versions"),
         "llm_client": raw.get("llm_client"),
     }

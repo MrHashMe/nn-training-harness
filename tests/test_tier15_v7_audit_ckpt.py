@@ -153,8 +153,12 @@ def test_cves_lockfiles_and_ssrf(s: kitlib.Suite) -> None:
             "http://127.1:5000",  # 2-part short IPv4 loopback
             "http://169.254.43518/",  # 3-part short IPv4 metadata
             "http://[2002:a9fe:a9fe::1]/",  # 6to4-embedded 169.254.169.254
+            "http://100.64.0.1/",  # RFC 6598 CGNAT (EKS/Tailscale/cloud VPC)
+            "http://[::ffff:100.64.0.1]/",  # IPv4-mapped RFC 6598 CGNAT
+            "http://[64:ff9b::169.254.169.254]/",  # NAT64 metadata
             "http://0x7f000001:5000",
             "http://127.0.0.1:5000",
+            "http://[::ffff:127.0.0.1]:5000",
             "http://localhost:5000",
             "http://[::1]:5000",
             "file:///etc/passwd",
@@ -165,7 +169,9 @@ def test_cves_lockfiles_and_ssrf(s: kitlib.Suite) -> None:
             audit_stack.validate_remote_uri_ssrf("http://127.0.0.1:5000", allow_loopback=True)[0]
             and audit_stack.validate_remote_uri_ssrf("http://localhost:5000", allow_loopback=True)[0]
             and audit_stack.validate_remote_uri_ssrf("http://[::1]:5000", allow_loopback=True)[0]
+            and audit_stack.validate_remote_uri_ssrf("http://[::ffff:127.0.0.1]:5000", allow_loopback=True)[0]
             and not audit_stack.validate_remote_uri_ssrf("http://169.254.169.254/", allow_loopback=True)[0]
+            and not audit_stack.validate_remote_uri_ssrf("http://100.64.0.1/", allow_loopback=True)[0]
             and audit_stack.validate_remote_uri_ssrf("https://mlflow.example.com")[0]
         )
         mlf_old = audit_stack.audit_mlflow_target("https://mlflow.example.com", server_version="3.17.0")
@@ -303,18 +309,24 @@ def test_ospo_firewall_and_signed_waivers(s: kitlib.Suite) -> None:
         w_doc["waivers"][0]["expires"] = "2024-01-01"
         waivers_p.write_text(json.dumps(w_doc, indent=2), encoding="utf-8")
         rep_expired = audit_stack.audit_stack(w_root, packages={"deepchecks": "0.19.0"}, write_state=False)
+        # Wave 5.5 Bug #6a: raw email PII MUST NEVER appear in immutable hash-chained integrity.jsonl!
+        ij_raw = (w_root / ".claude/state/integrity.jsonl").read_text(encoding="utf-8")
+        ij_chain_ok = integrity.verify_integrity(w_root, {})["ok"]
         s.check(
             ok_w["ok"] is True
             and ok_w.get("integrity_seq") == 0
+            and "alice@org.example" not in ij_raw
+            and "operator_sha256" in ij_raw
+            and ij_chain_ok is True
             and rep_waived["ok"] is True
             and rep_waived["summary"]["waived_count"] == 1
             and not rep_expired["ok"]
             and any(f["rule_id"] == "EXPIRED_WAIVER" for f in rep_expired["findings"]),
-            "active waiver clears finding & anchors integrity.jsonl; expired waiver triggers blocking EXPIRED_WAIVER",
+            "active waiver clears finding & anchors non-PII operator_sha256 in integrity.jsonl; expired waiver triggers blocking EXPIRED_WAIVER",
             "t15.waiver.active_and_expired",
         )
 
-        # Signed Ed25519 waiver under nnharness.waiver/v1 + cross-namespace replay rejection
+        # Signed Ed25519 waiver under nnharness.waiver/v1 + cross-namespace replay rejection + custom --identity (Bug #10)
         if signing.ssh_keygen_available():
             s_root = root / "signed_waiver_proj"
             (s_root / ".claude/state").mkdir(parents=True)
@@ -339,14 +351,43 @@ def test_ospo_firewall_and_signed_waivers(s: kitlib.Suite) -> None:
             signing.sign_file(waiv_p, Path(kp["private_key"]), namespace=audit_stack.WAIVER_NAMESPACE)
             waiv_p.write_text(waiv_p.read_text(encoding="utf-8").replace("sec@org.example", "evil@org.example"), encoding="utf-8")
             rep_tampered = audit_stack.audit_stack(s_root, packages={"terraform": "1.10.0"}, write_state=False)
+
+            # Bug #10: Custom --identity signed waiver (non-default principal in allowed_signers)
+            c_root = root / "custom_id_waiver_proj"
+            (c_root / ".claude/state").mkdir(parents=True)
+            kp_cust = signing.generate_keypair(root / "cust_keys", identity="operator@example.com")
+            (c_root / ".claude/state/allowed_signers").write_text(
+                Path(kp_cust["allowed_signers"]).read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            w_cust = audit_stack.add_waiver(
+                c_root,
+                rule_id="OSPO-BSL-TERRAFORM",
+                reason="Custom principal approval",
+                expires=future_exp,
+                operator="operator@example.com",
+                sign_key=Path(kp_cust["private_key"]),
+                identity="operator@example.com",
+            )
+            rep_cust_auto = audit_stack.audit_stack(c_root, packages={"terraform": "1.10.0"}, write_state=False)
+            rep_cust_explicit = audit_stack.audit_stack(
+                c_root, packages={"terraform": "1.10.0"}, identity="operator@example.com", write_state=False
+            )
+            rep_cust_wrong_id = audit_stack.audit_stack(
+                c_root, packages={"terraform": "1.10.0"}, identity="someone-else@example.com", write_state=False
+            )
             s.check(
                 w_sig["ok"] is True and w_sig["namespace"] == audit_stack.WAIVER_NAMESPACE
                 and rep_sig_ok["ok"] is True and rep_sig_ok["waivers"]["signature_ok"] is True
                 and not rep_wrong_ns["ok"]
                 and any(f["rule_id"] == "INVALID_WAIVER_SIGNATURE" for f in rep_wrong_ns["findings"])
                 and not rep_tampered["ok"]
-                and any(f["rule_id"] == "INVALID_WAIVER_SIGNATURE" for f in rep_tampered["findings"]),
-                "Ed25519 signed waiver verifies under nnharness.waiver/v1 and rejects cross-namespace & 1-byte tamper",
+                and any(f["rule_id"] == "INVALID_WAIVER_SIGNATURE" for f in rep_tampered["findings"])
+                and w_cust["ok"] is True and w_cust["identity"] == "operator@example.com"
+                and rep_cust_auto["ok"] is True and rep_cust_auto["waivers"]["signature_ok"] is True
+                and rep_cust_explicit["ok"] is True
+                and not rep_cust_wrong_id["ok"]
+                and any(f["rule_id"] == "INVALID_WAIVER_SIGNATURE" for f in rep_cust_wrong_id["findings"]),
+                "Ed25519 signed waiver verifies under nnharness.waiver/v1 (default & custom --identity) and rejects cross-ns, wrong-id & tamper",
                 "t15.waiver.ed25519_namespace_isolation",
             )
 
@@ -429,6 +470,65 @@ def test_ckpt_guard_security_and_gc(s: kitlib.Suite) -> None:
             and not res_abs["ok"] and any("zip_slip" in i for i in res_abs["issues"]),
             "zip-slip traversal (../ and /etc/passwd) rejected BEFORE reading any archive member bytes",
             "t15.ckpt.zip_slip",
+        )
+
+        # Wave 5.5 Red-Team Regression Tests (Bugs #1, #2, #3, #4 from #210):
+        # Bug #1: MEMOIZE / BINPUT memo-index desync RCE payload
+        memo_desync_bytes = (
+            b"\x80\x04"
+            b"\x8c\x0bcollectionsq\x010"   # SHORT_BINUNICODE "collections", BINPUT 1, POP
+            b"\x8c\x08builtins\x940"       # SHORT_BINUNICODE "builtins", MEMOIZE (CPython idx=1!), POP
+            b"\x8c\x0bOrderedDictq\x020"   # SHORT_BINUNICODE "OrderedDict", BINPUT 2, POP
+            b"\x8c\x04eval\x940"           # SHORT_BINUNICODE "eval", MEMOIZE (CPython idx=2!), POP
+            b"h\x01h\x02\x93"              # BINGET 1, BINGET 2, STACK_GLOBAL
+            b"\x8c\x14'MEMOIZE_RCE_PROVEN'\x85R."
+        )
+        memo_desync_pkl = root / "memo_desync.pkl"
+        memo_desync_pkl.write_bytes(memo_desync_bytes)
+        res_memo_desync = ckpt_guard.scan_checkpoint(memo_desync_pkl)
+
+        # Bug #2: Duplicate ZIP member shadowing (1st archive/data.pkl malicious, 2nd benign)
+        dup_zip_pt = root / "dup_member.pt"
+        with zipfile.ZipFile(dup_zip_pt, "w") as zf:
+            zf.writestr("archive/data.pkl", pickle.dumps(_EvilPayload(), protocol=4))
+            zf.writestr("archive/data.pkl", pickle.dumps({"ok": 1}, protocol=4))
+        res_dup_zip = ckpt_guard.scan_checkpoint(dup_zip_pt)
+
+        # Bug #3: Raw-pickle + trailing 22-byte empty ZIP EOCD polyglot & zero-.pkl ZIP
+        empty_eocd = b"PK\x05\x06" + (b"\x00" * 18)
+        polyglot_pt = root / "polyglot.pt"
+        polyglot_pt.write_bytes(pickle.dumps(_EvilPayload(), protocol=4) + empty_eocd)
+        res_poly = ckpt_guard.scan_checkpoint(polyglot_pt)
+
+        no_pkl_zip = root / "no_pkl.pt"
+        with zipfile.ZipFile(no_pkl_zip, "w") as zf:
+            zf.writestr("archive/version", b"3\n")
+        res_no_pkl = ckpt_guard.scan_checkpoint(no_pkl_zip)
+
+        # Bug #4: Protocol 5 NEXT_BUFFER stack-desync RCE payload
+        next_buf_bytes = (
+            b"\x80\x05"
+            b"\x8c\x08builtins"
+            b"\x8c\x04eval"
+            b"\x8c\x0bcollections"
+            b"\x97"  # NEXT_BUFFER
+            b"00"    # POP, POP
+            b"\x93"  # STACK_GLOBAL -> builtins.eval in CPython!
+            b"\x8c\x11'NEXT_BUFFER_RCE'\x85R."
+        )
+        next_buf_pkl = root / "next_buf_p5.pkl"
+        next_buf_pkl.write_bytes(next_buf_bytes)
+        res_next_buf = ckpt_guard.scan_checkpoint(next_buf_pkl)
+
+        s.check(
+            not res_memo_desync["ok"] and not res_memo_desync["safe"]
+            and not res_dup_zip["ok"] and any("duplicate_zip_member" in i for i in res_dup_zip["issues"])
+            and not res_poly["ok"] and any("zip_polyglot" in i for i in res_poly["issues"])
+            and not res_no_pkl["ok"] and any("pytorch_zip_missing_pkl" in i for i in res_no_pkl["issues"])
+            and not res_next_buf["ok"] and any("NEXT_BUFFER" in i for i in res_next_buf["issues"])
+            and not canary_file.exists(),
+            "Wave 5.5 red-team bypasses closed: MEMOIZE/BINPUT desync, duplicate ZIP shadowing, raw-pickle+ZIP polyglot, zero-pkl ZIP, and Protocol 5 NEXT_BUFFER",
+            "t15.ckpt.wave55_redteam_closures",
         )
 
         # 3. Safetensors header validation (valid + OOB + overlapping + oversized header)

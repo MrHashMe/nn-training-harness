@@ -107,6 +107,11 @@ def _check_zip_member_safe(info: zipfile.ZipInfo) -> Optional[str]:
     return None
 
 
+def _looks_like_pickle_stream(raw: bytes) -> bool:
+    """Return True if raw bytes begin with a Python pickle protocol 2-5 header (`0x80 <proto>`)."""
+    return len(raw) >= 2 and raw[0] == 0x80 and raw[1] in (2, 3, 4, 5)
+
+
 def _scan_pickle_bytes(data: bytes, *, source_label: str = "pickle") -> Dict[str, Any]:
     """Static zero-execution opcode scan using `pickletools.genops` (NEVER calls `pickle.loads()`)."""
     globals_found: List[str] = []
@@ -117,7 +122,6 @@ def _scan_pickle_bytes(data: bytes, *, source_label: str = "pickle") -> Dict[str
     stack: List[Any] = []
     memo: Dict[int, Any] = {}
     mark_sentinel = object()
-    next_memo_idx = 0
 
     def _record_global(mod: str, attr: str, op_name: str) -> None:
         fq = f"{mod}.{attr}"
@@ -147,7 +151,8 @@ def _scan_pickle_bytes(data: bytes, *, source_label: str = "pickle") -> Dict[str
             before_pos = buf.tell()
             stack.clear()
             memo.clear()
-            next_memo_idx = 0
+            saw_memoize = False
+            saw_explicit_put = False
             for opcode, arg, pos in pickletools.genops(buf):
                 op = opcode.name
                 if op in ("GLOBAL", "INST"):
@@ -177,6 +182,12 @@ def _scan_pickle_bytes(data: bytes, *, source_label: str = "pickle") -> Dict[str
                 elif op == "PERSID":
                     issues.append(f"blocked_opcode ({source_label}@{pos}): legacy PERSID disallowed")
                     stack.append(None)
+                elif op in ("NEXT_BUFFER", "READONLY_BUFFER"):
+                    issues.append(
+                        f"blocked_opcode ({source_label}@{pos}): Protocol 5 out-of-band buffer opcode {op} disallowed"
+                    )
+                    if op == "NEXT_BUFFER":
+                        stack.append(None)
                 elif op in (
                     "SHORT_BINUNICODE", "BINUNICODE", "BINUNICODE8", "UNICODE",
                     "SHORT_BINSTRING", "BINSTRING", "STRING",
@@ -199,19 +210,44 @@ def _scan_pickle_bytes(data: bytes, *, source_label: str = "pickle") -> Dict[str
                 elif op == "DUP":
                     if stack:
                         stack.append(stack[-1])
+                    else:
+                        issues.append(f"stack_underflow ({source_label}@{pos}): DUP on empty stack")
                 elif op == "MEMOIZE":
-                    memo[next_memo_idx] = stack[-1] if stack else None
-                    next_memo_idx += 1
-                elif op in ("PUT", "BINPUT", "LONG_BINPUT"):
-                    idx = int(arg)
+                    # CPython _pickle assigns MEMOIZE strictly to len(memo); reject mixing with
+                    # explicit PUT/BINPUT or overwriting an existing memo slot (fail-closed).
+                    if saw_explicit_put:
+                        issues.append(
+                            f"mixed_memo_opcodes ({source_label}@{pos}): MEMOIZE mixed with explicit PUT/BINPUT"
+                        )
+                    saw_memoize = True
+                    idx = len(memo)
+                    if idx in memo:
+                        issues.append(
+                            f"memo_overwrite ({source_label}@{pos}): MEMOIZE overwrites existing memo key {idx}"
+                        )
                     memo[idx] = stack[-1] if stack else None
-                    if idx >= next_memo_idx:
-                        next_memo_idx = idx + 1
+                elif op in ("PUT", "BINPUT", "LONG_BINPUT"):
+                    if saw_memoize:
+                        issues.append(
+                            f"mixed_memo_opcodes ({source_label}@{pos}): {op} mixed with MEMOIZE"
+                        )
+                    saw_explicit_put = True
+                    idx = int(arg)
+                    if idx in memo:
+                        issues.append(
+                            f"memo_overwrite ({source_label}@{pos}): {op} overwrites existing memo key {idx}"
+                        )
+                    memo[idx] = stack[-1] if stack else None
                 elif op in ("GET", "BINGET", "LONG_BINGET"):
-                    stack.append(memo.get(int(arg)))
+                    idx = int(arg)
+                    if idx not in memo:
+                        issues.append(f"missing_memo_key ({source_label}@{pos}): {op} references unset key {idx}")
+                        stack.append(None)
+                    else:
+                        stack.append(memo[idx])
                 elif op in ("EMPTY_TUPLE", "EMPTY_LIST", "EMPTY_DICT", "EMPTY_SET"):
                     stack.append(None)
-                elif op in ("TUPLE1",):
+                elif op == "TUPLE1":
                     if stack:
                         stack.pop()
                     stack.append(None)
@@ -240,6 +276,9 @@ def _scan_pickle_bytes(data: bytes, *, source_label: str = "pickle") -> Dict[str
                         stack.append(None)
                 elif op in ("PROTO", "FRAME", "STOP"):
                     pass
+                else:
+                    # Strict fail-closed default: reject any unmodeled or future opcode!
+                    issues.append(f"unknown_opcode ({source_label}@{pos}): unmodeled opcode {op!r} disallowed")
             if buf.tell() <= before_pos:
                 issues.append(f"malformed_pickle ({source_label}): zero-progress stream at offset {before_pos}")
                 break
@@ -431,7 +470,28 @@ def scan_checkpoint(path: Path) -> Dict[str, Any]:
             }
 
     # Check if zip archive (modern PyTorch .pt/.pth/.ckpt/.bin format)
+    try:
+        with open(p, "rb") as _mf:
+            magic4 = _mf.read(4)
+    except OSError as exc:
+        return {"ok": False, "safe": False, "format": "unknown", "path": str(p), "issues": [f"read_error: {exc}"]}
+
     if zipfile.is_zipfile(p):
+        # Reject polyglots (e.g. raw pickle + trailing 22-byte empty ZIP EOCD): require offset-0 PK\x03\x04
+        if magic4 != b"PK\x03\x04":
+            return {
+                "ok": False,
+                "safe": False,
+                "format": "zip_polyglot",
+                "path": str(p),
+                "members_scanned": [],
+                "globals_found": [],
+                "blocked_globals": [],
+                "issues": [
+                    f"zip_polyglot: ZIP EOCD detected without offset-0 local header PK\\x03\\x04 (magic={magic4!r})"
+                ],
+                "sha256": sha256_file(p),
+            }
         issues: List[str] = []
         globals_found: List[str] = []
         blocked_globals: List[str] = []
@@ -439,11 +499,47 @@ def scan_checkpoint(path: Path) -> Dict[str, Any]:
         try:
             with zipfile.ZipFile(p, "r") as zf:
                 infos = zf.infolist()
-                # FIRST pass: zip-slip + symlink check on EVERY member before reading a single byte!
+                if not infos:
+                    return {
+                        "ok": False,
+                        "safe": False,
+                        "format": "pytorch_zip",
+                        "path": str(p),
+                        "members_scanned": [],
+                        "globals_found": [],
+                        "blocked_globals": [],
+                        "issues": ["empty_zip: ZIP archive contains zero members"],
+                        "sha256": sha256_file(p),
+                    }
+                min_offset = min(i.header_offset for i in infos)
+                if min_offset != 0:
+                    return {
+                        "ok": False,
+                        "safe": False,
+                        "format": "zip_polyglot",
+                        "path": str(p),
+                        "members_scanned": [],
+                        "globals_found": [],
+                        "blocked_globals": [],
+                        "issues": [f"zip_polyglot: non-zero leading preamble ({min_offset} bytes) before first ZIP member"],
+                        "sha256": sha256_file(p),
+                    }
+                # FIRST pass: zip-slip, symlink, AND duplicate member name checks BEFORE reading any bytes!
+                seen_raw: Set[str] = set()
+                seen_norm: Set[str] = set()
                 for info in infos:
                     err = _check_zip_member_safe(info)
                     if err:
                         issues.append(err)
+                    raw_n = info.filename
+                    norm_n = raw_n.replace("\\", "/")
+                    while norm_n.startswith("./"):
+                        norm_n = norm_n[2:]
+                    norm_key = norm_n.lower()
+                    if raw_n in seen_raw or norm_key in seen_norm:
+                        issues.append(f"duplicate_zip_member: duplicate archive entry {raw_n!r}")
+                    seen_raw.add(raw_n)
+                    seen_norm.add(norm_key)
                 if issues:
                     return {
                         "ok": False,
@@ -456,15 +552,17 @@ def scan_checkpoint(path: Path) -> Dict[str, Any]:
                         "issues": issues,
                         "sha256": sha256_file(p),
                     }
-                # SECOND pass: scan every *.pkl / *.pickle member statically via pickletools.genops
+                # SECOND pass: scan EVERY *.pkl / *.pickle member via zf.read(info) (ZipInfo, NEVER str!)
                 pkl_infos = [i for i in infos if i.filename.lower().endswith((".pkl", ".pickle"))]
+                if not pkl_infos:
+                    issues.append("pytorch_zip_missing_pkl: ZIP archive contains zero .pkl/.pickle members")
                 for info in pkl_infos:
                     if info.file_size > MAX_PICKLE_MEMBER_BYTES:
                         issues.append(
                             f"zip_bomb_pickle ({info.filename}): uncompressed size {info.file_size} > {MAX_PICKLE_MEMBER_BYTES}"
                         )
                         continue
-                    raw = zf.read(info.filename)
+                    raw = zf.read(info)
                     scanned_members.append(info.filename)
                     pres = _scan_pickle_bytes(raw, source_label=info.filename)
                     for g in pres["globals_found"]:
@@ -474,6 +572,27 @@ def scan_checkpoint(path: Path) -> Dict[str, Any]:
                         if bg not in blocked_globals:
                             blocked_globals.append(bg)
                     issues.extend(pres["issues"])
+                # Also scan any small non-storage member outside `*/data/*` that begins with a pickle header
+                for info in infos:
+                    if info in pkl_infos or info.is_dir():
+                        continue
+                    norm_p = info.filename.replace("\\", "/")
+                    parts_l = [seg.lower() for seg in norm_p.split("/") if seg]
+                    if "data" in parts_l[:-1]:
+                        continue  # Raw binary tensor storage blobs (e.g. archive/data/0)
+                    if info.file_size <= 0 or info.file_size > 4 * 1024 * 1024:
+                        continue
+                    raw_other = zf.read(info)
+                    if _looks_like_pickle_stream(raw_other):
+                        scanned_members.append(info.filename)
+                        pres = _scan_pickle_bytes(raw_other, source_label=info.filename)
+                        for g in pres["globals_found"]:
+                            if g not in globals_found:
+                                globals_found.append(g)
+                        for bg in pres["blocked_globals"]:
+                            if bg not in blocked_globals:
+                                blocked_globals.append(bg)
+                        issues.extend(pres["issues"])
         except (OSError, zipfile.BadZipFile) as exc:
             issues.append(f"corrupt_zip: {exc}")
 

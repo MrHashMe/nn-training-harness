@@ -3,6 +3,12 @@
 All notable changes to `nn-training-harness` are documented here.
 Historical per-round upgrade diaries prior to v2.0.0 are frozen under `docs/upgrade/REPORT.md` and `docs/upgrade/PROGRESS.md`.
 
+## [8.0.1] — 2026-12-05 (`main`)
+
+### macOS Symlink Temp Containment & Live Ecosystem Radar GitHub Issue Cap
+- **`install.py` (`_check_write_containment`):** Resolve `parent_real` and `real` against `os.path.realpath(base_real)` before computing `rel_parts` so macOS `/var -> /private/var` temp paths stay accepted while still fail-closing every `..` traversal and symlink/junction escape outside `target_real`.
+- **`src/nnharness/radar/{sources,engine}.py` & `.github/workflows/ecosystem-radar.yml`:** Scoped PEP 691 PyPI yank alerts to recent yanks (within 180 days of the package's latest release, capped at 3 per package) instead of emitting multi-year historical yank backlogs, and bounded `render_digest_markdown()` (`--max-chars 58000`, top 30 urgent + top 30 digest with overflow archive pointer) strictly below GitHub GraphQL's 65,536-character Issue limit.
+
 ## [8.0.0] — 2026-12-05 (`main`)
 
 ### Security, Red-Team Hardening & OpenSSF Scorecard Lift (91 Closures)

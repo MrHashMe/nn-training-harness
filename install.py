@@ -125,13 +125,20 @@ def _safe_target_path(target_real: Path, rel: str) -> Optional[Path]:
 
 def _check_write_containment(base_real: Path, path: Path) -> Path:
     """Verify `path` and every existing ancestor stay inside `base_real` (blocks symlink/junction escapes)."""
+    base_real = Path(os.path.realpath(base_real))
+    parent_real = Path(os.path.realpath(path.parent))
+    if not _path_within(base_real, parent_real):
+        raise ValueError(f"refusing parent directory outside target {base_real}: {path}")
+    real = Path(os.path.realpath(path))
+    if not _path_within(base_real, real):
+        raise ValueError(f"refusing symlink/junction target escaping {base_real}: {path} -> {real}")
     try:
         rel_parts = path.relative_to(base_real).parts
     except ValueError:
         try:
             rel_parts = Path(os.path.abspath(str(path))).relative_to(base_real).parts
         except ValueError:
-            raise ValueError(f"refusing path outside target {base_real}: {path}")
+            rel_parts = real.relative_to(base_real).parts
     if any(p == ".." for p in rel_parts):
         raise ValueError(f"refusing path traversal outside target {base_real}: {path}")
     # Check every ancestor directory for symlink/junction escapes outside base_real
@@ -142,12 +149,6 @@ def _check_write_containment(base_real: Path, path: Path) -> Path:
             anc_real = Path(os.path.realpath(cur))
             if not _path_within(base_real, anc_real):
                 raise ValueError(f"refusing symlink/junction directory escaping target {base_real}: {cur}")
-    parent_real = Path(os.path.realpath(path.parent))
-    if not _path_within(base_real, parent_real):
-        raise ValueError(f"refusing parent directory outside target {base_real}: {path}")
-    real = Path(os.path.realpath(path))
-    if not _path_within(base_real, real):
-        raise ValueError(f"refusing symlink/junction target escaping {base_real}: {path} -> {real}")
     return real
 
 

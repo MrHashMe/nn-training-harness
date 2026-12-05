@@ -17,6 +17,7 @@ import re
 import threading
 import time
 import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote, urlencode
 
@@ -515,7 +516,31 @@ def fetch_pypi_simple(
                     "upload_time": upload_time,
                 }
 
-        for ver, yinfo in sorted(yanked_by_ver.items()):
+        def _parse_iso_dt(raw: str) -> Optional[datetime]:
+            s = str(raw or "").strip()
+            if not s:
+                return None
+            if s.endswith("Z"):
+                s = s[:-1] + "+00:00"
+            try:
+                dt = datetime.fromisoformat(s)
+                return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+            except ValueError:
+                return None
+
+        ref_dt = _parse_iso_dt(latest_file["upload_time"]) if (latest_file and latest_file.get("upload_time")) else None
+        if ref_dt is None:
+            ref_dt = datetime.now(timezone.utc)
+        cutoff_dt = ref_dt - timedelta(days=180)
+        recent_yanks: List[Tuple[str, Dict[str, Any]]] = []
+        for ver, yinfo in yanked_by_ver.items():
+            ydt = _parse_iso_dt(yinfo.get("upload_time") or "")
+            if ydt is not None and ydt < cutoff_dt:
+                continue
+            recent_yanks.append((ver, yinfo))
+        recent_yanks.sort(key=lambda pair: (pair[1].get("upload_time") or "", pair[0]), reverse=True)
+
+        for ver, yinfo in recent_yanks[:3]:
             items.append({
                 "source": "pypi_simple",
                 "kind": "pypi_yanked",

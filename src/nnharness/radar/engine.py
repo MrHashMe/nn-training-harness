@@ -601,8 +601,14 @@ def stage_advisory_overlay(
     return overlay
 
 
-def render_digest_markdown(brief: Dict[str, Any]) -> str:
-    """Render a scannable, prompt-injection-safe Markdown digest for CLI and rolling GitHub Issue."""
+def render_digest_markdown(
+    brief: Dict[str, Any],
+    *,
+    max_urgent: int = 30,
+    max_digest: int = 30,
+    max_chars: int = 58000,
+) -> str:
+    """Render a scannable, prompt-injection-safe Markdown digest bounded below GitHub's 65,536-char Issue limit."""
     lines: List[str] = [
         "# Ecosystem & Research Radar Digest",
         "",
@@ -616,6 +622,7 @@ def render_digest_markdown(brief: Dict[str, Any]) -> str:
     lines.append("")
 
     urgent = brief.get("urgent") or []
+    shown_urgent = urgent[: max(1, int(max_urgent))] if max_urgent > 0 else urgent
     lines.append(f"## Lane 1 — Urgent Security, Yank & License Alerts ({len(urgent)})")
     lines.append("")
     if not urgent:
@@ -623,16 +630,23 @@ def render_digest_markdown(brief: Dict[str, Any]) -> str:
     else:
         lines.append("| Story ID | Severity | Subject | Title | Affected Modules | Action |")
         lines.append("| :--- | :---: | :--- | :--- | :--- | :---: |")
-        for it in urgent:
+        for it in shown_urgent:
             subj = it.get("package") or it.get("repo") or "-"
             mods = ", ".join(f"`{m}`" for m in (it.get("affected_modules") or [])[:3]) or "-"
             title = str(it.get("title") or "").replace("|", "\\|").replace("\n", " ")[:90]
             lines.append(
                 f"| `{it.get('story_id')}` | **{(it.get('severity') or 'high').upper()}** | `{subj}` | {title} | {mods} | `{it.get('recommended_action', 'adopt')}` |"
             )
+        if len(urgent) > len(shown_urgent):
+            lines.append("")
+            lines.append(
+                f"_(Showing top {len(shown_urgent)} of {len(urgent)} urgent alerts; "
+                f"+{len(urgent) - len(shown_urgent)} archived in `radar_brief.json` on the `radar-state` branch.)_"
+            )
     lines.append("")
 
     digest = brief.get("digest") or []
+    shown_digest = digest[: max(1, int(max_digest))] if max_digest > 0 else digest
     lines.append(f"## Lane 2 — Exploratory Frontier Digest ({len(digest)})")
     lines.append("")
     if not digest:
@@ -640,11 +654,17 @@ def render_digest_markdown(brief: Dict[str, Any]) -> str:
     else:
         lines.append("| Story ID | Score | Action | Title | Sources | Affected Modules |")
         lines.append("| :--- | :---: | :---: | :--- | :---: | :--- |")
-        for it in digest:
+        for it in shown_digest:
             mods = ", ".join(f"`{m}`" for m in (it.get("affected_modules") or [])[:3]) or "-"
             title = str(it.get("title") or "").replace("|", "\\|").replace("\n", " ")[:90]
             lines.append(
                 f"| `{it.get('story_id')}` | {it.get('score')} | `{it.get('recommended_action', 'watch')}` | {title} | {it.get('source_count', 1)} | {mods} |"
+            )
+        if len(digest) > len(shown_digest):
+            lines.append("")
+            lines.append(
+                f"_(Showing top {len(shown_digest)} of {len(digest)} digest items; "
+                f"+{len(digest) - len(shown_digest)} archived in `radar_brief.json` on the `radar-state` branch.)_"
             )
     lines.append("")
 
@@ -655,7 +675,12 @@ def render_digest_markdown(brief: Dict[str, Any]) -> str:
             f"precision={elu.get('precision', 1.0):.1%}, escape_ucb95={elu.get('escape_rate_ucb95', 0.0):.1%}, "
             f"regret_count={elu.get('regret_count', 0)}._"
         )
-    return "\n".join(lines) + "\n"
+    text = "\n".join(lines) + "\n"
+    if max_chars > 0 and len(text) > max_chars:
+        notice = "\n\n_(Digest truncated to stay within GitHub Issue size limits; full brief is in `radar-state:radar_brief.json`.)_\n"
+        budget = max(256, int(max_chars) - len(notice))
+        text = text[:budget].rstrip() + notice
+    return text
 
 
 def record_regret(
@@ -729,6 +754,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_dig = sub.add_parser("digest", help="Render latest quarantined radar digest")
     _add_common(p_dig)
     p_dig.add_argument("--format", choices=("md", "json"), default="md")
+    p_dig.add_argument("--max-chars", type=int, default=58000, help="Max Markdown output chars (default 58000)")
 
     p_st = sub.add_parser("status", help="Check radar heartbeat liveness & degraded sources")
     _add_common(p_st)
@@ -806,7 +832,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             if args.format == "json" or args.json:
                 print(json.dumps(brief, indent=2))
             else:
-                print(render_digest_markdown(brief))
+                print(render_digest_markdown(brief, max_chars=int(getattr(args, "max_chars", 58000))))
             return 0
 
         if args.cmd == "status":

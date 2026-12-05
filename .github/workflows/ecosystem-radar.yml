@@ -118,7 +118,8 @@ jobs:
           python -m nnharness.radar.engine digest \
             --root . \
             --state-dir "$STATE_DIR" \
-            --format md > "${{ runner.temp }}/radar-digest.md"
+            --format md \
+            --max-chars 58000 > "${{ runner.temp }}/radar-digest.md"
           python -m nnharness.radar.engine stage-advisory \
             --root . \
             --state-dir "$STATE_DIR" \

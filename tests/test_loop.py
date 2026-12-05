@@ -2656,9 +2656,14 @@ def sandbox_tests(tmp, proj):
     check(got == before, "Finder's file in the main project is not a change to it: the kit's lines in .gitignore name "
           f"it (was: a campaign on a Mac stopped) ({got})")
     caches = ("NUMBA_CACHE_DIR", "MPLCONFIGDIR", "TRITON_HOME")
-    check(all((C.run_env.get(k, "").startswith("/tmp/nn-cache") if C.box_train and C.box_eval else k not in C.run_env)
+    is_sb_pair = bool(C.box_train and C.box_eval and os.path.basename(C.box_train[0]) == "sandbox-exec")
+    def _cache_var_ok(val):
+        if is_sb_pair:
+            return bool(val) and ("nnharness-sb-" in val) and not val.startswith("/tmp/nn-cache")
+        return val.startswith("/tmp/nn-cache")
+    check(all((_cache_var_ok(C.run_env.get(k, "")) if C.box_train and C.box_eval else k not in C.run_env)
               or k in os.environ for k in caches),
-          "numba, Matplotlib and Triton get a cache folder in the sandbox's own /tmp where a run and the evaluator "
+          "numba, Matplotlib and Triton get an isolated cache folder where a run and the evaluator "
           f"have a sandbox, and their variables are left alone where they have none ({[C.run_env.get(k) for k in caches]})")
     if not C.box_train:
         bw = shutil.which("bwrap")  # the reason, in the words of the loop's own trial of it: a Linux may have it and refuse it
@@ -2714,8 +2719,14 @@ def sandbox_tests(tmp, proj):
             "    open(os.path.join(os.environ[k], 'x'), 'w').close()\nprint('made')\n" % (caches,))
     r = tk.sh(train_box(C.box_train, own) + [PY, "-c", make], cwd=C.wt, env=C.run_env)
     if is_seatbelt:
-        check(r.stdout.strip() == "made",
-              f"a sandboxed run can write the cache folders that the loop gives numba and Matplotlib ({r.stdout.strip() or r.stderr.strip()[-200:]})")
+        r_eval = tk.sh(C.eval_box(proj / "runs") + [PY, "-c", make], cwd=proj, env=C.run_env)
+        r_shared = tk.sh(
+            train_box(C.box_train, own) + [PY, "-c", "import os; os.makedirs('/tmp/nn-cache', exist_ok=True); open('/tmp/nn-cache/x', 'w').close()"],
+            cwd=C.wt, env=C.run_env,
+        )
+        check(r.stdout.strip() == "made" and r_eval.stdout.strip() == "made" and r_shared.returncode != 0,
+              f"a sandboxed run and evaluator can write their private Seatbelt cache folders while shared /tmp/nn-cache stays blocked "
+              f"(train={r.stdout.strip() or r.stderr.strip()[-120:]!r}, eval={r_eval.stdout.strip() or r_eval.stderr.strip()[-120:]!r}, shared_rc={r_shared.returncode})")
         for k in caches:
             Path(os.path.join(C.run_env[k], "x")).unlink(missing_ok=True)
     else:

@@ -3,6 +3,12 @@
 All notable changes to `nn-training-harness` are documented here.
 Historical per-round upgrade diaries prior to v2.0.0 are frozen under `docs/upgrade/REPORT.md` and `docs/upgrade/PROGRESS.md`.
 
+## [6.0.2] — 2026-12-05 (`main`)
+
+### macOS Seatbelt Private Per-Campaign Cache Parity
+- **`.claude/skills/nn-training/scripts/nnloop.py`:** Provisioned a private `0700` per-campaign Seatbelt cache directory (`_seatbelt_cache_dir()` under `nnharness-sb-*`) wired into `Campaign.__init__` (`self.run_env` for `NUMBA_CACHE_DIR`, `MPLCONFIGDIR`, `TRITON_HOME`, `CUDA_CACHE_PATH`, `TORCHINDUCTOR_CACHE_DIR`, `XDG_CACHE_HOME`), `sandbox()`, and `eval_box()` defaults—so direct `box_train`/`eval_box` invocations have isolated writable caches while host `/tmp` and shared `/tmp/nn-cache` remain strictly denied (and `train()`/`evaluate()` continue isolating each individual run in a fresh per-run `mkdtemp`).
+- **`tests/test_loop.py`:** Updated `sandbox_tests` to verify private `nnharness-sb-*` cache isolation on macOS Seatbelt (writable in both `box_train` and `eval_box`, while shared `/tmp/nn-cache` writes fail closed) without altering Linux `bwrap` checks.
+
 ## [6.0.1] — 2026-12-05 (`main`)
 
 ### macOS Apple Seatbelt (`sandbox-exec`) SBPL Regex Hotfix

@@ -808,17 +808,24 @@ class Campaign:
                             WANDB_MODE="offline", PIP_NO_INDEX="1")
         self._sb_dir = None
         self.box_train, self.box_eval = self.sandbox(True), self.sandbox(False)
-        if (self.box_train and self.box_eval
-                and os.path.basename(self.box_train[0]) == "bwrap"):
-            # Inside Linux bubblewrap, /tmp is a fresh per-run --tmpfs, so /tmp/nn-cache/* is strictly ephemeral
-            # and never leaks compiled code from a training run to the evaluator. On macOS Seatbelt, per-run
-            # ephemeral mkdtemp cache dirs are created inside train()/evaluate() instead (never shared /tmp/nn-cache).
-            self.run_env.setdefault("NUMBA_CACHE_DIR", "/tmp/nn-cache/numba")
-            self.run_env.setdefault("MPLCONFIGDIR", "/tmp/nn-cache/matplotlib")
-            self.run_env.setdefault("TRITON_HOME", "/tmp/nn-cache")
-            self.run_env.setdefault("CUDA_CACHE_PATH", "/tmp/nn-cache/nv")
-            self.run_env.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/nn-cache/inductor")
-            self.run_env.setdefault("XDG_CACHE_HOME", "/tmp/nn-cache/xdg")
+        if self.box_train and self.box_eval:
+            box_exe = os.path.basename(self.box_train[0])
+            if box_exe == "bwrap":
+                # Inside Linux bubblewrap, /tmp is a fresh per-run --tmpfs, so /tmp/nn-cache/* is strictly ephemeral
+                # and never leaks compiled code from a training run to the evaluator.
+                self.run_env.setdefault("NUMBA_CACHE_DIR", "/tmp/nn-cache/numba")
+                self.run_env.setdefault("MPLCONFIGDIR", "/tmp/nn-cache/matplotlib")
+                self.run_env.setdefault("TRITON_HOME", "/tmp/nn-cache")
+                self.run_env.setdefault("CUDA_CACHE_PATH", "/tmp/nn-cache/nv")
+                self.run_env.setdefault("TORCHINDUCTOR_CACHE_DIR", "/tmp/nn-cache/inductor")
+                self.run_env.setdefault("XDG_CACHE_HOME", "/tmp/nn-cache/xdg")
+            elif box_exe == "sandbox-exec":
+                # On macOS Seatbelt, confine default campaign cache env vars to a private 0700 per-campaign
+                # directory (never shared /tmp/nn-cache); train()/evaluate() further isolate each run with a
+                # fresh per-run ephemeral mkdtemp cache_dir.
+                sb_cache = self._seatbelt_cache_dir()
+                for ck, cv in self._ephemeral_cache_env(sb_cache).items():
+                    self.run_env.setdefault(ck, cv)
         self.gpus = gpu_names()
         self.restricted = False  # set by preflight: whether this Claude Code has --restricted
         self.confirming = False  # True while the confirmation runs use what was held back for them
@@ -1697,6 +1704,15 @@ class Campaign:
                 self._sb_dir = d
         return Path(d)
 
+    def _seatbelt_cache_dir(self) -> Path:
+        """Private per-campaign 0700 cache directory for default macOS Seatbelt sandbox profiles."""
+        c = self._seatbelt_dir() / "cache"
+        c.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            with contextlib.suppress(OSError):
+                os.chmod(c, 0o700)
+        return c
+
     @staticmethod
     def _ephemeral_cache_env(cache_dir: Path) -> dict:
         """Per-run cache environment variables confined strictly inside an ephemeral mkdtemp directory."""
@@ -1719,11 +1735,13 @@ class Campaign:
                 from nnharness.protection import generate_seatbelt_profile, has_seatbelt, seatbelt_command
                 if has_seatbelt():
                     sb_dir = self._seatbelt_dir()
+                    sb_cache = self._seatbelt_cache_dir()
                     prof = generate_seatbelt_profile(
                         self.root,
                         self.cfg,
                         worktree=self.wt if train else None,
                         run_dir=None,
+                        cache_dir=sb_cache,
                     )
                     if train:
                         prof = self._seatbelt_with_run_dir_param(prof)
@@ -1934,11 +1952,12 @@ class Campaign:
             try:
                 from nnharness.protection import _sb_escape, _sb_path_variants, generate_seatbelt_profile, seatbelt_command
                 sb_dir = self._seatbelt_dir()
+                eff_cache = Path(cache_dir) if cache_dir is not None else self._seatbelt_cache_dir()
                 # Hide ONLY final-eval-only sealed paths so the loop's own evaluator can score on its split
                 eval_cfg = dict(self.cfg, sealed_paths=hide_paths)
                 prof = generate_seatbelt_profile(
                     self.root, eval_cfg, worktree=None, run_dir=Path(run_dir),
-                    cache_dir=Path(cache_dir) if cache_dir is not None else None,
+                    cache_dir=eff_cache,
                 )
                 extra_w = []
                 for w in extra_writable_paths:

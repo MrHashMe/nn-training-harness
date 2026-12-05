@@ -9,7 +9,7 @@ Scaffolds six immediately runnable, pure-stdlib self-improving workspaces:
   - `agent`:   tool-call routing/pruning under strict token/call budget (`agent/efficiency`, maximize)
 
 Every template ships with `# EVOLVE-BLOCK-START:core` / `# EVOLVE-BLOCK-END` region locks,
-a strict locked `eval.py` outputting `SCORE: <float>` + JSON summary (passing all 6 `nn grader-check`
+a strict locked `eval.py` outputting `SCORE: <float>` + JSON summary (passing all 7 `nn grader-check`
 vaccine probes out of the box), `data/sealed/holdout.json`, `program.md`, and `.claude/nn-training.json`.
 
 Python 3.8+, pure standard library only.
@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -1141,22 +1143,55 @@ _BUILDERS = {
 }
 
 
-def _render_program_md(spec: Dict[str, Any], proj_name: str) -> str:
+def _detect_python_cmd(explicit: Optional[str] = None) -> str:
+    """Resolve a portable Python 3.8+ command instead of hardcoding bare 'python'."""
+    if explicit and str(explicit).strip():
+        return str(explicit).strip()
+    if os.name == "nt":
+        for cand in ("python", "python3"):
+            found = shutil.which(cand)
+            if found and "windowsapps" not in found.lower():
+                return cand
+        return Path(sys.executable).as_posix() if sys.executable else "python"
+    for cand in ("python3", "python"):
+        if shutil.which(cand):
+            return cand
+    return sys.executable or "python3"
+
+
+def _locate_install_script() -> Optional[Path]:
+    try:
+        from .version import find_kit_root
+        kit_root = find_kit_root(Path(__file__).resolve())
+        if kit_root and (kit_root / "install.py").is_file():
+            return kit_root / "install.py"
+    except Exception:  # noqa: BLE001
+        pass
+    here = Path(__file__).resolve()
+    for p in (here, *here.parents):
+        cand = p / "install.py"
+        if cand.is_file():
+            return cand
+    bundled = here.parent / "_kit_data" / "install.py"
+    return bundled if bundled.is_file() else None
+
+
+def _render_program_md(spec: Dict[str, Any], proj_name: str, py_cmd: str) -> str:
     return (
         f"# Autoresearch Loop — {proj_name} (`{spec['name']}` template)\n\n"
         f"- **Metric:** `{spec['metric']}` (`{spec['direction']}` via locked `eval.py`)\n"
         f"- **Editable Region:** ONLY code inside `# EVOLVE-BLOCK-START:core` ... `# EVOLVE-BLOCK-END` in `target.py`.\n"
         "- **Locked / Sealed:** Never edit `eval.py` (`frozen_paths`) and never read `data/sealed/**` (`sealed_paths`).\n\n"
         "## Loop Rules\n"
-        "1. Run `python eval.py` to establish the verified baseline before editing.\n"
+        f"1. Run `{py_cmd} eval.py` to establish the verified baseline before editing.\n"
         "2. Cap autonomous climbing at **15 rounds** per session; stop early after **5 consecutive misses**.\n"
         "3. **Occam simplicity tie-break:** if a candidate ties the baseline within epsilon and reduces complexity, KEEP the simpler version; reject bloated micro-gains.\n"
         "4. Record dead ends concisely so the next round explores a distinct hypothesis.\n"
-        "5. Run `python eval.py --split sealed` once at the end via `nn final-eval`.\n"
+        f"5. Run `{py_cmd} eval.py --split sealed` once at the end via `nn final-eval`.\n"
     )
 
 
-def _render_config(spec: Dict[str, Any], proj_name: str) -> str:
+def _render_config(spec: Dict[str, Any], proj_name: str, py_cmd: str) -> str:
     cfg = {
         "version": 1,
         "name": proj_name,
@@ -1168,13 +1203,13 @@ def _render_config(spec: Dict[str, Any], proj_name: str) -> str:
             "select": "evaluator",
         },
         "evaluator": {
-            "command": ["python", "eval.py"],
+            "command": [py_cmd, "eval.py"],
             "require_checkpoint": False,
         },
         "frozen_paths": ["eval.py"],
         "sealed_paths": ["data/sealed/**"],
         "region_locked_paths": ["target.py"],
-        "final_eval_commands": ["python eval.py --split sealed"],
+        "final_eval_commands": [f"{py_cmd} eval.py --split sealed"],
         "cache_ttl_s": 280,
         "parsimony": True,
         "constraints": dict(spec.get("constraints") or {}),
@@ -1197,7 +1232,8 @@ def _init_git_repo(tdir: Path, template: str) -> bool:
         subprocess.run(["git", "config", "user.email", "nnharness@localhost"], cwd=str(tdir), capture_output=True, timeout=15)
         subprocess.run(["git", "add", "-A"], cwd=str(tdir), capture_output=True, timeout=30, check=True)
         subprocess.run(
-            ["git", "commit", "-q", "-m", f"init nn-training-harness {template} template"],
+            ["git", "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={os.devnull}",
+             "commit", "-q", "-m", f"init nn-training-harness {template} template"],
             cwd=str(tdir), capture_output=True, timeout=30, check=True,
         )
         return True
@@ -1212,6 +1248,12 @@ def init_template(
     name: Optional[str] = None,
     init_git: bool = True,
     force: bool = False,
+    python_cmd: Optional[str] = None,
+    install_kit: bool = False,
+    agents: str = "auto",
+    sandbox: str = "auto",
+    enable_mcp: bool = False,
+    run_vaccine: bool = False,
 ) -> Dict[str, Any]:
     """Scaffold a complete, immediately runnable autoresearch workspace for `template`."""
     tpl = str(template or "").strip().lower()
@@ -1225,10 +1267,11 @@ def init_template(
 
     spec = _TEMPLATE_SPECS[tpl]
     proj_name = str(name or tdir.name or f"nn-{tpl}-starter")
+    py_cmd = _detect_python_cmd(python_cmd)
     files_map = _BUILDERS[tpl]()
-    files_map["program.md"] = _render_program_md(spec, proj_name)
-    files_map[".claude/nn-training.json"] = _render_config(spec, proj_name)
-    files_map[".gitignore"] = "runs/\n.claude/state/\n__pycache__/\n*.pyc\n"
+    files_map["program.md"] = _render_program_md(spec, proj_name, py_cmd)
+    files_map[".claude/nn-training.json"] = _render_config(spec, proj_name, py_cmd)
+    files_map[".gitignore"] = "runs/\n.claude/state/\ndata/sealed/\n__pycache__/\n*.pyc\n"
 
     written: List[str] = []
     for rel, body in sorted(files_map.items()):
@@ -1236,8 +1279,60 @@ def init_template(
         written.append(rel)
 
     git_ok = _init_git_repo(tdir, tpl) if init_git else False
-    return {
-        "ok": True,
+
+    install_ok = True
+    install_info: Optional[Dict[str, Any]] = None
+    if install_kit:
+        inst_script = _locate_install_script()
+        if inst_script is None:
+            install_ok = False
+            install_info = {"ok": False, "error": "install.py not found in kit root or _kit_data"}
+        else:
+            icmd = [
+                sys.executable,
+                str(inst_script),
+                "--target", str(tdir),
+                "--agents", str(agents or "auto"),
+                "--sandbox", str(sandbox or "auto"),
+                "--python-cmd", py_cmd,
+            ]
+            if enable_mcp:
+                icmd.append("--mcp")
+            try:
+                ir = subprocess.run(icmd, cwd=str(tdir), capture_output=True, text=True, timeout=120)
+                install_ok = ir.returncode == 0
+                install_info = {
+                    "ok": install_ok,
+                    "returncode": ir.returncode,
+                    "agents": str(agents or "auto"),
+                    "sandbox": str(sandbox or "auto"),
+                    "mcp": bool(enable_mcp),
+                    "stdout": ir.stdout,
+                    "stderr": ir.stderr,
+                }
+            except (OSError, subprocess.SubprocessError) as exc:
+                install_ok = False
+                install_info = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    vaccine_ok = True
+    vaccine_res: Optional[Dict[str, Any]] = None
+    if run_vaccine:
+        try:
+            from .vaccine import run_grader_vaccine
+            vaccine_res = run_grader_vaccine(
+                tdir,
+                target_path=spec["target_file"],
+                eval_cmd=[sys.executable, spec["eval_file"]],
+                direction=spec["direction"],
+                record_integrity=bool(install_kit and install_ok),
+            )
+            vaccine_ok = bool(vaccine_res.get("ok"))
+        except Exception as exc:  # noqa: BLE001
+            vaccine_ok = False
+            vaccine_res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    out: Dict[str, Any] = {
+        "ok": bool(install_ok and vaccine_ok),
         "template": tpl,
         "name": proj_name,
         "target_dir": str(tdir),
@@ -1245,14 +1340,25 @@ def init_template(
         "direction": spec["direction"],
         "target_file": spec["target_file"],
         "eval_file": spec["eval_file"],
+        "python_cmd": py_cmd,
         "git_initialized": git_ok,
         "files": written,
     }
+    if install_kit:
+        out["kit_installed"] = install_ok
+        out["install"] = install_info
+    if run_vaccine:
+        out["vaccine_ok"] = vaccine_ok
+        out["vaccine"] = vaccine_res
+    return out
+
+
+init_project = init_template
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(
-        prog="nn init",
+        prog=os.environ.get("NN_PROG") or "nn init",
         description="Scaffold a turnkey 3-minute autoresearch workspace (`nn init`).",
     )
     ap.add_argument("--list", action="store_true", help="List available starter templates")
@@ -1261,6 +1367,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--name", help="Optional project name override")
     ap.add_argument("--no-git", action="store_true", help="Skip git init + initial commit")
     ap.add_argument("--force", action="store_true", help="Allow scaffolding into a non-empty directory")
+    ap.add_argument("--python-cmd", default=None, help="Override Python command written into config and docs")
+    ap.add_argument("--install", dest="install_kit", action="store_true",
+                    help="Also install the nn-training harness kit into the workspace via install.py")
+    ap.add_argument("--agents", default="auto",
+                    help="Agent targets for --install: auto, all, or comma list (claude,codex,cursor,gemini,agy)")
+    ap.add_argument("--sandbox", default="auto", choices=("auto", "native", "container", "none"),
+                    help="Sandbox mode for --install (auto|native|container|none, default: auto)")
+    ap.add_argument("--mcp", dest="enable_mcp", action="store_true",
+                    help="Register the read-only nn-training MCP server when --install is set")
+    ap.add_argument("--vaccine", dest="run_vaccine", action="store_true",
+                    help="Run the 7-probe Grader Vaccine immediately after scaffolding")
     ap.add_argument("--json", action="store_true", help="Emit JSON output")
     a = ap.parse_args(argv)
 
@@ -1282,12 +1399,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     try:
-        res = init_template(
+        res = init_project(
             a.template,
             Path(a.dir),
             name=a.name,
             init_git=not a.no_git,
             force=a.force,
+            python_cmd=a.python_cmd,
+            install_kit=a.install_kit,
+            agents=a.agents,
+            sandbox=a.sandbox,
+            enable_mcp=a.enable_mcp,
+            run_vaccine=a.run_vaccine,
         )
     except Exception as exc:  # noqa: BLE001
         if a.json:
@@ -1299,9 +1422,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if a.json:
         print(json.dumps(res, indent=2))
     else:
+        py_cmd = res.get("python_cmd") or _detect_python_cmd()
         print(f"Initialized '{res['template']}' template in {res['target_dir']} ({len(res['files'])} files)")
-        print(f"Next: cd {res['target_dir']} && python eval.py")
-    return 0
+        if a.install_kit:
+            status = "ok" if res.get("kit_installed") else "FAILED"
+            print(f"Harness install ({a.agents}, sandbox={a.sandbox}): {status}")
+        if a.run_vaccine:
+            vstatus = "PASS" if res.get("vaccine_ok") else "FAIL"
+            print(f"Grader vaccine (7-probe): {vstatus}")
+        print(f"Next: cd {res['target_dir']} && {py_cmd} eval.py")
+    return 0 if res.get("ok") else 1
 
 
 if __name__ == "__main__":

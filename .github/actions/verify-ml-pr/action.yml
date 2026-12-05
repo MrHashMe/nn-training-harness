@@ -226,16 +226,22 @@ runs:
                         att_int = att.get("integrity") if isinstance(att.get("integrity"), dict) else {}
                         att_tip = str(att_int.get("chain_tip") or att.get("chain_tip") or "")
                         att_fh = str(att_int.get("freeze_hash") or att.get("freeze_hash") or "")
-                        if chain_tip:
-                            if not att_tip or att_tip != chain_tip:
-                                bind_errors.append(
-                                    f"attestation chain_tip ({att_tip[:16] or 'missing'}) != verified trajectory chain_tip ({chain_tip[:16]})"
-                                )
-                        if traj_freeze_hash:
-                            if not att_fh or att_fh != traj_freeze_hash:
-                                bind_errors.append(
-                                    f"attestation freeze_hash ({att_fh[:16] or 'missing'}) != verified freeze_hash ({traj_freeze_hash[:16]})"
-                                )
+                        if not chain_tip:
+                            bind_errors.append(
+                                "verified trajectory has no chain_tip; cannot bind signed attestation"
+                            )
+                        elif not att_tip or att_tip != chain_tip:
+                            bind_errors.append(
+                                f"attestation chain_tip ({att_tip[:16] or 'missing'}) != verified trajectory chain_tip ({chain_tip[:16]})"
+                            )
+                        if not traj_freeze_hash:
+                            bind_errors.append(
+                                "verified trajectory has no freeze_hash (repo unfrozen); cannot bind signed attestation"
+                            )
+                        elif not att_fh or att_fh != traj_freeze_hash:
+                            bind_errors.append(
+                                f"attestation freeze_hash ({att_fh[:16] or 'missing'}) != verified freeze_hash ({traj_freeze_hash[:16]})"
+                            )
                         head_sha = _git_head(root)
                         if head_sha:
                             att_commit = str(att.get("candidate_commit") or "").strip()

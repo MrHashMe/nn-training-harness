@@ -21,6 +21,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import sys
@@ -29,6 +30,63 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 # --------------------------------------------------------------------------- pure-stdlib TOML & YAML parsers (3.8+)
+
+def _strip_yaml_comment(line: str) -> str:
+    """Strip YAML `#` comments only at start-of-line or after whitespace (outside quotes)."""
+    in_s, in_d, esc = False, False, False
+    for i, ch in enumerate(line):
+        if esc:
+            esc = False
+            continue
+        if ch == "\\" and in_d:
+            esc = True
+            continue
+        if ch == "'" and not in_d:
+            in_s = not in_s
+        elif ch == '"' and not in_s:
+            in_d = not in_d
+        elif ch == "#" and not in_s and not in_d:
+            if i == 0 or line[i - 1] in (" ", "\t"):
+                return line[:i]
+    return line
+
+
+def _toml_bracket_depth(s: str) -> int:
+    """Return net `[` minus `]` nesting depth outside single/double quoted strings."""
+    depth = 0
+    in_s, in_d, esc = False, False, False
+    for ch in s:
+        if esc:
+            esc = False
+            continue
+        if ch == "\\" and in_d:
+            esc = True
+            continue
+        if ch == "'" and not in_d:
+            in_s = not in_s
+        elif ch == '"' and not in_s:
+            in_d = not in_d
+        elif not in_s and not in_d:
+            if ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+    return depth
+
+
+def _find_closing_triple(line: str, quote: str) -> int:
+    """Return index of closing triple-quote in `line`, or -1 if absent."""
+    i = 0
+    n = len(line)
+    while i <= n - 3:
+        if quote == '"""' and line[i] == "\\":
+            i += 2
+            continue
+        if line[i:i + 3] == quote:
+            return i
+        i += 1
+    return -1
+
 
 def _strip_comment(line: str) -> str:
     in_s, in_d, esc = False, False, False
@@ -227,27 +285,34 @@ def _parse_toml_simple(text: str) -> Dict[str, Any]:
             raise ValueError(f"Invalid TOML line {i}: {raw_line!r}")
         key_raw = eq_parts[0].strip()
         val_raw = "=".join(eq_parts[1:]).strip()
-        # Handle multi-line triple-quoted strings
+        # Handle multi-line triple-quoted strings (stripping trailing comments after closing quotes)
         for q in ('"""', "'''"):
-            if val_raw.startswith(q) and (len(val_raw) < 6 or not val_raw.endswith(q)):
-                buf = [val_raw]
-                while i < n:
-                    nxt = lines[i]
-                    i += 1
-                    buf.append(nxt)
-                    if q in nxt:
-                        break
-                val_raw = "\n".join(buf)
+            if val_raw.startswith(q):
+                close_same = _find_closing_triple(val_raw[3:], q)
+                if close_same >= 0:
+                    val_raw = val_raw[:3 + close_same + 3]
+                else:
+                    buf = [val_raw]
+                    while i < n:
+                        nxt = lines[i]
+                        i += 1
+                        c_idx = _find_closing_triple(nxt, q)
+                        if c_idx >= 0:
+                            buf.append(nxt[:c_idx + 3])
+                            break
+                        buf.append(nxt)
+                    val_raw = "\n".join(buf)
                 break
-        # Handle multi-line arrays
-        if val_raw.startswith("[") and not val_raw.endswith("]"):
+        # Handle multi-line (including nested) arrays by tracking bracket depth
+        if val_raw.startswith("[") and _toml_bracket_depth(val_raw) > 0:
             buf = [val_raw]
-            while i < n:
+            depth = _toml_bracket_depth(val_raw)
+            while i < n and depth > 0:
                 nxt = _strip_comment(lines[i]).strip()
                 i += 1
-                buf.append(nxt)
-                if nxt.endswith("]"):
-                    break
+                if nxt:
+                    buf.append(nxt)
+                    depth += _toml_bracket_depth(nxt)
             val_raw = " ".join(buf)
         parts = _split_dotted_key(key_raw)
         target = _ensure_table(cur, parts[:-1])
@@ -296,17 +361,25 @@ def _parse_yaml_simple(text: str) -> Dict[str, Any]:
     n = len(lines)
     while i < n:
         raw = lines[i]
-        stripped = _strip_comment(raw).rstrip()
+        stripped = _strip_yaml_comment(raw).rstrip()
         if not stripped.strip() or stripped.strip() in ("---", "..."):
             i += 1
             continue
         indent = len(raw) - len(raw.lstrip(" "))
         content = stripped.strip()
-        while len(stack) > 1 and indent <= stack[-1][0]:
-            stack.pop()
+        is_list_item = content.startswith("- ") or content == "-"
+        if is_list_item:
+            while len(stack) > 1 and (
+                indent < stack[-1][0]
+                or (indent == stack[-1][0] and not isinstance(stack[-1][1], list))
+            ):
+                stack.pop()
+        else:
+            while len(stack) > 1 and indent <= stack[-1][0]:
+                stack.pop()
         container = stack[-1][1]
-        if content.startswith("- "):
-            item_str = content[2:].strip()
+        if is_list_item:
+            item_str = content[2:].strip() if content.startswith("- ") else ""
             if not isinstance(container, list):
                 i += 1
                 continue
@@ -345,13 +418,14 @@ def _parse_yaml_simple(text: str) -> Dict[str, Any]:
                 container[key] = joined
             continue
         if val_part == "":
-            # Peek next non-empty line to see if list or dict
+            # Peek next non-empty line to see if list (same-indent or indented) or dict
             j = i + 1
             nxt_is_list = False
             while j < n:
-                nxt = _strip_comment(lines[j]).strip()
+                nxt = _strip_yaml_comment(lines[j]).strip()
                 if nxt:
-                    nxt_is_list = nxt.startswith("- ")
+                    nxt_indent = len(lines[j]) - len(lines[j].lstrip(" "))
+                    nxt_is_list = nxt_indent >= indent and (nxt.startswith("- ") or nxt == "-")
                     break
                 j += 1
             child: Any = [] if nxt_is_list else {}
@@ -445,6 +519,70 @@ def _format_harbor_size(mb: int) -> str:
     if v >= 1024 and v % 1024 == 0:
         return f"{v // 1024}G"
     return f"{v}M"
+
+
+def _is_reparse_or_symlink(path: Path) -> bool:
+    """Return True if `path` is a POSIX symlink or Windows NTFS reparse point (junction/symlink)."""
+    try:
+        if path.is_symlink():
+            return True
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            return True
+        if os.name == "nt":
+            attrs = getattr(st, "st_file_attributes", 0)
+            if attrs & 0x0400:  # FILE_ATTRIBUTE_REPARSE_POINT
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def _assert_safe_source_path(path: Path, src_root: Path) -> Path:
+    """Verify `path` stays strictly inside `src_root.resolve()` with zero symlinks/reparse points."""
+    root_real = src_root.resolve()
+    try:
+        rel = path.relative_to(src_root)
+    except ValueError:
+        try:
+            rel = path.relative_to(root_real)
+        except ValueError as e:
+            raise ValueError(f"path escapes source root {root_real}: {path}") from e
+    cur = root_real
+    for part in rel.parts:
+        cur = cur / part
+        if _is_reparse_or_symlink(cur):
+            raise ValueError(f"refusing symlink or reparse point inside task directory: {cur}")
+    resolved = path.resolve()
+    try:
+        resolved.relative_to(root_real)
+    except ValueError as e:
+        raise ValueError(f"resolved path escapes source root {root_real}: {path} -> {resolved}") from e
+    return resolved
+
+
+def _iter_safe_files(base_dir: Path, src_root: Path) -> List[Path]:
+    """Walk `base_dir` safely, rejecting any symlink, Windows reparse point, or root escape."""
+    _assert_safe_source_path(base_dir, src_root)
+    files: List[Path] = []
+    for dirpath, dirnames, filenames in os.walk(base_dir, topdown=True, followlinks=False):
+        dp = Path(dirpath)
+        safe_dirs: List[str] = []
+        for dn in sorted(dirnames):
+            sub = dp / dn
+            if _is_reparse_or_symlink(sub):
+                raise ValueError(f"refusing symlink or reparse point directory inside task tree: {sub}")
+            _assert_safe_source_path(sub, src_root)
+            safe_dirs.append(dn)
+        dirnames[:] = safe_dirs
+        for fn in sorted(filenames):
+            fp = dp / fn
+            if _is_reparse_or_symlink(fp):
+                raise ValueError(f"refusing symlink or reparse point file inside task tree: {fp}")
+            _assert_safe_source_path(fp, src_root)
+            if fp.is_file():
+                files.append(fp)
+    return sorted(files)
 
 
 def _write_lf(path: Path, text: str, executable: bool = False) -> None:
@@ -759,17 +897,17 @@ def import_harbor_task(harbor_dir: Path, out_dir: Path) -> Dict[str, Any]:
     odir.mkdir(parents=True, exist_ok=True)
 
     # Copy Dockerfile -> out_dir/environment/Dockerfile (LF normalized)
-    src_docker = Path(str(val["dockerfile"]))
+    src_docker = _assert_safe_source_path(Path(str(val["dockerfile"])), hdir)
     dst_docker = odir / "environment" / "Dockerfile"
     _write_lf(dst_docker, src_docker.read_text(encoding="utf-8"))
 
-    # Copy tests/ -> out_dir/tests/ (LF normalized for shell scripts)
+    # Copy tests/ -> out_dir/tests/ (LF normalized for shell scripts; reject symlinks/junctions)
     src_tests = hdir / "tests"
     dst_tests = odir / "tests"
     dst_tests.mkdir(parents=True, exist_ok=True)
     frozen_paths = ["evaluate_harbor.py", "environment/Dockerfile"]
     if src_tests.is_dir():
-        for p in sorted(x for x in src_tests.rglob("*") if x.is_file()):
+        for p in _iter_safe_files(src_tests, hdir):
             rel = p.relative_to(src_tests)
             dest = dst_tests / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -780,7 +918,7 @@ def import_harbor_task(harbor_dir: Path, out_dir: Path) -> Dict[str, Any]:
             frozen_paths.append(f"tests/{rel.as_posix()}")
         test_rel = "tests/test.sh" if (dst_tests / "test.sh").is_file() else f"tests/{Path(str(val['test_script'])).name}"
     else:
-        src_ts = Path(str(val["test_script"]))
+        src_ts = _assert_safe_source_path(Path(str(val["test_script"])), hdir)
         dst_ts = dst_tests / "test.sh"
         _write_lf(dst_ts, src_ts.read_text(encoding="utf-8"), executable=True)
         test_rel = "tests/test.sh"
@@ -905,8 +1043,9 @@ def _extract_instruction(nn_dir: Path, task_cfg: Dict[str, Any], task_name: str)
 
 
 def _default_dockerfile() -> str:
+    # Pinned to immutable multi-platform digest (OpenSSF Pinned-Dependencies)
     return (
-        "FROM python:3.11-slim\n"
+        "FROM python:3.11.11-slim@sha256:081075da77b2b55c23c088251026fb69a7b2bf92471e491ff5fd75c192fd38e5\n"
         "WORKDIR /app\n"
         "ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1\n"
         "COPY . /app\n"
@@ -923,7 +1062,7 @@ def _default_test_sh(task_cfg: Dict[str, Any]) -> str:
             str(tok).replace("{python}", "python3").replace("{run_dir}", ".").replace("{artifact_dir}", ".")
             for tok in cmd
         ]
-        cmd_str = " ".join(f'"{c}"' if " " in c else c for c in rendered)
+        cmd_str = " ".join(shlex.quote(c) for c in rendered)
     else:
         cmd_str = "python3 evaluate_harbor.py --run-dir ."
     return (
@@ -933,7 +1072,7 @@ def _default_test_sh(task_cfg: Dict[str, Any]) -> str:
         'mkdir -p "$LOGS_DIR"\n'
         f"OUT=$({cmd_str})\n"
         'echo "$OUT"\n'
-        "python3 - \"$OUT\" \"$LOGS_DIR/reward.txt\" " + json.dumps(m_name) + " <<'PY'\n"
+        "python3 - \"$OUT\" \"$LOGS_DIR/reward.txt\" " + shlex.quote(m_name) + " <<'PY'\n"
         "import json, math, sys\n"
         "raw, dst, key = sys.argv[1].strip(), sys.argv[2], sys.argv[3]\n"
         "val = 0.0\n"
@@ -1030,19 +1169,19 @@ def export_to_harbor(nn_project_dir: Path, out_dir: Path, *, task_name: str = "n
     src_docker = None
     for cand in (src_dir / "environment" / "Dockerfile", src_dir / "Dockerfile"):
         if cand.is_file():
-            src_docker = cand
+            src_docker = _assert_safe_source_path(cand, src_dir)
             break
     docker_p = odir / "environment" / "Dockerfile"
     _write_lf(docker_p, src_docker.read_text(encoding="utf-8") if src_docker else _default_dockerfile())
     written.append("environment/Dockerfile")
 
-    # tests/test.sh (and companion test files if present)
+    # tests/test.sh (and companion test files if present; reject symlinks/junctions)
     tests_dst = odir / "tests"
     tests_dst.mkdir(parents=True, exist_ok=True)
     src_tests_dir = src_dir / "tests"
     copied_test_sh = False
     if src_tests_dir.is_dir():
-        for p in sorted(x for x in src_tests_dir.rglob("*") if x.is_file()):
+        for p in _iter_safe_files(src_tests_dir, src_dir):
             rel = p.relative_to(src_tests_dir)
             dest = tests_dst / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1062,6 +1201,7 @@ def export_to_harbor(nn_project_dir: Path, out_dir: Path, *, task_name: str = "n
     solve_dst = odir / "solution" / "solve.sh"
     src_solve = src_dir / "solution" / "solve.sh"
     if src_solve.is_file():
+        _assert_safe_source_path(src_solve, src_dir)
         _write_lf(solve_dst, src_solve.read_text(encoding="utf-8"), executable=True)
     else:
         _write_lf(
@@ -1393,14 +1533,17 @@ def export_to_openenv(src_dir: Path, out_dir: Path, *, task_name: str = "nn-task
                 "docker_image": env_c.get("docker_image"),
             },
         }
-        # First mirror standard Harbor layout cleanly into odir
+        # First mirror standard Harbor layout cleanly into odir (reject symlinks/junctions)
         odir.mkdir(parents=True, exist_ok=True)
+        _assert_safe_source_path(sdir / "task.toml", sdir)
         _write_lf(odir / "task.toml", (sdir / "task.toml").read_text(encoding="utf-8"))
         instr_src = sdir / "instruction.md"
+        if instr_src.is_file():
+            _assert_safe_source_path(instr_src, sdir)
         _write_lf(odir / "instruction.md", instr_src.read_text(encoding="utf-8") if instr_src.is_file() else _extract_instruction(sdir, task_cfg, eff_name))
-        src_df = Path(str(h_val["dockerfile"]))
+        src_df = _assert_safe_source_path(Path(str(h_val["dockerfile"])), sdir)
         _write_lf(odir / "environment" / "Dockerfile", src_df.read_text(encoding="utf-8"))
-        src_ts = Path(str(h_val["test_script"]))
+        src_ts = _assert_safe_source_path(Path(str(h_val["test_script"])), sdir)
         _write_lf(odir / "tests" / "test.sh", src_ts.read_text(encoding="utf-8"), executable=True)
         harbor_files = ["task.toml", "instruction.md", "environment/Dockerfile", "tests/test.sh"]
     else:
@@ -1505,14 +1648,16 @@ def import_openenv_task(openenv_dir: Path, out_dir: Path) -> Dict[str, Any]:
     allow_internet = bool(res_cfg.get("allow_internet", False))
 
     odir.mkdir(parents=True, exist_ok=True)
+    _assert_safe_source_path(sdir / "openenv.yaml", sdir)
     _write_lf(odir / "openenv.yaml", (sdir / "openenv.yaml").read_text(encoding="utf-8"))
 
-    src_docker = Path(str(val["dockerfile"]))
+    src_docker = _assert_safe_source_path(Path(str(val["dockerfile"])), sdir)
     _write_lf(odir / "environment" / "Dockerfile", src_docker.read_text(encoding="utf-8"))
 
     frozen_paths = ["evaluate_harbor.py", "environment/Dockerfile", "openenv.yaml"]
     src_contract = sdir / "server" / "openenv_contract.py"
     if src_contract.is_file():
+        _assert_safe_source_path(src_contract, sdir)
         _write_lf(odir / "server" / "openenv_contract.py", src_contract.read_text(encoding="utf-8"), executable=True)
         frozen_paths.append("server/openenv_contract.py")
     else:
@@ -1521,6 +1666,7 @@ def import_openenv_task(openenv_dir: Path, out_dir: Path) -> Dict[str, Any]:
 
     src_test = sdir / "tests" / "test.sh"
     if src_test.is_file():
+        _assert_safe_source_path(src_test, sdir)
         _write_lf(odir / "tests" / "test.sh", src_test.read_text(encoding="utf-8"), executable=True)
     else:
         _write_lf(

@@ -12,7 +12,6 @@ and `nnloop` to refuse until the user inspects and re-freezes (`expctl freeze`).
 from __future__ import annotations
 
 import contextlib
-import fnmatch
 import hashlib
 import json
 import os
@@ -21,6 +20,13 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from ._common import (
+    atomic_write_json as _atomic_write_json,
+    iso_now as _iso,
+    match_glob as _match_glob,
+    sha256_file,
+    strip_rel_prefix as _strip_rel_prefix,
+)
 from .evolve_blocks import collect_region_locked_files, outer_skeleton_sha256
 from .version import VERSION, check_schema
 
@@ -33,6 +39,24 @@ FREEZE_REL = ".claude/state/frozen-hashes.json"
 TAMPER_REL = ".claude/state/tamper.json"
 FINAL_RECEIPT_REL = ".claude/state/final-eval/receipt.jsonl"
 CLAIMS_DIR_REL = "_claims"
+
+# Mutable runtime state/cache files under `.claude/state/` (excluded from frozen snapshot hashing,
+# protected from direct agent edits via guard hooks).
+RUNTIME_STATE_LOGS = (
+    ".claude/state/guard.log",
+    ".claude/state/guard.log.1",
+    ".claude/state/integrity.jsonl",
+    ".claude/state/frozen-hashes.json",
+    ".claude/state/frozen-size-cache.json",
+    ".claude/state/tamper.json",
+    ".claude/state/audit-stack.json",
+    ".claude/state/mirror-drift.json",
+    ".claude/state/grader-vaccine.json",
+    ".claude/state/grader-vaccine.json.sig",
+    ".claude/state/remote-ledger.jsonl",
+    ".claude/state/split-audits.jsonl",
+    ".claude/state/radar-state.json",
+)
 
 # Kit & hook files always protected by the PostToolUse tripwire once frozen.
 ALWAYS_TRIPWIRE_FILES = (
@@ -69,21 +93,6 @@ ALWAYS_TRIPWIRE_FILES = (
 SMALL_FILE_HASH_LIMIT = 1024 * 1024
 
 
-def _iso(ts: Optional[float] = None) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() if ts is None else ts))
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while True:
-            chunk = f.read(65536)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -98,41 +107,6 @@ def _rel_posix(path: Path, root: Path) -> str:
 def _resolve_recorded_path(rel: str, root: Path) -> Path:
     p = Path(rel)
     return (p if p.is_absolute() else (root / p)).resolve()
-
-
-def _atomic_write_json(path: Path, obj: Dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(3).hex()}.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, indent=2, sort_keys=True)
-        f.write("\n")
-        f.flush()
-        try:
-            os.fsync(f.fileno())
-        except OSError:
-            pass
-    os.replace(tmp, path)
-
-
-def _strip_rel_prefix(path_str: str) -> str:
-    """Normalize slashes and strip repeated leading `./` while preserving leading `/` and dotfile `.`."""
-    s = str(path_str).strip().replace("\\", "/")
-    while s.startswith("./"):
-        s = s[2:]
-    return s
-
-
-def _match_glob(rel: str, pattern: str) -> bool:
-    rel = _strip_rel_prefix(rel)
-    pat = _strip_rel_prefix(pattern)
-    if pat.endswith("/**"):
-        base = pat[:-3].rstrip("/")
-        return rel == base or rel.startswith(base + "/")
-    if "**/" in pat:
-        tail = pat.split("**/", 1)[1]
-        if fnmatch.fnmatch(rel, tail):
-            return True
-    return fnmatch.fnmatch(rel, pat)
 
 
 def _collect_frozen_matches(root: Path, patterns: List[str], cfg: Dict[str, Any]) -> set:
@@ -285,9 +259,13 @@ def _latest_freeze_event(root: Path) -> Optional[Dict[str, Any]]:
     return latest
 
 
-def _row_hash(row: Dict[str, Any]) -> str:
+def row_hash(row: Dict[str, Any]) -> str:
+    """Canonical SHA-256 digest of an integrity chain row (excluding the `hash` field itself)."""
     payload = json.dumps({k: v for k, v in row.items() if k != "hash"}, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+_row_hash = row_hash
 
 
 def append_integrity_event(root: Path, event: str, data: Dict[str, Any], lock_fn=None) -> Dict[str, Any]:
@@ -520,6 +498,45 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
         if not isinstance(meta, dict) or not meta.get("sha256"):
             continue
         p = root / rel
+        # Always direct-hash high-value small files (frozen evaluators, hooks, configs) on every
+        # PostToolUse call (catches same-size os.utime() attacks). On POSIX, `st_ctime_ns` is
+        # kernel-maintained inode metadata change time so the stat fast-path is safe for vendored
+        # kit files; on Windows NTFS (`os.name == "nt"`), `st_ctime_ns` is file creation time
+        # (unchanged by in-place `"r+b"` overwrite + `os.utime()`), so we ALWAYS direct-hash small
+        # (`<= 1 MiB`) vendored `.claude/nnharness/**` & `.claude/skills/**` files on Windows too!
+        # When we know up-front from freeze metadata that direct-hashing is required, open once
+        # and call `os.fstat()` + `f.read()` / 64 KiB chunks to halve Windows CreateFileW syscalls
+        # and avoid 1 MiB chunk VirtualAlloc page-table flushes.
+        is_vendored_kit = rel.startswith((".claude/nnharness/", ".claude/skills/"))
+        expected_size = meta.get("size")
+        must_direct_hash = full_hash or (
+            isinstance(expected_size, int)
+            and 0 <= expected_size <= SMALL_FILE_HASH_LIMIT
+            and (os.name == "nt" or not is_vendored_kit)
+        )
+        if must_direct_hash:
+            try:
+                with open(p, "rb") as f:
+                    st = os.fstat(f.fileno())
+                    if not stat.S_ISREG(st.st_mode):
+                        missing.append(rel)
+                        continue
+                    if st.st_size <= SMALL_FILE_HASH_LIMIT:
+                        dig = hashlib.sha256(f.read()).hexdigest()
+                    else:
+                        h = hashlib.sha256()
+                        while True:
+                            chunk = f.read(65536)
+                            if not chunk:
+                                break
+                            h.update(chunk)
+                        dig = h.hexdigest()
+            except OSError:
+                missing.append(rel)
+                continue
+            if dig != meta["sha256"]:
+                changed.append(rel)
+            continue
         try:
             st = os.stat(p)
         except OSError:
@@ -528,13 +545,10 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
         if not stat.S_ISREG(st.st_mode):
             missing.append(rel)
             continue
-        # Always direct-hash high-value small files (frozen evaluators, hooks, configs) on every
-        # PostToolUse call (catches same-size os.utime() attacks); use stat fast-path on vendored
-        # kit modules/scripts (`.claude/nnharness/**`, `.claude/skills/**`) and >1 MiB blobs when
-        # full_hash=False so p95 stays well <10 ms even on cold Windows CPython 3.8 VMs
-        # (full_hash=True on verify/finalize still hashes every tracked file unconditionally).
-        is_vendored_kit = rel.startswith((".claude/nnharness/", ".claude/skills/"))
-        allow_stat_fast = (not full_hash) and (is_vendored_kit or st.st_size > SMALL_FILE_HASH_LIMIT)
+        allow_stat_fast = (not full_hash) and (
+            st.st_size > SMALL_FILE_HASH_LIMIT
+            or (is_vendored_kit and os.name != "nt")
+        )
         if (allow_stat_fast
                 and meta.get("size") is not None
                 and meta.get("mtime_ns") is not None
@@ -543,15 +557,43 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
                 and (meta.get("ctime_ns") is None or getattr(st, "st_ctime_ns", None) == meta["ctime_ns"])):
             continue
         try:
-            dig = sha256_file(p)
+            h = hashlib.sha256()
+            with open(p, "rb") as f:
+                if st.st_size <= SMALL_FILE_HASH_LIMIT:
+                    dig = hashlib.sha256(f.read()).hexdigest()
+                else:
+                    while True:
+                        chunk = f.read(65536)
+                        if not chunk:
+                            break
+                        h.update(chunk)
+                    dig = h.hexdigest()
         except OSError:
             missing.append(rel)
             continue
         if dig != meta["sha256"]:
             changed.append(rel)
 
-    # Detect newly added untracked files inside configured frozen_paths directories
+    # Detect newly added untracked files in ALWAYS_TRIPWIRE_FILES (e.g. .claude/settings.local.json),
+    # vendored `.claude/nnharness/**/*.py`, and configured `frozen_paths` directories.
     added: List[str] = []
+    known_files = set(files_map.keys())
+    for rel in ALWAYS_TRIPWIRE_FILES:
+        if rel not in known_files and (root / rel).is_file():
+            added.append(rel)
+            if rel not in changed:
+                changed.append(rel)
+    vendored_dir = root / ".claude" / "nnharness"
+    if vendored_dir.is_dir():
+        for pyf in sorted(vendored_dir.rglob("*.py")):
+            if "__pycache__" in pyf.parts or not pyf.is_file():
+                continue
+            rel_v = pyf.relative_to(root).as_posix()
+            if rel_v not in known_files:
+                added.append(rel_v)
+                if rel_v not in changed:
+                    changed.append(rel_v)
+
     cfg_eff = cfg
     if cfg_eff is None:
         cfg_p = root / ".claude" / "nn-training.json"
@@ -564,7 +606,6 @@ def tripwire_check(root: Path, cfg: Optional[Dict[str, Any]] = None, *,
                 cfg_eff = None
     frozen_pats = list((cfg_eff or {}).get("frozen_paths") or [])
     if frozen_pats:
-        known_files = set(files_map.keys())
         for rel in sorted(_collect_frozen_matches(root, frozen_pats, cfg_eff or {})):
             if rel not in known_files:
                 added.append(rel)
@@ -1125,6 +1166,20 @@ def verify_trajectory(
             except Exception as e:  # noqa: BLE001
                 r_issues.append(f"invalid manifest.json ({e})")
 
+        if man_obj is not None:
+            launch_ev = anchored_launches_by_run.get(rid)
+            if launch_ev is not None:
+                l_man_sha = launch_ev.get("manifest_sha256")
+                if isinstance(l_man_sha, str) and l_man_sha and sha256_file(man_p) != l_man_sha:
+                    r_issues.append("manifest.json SHA-256 differs from anchored launch event")
+                l_sh = launch_ev.get("source_hash")
+                man_sh_chk = (man_obj.get("snapshot") or {}).get("source_hash") or man_obj.get("source_hash")
+                if isinstance(l_sh, str) and l_sh and man_sh_chk and man_sh_chk != l_sh:
+                    r_issues.append("manifest.json source_hash disagrees with anchored launch event")
+                l_fh = launch_ev.get("frozen_hash")
+                if isinstance(l_fh, str) and l_fh and man_obj.get("frozen_hash") and man_obj.get("frozen_hash") != l_fh:
+                    r_issues.append("manifest.json frozen_hash disagrees with anchored launch event")
+
         if score_p.is_file():
             try:
                 sc_raw = json.loads(score_p.read_text(encoding="utf-8"))
@@ -1149,20 +1204,6 @@ def verify_trajectory(
                         r_issues.append("score.json value disagrees with integrity.jsonl anchor")
                     if anchored.get("checkpoint_sha256") != score_obj.get("checkpoint_sha256"):
                         r_issues.append("score.json checkpoint_sha256 disagrees with integrity.jsonl anchor")
-
-            if man_obj is not None:
-                launch_ev = anchored_launches_by_run.get(rid)
-                if launch_ev is not None:
-                    l_man_sha = launch_ev.get("manifest_sha256")
-                    if isinstance(l_man_sha, str) and l_man_sha and sha256_file(man_p) != l_man_sha:
-                        r_issues.append("manifest.json SHA-256 differs from anchored launch event")
-                    l_sh = launch_ev.get("source_hash")
-                    man_sh_chk = (man_obj.get("snapshot") or {}).get("source_hash") or man_obj.get("source_hash")
-                    if isinstance(l_sh, str) and l_sh and man_sh_chk and man_sh_chk != l_sh:
-                        r_issues.append("manifest.json source_hash disagrees with anchored launch event")
-                    l_fh = launch_ev.get("frozen_hash")
-                    if isinstance(l_fh, str) and l_fh and man_obj.get("frozen_hash") and man_obj.get("frozen_hash") != l_fh:
-                        r_issues.append("manifest.json frozen_hash disagrees with anchored launch event")
 
             if score_obj is not None:
                 if man_obj is not None:

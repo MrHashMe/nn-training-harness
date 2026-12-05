@@ -1439,7 +1439,9 @@ def test_v4_ci_plugins_gepa_and_profiles(s: kitlib.Suite) -> None:
         and '"v*"' in rel_txt and "workflow_dispatch:" in rel_txt
         and rel_all_pinned
         and "python3 -m build" in rel_txt
-        and "nn --version" in rel_txt and "nn --help" in rel_txt and "nn alerts --json" in rel_txt
+        and bool(re.search(r'nn"?\s+--version', rel_txt))
+        and bool(re.search(r'nn"?\s+--help', rel_txt))
+        and bool(re.search(r'nn"?\s+alerts\b[^\n]*--json', rel_txt))
         and "tools/release_bundle.py" in rel_txt
         and "gh release create" in rel_txt
         and '--repo "$GITHUB_REPOSITORY"' in rel_txt
@@ -1775,12 +1777,18 @@ def test_v6_scale_supply_chain_and_community(s: kitlib.Suite) -> None:
                 and not (proj / "PWNED_SIGNING.txt").exists()
             )
 
+        req_build_p = KIT / "requirements-build.txt"
+        req_build_txt = req_build_p.read_text(encoding="utf-8") if req_build_p.is_file() else ""
+        build_pinned_ok = (
+            ("--require-hashes -r requirements-build.txt" in rel_txt and "build==1.2.2.post1" in req_build_txt and "--hash=sha256:" in req_build_txt)
+            or ("build==1.2.2.post1" in rel_txt)
+        )
         s.check(
             "python3 -I - <<'PY'" in action_txt
             and "allowed-signers-content:" in action_txt
             and r_rce.returncode == 1 and "ok=false" in rce_out and "tampered=true" in rce_out and no_pwn
             and sig_checks_ok
-            and "build==1.2.2.post1" in rel_txt
+            and build_pinned_ok
             and bool(re.search(r"actions/attest-build-provenance@[0-9a-f]{40}", rel_txt))
             and "attestations: write" in rel_txt,
             "verify-ml-pr uses python3 -I to block CWD stdlib (json.py) & PR src/expctl RCE shadowing, enforces strict attestation/namespace/HEAD binding, and release.yml pins build + attest-build-provenance",
@@ -1808,16 +1816,21 @@ def test_v6_scale_supply_chain_and_community(s: kitlib.Suite) -> None:
             and "warnings" not in cv_out.lower()
             and "ICON_MISSING" not in cv_out
         )
+    hooks_blob = json.dumps(plug.get("hooks") or {})
+    mcp_srv = (plug.get("mcpServers") or {}).get("nn-training", {})
+    mcp_args_blob = " ".join(str(x) for x in (mcp_srv.get("args") or []))
     s.check(
         icon_ok
         and plug.get("icon") == "./.claude-plugin/icon.png"
-        and "python3" not in json.dumps(plug.get("hooks") or {})
-        and (plug.get("mcpServers") or {}).get("nn-training", {}).get("command") == "python"
-        and "12 read-only inspection tools" in str((plug.get("mcpServers") or {}).get("nn-training", {}).get("description"))
+        and "for c in python3 python" in hooks_blob
+        and "sys.version_info >= (3, 8)" in hooks_blob
+        and mcp_srv.get("command") == "sh"
+        and "for c in python3 python" in mcp_args_blob
+        and "read-only inspection tools" in str(mcp_srv.get("description"))
         and "homepage" not in (mkt.get("metadata") or {})
         and "components" not in (mkt.get("plugins") or [{}])[0]
         and live_val_ok,
-        ".claude-plugin/ ships 512x512 icon.png, avoids Windows python3 stub, removes unknown marketplace fields, and passes live claude plugin validate with 0 warnings",
+        ".claude-plugin/ ships 512x512 icon.png, uses cross-platform python3/python>=3.8 resolver, removes unknown marketplace fields, and passes live claude plugin validate with 0 warnings",
         "t9.v6.plugin_zero_warnings",
     )
 

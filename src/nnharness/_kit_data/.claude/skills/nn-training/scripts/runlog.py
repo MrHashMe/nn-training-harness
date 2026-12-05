@@ -46,6 +46,7 @@ lightning_callback(rl) for Lightning.
 from __future__ import annotations
 
 import atexit
+import contextlib
 import hashlib
 import json
 import math
@@ -351,6 +352,10 @@ class RunLog:
         self.loader_state = None
         self.extra = dict(extra or {})
         self._finished = False
+        self._write_error = None
+        self._write_error_count = 0
+        self._phase_totals = {}
+        self._pending_timing_split = None
         self._stop_observed = False
         self._stop_poll = 0.0
         try:  # a stop.json older than this launch (an earlier life of the directory) is not a request to stop
@@ -431,6 +436,152 @@ class RunLog:
         p.parent.mkdir(parents=True, exist_ok=True)
         return p
 
+    # ------------------------------------------------------------------ phase timers
+    @staticmethod
+    def _sync_accelerator(sync_value=None):
+        torch = sys.modules.get("torch")
+        if torch is not None:
+            try:
+                if getattr(torch, "cuda", None) is not None and torch.cuda.is_available() and torch.cuda.is_initialized():
+                    torch.cuda.synchronize()
+                elif getattr(getattr(torch, "backends", None), "mps", None) is not None and torch.backends.mps.is_available():
+                    mps_mod = getattr(torch, "mps", None)
+                    if mps_mod is not None and hasattr(mps_mod, "synchronize"):
+                        mps_mod.synchronize()
+                elif getattr(torch, "xpu", None) is not None and torch.xpu.is_available():
+                    torch.xpu.synchronize()
+            except Exception:  # noqa: BLE001
+                pass
+        if sync_value is not None:
+            jax = sys.modules.get("jax")
+            if jax is not None and hasattr(jax, "block_until_ready"):
+                try:
+                    jax.block_until_ready(sync_value)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    @contextlib.contextmanager
+    def phase(self, name, *, sync=False, use_cuda_events=False):
+        """Time a training step phase (`data`, `compute`, `comm`, `stall`, ...) into `timing_split`."""
+        pname = str(name or "phase")
+        ev_start = ev_end = None
+        torch = sys.modules.get("torch") if use_cuda_events else None
+        if use_cuda_events and torch is not None:
+            try:
+                if torch.cuda.is_available() and torch.cuda.is_initialized():
+                    ev_start = torch.cuda.Event(enable_timing=True)
+                    ev_end = torch.cuda.Event(enable_timing=True)
+                    ev_start.record()
+            except Exception:  # noqa: BLE001
+                ev_start = ev_end = None
+        if sync and ev_start is None:
+            self._sync_accelerator()
+        t0 = time.perf_counter()
+        try:
+            yield
+        finally:
+            if ev_start is not None and ev_end is not None:
+                try:
+                    ev_end.record()
+                    torch.cuda.synchronize()
+                    dt_ms = float(ev_start.elapsed_time(ev_end))
+                except Exception:  # noqa: BLE001
+                    dt_ms = (time.perf_counter() - t0) * 1000.0
+            else:
+                if sync:
+                    self._sync_accelerator()
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+            if math.isfinite(dt_ms) and dt_ms >= 0.0:
+                with self._lock:
+                    self._phase_totals[pname] = round(self._phase_totals.get(pname, 0.0) + dt_ms, 4)
+
+    def consume_timing_split(self):
+        """Pop accumulated `phase()` / `step_timer()` durations (ms) as a clean dict, or None."""
+        with self._lock:
+            if self._pending_timing_split:
+                out = dict(self._pending_timing_split)
+                self._pending_timing_split = None
+                if self._phase_totals:
+                    for k, v in self._phase_totals.items():
+                        out[k] = round(out.get(k, 0.0) + v, 4)
+                    self._phase_totals.clear()
+                return out
+            if self._phase_totals:
+                out = dict(self._phase_totals)
+                self._phase_totals.clear()
+                return out
+        return None
+
+    def step_timer(self, *, step=None, sync=False, use_cuda_events=False, auto_log=False):
+        """Context manager grouping per-step phases (`data`/`compute`/`comm`/`stall`) into `timing_split`."""
+        rl = self
+
+        class _StepTimer:
+            def __init__(self):
+                self._t0 = 0.0
+                self._phases = {}
+                self.total_ms = 0.0
+
+            def __enter__(self):
+                if sync:
+                    rl._sync_accelerator()
+                self._t0 = time.perf_counter()
+                return self
+
+            @contextlib.contextmanager
+            def phase(self, name):
+                pname = str(name or "phase")
+                ev_s = ev_e = None
+                torch = sys.modules.get("torch") if use_cuda_events else None
+                if use_cuda_events and torch is not None:
+                    try:
+                        if torch.cuda.is_available() and torch.cuda.is_initialized():
+                            ev_s = torch.cuda.Event(enable_timing=True)
+                            ev_e = torch.cuda.Event(enable_timing=True)
+                            ev_s.record()
+                    except Exception:  # noqa: BLE001
+                        ev_s = ev_e = None
+                if sync and ev_s is None:
+                    rl._sync_accelerator()
+                pt0 = time.perf_counter()
+                try:
+                    yield
+                finally:
+                    if ev_s is not None and ev_e is not None:
+                        try:
+                            ev_e.record()
+                            torch.cuda.synchronize()
+                            dt = float(ev_s.elapsed_time(ev_e))
+                        except Exception:  # noqa: BLE001
+                            dt = (time.perf_counter() - pt0) * 1000.0
+                    else:
+                        if sync:
+                            rl._sync_accelerator()
+                        dt = (time.perf_counter() - pt0) * 1000.0
+                    if math.isfinite(dt) and dt >= 0.0:
+                        self._phases[pname] = round(self._phases.get(pname, 0.0) + dt, 4)
+
+            def split(self):
+                out = dict(self._phases)
+                if self.total_ms > 0.0 and "total_ms" not in out:
+                    out["total_ms"] = round(self.total_ms, 4)
+                return out
+
+            def __exit__(self, et, ev, tb):
+                if sync:
+                    rl._sync_accelerator()
+                self.total_ms = max(0.0, (time.perf_counter() - self._t0) * 1000.0)
+                split = self.split()
+                if split:
+                    with rl._lock:
+                        rl._pending_timing_split = split
+                        rl.last_timing_split = split
+                    if auto_log and step is not None and et is None:
+                        rl.log(step, timing_split=split)
+                return False
+
+        return _StepTimer()
+
     # ------------------------------------------------------------------ logging
     def log(self, step=None, epoch=None, **metrics):
         """Record metrics at a step. Keys like 'train/loss', 'val/acc'. Values: numbers or 0-d tensors."""
@@ -444,6 +595,8 @@ class RunLog:
         if epoch is not None:
             rec["epoch"] = epoch if isinstance(epoch, int) else _to_float(epoch)
         is_eval = False
+        parsed_nums = {}
+        clean_split = None
         for k, v in metrics.items():
             if k in _RESERVED:
                 continue
@@ -453,14 +606,14 @@ class RunLog:
                 continue
             if k == "timing_split":
                 if isinstance(v, dict):
-                    clean_split = {}
+                    tmp_split = {}
                     for tk, tv in v.items():
                         ftv = _to_float(tv)
                         if ftv is not None and math.isfinite(ftv):
-                            clean_split[str(tk)] = ftv
-                    if clean_split:
+                            tmp_split[str(tk)] = ftv
+                    if tmp_split:
+                        clean_split = tmp_split
                         rec["timing_split"] = clean_split
-                        self.last_timing_split = clean_split
                 continue
             if k == "per_rank_step_ms":
                 if isinstance(v, (list, tuple)):
@@ -477,30 +630,87 @@ class RunLog:
                     if clean_rmap:
                         rec["per_rank_step_ms"] = clean_rmap
                 continue
+            if k in ("moe", "layers", "attn", "logits", "quant", "fp8", "fp4", "nvfp4", "rlvr", "rl") and isinstance(v, dict):
+                def _clean_struct(obj, depth=0):
+                    if depth > 4:
+                        return None
+                    if isinstance(obj, bool):
+                        return obj
+                    if isinstance(obj, (int, float)):
+                        return obj if math.isfinite(float(obj)) else None
+                    if isinstance(obj, str):
+                        return obj[:256]
+                    if isinstance(obj, (list, tuple)):
+                        items = [_clean_struct(el, depth + 1) for el in obj[:256]]
+                        return [el for el in items if el is not None]
+                    if isinstance(obj, dict):
+                        out_d = {}
+                        for sk, sv in list(obj.items())[:128]:
+                            cv = _clean_struct(sv, depth + 1)
+                            if cv is not None:
+                                out_d[str(sk)[:128]] = cv
+                        return out_d
+                    fv_el = _to_float(obj)
+                    if fv_el is not None and math.isfinite(fv_el):
+                        return fv_el
+                    return None
+
+                cleaned_struct = _clean_struct(v)
+                if cleaned_struct:
+                    rec[k] = cleaned_struct
+                continue
             fv = _to_float(v)
             if fv is None:
                 continue
             rec[k] = fv
-            self.latest[k] = fv
-            if not math.isfinite(fv) and k not in self.nonfinite:
-                self.nonfinite.append(k)
+            parsed_nums[k] = fv
             if k.lower().startswith(("val", "eval", "valid", "dev")):
                 is_eval = True
-            if k == self.metric and math.isfinite(fv) and self.direction in ("maximize", "minimize"):
-                prev = self.best_seen["value"] if self.best_seen else None
-                if prev is None or (fv > prev if self.direction == "maximize" else fv < prev):
-                    self.best_seen = {"value": fv, "step": step}
+
         with self._lock:
-            if not self._mfile.closed:
-                self._mfile.write(json.dumps(rec, default=str) + "\n")
-                self._mfile.flush()
-        if step is not None:
-            self.step = step
-            self._rate.append((t, step))
-            if len(self._rate) > 64:
-                self._rate = self._rate[-64:]
-        if epoch is not None:
-            self.epoch = rec.get("epoch")
+            if clean_split is None:
+                auto_split = None
+                if self._pending_timing_split:
+                    auto_split = dict(self._pending_timing_split)
+                    self._pending_timing_split = None
+                if self._phase_totals:
+                    auto_split = auto_split or {}
+                    for pk, pv in self._phase_totals.items():
+                        auto_split[pk] = round(auto_split.get(pk, 0.0) + pv, 4)
+                    self._phase_totals.clear()
+                if auto_split:
+                    clean_split = auto_split
+                    rec["timing_split"] = clean_split
+            if clean_split is not None:
+                self.last_timing_split = clean_split
+            for k, fv in parsed_nums.items():
+                self.latest[k] = fv
+                if not math.isfinite(fv) and k not in self.nonfinite:
+                    self.nonfinite.append(k)
+                if k == self.metric and math.isfinite(fv) and self.direction in ("maximize", "minimize"):
+                    prev = self.best_seen["value"] if self.best_seen else None
+                    if prev is None or (fv > prev if self.direction == "maximize" else fv < prev):
+                        self.best_seen = {"value": fv, "step": step}
+            if step is not None:
+                self.step = step
+                self._rate.append((t, step))
+                if len(self._rate) > 64:
+                    self._rate = self._rate[-64:]
+            if epoch is not None:
+                self.epoch = rec.get("epoch")
+            if self._mfile is not None and not self._mfile.closed:
+                try:
+                    self._mfile.write(json.dumps(rec, default=str) + "\n")
+                    self._mfile.flush()
+                except OSError as e:
+                    self._write_error_count += 1
+                    first_err = self._write_error is None
+                    self._write_error = f"{type(e).__name__}: {e}"
+                    if first_err:
+                        try:
+                            sys.stderr.write(f"runlog: warning: metrics.jsonl write failed ({self._write_error}); continuing training\n")
+                        except OSError:
+                            pass
         if is_eval or (t - self._last_hb) >= self.heartbeat_every:
             self.heartbeat()
 
@@ -621,19 +831,28 @@ class RunLog:
             return
         t = time.time()
         self._last_hb = t
-        latest = dict(list(self.latest.items())[:40])
-        if self.metric in self.latest:
-            latest[self.metric] = self.latest[self.metric]
+        with self._lock:
+            latest = dict(list(self.latest.items())[:40])
+            if self.metric in self.latest:
+                latest[self.metric] = self.latest[self.metric]
+            step_now = self.step
+            epoch_now = self.epoch
+            best_seen = dict(self.best_seen) if isinstance(self.best_seen, dict) else self.best_seen
+            nonfinite = list(self.nonfinite)
+            throughput = self._throughput()
+            write_err = self._write_error
         me = _self_ident()
         hb = {"ts": round(t, 3), "run_id": self.run_id, "pid": me["pid"], "proc_start": me["proc_start"],
               "proc_key": me["proc_key"], "started_ts": self.t0,
-              "step": self.step, "epoch": self.epoch, "total_steps": self.total_steps, "phase": phase or "train",
-              "latest": latest, "best": self.best, "best_seen": self.best_seen,
-              "last_ckpt": self.last_ckpt, "throughput_steps_per_s": self._throughput(),
-              "nonfinite": self.nonfinite, "deadline": self.deadline,
+              "step": step_now, "epoch": epoch_now, "total_steps": self.total_steps, "phase": phase or "train",
+              "latest": latest, "best": self.best, "best_seen": best_seen,
+              "last_ckpt": self.last_ckpt, "throughput_steps_per_s": throughput,
+              "nonfinite": nonfinite, "deadline": self.deadline,
               "stop_requested": _STOP["signal"] is not None, "meta": self.meta}
-        if self.total_steps and isinstance(self.step, (int, float)):
-            hb["progress"] = round(min(1.0, self.step / float(self.total_steps)), 4)
+        if write_err:
+            hb["write_error"] = write_err
+        if self.total_steps and isinstance(step_now, (int, float)):
+            hb["progress"] = round(min(1.0, step_now / float(self.total_steps)), 4)
         mem = self._gpu_mem()
         if mem:
             hb["gpu_mem_gb"] = mem
@@ -766,56 +985,170 @@ class RunLog:
     @staticmethod
     def _gpu_mem():
         torch = sys.modules.get("torch")
-        if torch is None:
-            return None
-        try:
-            if torch.cuda.is_available() and torch.cuda.is_initialized():
-                return {"max_allocated": round(torch.cuda.max_memory_allocated() / 1e9, 2),
-                        "reserved": round(torch.cuda.memory_reserved() / 1e9, 2)}
-        except Exception:  # noqa: BLE001
-            return None
+        if torch is not None:
+            try:
+                if getattr(torch, "cuda", None) is not None and torch.cuda.is_available() and torch.cuda.is_initialized():
+                    return {"max_allocated": round(torch.cuda.max_memory_allocated() / 1e9, 2),
+                            "reserved": round(torch.cuda.memory_reserved() / 1e9, 2)}
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                mps_be = getattr(getattr(torch, "backends", None), "mps", None)
+                mps_mod = getattr(torch, "mps", None)
+                if mps_be is not None and mps_be.is_available() and mps_mod is not None and hasattr(mps_mod, "current_allocated_memory"):
+                    out = {"backend": "mps", "allocated": round(float(mps_mod.current_allocated_memory()) / 1e9, 3)}
+                    if hasattr(mps_mod, "driver_allocated_memory"):
+                        out["driver_allocated"] = round(float(mps_mod.driver_allocated_memory()) / 1e9, 3)
+                    return out
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                xpu = getattr(torch, "xpu", None)
+                if xpu is not None and xpu.is_available():
+                    return {"backend": "xpu",
+                            "max_allocated": round(float(xpu.max_memory_allocated()) / 1e9, 2),
+                            "reserved": round(float(xpu.memory_reserved()) / 1e9, 2)}
+            except Exception:  # noqa: BLE001
+                pass
+        mlx_core = sys.modules.get("mlx.core")
+        if mlx_core is not None:
+            try:
+                out = {"backend": "mlx"}
+                if hasattr(mlx_core, "get_active_memory"):
+                    out["allocated"] = round(float(mlx_core.get_active_memory()) / 1e9, 3)
+                if hasattr(mlx_core, "get_peak_memory"):
+                    out["max_allocated"] = round(float(mlx_core.get_peak_memory()) / 1e9, 3)
+                if hasattr(mlx_core, "get_cache_memory"):
+                    out["reserved"] = round(float(mlx_core.get_cache_memory()) / 1e9, 3)
+                if len(out) > 1:
+                    return out
+            except Exception:  # noqa: BLE001
+                pass
+        jax = sys.modules.get("jax")
+        if jax is not None:
+            try:
+                devs = jax.local_devices()
+                if devs and hasattr(devs[0], "memory_stats"):
+                    ms = devs[0].memory_stats()
+                    if isinstance(ms, dict) and ms:
+                        out = {"backend": "jax"}
+                        if "bytes_in_use" in ms:
+                            out["allocated"] = round(float(ms["bytes_in_use"]) / 1e9, 3)
+                        if "peak_bytes_in_use" in ms:
+                            out["max_allocated"] = round(float(ms["peak_bytes_in_use"]) / 1e9, 3)
+                        if len(out) > 1:
+                            return out
+            except Exception:  # noqa: BLE001
+                pass
         return None
 
     def _env(self):
         env = {"python": sys.version.split()[0], "executable": sys.executable, "platform": platform.platform(),
                "host": socket.gethostname(), "pid": os.getpid(), "argv": list(sys.argv),
                "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
+               "rocr_visible_devices": os.environ.get("ROCR_VISIBLE_DEVICES"),
+               "hip_visible_devices": os.environ.get("HIP_VISIBLE_DEVICES"),
                "source_hash": os.environ.get("EXP_SOURCE_HASH")}
         torch = sys.modules.get("torch")
         if torch is not None:
             try:
+                hip_ver = getattr(getattr(torch, "version", None), "hip", None)
+                xpu_mod = getattr(torch, "xpu", None)
+                xpu_avail = bool(xpu_mod is not None and getattr(xpu_mod, "is_available", lambda: False)())
+                mps_avail = bool(getattr(getattr(torch, "backends", None), "mps", None)
+                                 and torch.backends.mps.is_available())
                 env["torch"] = {"version": torch.__version__, "cuda": torch.version.cuda,
+                                "hip": hip_ver, "rocm": bool(hip_ver),
                                 "cuda_available": torch.cuda.is_available(),
-                                "mps_available": bool(getattr(torch.backends, "mps", None)  # a Mac's GPU
-                                                      and torch.backends.mps.is_available()),
+                                "mps_available": mps_avail,
+                                "xpu_available": xpu_avail,
                                 "cudnn": torch.backends.cudnn.version() if torch.backends.cudnn.is_available() else None,
                                 "deterministic_algorithms": torch.are_deterministic_algorithms_enabled(),
                                 "cudnn_benchmark": bool(torch.backends.cudnn.benchmark),
                                 "float32_matmul_precision": torch.get_float32_matmul_precision()}
                 if torch.cuda.is_available():
                     env["torch"]["devices"] = [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]
+                elif xpu_avail and hasattr(xpu_mod, "device_count") and hasattr(xpu_mod, "get_device_name"):
+                    env["torch"]["devices"] = [xpu_mod.get_device_name(i) for i in range(xpu_mod.device_count())]
+                elif mps_avail:
+                    env["torch"]["devices"] = ["apple-mps"]
             except Exception as e:  # noqa: BLE001
                 env["torch_error"] = f"{type(e).__name__}: {e}"
+        mlx_core = sys.modules.get("mlx.core")
+        if mlx_core is not None:
+            try:
+                metal = getattr(mlx_core, "metal", None)
+                env["mlx"] = {
+                    "default_device": str(mlx_core.default_device()) if hasattr(mlx_core, "default_device") else None,
+                    "metal_available": bool(metal is not None and getattr(metal, "is_available", lambda: False)()),
+                }
+            except Exception as e:  # noqa: BLE001
+                env["mlx_error"] = f"{type(e).__name__}: {e}"
+        jax = sys.modules.get("jax")
+        if jax is not None:
+            try:
+                env["jax"] = {
+                    "version": getattr(jax, "__version__", None),
+                    "default_backend": jax.default_backend() if hasattr(jax, "default_backend") else None,
+                    "devices": [str(d) for d in jax.local_devices()] if hasattr(jax, "local_devices") else [],
+                }
+            except Exception as e:  # noqa: BLE001
+                env["jax_error"] = f"{type(e).__name__}: {e}"
         return env
 
 
 # ---------------------------------------------------------------------- framework adapters (verify in your env)
 
+def _resolve_healthy_ckpt_file(path):
+    """Return a concrete weight file path inside a checkpoint dir (or the file itself) for SHA-256 registration."""
+    p = Path(path)
+    if p.is_file():
+        return p
+    if p.is_dir():
+        for pat in ("model.safetensors", "adapter_model.safetensors", "pytorch_model.bin", "*.safetensors", "*.pt", "*.ckpt"):
+            found = sorted(p.glob(pat))
+            if found and found[0].is_file():
+                return found[0]
+    return None
+
+
 def hf_callback(rl):
-    """transformers.Trainer callback: logs train/eval metrics, records checkpoints, honours should_stop().
-    Set metric= to the Trainer's key, e.g. 'eval_accuracy' or 'eval_loss'."""
+    """transformers.Trainer callback: logs train/eval metrics (incl. grad_norm, lr, tokens_per_sec,
+    timing_split), records healthy checkpoint SHAs, and honours should_stop()."""
     from transformers import TrainerCallback  # type: ignore
 
     def nums(d):
-        return {k: v for k, v in (d or {}).items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+        out = {}
+        for k, v in (d or {}).items():
+            fv = _to_float(v)
+            if fv is not None:
+                out[k] = fv
+        if "learning_rate" in out and "lr" not in out:
+            out["lr"] = out["learning_rate"]
+        for tkey in ("train_tokens_per_second", "tokens_per_second"):
+            if tkey in out and "tokens_per_sec" not in out:
+                out["tokens_per_sec"] = out[tkey]
+        return out
 
     class RunLogCallback(TrainerCallback):
+        def __init__(self):
+            self._step_t0 = None
+            self._last_step_ms = None
+            self._last_grad_norm = None
+
         def on_train_begin(self, args, state, control, **kwargs):
             if getattr(state, "max_steps", 0):
                 rl.total_steps = state.max_steps
 
+        def on_step_begin(self, args, state, control, **kwargs):
+            self._step_t0 = time.perf_counter()
+
         def on_log(self, args, state, control, logs=None, **kwargs):
             vals = nums(logs)
+            if "grad_norm" in vals and math.isfinite(vals["grad_norm"]):
+                self._last_grad_norm = vals["grad_norm"]
+            if self._last_step_ms is not None and "timing_split" not in (logs or {}):
+                vals["timing_split"] = {"step_ms": round(self._last_step_ms, 4)}
             if vals:
                 rl.log_dict(state.global_step, vals, epoch=state.epoch)
 
@@ -833,8 +1166,17 @@ def hf_callback(rl):
                 metric = "eval_" + metric
             rl.checkpoint(path, step=state.global_step, value=getattr(state, "best_metric", None) if is_best else None,
                           is_best=is_best, metric=metric)
+            ckpt_file = _resolve_healthy_ckpt_file(path)
+            if ckpt_file is not None and not rl.nonfinite:
+                try:
+                    rl.record_healthy_checkpoint(ckpt_file, step=state.global_step, grad_norm=self._last_grad_norm)
+                except OSError:
+                    pass
 
         def on_step_end(self, args, state, control, **kwargs):
+            if self._step_t0 is not None:
+                self._last_step_ms = max(0.0, (time.perf_counter() - self._step_t0) * 1000.0)
+                self._step_t0 = None
             if rl.should_stop():
                 control.should_save = True
                 control.should_training_stop = True
@@ -843,32 +1185,53 @@ def hf_callback(rl):
 
 
 def lightning_callback(rl, every_n_steps=50):
-    """Lightning callback: logs callback_metrics, mirrors ModelCheckpoint paths (may lag one validation,
-    synced again at fit end) and requests a graceful stop when should_stop() is True."""
+    """Lightning callback: logs callback_metrics (incl. grad_norm, lr, tokens_per_sec, timing_split),
+    mirrors ModelCheckpoint paths + healthy checkpoint SHAs, and requests graceful stop on should_stop()."""
     try:
         from lightning.pytorch.callbacks import Callback  # type: ignore
     except ImportError:
         from pytorch_lightning.callbacks import Callback  # type: ignore
 
-    def metrics(trainer):
+    def metrics(trainer, step_ms=None):
         out = {}
         for k, v in dict(getattr(trainer, "callback_metrics", {}) or {}).items():
             fv = _to_float(v)
             if fv is not None:
                 out[k] = fv
+        if "lr" not in out:
+            try:
+                opts = getattr(trainer, "optimizers", None) or []
+                if opts and getattr(opts[0], "param_groups", None):
+                    lr_val = _to_float(opts[0].param_groups[0].get("lr"))
+                    if lr_val is not None and math.isfinite(lr_val):
+                        out["lr"] = lr_val
+            except Exception:  # noqa: BLE001
+                pass
+        if step_ms is not None and math.isfinite(step_ms):
+            out["timing_split"] = {"step_ms": round(step_ms, 4)}
         return out
 
-    def sync_ckpts(trainer):
+    def sync_ckpts(trainer, last_grad_norm=None):
         for cb in getattr(trainer, "checkpoint_callbacks", []) or []:
             best = getattr(cb, "best_model_path", "")
             if best:
                 rl.checkpoint(best, step=trainer.global_step, value=_to_float(getattr(cb, "best_model_score", None)),
                               is_best=True, metric=getattr(cb, "monitor", None))
+                ckpt_file = _resolve_healthy_ckpt_file(best)
+                if ckpt_file is not None and not rl.nonfinite:
+                    try:
+                        rl.record_healthy_checkpoint(ckpt_file, step=trainer.global_step, grad_norm=last_grad_norm)
+                    except OSError:
+                        pass
             last = getattr(cb, "last_model_path", "")
             if last:
                 rl.last_ckpt = {"path": last, "step": trainer.global_step, "ts": round(time.time(), 3)}
 
     class RunLogCallback(Callback):
+        def __init__(self):
+            self._batch_t0 = None
+            self._last_grad_norm = None
+
         def on_fit_start(self, trainer, pl_module):
             try:
                 est = trainer.estimated_stepping_batches
@@ -877,9 +1240,17 @@ def lightning_callback(rl, every_n_steps=50):
             except Exception:  # noqa: BLE001
                 pass
 
+        def on_train_batch_start(self, trainer, pl_module, batch, batch_idx):
+            self._batch_t0 = time.perf_counter()
+
         def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
+            step_ms = max(0.0, (time.perf_counter() - self._batch_t0) * 1000.0) if self._batch_t0 is not None else None
+            self._batch_t0 = None
             if trainer.global_step % max(1, every_n_steps) == 0:
-                rl.log_dict(trainer.global_step, metrics(trainer), epoch=trainer.current_epoch)
+                m = metrics(trainer, step_ms=step_ms)
+                if "grad_norm" in m and math.isfinite(m["grad_norm"]):
+                    self._last_grad_norm = m["grad_norm"]
+                rl.log_dict(trainer.global_step, m, epoch=trainer.current_epoch)
             if rl.should_stop():
                 trainer.should_stop = True
 
@@ -887,13 +1258,13 @@ def lightning_callback(rl, every_n_steps=50):
             if getattr(trainer, "sanity_checking", False):
                 return
             rl.log_dict(trainer.global_step, metrics(trainer), epoch=trainer.current_epoch)
-            sync_ckpts(trainer)
+            sync_ckpts(trainer, last_grad_norm=self._last_grad_norm)
 
         def on_train_epoch_start(self, trainer, pl_module):
-            sync_ckpts(trainer)
+            sync_ckpts(trainer, last_grad_norm=self._last_grad_norm)
 
         def on_fit_end(self, trainer, pl_module):
-            sync_ckpts(trainer)
+            sync_ckpts(trainer, last_grad_norm=self._last_grad_norm)
 
     return RunLogCallback()
 

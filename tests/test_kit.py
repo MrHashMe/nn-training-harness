@@ -865,7 +865,7 @@ def _main_body(tmp: Path):
     (side / ".claude").mkdir(parents=True)
     (side / "eval").mkdir()
     (side / ".claude/nn-training.json").write_text(json.dumps({"frozen_paths": ["eval/**"], "min_free_disk_gb": 0}))
-    big, keptf = side / "eval/val.bin", side / ".claude/state/frozen-hashes.json"
+    big, keptf = side / "eval/val.bin", side / ".claude/state/frozen-size-cache.json"
     with open(big, "wb") as f:
         f.seek((65 << 20) - 1)  # beyond the 64 MiB that every call reads
         f.write(b"\0")

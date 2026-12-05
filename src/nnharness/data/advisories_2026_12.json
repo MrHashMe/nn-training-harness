@@ -83,7 +83,7 @@
       "title": "PyTorch weights_only=True deserialization bypass",
       "summary": "PyTorch <2.10.0 permits bypassing torch.load(..., weights_only=True) safety guards on crafted checkpoints.",
       "fixed_in": "2.10.0",
-      "remediation": "Upgrade to torch>=2.10.0, prefer .safetensors, and run static `nn ckpt-audit` before loading checkpoints."
+      "remediation": "Upgrade to torch>=2.10.0, prefer .safetensors, and run static `nn audit-ckpt` before loading checkpoints."
     },
     {
       "id": "CVE-2025-32434",

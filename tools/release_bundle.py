@@ -7,14 +7,20 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
+import io
 import json
+import stat
 import sys
 import tarfile
 import time
 import zipfile
 from pathlib import Path
 from typing import List
+
+FIXED_MTIME = 0
+FIXED_ZIP_DATE = (2026, 1, 1, 0, 0, 0)
 
 KIT = Path(__file__).resolve().parents[1]
 SRC = KIT / "src"
@@ -75,7 +81,11 @@ def collect_files() -> List[Path]:
                         and not pos.startswith(".claude/state/")
                         and not pos.startswith("docs/upgrade/")):
                     out.append(f)
-    return sorted(set(out))
+    return sorted(set(out), key=lambda p: p.relative_to(KIT).as_posix())
+
+
+def _canonical_mode(path: Path, data: bytes) -> int:
+    return 0o755 if (path.suffix in (".sh", ".py") and data.startswith(b"#!")) else 0o644
 
 
 def build_bundle(out_dir: Path) -> dict:
@@ -83,15 +93,35 @@ def build_bundle(out_dir: Path) -> dict:
     stem = f"nn-training-harness-{VERSION}"
     files = collect_files()
 
+    # Reproducible .tar.gz (mtime=0 on gzip header + normalized TarInfo uid/gid/uname/gname/mtime/mode)
     tar_path = out_dir / f"{stem}.tar.gz"
-    with tarfile.open(tar_path, "w:gz") as tf:
-        for f in files:
-            tf.add(f, arcname=f"{stem}/{f.relative_to(KIT).as_posix()}")
+    with open(tar_path, "wb") as raw_f:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, mtime=FIXED_MTIME, compresslevel=9) as gz_f:
+            with tarfile.open(fileobj=gz_f, mode="w", format=tarfile.PAX_FORMAT) as tf:
+                for f in files:
+                    arc = f"{stem}/{f.relative_to(KIT).as_posix()}"
+                    data = f.read_bytes()
+                    ti = tarfile.TarInfo(name=arc)
+                    ti.size = len(data)
+                    ti.mtime = FIXED_MTIME
+                    ti.uid = 0
+                    ti.gid = 0
+                    ti.uname = ""
+                    ti.gname = ""
+                    ti.mode = _canonical_mode(f, data)
+                    tf.addfile(ti, io.BytesIO(data))
 
+    # Reproducible .zip (fixed ZipInfo date_time + normalized Unix external_attr)
     zip_path = out_dir / f"{stem}.zip"
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for f in files:
-            zf.write(f, arcname=f"{stem}/{f.relative_to(KIT).as_posix()}")
+            arc = f"{stem}/{f.relative_to(KIT).as_posix()}"
+            data = f.read_bytes()
+            zi = zipfile.ZipInfo(filename=arc, date_time=FIXED_ZIP_DATE)
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.create_system = 3
+            zi.external_attr = (stat.S_IFREG | _canonical_mode(f, data)) << 16
+            zf.writestr(zi, data)
 
     sums = []
     for art in (tar_path, zip_path):

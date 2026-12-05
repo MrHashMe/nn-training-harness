@@ -39,10 +39,12 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import List, Optional, Tuple
 
 KIT = Path(__file__).resolve().parent
 if (KIT / "src" / "nnharness").is_dir() and str(KIT / "src") not in sys.path:
@@ -64,14 +66,135 @@ AGY_HOOK_NAME = "nn-training-harness"
 GITIGNORE_MARK = "# nn-training harness"
 COPY_TREES = [".claude/skills/nn-training", ".claude/agents", ".claude/hooks"]
 MANIFEST = ".claude/nn-training.manifest.json"
-AGENTS = ("claude", "codex", "cursor")
-OPTIONAL_AGENTS = ("gemini", "agy")
-KNOWN_AGENTS = AGENTS + OPTIONAL_AGENTS
+AGENTS = ("claude", "codex", "cursor", "gemini", "agy")
+OPTIONAL_AGENTS = ()
+KNOWN_AGENTS = AGENTS
 KIT_HOOKS = ("nn_guard.py", "nn_session_status.py", "nn_posttool.py")
 LOCAL = ".claude/settings.local.json"
 POINTER =("The files of this skill live in `.claude/skills/nn-training/`. Read "
            "`.claude/skills/nn-training/SKILL.md` now and follow it; the `references/` and `scripts/` paths it "
            "names are relative to that folder.\n")
+
+
+def _is_reparse_or_symlink(path: Path) -> bool:
+    """Return True if `path` is a POSIX symlink or Windows reparse point (junction/symlink)."""
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    return bool(getattr(st, "st_file_attributes", 0) & 0x400)
+
+
+def _path_within(base_real: Path, cand_real: Path) -> bool:
+    """Return True iff `cand_real` is equal to or strictly inside `base_real`."""
+    try:
+        cand_real.relative_to(base_real)
+        return True
+    except ValueError:
+        return False
+
+
+def _safe_target_path(target_real: Path, rel: str) -> Optional[Path]:
+    """Validate a manifest-relative path strictly inside `target_real`, rejecting traversal,
+    absolute paths, NUL bytes, symlinks, and Windows reparse points/junctions."""
+    if not isinstance(rel, str) or not rel or "\x00" in rel:
+        return None
+    norm = rel.replace("\\", "/")
+    if norm.startswith("/") or re.match(r"^[A-Za-z]:", norm) or Path(rel).is_absolute():
+        return None
+    parts = norm.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return None
+    cur = target_real
+    for part in parts:
+        cur = cur / part
+        if _is_reparse_or_symlink(cur):
+            return None
+    try:
+        resolved = Path(os.path.realpath(cur))
+    except OSError:
+        return None
+    if not _path_within(target_real, resolved) or resolved == target_real:
+        return None
+    return cur
+
+
+def _check_write_containment(base_real: Path, path: Path) -> Path:
+    """Verify `path` and every existing ancestor stay inside `base_real` (blocks symlink/junction escapes)."""
+    try:
+        rel_parts = path.relative_to(base_real).parts
+    except ValueError:
+        try:
+            rel_parts = Path(os.path.abspath(str(path))).relative_to(base_real).parts
+        except ValueError:
+            raise ValueError(f"refusing path outside target {base_real}: {path}")
+    if any(p == ".." for p in rel_parts):
+        raise ValueError(f"refusing path traversal outside target {base_real}: {path}")
+    # Check every ancestor directory for symlink/junction escapes outside base_real
+    cur = base_real
+    for part in rel_parts[:-1]:
+        cur = cur / part
+        if _is_reparse_or_symlink(cur):
+            anc_real = Path(os.path.realpath(cur))
+            if not _path_within(base_real, anc_real):
+                raise ValueError(f"refusing symlink/junction directory escaping target {base_real}: {cur}")
+    parent_real = Path(os.path.realpath(path.parent))
+    if not _path_within(base_real, parent_real):
+        raise ValueError(f"refusing parent directory outside target {base_real}: {path}")
+    real = Path(os.path.realpath(path))
+    if not _path_within(base_real, real):
+        raise ValueError(f"refusing symlink/junction target escaping {base_real}: {path} -> {real}")
+    return real
+
+
+def detect_agents(target: Path) -> Tuple[List[str], List[str]]:
+    """Auto-detect installed agent CLIs and existing agent config folders in `target`."""
+    detected: List[str] = []
+    reasons: List[str] = []
+    checks = (
+        ("claude", ("claude",), (target / ".claude" / "settings.json", target / "CLAUDE.md")),
+        ("codex", ("codex",), (target / ".codex",)),
+        ("cursor", ("cursor", "cursor-agent"), (target / ".cursor",)),
+        ("gemini", ("gemini",), (target / ".gemini", target / "GEMINI.md")),
+        ("agy", ("agy",), (target / ".agents",)),
+    )
+    for name, bins, markers in checks:
+        found_bin = next((b for b in bins if shutil.which(b)), None)
+        found_dir = next((m.relative_to(target).as_posix() for m in markers if m.exists()), None)
+        if found_bin or found_dir:
+            detected.append(name)
+            via = [x for x in (f"CLI `{found_bin}`" if found_bin else None,
+                               f"project `{found_dir}`" if found_dir else None) if x]
+            reasons.append(f"{name} ({', '.join(via)})")
+    if not detected:
+        return ["claude"], ["claude (default fallback; no agent CLI or config dir detected)"]
+    return detected, reasons
+
+
+def _resolve_auto_sandbox() -> Tuple[str, str]:
+    """Select the strongest available OS sandbox for `--sandbox auto` without assuming Docker is present."""
+    has_container = bool(shutil.which("docker") or shutil.which("podman"))
+    if os.name == "nt":
+        if has_container:
+            return "container", "Docker/Podman detected on Windows; configuring container air-gap verifier"
+        return "winjob", (
+            "no docker/podman found on PATH; falling back to Win32 Job Object containment (Protection Level 2). "
+            "Install Docker/Podman or run inside WSL2 + bubblewrap for Level 3/4 OS isolation"
+        )
+    if sys.platform == "darwin" and shutil.which("sandbox-exec"):
+        return "native", "macOS Seatbelt (sandbox-exec) detected; configuring native sandbox"
+    if shutil.which("bwrap"):
+        return "native", "Linux bubblewrap (bwrap) detected; configuring native sandbox"
+    if has_container:
+        return "container", "no bwrap found; Docker/Podman detected, configuring container air-gap verifier"
+    return "none", (
+        "no bwrap, sandbox-exec, docker, or podman found on PATH; running without OS sandbox (Protection Level 2). "
+        "Install bubblewrap (bwrap) or Docker/Podman for Level 3/4 isolation"
+    )
 
 
 def sha(data: bytes) -> str:
@@ -131,6 +254,7 @@ def check_python(py: str):
 class Plan:
     def __init__(self, target: Path, dry: bool, old_manifest: dict):
         self.target, self.dry = target, dry
+        self.target_real = Path(os.path.realpath(target))
         stamp, n = f"nn-training-{time.strftime('%Y%m%d-%H%M%S')}", 1
         self.backup_dir = target / ".claude" / "backups" / stamp
         while self.backup_dir.exists():
@@ -146,34 +270,47 @@ class Plan:
         self.files = {}      # what this install owns: relative path -> hash of what it wrote
         self.replaced = []   # kit files that were not as any install left them
 
-    def rel(self, path: Path) -> str:
-        """The path below the target. A file elsewhere (--worktrees) gets a name of its own in the backup."""
+    def rel(self, path: Path, *, allow_outside: bool = False) -> str:
+        """The path below the target. Outside paths are refused unless `allow_outside=True` (--worktrees)."""
+        if not allow_outside:
+            _check_write_containment(self.target_real, path)
+            rel_p = path.relative_to(self.target)
+            if any(p == ".." for p in rel_p.parts):
+                raise ValueError(f"refusing path traversal outside target {self.target}: {path}")
+            return rel_p.as_posix()
         try:
-            return path.relative_to(self.target).as_posix()
+            rel_p = path.relative_to(self.target)
+            if not any(p == ".." for p in rel_p.parts):
+                return rel_p.as_posix()
         except ValueError:
-            return "outside-target/" + re.sub(r"[^\w.-]+", "_", path.as_posix()).strip("_")
+            pass
+        return "worktree-backups/" + re.sub(r"[^\w.-]+", "_", path.as_posix()).strip("_")
 
     def note(self, kind, path, detail=""):
         if isinstance(path, Path):  # a file elsewhere is shown by its full path
             path = os.path.relpath(path, self.target) if self.target in (path, *path.parents) else str(path)
         self.log.append((kind, path, detail))
 
-    def backup(self, path: Path):
+    def backup(self, path: Path, *, allow_outside: bool = False):
         if self.dry or not path.exists():
             return
-        dest = self.backup_dir / self.rel(path)
+        _check_write_containment(self.target_real, self.backup_dir)
+        dest = self.backup_dir / self.rel(path, allow_outside=allow_outside)
+        _check_write_containment(self.target_real, dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, dest)
         self.backed_up += 1
 
-    def put(self, path: Path, data, kind="update", owned=False):
+    def put(self, path: Path, data, kind="update", owned=False, *, allow_outside: bool = False):
         """Write one file (bytes, or text that keeps the file's CRLF if it has any). `owned` marks a file that is
         the kit's alone: it goes into the manifest, and a copy that no install wrote is reported when replaced."""
+        if not allow_outside:
+            _check_write_containment(self.target_real, path)
         old = path.read_bytes() if path.exists() else None
         if isinstance(data, str):
             data = data.replace("\r\n", "\n")
             data = (data.replace("\n", "\r\n") if old and b"\r\n" in old else data).encode("utf-8")
-        rel = self.rel(path)
+        rel = self.rel(path, allow_outside=allow_outside)
         if owned:
             self.files[rel] = sha(data)
         if old is not None and sha(old) == sha(data):
@@ -190,12 +327,12 @@ class Plan:
                   if kind == "replace" else "")
         if self.dry:
             return
-        self.backup(path)
+        self.backup(path, allow_outside=allow_outside)
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.write(path, data)
+        self.write(path, data, base=None if allow_outside else self.target_real)
 
     @staticmethod
-    def write(path: Path, data: bytes):
+    def write(path: Path, data: bytes, *, base: Optional[Path] = None):
         """The file's new content whole or not at all: it is written to a file beside it, which then takes its name.
         An install that is cut off in the middle of a file (a full disk, the process ended, the power gone) leaves
         that file as it was. (Was until 3 December 2026: written in place, where a write that was cut off left a
@@ -216,7 +353,7 @@ class Plan:
         shortcut: an install that is killed outright before the file beside it has taken the old file's place
         leaves that one, `.<name>.<process id>.tmp`, with the old file whole, and nothing clears it. Upgrade when
         such files are seen: the next install clears those whose process is gone."""
-        real = Path(os.path.realpath(path))
+        real = _check_write_containment(base, path) if base is not None else Path(os.path.realpath(path))
         try:
             old = os.stat(real)
         except OSError:
@@ -258,10 +395,12 @@ class Plan:
                     tmp.unlink()
         real.write_bytes(data)
 
-    def remove(self, path: Path, detail=""):
+    def remove(self, path: Path, detail="", *, allow_outside: bool = False):
+        if not allow_outside:
+            _check_write_containment(self.target_real, path)
         self.note("remove", path, detail)
         if not self.dry:
-            self.backup(path)
+            self.backup(path, allow_outside=allow_outside)
             path.unlink()
 
 
@@ -533,7 +672,7 @@ def guard_elsewhere(plan: Plan, frag: dict, py: str, every: bool):
     def put(path, data, kind, lost):  # a file outside the target that cannot be written does not end the install
         n = len(plan.log)
         try:
-            plan.put(path, data, kind=kind)
+            plan.put(path, data, kind=kind, allow_outside=True)
             return True
         except OSError as e:
             del plan.log[n:]
@@ -639,24 +778,35 @@ def ensure_gitignore(plan: Plan, runs_dir: str):
     plan.put(path, text + add, kind="append")
 
 
-def local_mcp_entry(py: str, *, include_type: bool = True) -> dict:
+def local_mcp_entry(py: str, *, include_type: bool = True, target: Optional[Path] = None) -> dict:
     """Strictly read-only stdio MCP server entry (`nn mcp` via vendored `expctl.py mcp`)."""
+    if target is not None:
+        t_pos = Path(target).resolve().as_posix()
+        args = [f"{t_pos}/.claude/skills/nn-training/scripts/expctl.py", "--root", t_pos, "mcp"]
+    else:
+        args = [".claude/skills/nn-training/scripts/expctl.py", "mcp"]
     entry = {
         "command": py.replace("\\", "/"),
-        "args": [".claude/skills/nn-training/scripts/expctl.py", "mcp"],
+        "args": args,
     }
     if include_type:
         entry = dict(type="stdio", **entry)
     return entry
 
 
-def codex_mcp_toml_block(py: str) -> str:
+def codex_mcp_toml_block(py: str, *, target: Optional[Path] = None) -> str:
     cmd_q = json.dumps(py.replace("\\", "/"))
+    if target is not None:
+        t_pos = Path(target).resolve().as_posix()
+        args_list = [f"{t_pos}/.claude/skills/nn-training/scripts/expctl.py", "--root", t_pos, "mcp"]
+    else:
+        args_list = [".claude/skills/nn-training/scripts/expctl.py", "mcp"]
+    args_q = json.dumps(args_list)
     return (
         f"{MCP_TOML_BEGIN}\n"
         "[mcp_servers.nn_training]\n"
         f"command = {cmd_q}\n"
-        'args = [".claude/skills/nn-training/scripts/expctl.py", "mcp"]\n'
+        f"args = {args_q}\n"
         f"{MCP_TOML_END}"
     )
 
@@ -698,19 +848,32 @@ def install(plan: Plan, a, agents, py: str, old: dict):
                 data = localize(data.decode("utf-8"), py)
             plan.put(target / src.relative_to(KIT), data, owned=True)
 
-    # Vendor pure-stdlib nnharness package (+ static WebUI assets + offline advisory data, excluding _kit_data) into .claude/nnharness/
+    # Install a durable copy of KICKOFF_PROMPT.md inside the project so wheel/uvx installs never reference ephemeral cache paths
+    kickoff_src = KIT / "KICKOFF_PROMPT.md"
+    if kickoff_src.is_file():
+        plan.put(
+            target / ".claude" / "skills" / "nn-training" / "KICKOFF_PROMPT.md",
+            localize(kickoff_src.read_text(encoding="utf-8"), py),
+            owned=True,
+        )
+
+    # Vendor pure-stdlib nnharness package recursively (incl. subpackages, static WebUI assets & offline advisory data;
+    # excludes _kit_data always and excludes maintainer-only radar/ subpackage unless --with-radar is passed)
     pkg_src = KIT / "src" / "nnharness"
     if not pkg_src.is_dir():
         import nnharness as _nnh
         pkg_src = Path(_nnh.__file__).resolve().parent
+    include_radar = bool(getattr(a, "with_radar", False))
     if pkg_src.is_dir():
-        for src in sorted(p for p in pkg_src.glob("*.py") if p.is_file()):
-            plan.put(target / ".claude" / "nnharness" / src.name, src.read_bytes(), owned=True)
-        for sub_name in ("static", "data"):
-            sub_src = pkg_src / sub_name
-            if sub_src.is_dir():
-                for src in sorted(p for p in sub_src.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
-                    plan.put(target / ".claude" / "nnharness" / src.relative_to(pkg_src), src.read_bytes(), owned=True)
+        for src in sorted(p for p in pkg_src.rglob("*") if p.is_file()):
+            rel_p = src.relative_to(pkg_src)
+            parts = rel_p.parts
+            if "__pycache__" in parts or "_kit_data" in parts or src.suffix in (".pyc", ".pyo"):
+                continue
+            if parts and parts[0] == "radar" and not include_radar:
+                continue
+            if src.suffix == ".py" or (parts and parts[0] in ("static", "data")) or src.name == "py.typed":
+                plan.put(target / ".claude" / "nnharness" / rel_p, src.read_bytes(), owned=True)
 
     cfg_path = target / ".claude" / "nn-training.json"
     default_cfg = json.loads((KIT / ".claude" / "nn-training.json").read_text(encoding="utf-8"))
@@ -743,13 +906,16 @@ def install(plan: Plan, a, agents, py: str, old: dict):
 
     sb_mode = getattr(a, "sandbox", None)
     if sb_mode == "auto":
-        sb_mode = "container" if os.name == "nt" else "native"
+        sb_mode, sb_why = _resolve_auto_sandbox()
+        plan.note("note", cfg_path, f"sandbox auto -> {sb_mode}: {sb_why}")
     if sb_mode == "container":
         cfg["sandbox"] = {"mode": "container", "profile": ".claude/sandbox/Dockerfile.verifier"}
         for rel, body in generate_airgap_files().items():
             plan.put(target / rel, body, owned=True)
     elif sb_mode == "native":
         cfg["sandbox"] = {"mode": "native"}
+    elif sb_mode in ("winjob", "none"):
+        cfg["sandbox"] = {"mode": sb_mode}
     plan.put(cfg_path, dump(cfg), kind="add-missing-keys")
 
     frag = json.loads((KIT / "settings.fragment.json").read_text(encoding="utf-8"))
@@ -797,7 +963,7 @@ def install(plan: Plan, a, agents, py: str, old: dict):
             merge_hooks(merged, gemini_hooks(py), notes)
         if a.mcp:
             servers = merged.setdefault("mcpServers", {})
-            g_mcp = local_mcp_entry(py, include_type=False)
+            g_mcp = local_mcp_entry(py, include_type=False, target=target)
             if servers.get(LOCAL_MCP_KEY) != g_mcp:
                 servers[LOCAL_MCP_KEY] = g_mcp
                 notes.append(f"added MCP server: {LOCAL_MCP_KEY} (strictly read-only local stdio)")
@@ -820,8 +986,8 @@ def install(plan: Plan, a, agents, py: str, old: dict):
     port_agents(plan, agents, py)
 
     mcp = json.loads((KIT / "mcp.json").read_text(encoding="utf-8")).get("mcpServers", {})
-    local_mcp_stdio = local_mcp_entry(py, include_type=True)
-    local_mcp_plain = local_mcp_entry(py, include_type=False)
+    local_mcp_stdio = local_mcp_entry(py, include_type=True, target=target)
+    local_mcp_plain = local_mcp_entry(py, include_type=False, target=target)
     for name, mp, entry_val in (
         ("claude", target / ".mcp.json", local_mcp_stdio),
         ("cursor", target / ".cursor" / "mcp.json", local_mcp_stdio),
@@ -842,7 +1008,7 @@ def install(plan: Plan, a, agents, py: str, old: dict):
     if a.mcp and "codex" in agents:
         cp = target / ".codex" / "config.toml"
         cur_toml = cp.read_text(encoding="utf-8") if cp.exists() else ""
-        blk = codex_mcp_toml_block(py)
+        blk = codex_mcp_toml_block(py, target=target)
         if MCP_TOML_BEGIN in cur_toml and MCP_TOML_END in cur_toml:
             pre, rest = cur_toml.split(MCP_TOML_BEGIN, 1)
             new_toml = pre + blk + rest.split(MCP_TOML_END, 1)[1]
@@ -872,8 +1038,11 @@ def install(plan: Plan, a, agents, py: str, old: dict):
     ensure_gitignore(plan, cfg.get("runs_dir") or a.runs_dir)
 
     for rel in sorted(set(plan.old_files) - set(plan.files)):  # installed earlier, no longer part of the kit
-        p = target / rel
-        if p.exists() and sha(p.read_bytes()) == plan.old_files[rel]:
+        p = _safe_target_path(plan.target_real, rel)
+        if p is None:
+            plan.note("warn", str(rel), "skipped unsafe manifest path outside target or via link")
+            continue
+        if p.is_file() and sha(p.read_bytes()) == plan.old_files[rel]:
             plan.remove(p, "no longer part of the kit")
         elif p.exists():
             plan.note("keep", p, "no longer part of the kit, but edited after install: left in place")
@@ -900,7 +1069,9 @@ def uninstall(plan: Plan, old: dict):
             if not data["hooks"]:
                 del data["hooks"]
             try:
-                plan.put(sp, dump(data), kind="strip") if data else plan.remove(sp, "held only the kit's entry")
+                plan.put(sp, dump(data), kind="strip", allow_outside=True) if data else plan.remove(
+                    sp, "held only the kit's entry", allow_outside=True
+                )
             except OSError as e:
                 sys.exit(f"install: {sp} could not be changed ({e.strerror}), so the kit stays where it is: its guard "
                          "entry in that file would block every tool call there once the kit's files are gone. Make "
@@ -931,9 +1102,14 @@ def uninstall(plan: Plan, old: dict):
                 plan.remove(p, "held only the kit's hooks")
             else:
                 plan.put(p, dump(data), kind="strip")
+    safe_manifest_paths: List[Path] = []
     for rel, digest in sorted((old.get("files") or {}).items()):
-        p = target / rel
-        if p.exists() and sha(p.read_bytes()) == digest:
+        p = _safe_target_path(plan.target_real, rel)
+        if p is None:
+            plan.note("warn", str(rel), "skipped unsafe manifest path outside target or via link")
+            continue
+        safe_manifest_paths.append(p)
+        if p.is_file() and sha(p.read_bytes()) == digest:
             plan.remove(p)
         elif p.exists():
             plan.note("keep", p, "edited after install: left in place")
@@ -949,44 +1125,77 @@ def uninstall(plan: Plan, old: dict):
     strip_codex_mcp_block(plan, target / ".codex" / "config.toml")
     plan.remove(target / MANIFEST)
     if not plan.dry:  # bytecode caches of the removed scripts, then the folders that are empty now
-        cleanup_dirs = {(target / rel).parent for rel in old.get("files") or {}} | {
-            target / ".agent",
-            target / ".agent" / "rules",
-            target / ".agents",
-            target / ".agents" / "rules",
-            target / ".agents" / "skills" / "nn-training",
-            target / ".gemini",
-            target / ".claude" / "nnharness" / "static",
-            target / ".claude" / "nnharness" / "data",
-        }
-        for d in sorted(cleanup_dirs, key=lambda p: -len(p.parts)):
-            if d.is_dir():
-                shutil.rmtree(d / "__pycache__", ignore_errors=True)
-            while d != target and d.is_dir() and not any(d.iterdir()):
-                d.rmdir()
-                d = d.parent
+        target_real = plan.target_real
+        raw_dirs = set()
+        for sp_item in safe_manifest_paths:
+            cur_d = sp_item.parent
+            while cur_d != target_real and target_real in cur_d.parents:
+                raw_dirs.add(cur_d)
+                cur_d = cur_d.parent
+        for extra_rel in (
+            ".agent", ".agent/rules", ".agents", ".agents/rules", ".agents/skills/nn-training",
+            ".gemini", ".claude/nnharness", ".claude/nnharness/static", ".claude/nnharness/data",
+        ):
+            cand = _safe_target_path(target_real, extra_rel)
+            if cand is not None:
+                raw_dirs.add(cand)
+        cleanup_dirs = []
+        for d in raw_dirs:
+            if _is_reparse_or_symlink(d):
+                continue
+            d_real = Path(os.path.realpath(d))
+            if d_real != target_real and target_real in d_real.parents:
+                cleanup_dirs.append(d)
+        for d in sorted(set(cleanup_dirs), key=lambda p: -len(p.parts)):
+            if d.is_dir() and not _is_reparse_or_symlink(d):
+                pyc_dir = d / "__pycache__"
+                if pyc_dir.is_dir() and not _is_reparse_or_symlink(pyc_dir):
+                    pyc_real = Path(os.path.realpath(pyc_dir))
+                    if target_real in pyc_real.parents:
+                        shutil.rmtree(pyc_dir, ignore_errors=True)
+            cur = d
+            while cur.is_dir() and not _is_reparse_or_symlink(cur):
+                cur_real = Path(os.path.realpath(cur))
+                if cur_real == target_real or target_real not in cur_real.parents:
+                    break
+                if any(cur.iterdir()):
+                    break
+                cur.rmdir()
+                cur = cur.parent
     plan.note("note", target, "kept: .claude/nn-training.json, the journal, run directories, backups, permission "
                               "rules and .gitignore lines. Delete them yourself if you want them gone.")
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Install, upgrade or remove the nn-training harness.")
+    ap = argparse.ArgumentParser(
+        prog=os.environ.get("NN_PROG") or None,
+        description="Install, upgrade or remove the nn-training harness.",
+    )
     ap.add_argument("--version", action="store_true", help="print harness version and kit commit, then exit")
     ap.add_argument("--target", help="project repository root")
     ap.add_argument("--agents",
-                    help="comma-separated: claude, codex, cursor, gemini, agy; 'all' expands to "
-                         "claude,codex,cursor (add gemini,agy explicitly, e.g. --agents all,gemini,agy)")
-    ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--uninstall", action="store_true")
-    ap.add_argument("--statusline", action="store_true")
-    ap.add_argument("--sandbox", choices=("native", "container", "auto"),
+                    help="comma-separated: claude, codex, cursor, gemini, agy; 'all' installs all 5; "
+                         "'auto' detects installed agent CLIs and existing project agent folders")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="preview all planned file writes, merges, and removals without modifying disk")
+    ap.add_argument("--uninstall", action="store_true",
+                    help="remove kit-owned files, hooks, instruction blocks, and MCP entries recorded in the manifest")
+    ap.add_argument("--statusline", action="store_true",
+                    help="configure the Claude Code status line showing live training progress")
+    ap.add_argument("--sandbox", choices=("native", "container", "auto", "none"),
                     help="configure OS sandbox: native (Claude Code denyRead/denyWrite on POSIX/WSL2), "
-                         "container (opt-in Docker/Podman air-gap verifier), or auto")
-    ap.add_argument("--mcp", action="store_true")
+                         "container (opt-in Docker/Podman air-gap verifier), auto (probes installed runtimes), or none")
+    ap.add_argument("--mcp", action="store_true",
+                    help="register the strictly read-only local nn-training stdio MCP server (with explicit --root)")
     ap.add_argument("--no-mcp", action="store_true", help=argparse.SUPPRESS)  # the default now; kept for old commands
-    ap.add_argument("--runs-dir", default="runs")
-    ap.add_argument("--python-cmd")
-    ap.add_argument("--worktrees", action="store_true")
+    ap.add_argument("--runs-dir", default="runs",
+                    help="run artifact directory configured on first install (default: runs)")
+    ap.add_argument("--python-cmd",
+                    help="Python 3.8+ interpreter written into hook and skill commands (auto-detected if omitted)")
+    ap.add_argument("--worktrees", action="store_true",
+                    help="register the Claude Code guard hook in the repository's other git worktrees")
+    ap.add_argument("--with-radar", action="store_true",
+                    help="also vendor the maintainer-only nnharness.radar subpackage (off by default)")
     a = ap.parse_args()
     if a.version:
         c = kit_commit(KIT)
@@ -1001,33 +1210,43 @@ def main():
         sys.exit("install: target is the kit itself; pass your project root")
     old = load_json(target / MANIFEST)
     plan = Plan(target, a.dry_run, old)
+    auto_agent_notes: List[str] = []
     if a.uninstall:
         def run(p):
             uninstall(p, old)
     else:
         raw_agents = [x.strip() for x in (a.agents or ",".join(old.get("agents") or ["claude"])).split(",") if x.strip()]
-        expanded_raw = []
+        expanded_raw: List[str] = []
         for tok in raw_agents:
             if tok == "all":
-                expanded_raw.extend(AGENTS)
+                expanded_raw.extend(KNOWN_AGENTS)
+            elif tok == "auto":
+                det, reasons = detect_agents(target)
+                expanded_raw.extend(det)
+                auto_agent_notes.extend(reasons)
             else:
                 expanded_raw.append(tok)
         unknown_agents = [x for x in expanded_raw if x not in KNOWN_AGENTS]
         agents = [x for x in KNOWN_AGENTS if x in expanded_raw]
         if not agents or unknown_agents:
-            sys.exit(f"install: --agents takes {', '.join(KNOWN_AGENTS)} or all")
+            sys.exit(f"install: --agents takes {', '.join(KNOWN_AGENTS)}, all, or auto")
         py = a.python_cmd or old.get("python") or load_json(target / ".claude/nn-training.json").get("python") \
             or legacy_python(target) or ("python" if os.name == "nt" else "python3")
         check_python(py)
 
         def run(p):
             install(p, a, agents, py, old)
-    if not a.dry_run:
-        run(Plan(target, True, old))  # once without writing: a file that stops the installer stops it before any change
-    run(plan)
+    try:
+        if not a.dry_run:
+            run(Plan(target, True, old))  # once without writing: a file that stops the installer stops it before any change
+        run(plan)
+    except ValueError as e:
+        sys.exit(f"install: {e}; nothing was changed.")
 
     width = max(len(k) for k, _, _ in plan.log) if plan.log else 6
     print(("DRY RUN - nothing written\n" if a.dry_run else "") + f"Target: {target}")
+    if auto_agent_notes:
+        print(f"Auto-detected agents: {', '.join(auto_agent_notes)}")
     for kind, rel, detail in plan.log:
         if kind != "same":
             print(f"  {kind:<{width}}  {rel}" + (f"  - {detail}" if detail else ""))
@@ -1046,12 +1265,18 @@ def main():
                 rv.chmod(rv.stat().st_mode | 0o111)
             except OSError:
                 pass
-        kickoff = (KIT / "KICKOFF_PROMPT.md").as_posix()
+        kit_parts = {p.lower() for p in KIT.parts}
+        is_ephemeral_kit = bool(kit_parts & {"_kit_data", "site-packages", "dist-packages", ".cache", "temp", "tmp"})
+        durable_kickoff = ".claude/skills/nn-training/KICKOFF_PROMPT.md"
         pinfo = detect_protection_level(target)
         print(f"\n{protection_banner(pinfo)}")
+        if is_ephemeral_kit:
+            kick_hint = f"`{durable_kickoff}` (or run `nn kickoff`; fill in the Project card first)"
+        else:
+            kickoff = (KIT / "KICKOFF_PROMPT.md").as_posix()
+            kick_hint = f"`{durable_kickoff}` (or kit copy `{kickoff}` — it stays in the kit folder; fill in the Project card first)"
         print(f"Installed nn-training-harness v{VERSION} for: {', '.join(agents)} (interpreter: {py}). Next: restart the agent in this repository, "
-              f"run `{exe_text(py)} .claude/skills/nn-training/scripts/expctl.py selftest`, then paste "
-              f"`{kickoff}` (it stays in the kit folder; fill in the Project card first).")
+              f"run `{exe_text(py)} .claude/skills/nn-training/scripts/expctl.py selftest`, then paste {kick_hint}.")
     return 0
 
 

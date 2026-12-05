@@ -36,7 +36,21 @@ _SENSITIVE_MOUNT_PREFIXES = frozenset({
     "/private/etc", "/private/var/run", "/private/var/db",
 })
 _SENSITIVE_MOUNT_EXACT = _SENSITIVE_MOUNT_PREFIXES
-_SENSITIVE_MOUNT_SEGMENTS = frozenset({".ssh", ".aws", ".gnupg", ".kube", "docker.sock"})
+_SENSITIVE_MOUNT_SEGMENTS = frozenset({
+    ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".git-credentials",
+    ".netrc", ".pypirc", ".npmrc", "docker.sock", ".env",
+})
+_DOCKER_GPU_RE = re.compile(
+    r"^(?:all|none|[1-9][0-9]*|count=(?:all|[1-9][0-9]*)|device=(?:[0-9]+|GPU-[0-9A-Fa-f-]+)(?:,(?:[0-9]+|GPU-[0-9A-Fa-f-]+))*|[0-9]+(?:,[0-9]+)*)$",
+    re.IGNORECASE,
+)
+_CLOUD_GPU_RE = re.compile(r"^(?:all|none|[1-9][0-9]*|count=(?:all|[1-9][0-9]*)|[A-Za-z][A-Za-z0-9_.-]{0,31})$", re.IGNORECASE)
+_LABEL_KEY_RE = re.compile(r"^[A-Za-z0-9._/-]{1,128}$")
+
+
+def _has_control_chars(val: Any) -> bool:
+    s = str(val or "")
+    return any(ch in s for ch in ("\r", "\n", "\x00"))
 
 
 @dataclass
@@ -68,10 +82,16 @@ class SandboxSpec:
 
 
 def _is_sensitive_host_mount(host_path: str) -> Optional[str]:
-    """Return a reason if `host_path` targets root, /etc, /private/etc, ~/.ssh, ~/.aws, docker.sock, etc."""
+    """Return a reason if `host_path` targets root, /etc, /private/etc, ~/.ssh, ~/.aws, .env, docker.sock, etc."""
     raw = str(host_path or "").strip()
     if not raw or raw in ("/", "\\") or re.fullmatch(r"[A-Za-z]:[/\\]?", raw):
         return f"refusing root/empty host mount {raw!r}"
+    if _has_control_chars(raw):
+        return f"refusing control characters in host mount {raw!r}"
+    # Reject ':' in host_path except Windows drive-letter prefix (e.g. C:\data)
+    colon_check = raw[2:] if re.match(r"^[A-Za-z]:[/\\]", raw) else raw
+    if ":" in colon_check:
+        return f"refusing ':' in host mount path {raw!r}"
     candidates = [raw]
     raw_posix = raw.replace("\\", "/")
     if raw_posix.startswith("/"):
@@ -83,6 +103,7 @@ def _is_sensitive_host_mount(host_path: str) -> Optional[str]:
         if exp_posix.startswith("/"):
             candidates.append(posixpath.normpath(exp_posix))
         candidates.append(str(Path(expanded).resolve()))
+        candidates.append(os.path.realpath(expanded))
     except OSError:
         pass
     for cand in candidates:
@@ -98,9 +119,17 @@ def _is_sensitive_host_mount(host_path: str) -> Optional[str]:
         ):
             return f"refusing sensitive host mount {raw!r}"
         parts = [seg.lower() for seg in norm.split("/") if seg]
-        for seg in parts:
-            if seg in _SENSITIVE_MOUNT_SEGMENTS:
+        for idx, seg in enumerate(parts):
+            if (
+                seg in _SENSITIVE_MOUNT_SEGMENTS
+                or seg.startswith(".env.")
+                or seg.endswith(".env")
+                or "_ed25519" in seg
+                or "signing_key" in seg
+            ):
                 return f"refusing sensitive host mount {raw!r} (blocked path segment {seg!r})"
+            if seg == ".config" and idx + 1 < len(parts) and parts[idx + 1] == "gh":
+                return f"refusing sensitive host mount {raw!r} (blocked path segment '.config/gh')"
     return None
 
 
@@ -111,9 +140,9 @@ def validate_spec(spec: SandboxSpec) -> List[str]:
         errs.append(f"unsupported backend {spec.backend!r} (expected one of {', '.join(SUPPORTED_BACKENDS)})")
     if not spec.image or not _IMAGE_RE.fullmatch(spec.image):
         errs.append(f"invalid container image {spec.image!r}")
-    if not spec.command or not all(isinstance(c, str) and c != "" for c in spec.command):
+    if not spec.command or not all(isinstance(c, str) and c != "" and "\x00" not in c for c in spec.command):
         errs.append("command must be a non-empty list of non-empty strings")
-    if not spec.workdir.startswith("/") or ".." in Path(spec.workdir).parts:
+    if not spec.workdir.startswith("/") or ".." in Path(spec.workdir).parts or _has_control_chars(spec.workdir):
         errs.append(f"workdir must be a normalized absolute container path, got {spec.workdir!r}")
     if not (isinstance(spec.cpus, (int, float)) and not isinstance(spec.cpus, bool)
             and math.isfinite(spec.cpus) and spec.cpus > 0):
@@ -129,16 +158,35 @@ def validate_spec(spec: SandboxSpec) -> List[str]:
         errs.append(f"pids_limit must be an integer >= 16, got {spec.pids_limit!r}")
     if spec.user is not None and not _USER_RE.fullmatch(str(spec.user)):
         errs.append(f"invalid container user {spec.user!r}")
-    for k in spec.env:
+    if spec.gpus is not None:
+        g = str(spec.gpus).strip()
+        gpu_re = _DOCKER_GPU_RE if spec.backend == "docker" else _CLOUD_GPU_RE
+        if not g or ":" in g or _has_control_chars(g) or not gpu_re.fullmatch(g):
+            errs.append(f"invalid gpus specification {spec.gpus!r} for backend {spec.backend!r}")
+    for k, v in spec.env.items():
         if not _ENV_KEY_RE.fullmatch(str(k)):
             errs.append(f"invalid env key {k!r}")
+        if "\x00" in str(v):
+            errs.append(f"invalid NUL byte in env value for {k!r}")
+    for k, v in spec.labels.items():
+        ks, vs = str(k), str(v)
+        if not _LABEL_KEY_RE.fullmatch(ks) or ":" in ks or _has_control_chars(ks):
+            errs.append(f"invalid label key {k!r}")
+        if ":" in vs or _has_control_chars(vs):
+            errs.append(f"invalid label value for {k!r}: must not contain ':' or control characters")
     for m in spec.mounts:
         hp = str(m.host_path or "").strip()
         cp = str(m.container_path or "").strip()
         bad_host = _is_sensitive_host_mount(hp)
         if bad_host:
             errs.append(bad_host)
-        if not cp.startswith("/") or cp == "/" or ".." in cp.split("/"):
+        if (
+            not cp.startswith("/")
+            or cp == "/"
+            or ".." in cp.split("/")
+            or ":" in cp
+            or _has_control_chars(cp)
+        ):
             errs.append(f"invalid container mount path {cp!r}")
     return errs
 
@@ -174,8 +222,13 @@ def build_docker_command(spec: SandboxSpec, *, docker_exe: Any = "docker") -> Li
     cmd += [f"--cpus={spec.cpus:g}", f"--memory={spec.memory_mb}m"]
     if spec.gpus:
         g = str(spec.gpus).strip()
-        if g.lower() == "all":
+        gl = g.lower()
+        if gl == "none":
+            pass
+        elif gl == "all":
             cmd += ["--gpus", "all"]
+        elif gl.startswith(("count=", "device=")):
+            cmd += ["--gpus", g]
         elif g.isdigit():
             cmd += ["--gpus", g]
         else:

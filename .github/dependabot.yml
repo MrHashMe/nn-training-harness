@@ -4,9 +4,33 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 3
     commit-message:
       prefix: "ci(deps)"
     labels:
       - "dependencies"
       - "ci"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "pip"
+    directories:
+      - "/recipes/autokernel"
+      - "/recipes/autoresearch"
+      - "/recipes/cluster"
+      - "/recipes/flora-floodgates"
+      - "/recipes/gepa"
+      - "/recipes/harbor"
+      - "/recipes/pretrain"
+      - "/recipes/rlvr"
+      - "/recipes/tabular-ts"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: "chore(recipes-deps)"
+    labels:
+      - "dependencies"
+      - "recipes"
     open-pull-requests-limit: 5

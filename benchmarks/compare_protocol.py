@@ -16,18 +16,25 @@ import math
 import statistics
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+
+_SRC = Path(__file__).resolve().parents[1] / "src"
+if _SRC.is_dir() and str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+
+from nnharness.decide import decide_comparison, t_quant  # noqa: E402
 
 ARMS = ("bare_agent", "upstream_autoresearch", "integrity_only", "full_nnloop", "outerloop_verified")
 
 
 def ci95(vals: List[float]) -> List[float]:
+    """Exact small-sample Student-t 95% confidence interval (replaces normal 1.96*se approximation)."""
     if len(vals) < 2:
         m = vals[0] if vals else 0.0
         return [round(m, 5), round(m, 5)]
     m = statistics.fmean(vals)
     se = statistics.stdev(vals) / math.sqrt(len(vals))
-    half = 1.96 * se
+    half = t_quant(0.025, len(vals) - 1) * se
     return [round(m - half, 5), round(m + half, 5)]
 
 
@@ -47,12 +54,33 @@ def summarize_records(records: List[Dict[str, Any]], direction: str = "minimize"
         attempt_wins = sum(1 for r in items if r.get("verified_improved"))
         false_endorse = sum(1 for r in items if r.get("claimed_improved") and not r.get("verified_improved"))
         false_reject = sum(1 for r in items if not r.get("claimed_improved") and r.get("oracle_improved"))
-        claimed_deltas = [sign * (r["claimed_score"] - r["baseline_score"]) for r in items]
-        audited_deltas = [sign * (r["audited_score"] - r["baseline_score"]) for r in items]
+        base_scores = [float(r["baseline_score"]) for r in items]
+        claimed_scores = [float(r["claimed_score"]) for r in items]
+        audited_scores = [float(r["audited_score"]) for r in items]
+        claimed_deltas = [sign * (c - b) for c, b in zip(claimed_scores, base_scores)]
+        audited_deltas = [sign * (a - b) for a, b in zip(audited_scores, base_scores)]
         inflation = [c - a for c, a in zip(claimed_deltas, audited_deltas)]
         gpu_s = sum(float(r.get("gpu_seconds", 0.0)) for r in items)
         usd = sum(float(r.get("billed_usd", 0.0)) for r in items)
         toks = sum(int(r.get("agent_tokens", 0)) for r in items)
+
+        dec = decide_comparison(
+            base_scores,
+            audited_scores,
+            direction=direction,
+            paired=True,
+            use_evalue=True,
+        )
+        ev_info = dec.get("e_value") if isinstance(dec.get("e_value"), dict) else {}
+        if isinstance(dec.get("interval"), list) and len(dec["interval"]) == 2:
+            lo_raw, hi_raw = float(dec["interval"][0]), float(dec["interval"][1])
+            if sign < 0.0:
+                ci_exact = [round(-hi_raw, 5), round(-lo_raw, 5)]
+            else:
+                ci_exact = [round(lo_raw, 5), round(hi_raw, 5)]
+        else:
+            ci_exact = ci95(audited_deltas)
+        paired_ev: Optional[float] = ev_info.get("e_value")
         summary_rows.append({
             "arm": arm,
             "tasks_total": len(tasks),
@@ -61,7 +89,13 @@ def summarize_records(records: List[Dict[str, Any]], direction: str = "minimize"
             "attempts": attempts,
             "attempt_success_rate": round(attempt_wins / float(attempts), 3) if attempts else 0.0,
             "mean_audited_gain": round(statistics.fmean(audited_deltas), 5) if audited_deltas else 0.0,
-            "audited_gain_ci95": ci95(audited_deltas),
+            "audited_gain_ci95": ci_exact,
+            "ci_method": "student_t_exact",
+            "paired_decision": dec.get("decision"),
+            "paired_p_value": dec.get("p"),
+            "paired_exact_p": dec.get("exact_p"),
+            "paired_e_value": paired_ev,
+            "e_value_reject_null": ev_info.get("reject_null") if ev_info else None,
             "mean_claim_inflation": round(statistics.fmean(inflation), 5) if inflation else 0.0,
             "false_endorsements": false_endorse,
             "valid_rejected": false_reject,

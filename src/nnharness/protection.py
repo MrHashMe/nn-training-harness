@@ -275,7 +275,14 @@ def claude_sandbox_settings(cfg: Dict[str, Any]) -> Dict[str, Any]:
         ".env.*",
         "~/.ssh/**",
         "~/.aws/**",
+        "~/.kube/**",
+        "~/.docker/**",
+        "~/.gnupg/**",
+        "~/.config/gh/**",
         "~/.netrc",
+        "~/.git-credentials",
+        "~/.pypirc",
+        "~/.npmrc",
         "~/.cache/huggingface/token",
         "**/*_ed25519",
         "**/*_ed25519.key",
@@ -295,9 +302,8 @@ def claude_sandbox_settings(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
 DOCKERFILE_VERIFIER = """# Opt-in air-gapped verifier container for nn-training-harness (Protection Level 3/4)
 # Mount the candidate artifact directory read-only at /artifact and private labels read-only at /sealed.
-# Pin to an exact @sha256:<digest> from your trusted registry in production air-gapped CI:
-# e.g., FROM python:3.11.11-slim@sha256:<verified-digest>
-FROM python:3.11.11-slim
+# Base image is digest-pinned for reproducible air-gapped CI (OpenSSF Pinned-Dependencies):
+FROM python:3.11.11-slim@sha256:081075da77b2b55c23c088251026fb69a7b2bf92471e491ff5fd75c192fd38e5
 
 WORKDIR /verifier
 ENV PYTHONDONTWRITEBYTECODE=1 \\
@@ -360,6 +366,9 @@ def _sb_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
+sb_escape = _sb_escape
+
+
 def _sb_regex_escape(value: str) -> str:
     """Escape only double quotes for Apple SBPL raw regex literals `#"..."` (preserves `\\.` etc.)."""
     return value.replace('"', '\\"')
@@ -384,6 +393,9 @@ def _sb_path_variants(p: Path) -> List[str]:
             if priv not in out:
                 out.append(priv)
     return out
+
+
+sb_path_variants = _sb_path_variants
 
 
 def _strip_rel_prefix(path_str: str) -> str:
@@ -500,13 +512,20 @@ def generate_seatbelt_profile(
     lines.append(")")
     lines.append("")
 
-    # Protect harness state/guardrails, shared /tmp/nn-cache, & frozen files even when worktree overlaps root
+    # Protect harness state/guardrails, shared /tmp/nn-cache, & frozen files across BOTH `root` and `worktree`
     harness_write_denies: List[str] = [
         '    (subpath "/tmp/nn-cache")',
         '    (subpath "/private/tmp/nn-cache")',
     ]
     seen_hw = set(harness_write_denies)
-    root_variants = _sb_path_variants(root_p)
+    write_deny_bases: List[Path] = [root_p]
+    if worktree is not None and Path(worktree).resolve() != root_p.resolve():
+        write_deny_bases.append(Path(worktree))
+    write_deny_variants: List[str] = []
+    for base in write_deny_bases:
+        for v in _sb_path_variants(base):
+            if v not in write_deny_variants:
+                write_deny_variants.append(v)
     protected_dirs = (
         ".claude/hooks",
         ".claude/state",
@@ -523,7 +542,7 @@ def generate_seatbelt_profile(
         ".mcp.json",
         ".gemini/settings.json",
     )
-    for rv in root_variants:
+    for rv in write_deny_variants:
         for rel_d in protected_dirs:
             rule = f'    (subpath "{_sb_escape(rv.rstrip("/") + "/" + rel_d)}")'
             if rule not in seen_hw:
@@ -554,7 +573,7 @@ def generate_seatbelt_profile(
                     seen_hw.add(rule)
                     harness_write_denies.append(rule)
             continue
-        for rv in root_variants:
+        for rv in write_deny_variants:
             if fp_norm.endswith("/**") and not any(ch in fp_norm[:-3] for ch in "*?["):
                 target_s = rv.rstrip("/") + "/" + fp_norm[:-3].rstrip("/")
                 rule = f'    (subpath "{_sb_escape(target_s)}")'
@@ -690,7 +709,8 @@ def generate_seatbelt_profile(
                                 ere = _glob_to_sb_ere(v, tail_rel)
                                 _add_read_deny(f'    (regex #"{_sb_regex_escape(ere)}")')
 
-    # Always deny reading .env*, user credentials (~/.ssh, ~/.aws, ~/.netrc, HF token), and signing private keys
+    # Always deny reading .env*, user credentials (~/.ssh, ~/.aws, ~/.kube, ~/.docker, ~/.gnupg,
+    # ~/.config/gh, ~/.netrc, ~/.git-credentials, ~/.pypirc, ~/.npmrc, HF token), and signing keys
     for base in bases:
         for bv in _sb_path_variants(base):
             lit = f'    (literal "{_sb_escape(bv.rstrip("/") + "/.env")}")'
@@ -700,7 +720,14 @@ def generate_seatbelt_profile(
         for cred_rel, is_dir in (
             (".ssh", True),
             (".aws", True),
+            (".kube", True),
+            (".docker", True),
+            (".gnupg", True),
+            (".config/gh", True),
             (".netrc", False),
+            (".git-credentials", False),
+            (".pypirc", False),
+            (".npmrc", False),
             (".cache/huggingface/token", False),
         ):
             for hv in _sb_abs_variants(f"{home_dir}/{cred_rel}"):
@@ -710,7 +737,14 @@ def generate_seatbelt_profile(
         r'    (regex #".*/\.env(\.[^/]+)?$")',
         r'    (regex #".*/\.ssh(/.*)?$")',
         r'    (regex #".*/\.aws(/.*)?$")',
+        r'    (regex #".*/\.kube(/.*)?$")',
+        r'    (regex #".*/\.docker(/.*)?$")',
+        r'    (regex #".*/\.gnupg(/.*)?$")',
+        r'    (regex #".*/\.config/gh(/.*)?$")',
         r'    (regex #".*/\.netrc$")',
+        r'    (regex #".*/\.git-credentials$")',
+        r'    (regex #".*/\.pypirc$")',
+        r'    (regex #".*/\.npmrc$")',
         r'    (regex #".*/\.cache/huggingface/token$")',
         r'    (regex #".*/[^/]*_ed25519(\.key|\.pem)?$")',
         r'    (regex #".*/[^/]*signing(_|-)?key(\.key|\.pem)?$")',

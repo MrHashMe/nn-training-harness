@@ -210,21 +210,96 @@ def run_stdlib_fallback(steps: int, seed: int, run_dir: Path) -> Dict[str, Any]:
     return art
 
 
+def select_device(torch_mod: Any = None, force_device: Optional[str] = None) -> Any:
+    """Select best available PyTorch accelerator: cuda -> mps -> xpu -> cpu."""
+    if torch_mod is None:
+        import torch as torch_mod  # type: ignore
+    if force_device:
+        return torch_mod.device(force_device)
+    cuda = getattr(torch_mod, "cuda", None)
+    if cuda is not None and getattr(cuda, "is_available", lambda: False)():
+        return torch_mod.device("cuda")
+    backends = getattr(torch_mod, "backends", None)
+    mps = getattr(backends, "mps", None) if backends is not None else None
+    if mps is not None and getattr(mps, "is_available", lambda: False)():
+        return torch_mod.device("mps")
+    xpu = getattr(torch_mod, "xpu", None)
+    if xpu is not None and getattr(xpu, "is_available", lambda: False)():
+        return torch_mod.device("xpu")
+    return torch_mod.device("cpu")
+
+
+def _sync_device(torch_mod: Any, device: Any) -> None:
+    if device.type == "cuda":
+        torch_mod.cuda.synchronize()
+    elif device.type == "mps":
+        mps_mod = getattr(torch_mod, "mps", None)
+        if mps_mod is not None and hasattr(mps_mod, "synchronize"):
+            mps_mod.synchronize()
+    elif device.type == "xpu":
+        xpu_mod = getattr(torch_mod, "xpu", None)
+        if xpu_mod is not None and hasattr(xpu_mod, "synchronize"):
+            xpu_mod.synchronize()
+
+
+def _device_label(torch_mod: Any, device: Any) -> str:
+    if device.type == "cuda":
+        return str(torch_mod.cuda.get_device_name(0))
+    if device.type == "mps":
+        return "apple-mps"
+    if device.type == "xpu":
+        xpu_mod = getattr(torch_mod, "xpu", None)
+        if xpu_mod is not None and hasattr(xpu_mod, "get_device_name"):
+            try:
+                return str(xpu_mod.get_device_name(0))
+            except Exception:  # noqa: BLE001
+                pass
+        return "intel-xpu"
+    return "cpu"
+
+
+def _device_vram_gb(torch_mod: Any, device: Any) -> float:
+    if device.type == "cuda":
+        return round(torch_mod.cuda.max_memory_allocated() / 1e9, 4)
+    if device.type == "mps":
+        mps_mod = getattr(torch_mod, "mps", None)
+        if mps_mod is not None and hasattr(mps_mod, "current_allocated_memory"):
+            try:
+                return round(float(mps_mod.current_allocated_memory()) / 1e9, 4)
+            except Exception:  # noqa: BLE001
+                pass
+    if device.type == "xpu":
+        xpu_mod = getattr(torch_mod, "xpu", None)
+        if xpu_mod is not None and hasattr(xpu_mod, "max_memory_allocated"):
+            try:
+                return round(float(xpu_mod.max_memory_allocated()) / 1e9, 4)
+            except Exception:  # noqa: BLE001
+                pass
+    return 0.0
+
+
 def run_torch_smoke(steps: int, seed: int, run_dir: Path, force_device: Optional[str] = None) -> Dict[str, Any]:
-    """Real PyTorch (RTX 5090 CUDA or CPU) pretraining smoke with NorMuon+CWD, AdamW, WSD & preflight_check."""
+    """Real PyTorch (CUDA / Apple MPS / Intel XPU / CPU) pretraining smoke with NorMuon+CWD, AdamW, WSD & preflight_check."""
     import torch  # type: ignore
     import torch.nn as nn  # type: ignore
     import torch.nn.functional as F  # type: ignore
 
     t0 = time.perf_counter()
     torch.manual_seed(seed)
-    if force_device:
-        device = torch.device(force_device)
-    else:
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = select_device(torch, force_device=force_device)
     if device.type == "cuda":
         torch.cuda.manual_seed_all(seed)
         torch.cuda.reset_peak_memory_stats()
+    elif device.type == "mps":
+        mps_mod = getattr(torch, "mps", None)
+        if mps_mod is not None and hasattr(mps_mod, "manual_seed"):
+            mps_mod.manual_seed(seed)
+    elif device.type == "xpu":
+        xpu_mod = getattr(torch, "xpu", None)
+        if xpu_mod is not None and hasattr(xpu_mod, "manual_seed_all"):
+            xpu_mod.manual_seed_all(seed)
+        if xpu_mod is not None and hasattr(xpu_mod, "reset_peak_memory_stats"):
+            xpu_mod.reset_peak_memory_stats()
 
     def _newton_schulz_5(g: "torch.Tensor", ns_steps: int = 5) -> "torch.Tensor":
         a, b, c = 3.4445, -4.7750, 2.0315
@@ -394,7 +469,7 @@ def run_torch_smoke(steps: int, seed: int, run_dir: Path, force_device: Optional
     wsd_samples: List[Dict[str, Any]] = []
     train_s = 0.0
     total_tokens = 0
-    dev_name = torch.cuda.get_device_name(0) if device.type == "cuda" else "cpu"
+    dev_name = _device_label(torch, device)
 
     with RunLog(
         run_dir=run_dir,
@@ -426,8 +501,7 @@ def run_torch_smoke(steps: int, seed: int, run_dir: Path, force_device: Optional
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
-            if device.type == "cuda":
-                torch.cuda.synchronize()
+            _sync_device(torch, device)
             train_s += time.perf_counter() - t_step
             total_tokens += int(xb.numel())
             final_loss = float(loss.item())
@@ -437,7 +511,7 @@ def run_torch_smoke(steps: int, seed: int, run_dir: Path, force_device: Optional
                 rl.log(step, train_loss=round(final_loss, 6), lr_mult=round(mult, 4))
 
         val_bpb = round(_eval_val_bpb(), 6)
-        vram_gb = round(torch.cuda.max_memory_allocated() / 1e9, 4) if device.type == "cuda" else 0.0
+        vram_gb = _device_vram_gb(torch, device)
         wall_s = round(time.perf_counter() - t0, 4)
         toks_per_s = round(total_tokens / max(train_s, 1e-6), 1)
         rl.log(steps, val_bpb=val_bpb, train_loss=round(final_loss, 6), tokens_per_s=toks_per_s)
@@ -476,7 +550,7 @@ def run_torch_smoke(steps: int, seed: int, run_dir: Path, force_device: Optional
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="2026 SOTA Pretraining smoke trainer (NorMuon+CWD / AdamW + WSD + preflight).")
     ap.add_argument("--backend", choices=("auto", "torch", "stdlib"), default="auto")
-    ap.add_argument("--device", default=None, help="override PyTorch device (e.g. cuda or cpu)")
+    ap.add_argument("--device", default=None, help="override PyTorch device (e.g. cuda, mps, xpu, or cpu)")
     ap.add_argument("--steps", type=int, default=50)
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--output-dir", default=None, help="run artifact directory (defaults to $EXP_RUN_DIR or temp dir)")

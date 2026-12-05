@@ -104,12 +104,15 @@ OLD_KEYS = ("old_string", "old_str", "old_source", "Target", "TargetContent")  #
 
 
 class _LazyRegex:
-    """Defer heavy Bash/Git/PS regex compilation so Read/Edit/Write hook calls stay fast."""
-    __slots__ = ("_factory", "_compiled")
+    """Defer heavy Bash/Git/PS regex compilation so Read/Edit/Write hook calls stay fast.
+    Optional `need` tuple provides a sound C-level substring pre-gate on long strings (>512 chars)."""
+    __slots__ = ("_factory", "_compiled", "_need", "_icase")
 
-    def __init__(self, factory):
+    def __init__(self, factory, need=None, icase=False):
         self._factory = factory
         self._compiled = None
+        self._need = need
+        self._icase = icase
 
     def _get(self):
         c = self._compiled
@@ -117,6 +120,14 @@ class _LazyRegex:
             c = self._factory()
             self._compiled = c
         return c
+
+    def search(self, string, *args, **kwargs):
+        need = self._need
+        if need and not args and not kwargs and len(string) > 512:
+            hay = string.lower() if self._icase else string
+            if not any(tok in hay for tok in need):
+                return None
+        return self._get().search(string, *args, **kwargs)
 
     def __getattr__(self, name):
         return getattr(self._get(), name)
@@ -155,15 +166,25 @@ SAVES = re.compile(r"(?:" + _REDIRECT + r")\|?[ \t]*([^\s;&|<>()]*)|"
 # 2>/dev/null, >&2), or a further word, which is a file that the tee writes as well (tee >/dev/null f, tee <<< "{}" f).
 # Until 19 November 2026 the reading of a tee ended at its first redirection, and the files behind it passed unseen
 TEE_REST = re.compile(r"[ \t]+|\d*(?:<<<|<>|>\||&>>?|[<>]{1,2}&?)[ \t]*[^\s;&|<>()]*|([^\s;&|<>()]+)")
-KILL = re.compile(
+def _nn_flag_prefix(subcmd_pat: str) -> str:
+    """Linear O(N) optional CLI flag-prefix matcher (non-overlapping: value tokens never start with `-`)."""
+    return (
+        r"(?:(?:-[A-Za-z0-9]+|--[\w-]+)"
+        r"(?:=\S+|\s+(?!" + subcmd_pat + r")[^\s;&|-][^\s;&|]*)?\s+)*"
+    )
+
+
+KILL = _LazyRegex(lambda: re.compile(
     r"(?:^|[\s;&|(`])(?:sudo\s+)?(?:kill|pkill|killall|taskkill)\b|Stop-Process|"
     r"tmux\s+kill-(?:session|server|window|pane)|tmux\s+send-keys\b[^;&|]{0,200}?\bC-[cd]\b|"
     r"screen\s+[^;&|]{0,200}?-X\s+quit|nvidia-smi\s+[^;&|]{0,200}?(?:--gpu-reset|\s-r\b)|\bfuser\b[^;&|]{0,200}?\s-k\b|"
     r"systemctl\s+(?:stop|kill|restart)|docker\s+(?:stop|kill|rm)\b|podman\s+(?:stop|kill|rm)\b|\bscancel\b|"
     r"\bqdel\b|\bbkill\b|\bray\s+stop\b|expctl(?:\.py)?\s+stop\b|"
-    r"(?:^|[\s;&|(`])(?:[^\s;&|()]*[/\\])?(?:nn|nnharness)(?:\.exe)?\s+"
-    r"(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!stop\b)[^\s;&|]+)?\s+)*stop\b|"
-    r"\bnnharness\.cli\b[^;&|\n]{0,120}?\bstop\b", re.I)
+    r"(?:(?<=^)|(?<=[\s;&|(`/\\]))(?:nn|nnharness)(?:\.exe)?\s+"
+    + _nn_flag_prefix(r"stop\b") + r"stop\b|"
+    r"\bnnharness\.cli\b[^;&|\n]{0,120}?\bstop\b", re.I),
+    need=("kill", "stop", "tmux", "screen", "nvidia-smi", "fuser", "systemctl", "docker", "podman", "scancel", "qdel"),
+    icase=True)
 # git's own options, which stand between `git` and its subcommand: those with a value (which may hold a quoted
 # blank), then any other one (-P, --no-pager, --bare, --no-advice ...), so that none hides the subcommand
 _GV = r"(?:\"[^\"]*\"|'[^']*'|[^\s'\"])+"
@@ -256,31 +277,35 @@ PAID_COMPUTE = re.compile(
     r"\bhf\s+jobs\s+(?:run|uv\s+run|scheduled)\b|\bsky\s+(?:launch|jobs\s+launch)\b|\bmodal\s+(?:run|deploy)\b|"
     r"\brunpodctl\s+(?:create|start)\b|\bvastai\s+create\b|\bdstack\s+apply\b|"
     r"\bgcloud\s+compute\s+instances\s+create\b|\baws\s+ec2\s+run-instances\b|\baz\s+vm\s+create\b")
-_NN_CMD = r"(?:^|[\s;&|(`])(?:[^\s;&|()]*[/\\])?(?:nn|nnharness)(?:\.exe)?"
+_NN_CMD = r"(?:(?<=^)|(?<=[\s;&|(`/\\]))(?:nn|nnharness)(?:\.exe)?"
 LOOP_CTL = _LazyRegex(lambda: re.compile(
     r"\bnn(?:loop|remote)(?:\.py)?\b[^;&|]{0,300}?\b(?:start|resume|launch|stop)\b|"
-    + _NN_CMD + r"\s+(?:loop|remote)\b[^;&|]{0,300}?\b(?:start|resume|launch|stop)\b|"
-    r"\bnnharness\.cli\b[^;&|]{0,120}?\b(?:loop|remote)\b[^;&|]{0,200}?\b(?:start|resume|launch|stop)\b"))
+    + _NN_CMD + r"\s+" + _nn_flag_prefix(r"(?:loop|remote)\b") + r"(?:loop|remote)\b[^;&|]{0,300}?\b(?:start|resume|launch|stop)\b|"
+    r"\bnnharness\.cli\b[^;&|]{0,120}?\b(?:loop|remote)\b[^;&|]{0,200}?\b(?:start|resume|launch|stop)\b"),
+    need=("loop", "remote"))
 FINAL_CTL = _LazyRegex(lambda: re.compile(
     r"\bexpctl(?:\.py)?\b[^;&|]{0,300}?\bfinal-eval\b|"
-    + _NN_CMD + r"\s+(?:--?\S+\s+)*final-eval\b|"
-    r"\bnnharness\.cli\b[^;&|]{0,120}?\bfinal-eval\b"))
+    + _NN_CMD + r"\s+" + _nn_flag_prefix(r"final-eval\b") + r"final-eval\b|"
+    r"\bnnharness\.cli\b[^;&|]{0,120}?\bfinal-eval\b"),
+    need=("final-eval",))
 AUDIT_CTL = _LazyRegex(lambda: re.compile(
     r"\bexpctl(?:\.py)?\b[^;&|]{0,300}?\baudit-splits\b|"
-    + _NN_CMD + r"\s+(?:--?\S+\s+)*audit-splits\b|"
-    r"\bnnharness\.cli\b[^;&|]{0,120}?\baudit-splits\b"))
+    + _NN_CMD + r"\s+" + _nn_flag_prefix(r"audit-splits\b") + r"audit-splits\b|"
+    r"\bnnharness\.cli\b[^;&|]{0,120}?\baudit-splits\b"),
+    need=("audit-splits",))
 FREEZE_CTL = _LazyRegex(lambda: re.compile(
     r"\bexpctl(?:\.py)?\b[^;&|]{0,300}?\bfreeze\b|"
-    + _NN_CMD + r"\s+(?:--?\S+\s+)*freeze\b|"
+    + _NN_CMD + r"\s+" + _nn_flag_prefix(r"freeze\b") + r"freeze\b|"
     r"\bnnharness\.cli\b[^;&|]{0,120}?\bfreeze\b|"
     r"\bnnharness\.integrity\b[^;\n]{0,300}?\b(?:clear_tamper|freeze_state)\b|"
     r"\bfrom\s+nnharness(?:\.integrity)?\s+import\b[^;\n]{0,200}?\b(?:clear_tamper|freeze_state)\b|"
     r"\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\bintegrity\b.{0,300}?\b(?:clear_tamper|freeze_state)\b|"
     r"\b(?:clear_tamper|freeze_state)\s*\(",
-    re.S))
+    re.S),
+    need=("freeze", "clear_tamper"))
 FINALIZE_PR_CTL = _LazyRegex(lambda: re.compile(
     r"(?:"
-    + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!finalize\b)[^\s;&|]+)?\s+)*finalize\b"
+    + _NN_CMD + r"\s+" + _nn_flag_prefix(r"finalize\b") + r"finalize\b"
     r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\bfinalize\b"
     r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\bfinalize\b"
     r"|\bfinalize\.py\b"
@@ -289,18 +314,21 @@ FINALIZE_PR_CTL = _LazyRegex(lambda: re.compile(
     r"|\bnnharness\.finalize\b.{0,400}?(?:--create-pr\b|--push\b|\bcreate_pr\s*=\s*True\b)"
     r"|\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\bfinalize\b.{0,400}?(?:--create-pr\b|--push\b|\bcreate_pr\s*=\s*True\b)"
     r"|\bfinalize_campaign\s*\([^)\n]{0,400}?\bcreate_pr\s*=\s*True\b",
-    re.S))
+    re.S),
+    need=("--create-pr", "--push", "create_pr"))
 UI_CTL = _LazyRegex(lambda: re.compile(
     r"(?:"
-    + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!ui\b)[^\s;&|]+)?\s+)*ui\b"
+    + _NN_CMD + r"\s+" + _nn_flag_prefix(r"ui\b") + r"ui\b"
     r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\bui\b"
     r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\bui\b"
     r"|\bnnharness\.webui\b|\bwebui\.py\b"
-    r"|\bfrom\s+nnharness(?:\.webui)?\s+import\b[^;\n]{0,200}?\b(?:webui|create_server|serve)\b)"))
-UI_INTERACTIVE = _LazyRegex(lambda: re.compile(r"(?:--interactive\b|\binteractive\s*=\s*(?!False\b|None\b|0\b))"))
+    r"|\bfrom\s+nnharness(?:\.webui)?\s+import\b[^;\n]{0,200}?\b(?:webui|create_server|serve)\b)"),
+    need=("ui", "serve"))
+UI_INTERACTIVE = _LazyRegex(lambda: re.compile(r"(?:--interactive\b|\binteractive\s*=\s*(?!False\b|None\b|0\b))"),
+                            need=("interactive",))
 SIGN_CTL = _LazyRegex(lambda: re.compile(
     r"(?:"
-    + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!sign\b)[^\s;&|]+)?\s+)*sign\b"
+    + _NN_CMD + r"\s+" + _nn_flag_prefix(r"sign\b") + r"sign\b"
     r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\bsign\b"
     r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\bsign\b"
     r"|\b(?:from\s+nnharness\.(?:cli|_entrypoints)\s+import|import\s+nnharness\.(?:cli|_entrypoints)|import_module\s*\(\s*['\"]nnharness\.(?:cli|_entrypoints)['\"]\s*\))\b.{0,300}?(?:\bsign\b|--sign-key\b|\bsigning_main\b)"
@@ -317,10 +345,11 @@ SIGN_CTL = _LazyRegex(lambda: re.compile(
     r"|\bnnharness\.signing\b.{0,300}?\b(?:sign_file|generate_keypair|main)\s*\("
     r"|\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\bsigning\b.{0,300}?\b(?:sign|keygen|sign_file|generate_keypair|main)\b"
     r"|\b(?:sign_file|generate_keypair)\s*\(",
-    re.S))
+    re.S),
+    need=("sign", "keygen"))
 WAIVER_CTL = _LazyRegex(lambda: re.compile(
     r"(?:"
-    + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!audit-stack\b)[^\s;&|]+)?\s+)*audit-stack\b[^;&|\n]{0,200}?\bwaive\b"
+    + _NN_CMD + r"\s+" + _nn_flag_prefix(r"audit-stack\b") + r"audit-stack\b[^;&|\n]{0,200}?\bwaive\b"
     r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\baudit-stack\b[^;&|\n]{0,200}?\bwaive\b"
     r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\baudit-stack\b[^;&|\n]{0,200}?\bwaive\b"
     r"|\b(?:from\s+nnharness\.(?:cli|_entrypoints)\s+import|import\s+nnharness\.(?:cli|_entrypoints)|import_module\s*\(\s*['\"]nnharness\.(?:cli|_entrypoints)['\"]\s*\))\b.{0,300}?(?:\baudit-stack\b.{0,200}?\bwaive\b|\baudit_stack_main\b.{0,200}?\bwaive\b)"
@@ -331,7 +360,70 @@ WAIVER_CTL = _LazyRegex(lambda: re.compile(
     r")|(?:nnharness\.)?audit_stack\b.{0,300}?(?:\badd_waiver\s*\(|\bwaive\b)"
     r"|\bfrom\s+nnharness(?:\.audit_stack)?\s+import\b.{0,300}?(?:\badd_waiver\b|\bwaive\b)"
     r"|\badd_waiver\s*\(",
-    re.S))
+    re.S),
+    need=("waive",))
+RADAR_MUTATE = _LazyRegex(lambda: re.compile(
+    r"(?:"
+    + _NN_CMD + r"\s+" + _nn_flag_prefix(r"radar\b") + r"radar\b[^;&|\n]{0,200}?\b(?:check|decide|snooze|ignore|regret|stage-advisory)\b"
+    r"|\bexpctl(?:\.py)?\b[^;&|\n]{0,120}?\bradar\b[^;&|\n]{0,200}?\b(?:check|decide|snooze|ignore|regret|stage-advisory)\b"
+    r"|\bnnharness\.cli\b[^;&|\n]{0,120}?\bradar\b[^;&|\n]{0,200}?\b(?:check|decide|snooze|ignore|regret|stage-advisory)\b"
+    r"|\bnnharness\.radar(?:\.\w+)?\b[^;&|\n]{0,250}?\b(?:check|decide|snooze|ignore|regret|stage-advisory|stage_advisory|save_state|dismiss)\b"
+    r"|\bradar\.py\b[^;&|\n]{0,200}?\b(?:check|decide|snooze|ignore|regret|stage-advisory)\b"
+    r"|\bfrom\s+nnharness(?:\.radar(?:\.\w+)?)?\s+import\b.{0,250}?\b(?:stage_advisory|save_radar_state|record_decision|snooze|dismiss|radar_check)\b"
+    r")",
+    re.S),
+    need=("radar", "stage_advisory", "save_radar_state", "record_decision", "snooze", "dismiss"))
+
+_INLINE_SIGNING_REF_RE = _LazyRegex(lambda: re.compile(
+    r"\bnnharness\.signing\b|\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\bsigning\b"
+    r"|(?:import_module|run_module)\s*\([^)\n]{0,160}?['\"]nnharness\.signing['\"]",
+    re.S,
+), need=("signing",))
+_INLINE_SIGNING_VERIFY_ONLY_RE = re.compile(
+    r"^\s*(?:(?:python[0-9.]*(?:\.exe)?|py(?:\.exe)?)\s+(?:-[a-zA-Z]+\s+)*-c\s+(['\"])\s*)?"
+    r"from\s+nnharness\.signing\s+import\s+verify_signature\s*;"
+    r"[^;]*\bverify_signature\s*\([^)]*\)\s*(?:\1\s*)?$",
+    re.S,
+)
+_INLINE_WAIVER_REF_RE = _LazyRegex(lambda: re.compile(
+    r"\bnnharness\.audit_stack\b|\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\baudit_stack\b"
+    r"|(?:import_module|run_module)\s*\([^)\n]{0,160}?['\"]nnharness\.audit_stack['\"]",
+    re.S,
+), need=("audit_stack",))
+_INLINE_WAIVER_RISK_RE = re.compile(
+    r"\b(?:add_waiver|waive|main|getattr|import_module|run_module)\b|import\s+\*|\bfrom\s+nnharness\.audit_stack\s+import\b[^;\n]{0,160}?\bas\b",
+    re.S,
+)
+
+
+def _hits_sign_ctl(s: str) -> bool:
+    if SIGN_CTL.search(s):
+        return True
+    if _INLINE_SIGNING_REF_RE.search(s):
+        # Allow strictly read-only CLI `python -m nnharness.signing verify ...` or `--help`
+        if re.search(r"(?:^|\s)-m\s+nnharness\.signing\s+(?:verify\b|--help\b|-h\b)", s) and not re.search(
+            r"(?:\b(?:sign|keygen|sign_file|generate_keypair|getattr|import_module|run_module)\b|--sign-key\b)", s
+        ):
+            return False
+        if _INLINE_SIGNING_VERIFY_ONLY_RE.match(s) and not re.search(
+            r"(?:\b(?:sign_file|generate_keypair|main|getattr|import_module|run_module|keygen)\b|--sign-key\b)", s
+        ):
+            return False
+        return True
+    return False
+
+
+def _hits_waiver_ctl(s: str) -> bool:
+    if WAIVER_CTL.search(s):
+        return True
+    if _INLINE_WAIVER_REF_RE.search(s) and _INLINE_WAIVER_RISK_RE.search(s):
+        # Allow read-only `python -m nnharness.audit_stack` without waive/main/getattr/run_module
+        if re.search(r"(?:^|\s)-m\s+nnharness\.audit_stack\b", s) and not re.search(
+            r"\b(?:waive|add_waiver|getattr|import_module|run_module)\b", s
+        ):
+            return False
+        return True
+    return False
 
 
 def _unquote_words(s):
@@ -352,21 +444,42 @@ PIPE_TO_SHELL = re.compile(
     _FETCH + r"[^;&]*\|\s*(?:sudo\s+)?(?:(?:(?:ba|z|da|k|c)?sh|pwsh|powershell|iex|Invoke-Expression)\b|"
     r"python3?\s*-?\s*(?=$|[;&|]))|\b(?:ba|z)?sh\s+(?:-c\s+)?[\"']?(?:<\(|\$\()\s*" + _FETCH, re.I)
 # what the read-only subagents may not run (the shell rules above apply to them as well)
+_MUT_EXPCTL_SUBS = (
+    r"(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui|"
+    r"grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync|eval-import|rescore|audit-ckpt|radar)\b"
+)
+_MUT_NN_SUBS = (
+    r"(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|"
+    r"grader-check|export-rl|init|loop|remote|gc-checkpoints|rollback|data-manifest|sync|capsule|"
+    r"eval-import|rescore|audit-ckpt|radar)\b"
+)
 MUTATING = _LazyRegex(lambda: re.compile(
-    r"\bexpctl(?:\.py)?\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui|grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync)\b)[^\s;&|]+)?\s+)*(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui|grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync)\b|"
+    r"\bexpctl(?:\.py)?\s+" + _nn_flag_prefix(_MUT_EXPCTL_SUBS)
+    + r"(?:launch|stop|resume|_supervise|freeze|score|plan|profile|export-check|wrap|report|finalize|ui|"
+    r"grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync|eval-import|rescore|"
+    r"audit-ckpt\s+gc\b|radar\s+(?:check|decide|snooze|ignore|regret|stage-advisory)\b)\b|"
     r"\bexpctl(?:\.py)?\b[^;&|\n]{0,300}?\bcompare\b[^;&|\n]{0,300}?--claim\b|"
-    + _NN_CMD + r"\s+(?:(?:-[A-Za-z]|--[\w-]+)(?:=\S+|\s+(?!(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|grader-check|export-rl|init|loop|remote|gc-checkpoints|rollback|data-manifest|sync|capsule)\b)[^\s;&|]+)?\s+)*(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync|"
+    + _NN_CMD + r"\s+" + _nn_flag_prefix(_MUT_NN_SUBS)
+    + r"(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|"
+    r"grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync|eval-import|rescore|"
+    r"audit-ckpt\s+gc\b|radar\s+(?:check|decide|snooze|ignore|regret|stage-advisory)\b|"
     r"capsule\s+export\b|(?:loop|remote)\s+(?!status\b)\w)\b|"
     + _NN_CMD + r"\b[^;&|\n]{0,300}?\bcompare\b[^;&|\n]{0,300}?--claim\b|"
-    r"\bnnharness\.cli\b[^;&|\n]{0,120}?\b(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|install|demo|finalize|ui|grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync)\b|"
-    r"\bnnharness\.(?:finalize|webui|vaccine|rl_export|templates)\b|\b(?:finalize|webui|vaccine|rl_export|templates)\.py\b|"
-    r"\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\b(?:integrity|finalize|webui|vaccine|rl_export|templates|signing)\b|"
-    r"\bfrom\s+nnharness\.(?:integrity|finalize|webui|vaccine|rl_export|templates|signing)\s+import\b[^;\n]{0,200}?\b(?:clear_tamper|freeze_state|finalize_campaign|create_server|serve|run_grader_vaccine|export_rl_dataset|init_template|sign_file|generate_keypair)\b|"
+    r"\bnnharness\.cli\b[^;&|\n]{0,120}?\b(?:launch|stop|resume|freeze|score|plan|profile|export-check|wrap|report|"
+    r"install|demo|finalize|ui|grader-check|export-rl|init|gc-checkpoints|rollback|data-manifest|sync|"
+    r"eval-import|rescore|audit-ckpt\s+gc|radar\s+(?:check|decide|snooze|ignore|regret|stage-advisory))\b|"
+    r"\bnnharness\.(?:finalize|webui|vaccine|rl_export|templates|ckpt_guard|telemetry|mirrors|eval_bridge|compliance|audit_stack|radar)\b|"
+    r"\b(?:finalize|webui|vaccine|rl_export|templates|ckpt_guard|telemetry|mirrors|eval_bridge|compliance|audit_stack|radar)\.py\b|"
+    r"\bfrom\s+nnharness\s+import\b[^;\n]{0,200}?\b(?:integrity|finalize|webui|vaccine|rl_export|templates|signing|ckpt_guard|telemetry|mirrors|eval_bridge|compliance|audit_stack|radar)\b|"
+    r"\bfrom\s+nnharness\.(?:integrity|finalize|webui|vaccine|rl_export|templates|signing|ckpt_guard|telemetry|mirrors|eval_bridge|compliance|audit_stack|radar)(?:\.\w+)?\s+import\b|"
     r"\bnn(?:loop|remote)(?:\.py)?\s+(?!status\b)\w|"
     r"\bgit\s+(?:commit|push|reset|checkout|switch|merge|rebase|stash|clean|restore|add|rm|mv|tag|branch|am|"
     r"cherry-pick|revert|pull|fetch|apply)\b|"
     r"\b(?:pip3?|uv|conda|mamba|micromamba|pixi|poetry|npm|npx)\s+(?:install|add|remove|sync|update|uninstall|lock)\b|"
-    r"\b(?:torchrun|deepspeed|nohup|setsid|tmux|screen|sbatch|srun|docker|podman)\b|\baccelerate\s+launch\b"))
+    r"\b(?:torchrun|deepspeed|nohup|setsid|tmux|screen|sbatch|srun|docker|podman)\b|\baccelerate\s+launch\b"),
+    need=("expctl", "nn", ".py", "git", "pip", "uv", "conda", "mamba", "pixi", "poetry",
+          "npm", "npx", "torchrun", "deepspeed", "nohup", "setsid", "tmux", "screen",
+          "sbatch", "srun", "docker", "podman", "accelerate"))
 PY_WRITES = re.compile(  # open() counts with a complete write mode ('w', "ab", 'r+'), not with a path that starts with w.
     # Its path may be a call in a call: open(os.path.join(os.getcwd(), name), 'w').
     # pathlib's .rename(x) and .replace(x) count with their one argument (str.replace(a, b) has two), and like
@@ -497,7 +610,8 @@ DECODE_CALL = re.compile(
 ANSI_C =re.compile(r"\$'((?:\\.|[^'\\])*)'", re.S)
 C_ESCAPE = re.compile(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|.)", re.S)
 POSIX_PART = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"|\\(.)", re.S)
-BRACE_WORD = re.compile(r"[^\s;&|<>()]*\{[^{}\s]*,[^{}\s]*\}[^\s;&|<>()]*")
+_WORD_SPAN_RE = re.compile(r"[^\s;&|<>()]+")
+BRACE_WORD = re.compile(r"^[^\s;&|<>()]*\{[^{}\s]*,[^{}\s]*\}[^\s;&|<>()]*$")
 WIN_ESCAPE = re.compile(r"[`^](?=[\w./\\:-])")
 # PowerShell's quoted texts, its comment that ends on the line, and its escape character with what it escapes
 PS_PART = re.compile(r"'[^']*'|\"(?:`.|[^\"`])*\"|<#.*?#>|`.", re.S)
@@ -514,7 +628,39 @@ PS_GLUE = re.compile(r"(?<=\S)`\n")
 GLOB_GROUP = re.compile(r"(?<![$<>=])([@!+?*]?)\(([^()\s]*)\)")
 GLOB_FLAG = re.compile(r"\(#[^()\s]*\)[^\s;&|<>()]*")
 GLOB_NOT = re.compile(r"(?<=/)\^[^/\s;&|<>()]*|(?<![^\s;&|<>()])\^[^/\s;&|<>()]*(?=/)")
-GLOB_BUT = re.compile(r"([^\s;&|<>()~]*[*?\[][^\s;&|<>()~]*)~[\w./*?\[\0][^\s;&|<>()]*")
+GLOB_BUT = re.compile(r"^([^\s;&|<>()~]*[*?\[][^\s;&|<>()~]*)~[\w./*?\[\0][^\s;&|<>()]*$")
+
+
+def _sub_brace_words(text: str, repl) -> str:
+    """Linear O(N) brace-word expansion (avoids quadratic regex backtracking on long non-brace tokens)."""
+    if "{" not in text or "," not in text:
+        return text
+
+    def _on_word(m):
+        w = m.group(0)
+        if "{" in w and "," in w and "}" in w:
+            bm = BRACE_WORD.match(w)
+            if bm is not None:
+                return repl(bm)
+        return w
+
+    return _WORD_SPAN_RE.sub(_on_word, text)
+
+
+def _sub_glob_but(text: str) -> str:
+    """Linear O(N) zsh `pattern~other` stripping (avoids quadratic backtracking on long tokens)."""
+    if "~" not in text:
+        return text
+
+    def _on_word(m):
+        w = m.group(0)
+        if "~" in w and ("*" in w or "?" in w or "[" in w):
+            gm = GLOB_BUT.match(w)
+            if gm is not None:
+                return gm.group(1)
+        return w
+
+    return _WORD_SPAN_RE.sub(_on_word, text)
 # text that joins paths from string literals: the gap between two of them, and the calls in which a comma joins
 GAP = re.compile(r"[\s()\[\]]*([/,+])[\s()\[\]]*(?:[A-Za-z_][\w.]*\()?\s*|\s*")  # the second: nothing but blanks
 JOINER = re.compile(r"(?:\bjoin|joinpath|Path|Combine)\s*\([^()\n;]{0,80}$")
@@ -583,7 +729,16 @@ def _lead(wrap: str, signs: str = "") -> str:
                      "value": r"(?:(?![%s](?:[A-Za-z_]\w*=|\s))\S)*" % signs})
 
 
-COMMAND_START = re.compile(r"(?:^|.*[({`])" + _lead(_WRAP) + r"(?:\S*/)?$", re.S)
+COMMAND_START = re.compile(r"^" + _lead(_WRAP) + r"(?:\S*/)?$", re.S)
+
+
+def _is_command_start(prefix: str) -> bool:
+    """Linear O(N) check whether `prefix` ends where a command may start (no `.*` backtracking)."""
+    cut = max(prefix.rfind("("), prefix.rfind("{"), prefix.rfind("`"))
+    tail = prefix[cut + 1:] if cut >= 0 else prefix
+    if len(tail) > 4096:
+        return False
+    return bool(COMMAND_START.match(tail))
 # a command word in quotes ("grep" -r x ., $'grep', behind xargs too) is the same command. Not one with a blank in
 # it: unquoted it would be two (that one, and a word put together from quoted pieces, is read by named()).
 # QUOTED_ANY: is there one? (see _lead)
@@ -630,7 +785,13 @@ SHELL_PROG = re.compile(r"\w{0,2}sh|cmd|powershell|eval|trap|iex|invoke", re.I)
 # Where the line names such a shell for certain: by its whole word, with a path at most before it (not "*.sh", run.sh
 # or publish), and for the three that are their own flag by a word of that name where a command starts (not the mode
 # of  train.py --mode eval,  the folder of  ls eval  or the pattern of  grep -e eval)
-SURE_WORD = re.compile(r"(?:.*[/\\])?(?:(?:ba|z|da|k|c|tc|fi)?sh|cmd|pwsh|powershell)(?:\.exe)?$", re.I | re.S)
+SURE_WORD = re.compile(r"^(?:(?:ba|z|da|k|c|tc|fi)?sh|cmd|pwsh|powershell)(?:\.exe)?$", re.I)
+
+
+def _is_sure_shell_word(tok: str) -> bool:
+    """Linear O(N) check whether `tok` basename names a shell executable (no `.*` backtracking)."""
+    base = str(tok or "").replace("\\", "/").rsplit("/", 1)[-1]
+    return len(base) <= 20 and bool(SURE_WORD.match(base))
 SURE_OWN = re.compile(_GO + r"(?i:eval|trap|iex|invoke-expression)(?=\s|$)", re.M)
 # a runner's options and their values, on its line: words without a dot or a slash, and none that was quoted text
 # with blanks in it (the code behind -c or -e, whose next argument is data). -m counts only with a module that runs
@@ -719,7 +880,10 @@ ALWAYS_HARNESS = (
 )
 CREDENTIAL_PATH = re.compile(
     r"(?:^|/)(?:\.env(?:\.(?!example$|sample$|template$|dist$)[\w.-]+)?$|"
-    r"\.(?:ssh|aws)(?:/|$)|\.netrc$|\.cache/huggingface/token$)", re.I)
+    r"\.(?:ssh|aws|kube|docker|gnupg)(?:/|$)|"
+    r"\.config/gh(?:/|$)|"
+    r"\.(?:netrc|git-credentials|pypirc|npmrc)$|"
+    r"\.cache/huggingface/token$)", re.I)
 SIGNING_KEY_PATH = re.compile(
     r"(?:^|/)(?:[^\s/]*_ed25519(?:\.key|\.pem)?$|[^\s/]*signing[_-]?key(?:\.key|\.pem)?$)",
     re.I)
@@ -1056,24 +1220,38 @@ class Unreadable(Exception):
     """The hook input has a shape this guard does not know: the call is refused."""
 
 
-def load(root: Path):
-    scripts = root / ".claude" / "skills" / "nn-training" / "scripts"
-    if scripts.is_dir():
-        sys.path.insert(0, str(scripts))
-    try:
-        import expctl  # type: ignore
+def _trusted_nnharness_base():
+    """Locate `nnharness` strictly from the guard hook's OWN trusted kit/plugin directory (never target repo)."""
+    here = Path(__file__).resolve()
+    for base in (here.parents[1], here.parents[2] / "src"):
+        if (base / "nnharness").is_dir():
+            s = str(base)
+            if s not in sys.path:
+                sys.path.insert(0, s)
+            return base
+    return None
 
-        return expctl, expctl.load_config(root)
+
+def load(root: Path):
+    """Load target project config strictly via trusted stdlib `nnharness._common.load_config_fast` (ZERO expctl import)."""
+    _trusted_nnharness_base()
+    try:
+        from nnharness._common import load_config_fast
+        return None, load_config_fast(root)
     except Exception:  # noqa: BLE001
         cfg = {"runs_dir": "runs", "sealed_paths": [], "frozen_paths": [], "region_locked_paths": [],
                "final_eval_commands": [],
                "harness_paths": [".claude/hooks/**", ".claude/settings.json", ".claude/nn-training.json"]}
         try:
             with open(root / ".claude" / "nn-training.json", encoding="utf-8") as f:
-                cfg.update(json.load(f))
+                raw = json.load(f)
+            if raw is not None and not isinstance(raw, dict):
+                cfg["_config_error"] = "the file's JSON is no object: the settings stand between { and }"
+            elif isinstance(raw, dict):
+                cfg.update(raw)
         except FileNotFoundError:
             pass
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, RecursionError) as e:
             cfg["_config_error"] = f"{type(e).__name__}: {e}"
         return None, cfg
 
@@ -1549,13 +1727,90 @@ def searched(ctx, *search):
     return ctx.searched[key]
 
 
+_LEX_WS_CHARS = " \t\r\n"
+_LEX_PUNCT_CHARS = ";&|<>()"
+_LEX_HAS_COMPLEX = re.compile(r"['\"\\#]")
+_LEX_SIMPLE_TOK = re.compile(r"[;&|<>()]+|[^ \t\r\n;&|<>()]+")
+_LEX_FAST_UNQ = re.compile(r"[^ \t\r\n'\"\\#;&|<>()]+")
+_LEX_FAST_PUNCT = re.compile(r"[;&|<>()]+")
+_LEX_FAST_DQ = re.compile(r"[^\"\\]*")
+_LEX_FAST_WS = re.compile(r"[ \t\r\n]+")
+
+
+@functools.lru_cache(maxsize=256)
+def _lex_cached(c: str) -> tuple:
+    """Fast C-accelerated equivalent of `shlex.shlex(c, posix=True, punctuation_chars=';&|<>()')`
+    with `whitespace_split=True` (falls back to `c.split()` on unclosed quote / trailing escape)."""
+    if not _LEX_HAS_COMPLEX.search(c):
+        return tuple(_LEX_SIMPLE_TOK.findall(c))
+    n, i, out = len(c), 0, []
+    while i < n:
+        m = _LEX_FAST_WS.match(c, i)
+        if m:
+            i = m.end()
+            if i >= n:
+                break
+        ch = c[i]
+        if ch == "#":
+            nl = c.find("\n", i + 1)
+            if nl < 0:
+                break
+            i = nl + 1
+            continue
+        if ch in _LEX_PUNCT_CHARS:
+            m = _LEX_FAST_PUNCT.match(c, i)
+            out.append(m.group())
+            i = m.end()
+            continue
+        parts = []
+        while i < n:
+            ch = c[i]
+            if ch in _LEX_WS_CHARS or ch in _LEX_PUNCT_CHARS:
+                break
+            if ch == "#":
+                nl = c.find("\n", i + 1)
+                i = n if nl < 0 else nl + 1
+                break
+            if ch == "'":
+                j = c.find("'", i + 1)
+                if j < 0:
+                    return tuple(c.split())
+                parts.append(c[i + 1:j])
+                i = j + 1
+            elif ch == '"':
+                i += 1
+                while i < n:
+                    m = _LEX_FAST_DQ.match(c, i)
+                    if m and m.end() > i:
+                        parts.append(m.group())
+                        i = m.end()
+                    if i >= n:
+                        return tuple(c.split())
+                    if c[i] == '"':
+                        i += 1
+                        break
+                    if i + 1 >= n:
+                        return tuple(c.split())
+                    nxt = c[i + 1]
+                    parts.append(nxt if nxt in ('"', '\\') else ("\\" + nxt))
+                    i += 2
+                else:
+                    return tuple(c.split())
+            elif ch == "\\":
+                if i + 1 >= n:
+                    return tuple(c.split())
+                parts.append(c[i + 1])
+                i += 2
+            else:
+                m = _LEX_FAST_UNQ.match(c, i)
+                parts.append(m.group())
+                i = m.end()
+        out.append("".join(parts))
+    return tuple(out)
+
+
 def lex(c: str):
-    try:
-        lx = shlex.shlex(c, posix=True, punctuation_chars=";&|<>()")
-        lx.whitespace_split = True
-        return list(lx)
-    except ValueError:
-        return c.split()
+    return list(_lex_cached(c))
 
 
 def front(c: str) -> str:
@@ -1712,6 +1967,8 @@ def git_runs(c: str):
     key=value, --config-env, --exec-path=), a `git config` that writes a key outside GIT_PLAIN_KEY or that this
     guard cannot read as a plain write, a clone that sets such a key, or a template folder, whose hooks git copies
     into its own. Reading a setting, and unsetting one, pass."""
+    if "git" not in c.lower():
+        return None
     toks = lex(c)
     for i, t in enumerate(toks):
         if re.sub(r"\.exe$", "", t.rsplit("/", 1)[-1].lower()) != "git":
@@ -1776,13 +2033,15 @@ def wild(text: str, lists) -> str:
         was, text = text, GLOB_GROUP.sub(group, text)
         if was == text:
             break
-    return GLOB_BUT.sub(r"\1", GLOB_NOT.sub("*", lists(text).replace("[^", "[!")))
+    return _sub_glob_but(GLOB_NOT.sub("*", lists(text).replace("[^", "[!")))
 
 
 def uncommented(text: str) -> str:
     """A POSIX line without its comments: a # that starts a word outside quotes, up to the end of its line. The rules
     pair quotes over the whole text, so an apostrophe in a comment would pair with one further down and hide the
     commands in between (echo a # it's <newline> cp x.py eval/metrics.py # it's)."""
+    if "#" not in text:
+        return text
     out, i, n = [], 0, len(text)
     while i < n:
         ch, j = text[i], i + 1
@@ -1829,6 +2088,8 @@ def unquoted_bodies(text: str, paired: bool = False) -> str:
     and then a quote left over in the lines below it is taken out.
     shortcut: a closing word that starts with anything but a letter, _, a quote or a backslash (<<1, <<+x, <<$x) is
     not read as one, so such a document keeps its quotes; that takes the shell's own reading of words"""
+    if "<<" not in text and "@'" not in text and '@"' not in text:
+        return text
     lines, ends, first = text.split("\n"), [], 0
     for k, ln in enumerate(lines + [None]):  # None: the text's end, which closes a document left open
         if not ends:  # what closes each document that this line opens, in their order: the word alone, behind tabs
@@ -2011,6 +2272,9 @@ def readings(cmd: str):
             # timer's question); that takes finding where the substitution ends and keeping the old form up to there
             if t[0] == "'":
                 return hold(t)
+            if '\\"' not in t and not loose:
+                if "$(" not in t and "`" not in t and "${" not in t:
+                    return hold(t)
             segs = t[1:-1].split('\\"')
             if loose or any(map(reaches, segs)):
                 loose.append(t)
@@ -2032,32 +2296,41 @@ def readings(cmd: str):
         long.append(names is None)
         return " ".join(names or [m.group()])
 
+    _ps_bt_re = re.compile(r"`(.)", re.S)
+    _held_re = re.compile(r"\0(\d+)\0")
+
     def ps_part(m):  # a comment is a blank, 'text' stays, and an escaped quote, in "text" too, is taken out
         t = m.group()
-        return " " if t[0] in "<#" else t if t[0] == "'" else re.sub(
-            r"`(.)", lambda e: "" if e.group(1) in "\"'" else e.group(), t, flags=re.S)
+        if t[0] in "<#":
+            return " "
+        if t[0] == "'" or "`" not in t:
+            return t
+        return _ps_bt_re.sub(lambda e: "" if e.group(1) in "\"'" else e.group(), t)
 
     def ps(parts, t):  # behind the last #> no <# is closed. Marked there, so that the search for its end, which ran
         # from each of them to the text's end and took a long line past the guard's time limit, is not made
+        if "<#" not in t and "#" not in t and "`" not in t:
+            return t
         cut = t.rfind("#>") + 1
         return parts.sub(ps_part, t[:cut] + t[cut:].replace("<#", "<\0#")).replace("\0", "")
 
     text, out = cmd.replace("\0", ""), []
     bodies = unquoted_bodies(text)
-    # with its comments and without: what stands behind a # may be a zsh pattern (data/(#i)TEST), and no comment.
-    # And without the quotes of its here-documents that pair with nothing there, in both forms of unquoted_bodies().
-    # Each of these twice (k): with an escaped quote in "..." as the splice, and with every "..." as it came. The
-    # second, and the document's second form, are how the versions before 17 November 2026 read the line. They pair
-    # quotes as no shell does, and they stay because they asked about lines that no other reading asks about
-    # (echo it\'s "a \" > eval/metrics.py" 'x'): a reading may add a question, and a change of one could take one away
     for posix in dict.fromkeys((text, uncommented(text), uncommented(bodies), uncommented(unquoted_bodies(text, True)))):
-        for _ in range(4):  # a default inside a default
-            posix = PARAM_WORD.sub(r"\1", posix)
-        posix = ANSI_C.sub(lambda m: shlex.quote(C_ESCAPE.sub(c_char, m.group(1)).replace("\0", "")), posix)
+        if "${" in posix:
+            for _ in range(4):  # a default inside a default
+                posix = PARAM_WORD.sub(r"\1", posix)
+        if "$'" in posix:
+            posix = ANSI_C.sub(lambda m: shlex.quote(C_ESCAPE.sub(c_char, m.group(1)).replace("\0", "")), posix)
         loose.clear()
-        posix = POSIX_PART.sub(part, re.sub(r"\$(?=\")", "", posix))
-        out += [re.sub(r"\0(\d+)\0", lambda m: held[int(m.group(1))][k], t) for t in (
-            BRACE_WORD.sub(written_out, posix), wild(posix, lambda t: BRACE_WORD.sub(written_out, t))) for k in (0, 1)]
+        held_before = len(held)
+        if '"' in posix or "'" in posix or "\\" in posix:
+            posix = POSIX_PART.sub(part, posix.replace('$"', '"') if '$"' in posix else posix)
+        t_variants = (_sub_brace_words(posix, written_out), wild(posix, lambda t: _sub_brace_words(t, written_out)))
+        if len(held) > held_before or "\0" in posix:
+            out += [_held_re.sub(lambda m: held[int(m.group(1))][k], t) for t in t_variants for k in (0, 1)]
+        else:
+            out += list(t_variants)
     # PowerShell and cmd: the line as it came, the line as PowerShell pairs its quotes, and that one without the
     # quotes of its here-documents that pair with nothing there and without its comments to the line end: once where
     # a POSIX shell starts one (no # inside a word), once from every # that PowerShell's own pairing leaves outside
@@ -2288,6 +2561,8 @@ def spliced(text: str):
 
     # What single quotes make plain text, as a shell pairs them: not those inside "..." or inside a $(...), whose
     # words the nested command needs as they are (echo "$(python -c "open('f', 'w')")")
+    if "$(" not in text and "`" not in text:
+        return
     lit, i, dq = [], 0, False
     while i < len(text):
         if text[i] == "\\":
@@ -2377,19 +2652,22 @@ def inner_code(c: str, shell=None, sure=None):
     # has not found is searched for by itself), or the text has more than one word and the line has a runner
     # (eval "$c", iex $c, $c | sh). A variable set from another one has its text: d=$c
     kept, may_run, whole = {}, None, True
-    for i, t in enumerate(toks):
-        m = re.match(r"\$?(\w+)=(.+)", t, re.S)
-        name, text = m.groups() if m else ("", "")
-        if t == "=" and 0 < i < len(toks) - 1 and re.search(r"\$\w+$", toks[i - 1]):  # PowerShell's: $c = '...'
-            name, text = toks[i - 1].rpartition("$")[2], toks[i + 1]
-        if not name:
-            continue
-        text = kept[name] = re.sub(r"\$\{?(\w+)\}?", lambda v: kept.get(v.group(1), v.group()), text)
-        if text and may_run is None:
-            may_run, whole = run_vars(c)
-        if text and (name in may_run or (not whole and re.search(_VAR_AT + name + r"\b", c, re.M))
-                     or (run and re.search(r"\s", text))):
-            out.append(text)
+    if "=" in c:
+        for i, t in enumerate(toks):
+            if "=" not in t:
+                continue
+            m = re.match(r"\$?(\w+)=(.+)", t, re.S)
+            name, text = m.groups() if m else ("", "")
+            if t == "=" and 0 < i < len(toks) - 1 and re.search(r"\$\w+$", toks[i - 1]):  # PowerShell's: $c = '...'
+                name, text = toks[i - 1].rpartition("$")[2], toks[i + 1]
+            if not name:
+                continue
+            text = kept[name] = re.sub(r"\$\{?(\w+)\}?", lambda v: kept.get(v.group(1), v.group()), text)
+            if text and may_run is None:
+                may_run, whole = run_vars(c)
+            if text and (name in may_run or (not whole and re.search(_VAR_AT + name + r"\b", c, re.M))
+                         or (run and re.search(r"\s", text))):
+                out.append(text)
     # PowerShell makes code of a text: [scriptblock]::Create('...'), with its namespace too, and so do the engine's
     # own calls. Program text hands a command to a shell: os.system('...'), subprocess.run(['rm', 'x'])
     out += [t for m in re.finditer(r"(?:scriptblock\]\s*::\s*create|\.(?:InvokeScript|NewScriptBlock|AddScript))\s*\(\s*(.+)",
@@ -2437,7 +2715,7 @@ def inner_code(c: str, shell=None, sure=None):
         if new and SHELL_PROG.match(prog):
             shell += [x for _, x in new]
             by_own = sure is not None and re.fullmatch("(?i)eval|trap|iex|invoke-expression", prog)
-            if sure is not None and (by_own or SURE_WORD.match(toks[at])):
+            if sure is not None and (by_own or _is_sure_shell_word(toks[at])):
                 # For certain: the shell's whole word, or an eval, trap or iex where a command starts, which the
                 # second reading marks word by word, and of the texts those whose word stands on that word's
                 # line. Until 29 November 2026 one search of the whole text decided for every such word in it
@@ -2461,6 +2739,10 @@ def inner_code(c: str, shell=None, sure=None):
     return out
 
 
+_BSLASH_RE = re.compile(r"\\+")
+_WS_RE = re.compile(r"\s")
+
+
 def joined(c: str, depth=0, blank=True):
     """Paths that a text puts together from string literals, as far as that shows without running it:
     Path('data') / 'test' / 'x.csv', os.path.join('data', 'test', 'x.csv'), 'data/' + 'test/x.csv', and Python's
@@ -2469,24 +2751,75 @@ def joined(c: str, depth=0, blank=True):
     that touch are one. c is the text as it came, with its backslashes. depth below 2: a literal that holds code
     (python -c "open('a' + 'b')", bash -c 'python -c "..."') is read as well.
     shortcut: literals only, so a path with a variable in it passes; that takes running the code in a sandbox"""
+    if "'" not in c and '"' not in c:
+        return []
     lits, out = list(QUOTED.finditer(c)), []
-    for i, first in enumerate(lits):
-        path = first.group()[1:-1]
-        if depth < 2 and re.search(r"['\"]", path):  # in double quotes, one level of \" and \\ comes off
-            out += joined(path if first.group()[0] == "'" else re.sub(r"\\([\\'\"])", r"\1", path), depth + 1)
-        comma = JOINER.search(c[max(0, first.start() - 100):first.start()])
-        for j in range(i, len(lits) - 1):  # as far as the joins go
-            a, b = lits[j], lits[j + 1]
+    n_lits = len(lits)
+    if n_lits == 0:
+        return []
+    # Partition literals into maximal contiguous join-chains so pathological 24,000-literal
+    # quote-spam commands run in linear O(N) time instead of O(N * 150) quadratic blowup.
+    idx = 0
+    while idx < n_lits:
+        # Find maximal chain [idx .. end] connected by valid join gaps
+        end = idx
+        comma = bool(JOINER.search(c[max(0, lits[idx].start() - 100):lits[idx].start()]))
+        gaps = []
+        while end < n_lits - 1:
+            a, b = lits[end], lits[end + 1]
             g = GAP.fullmatch(c[a.end():b.start()])
             if not g or (g.group(1) == "," and not comma) or (g.group() and not g.group(1) and not blank):
                 break
-            nxt = b.group()[1:-1]
-            path = path + nxt if g.group(1) in ("+", None) else path.rstrip("/\\") + "/" + nxt.lstrip("/\\")
-            if len(path) >= 300:  # no path, and it only grows
-                break
-            out += [path] if nxt else []
-    out = dict.fromkeys(re.sub(r"\\+", "/", p) for p in out)
-    return [p for p in out if p and not re.search(r"\s", p)]
+            gaps.append(g.group(1))
+            end += 1
+        chain_len = end - idx + 1
+        # Check nested quotes (bounded on giant chains to stay O(N))
+        if depth < 2:
+            nested_checked = 0
+            for k in range(idx, end + 1):
+                raw_k = lits[k].group()
+                inner_k = raw_k[1:-1]
+                if ("'" in inner_k or '"' in inner_k):
+                    nested_checked += 1
+                    if nested_checked > 64:
+                        break
+                    out += joined(inner_k if raw_k[0] == "'" else re.sub(r"\\([\\'\"])", r"\1", inner_k), depth + 1)
+        if chain_len <= 48:
+            # Exact original behavior for all normal commands
+            for i in range(idx, end + 1):
+                path = lits[i].group()[1:-1]
+                for j in range(i, end):
+                    op = gaps[j - idx]
+                    nxt = lits[j + 1].group()[1:-1]
+                    path = path + nxt if op in ("+", None) else path.rstrip("/\\") + "/" + nxt.lstrip("/\\")
+                    if len(path) >= 300:
+                        break
+                    if nxt:
+                        out.append(path)
+        else:
+            # Giant pathological chain: sample head/tail + path-separator starts cleanly in O(N)
+            starts = list(range(idx, idx + 24)) + list(range(end - 23, end + 1))
+            sep_starts = []
+            for k in range(idx + 24, end - 23):
+                inner_k = lits[k].group()[1:-1]
+                if "/" in inner_k or "\\" in inner_k or "." in inner_k:
+                    sep_starts.append(k)
+                    if len(sep_starts) >= 64:
+                        break
+            for i in dict.fromkeys(starts + sep_starts):
+                path = lits[i].group()[1:-1]
+                limit = min(end, i + 32)
+                for j in range(i, limit):
+                    op = gaps[j - idx]
+                    nxt = lits[j + 1].group()[1:-1]
+                    path = path + nxt if op in ("+", None) else path.rstrip("/\\") + "/" + nxt.lstrip("/\\")
+                    if len(path) >= 300:
+                        break
+                    if nxt:
+                        out.append(path)
+        idx = end + 1
+    out = dict.fromkeys(_BSLASH_RE.sub("/", p) if "\\" in p else p for p in out)
+    return [p for p in out if p and not _WS_RE.search(p)]
 
 
 def strings(obj, skip=(), out=None):
@@ -2912,12 +3245,12 @@ class Ctx:
     def active(self):
         if self._active is None:
             self._active = []
-            if self.expctl:
-                try:
-                    self._active = [r for r in self.expctl.scan(self.root, self.cfg)
-                                    if r.get("state") in self.expctl.ACTIVE_STATES]
-                except Exception:  # noqa: BLE001
-                    self._active = []
+            _trusted_nnharness_base()
+            try:
+                from nnharness._common import scan_active_runs_fast
+                self._active = scan_active_runs_fast(self.root, self.cfg)
+            except Exception:  # noqa: BLE001
+                self._active = []
         return self._active
 
     def external_jobs(self):
@@ -2967,12 +3300,7 @@ def names_sealed(ctx: Ctx, text: str, dirs):
 
 
 def _load_evolve_blocks(root: Path):
-    here = Path(__file__).resolve()
-    for base in (root / ".claude", here.parents[1], here.parents[2] / "src", root / "src"):
-        if (base / "nnharness" / "evolve_blocks.py").is_file():
-            if str(base) not in sys.path:
-                sys.path.insert(0, str(base))
-            break
+    _trusted_nnharness_base()
     from nnharness import evolve_blocks
     return evolve_blocks
 
@@ -3066,6 +3394,12 @@ def check_path_tool(ctx: Ctx, tool, ti):
         if skey:
             results.append((DENY, f"'{raw}' is a signing private key file; agents may never read or overwrite "
                                   f"attestation signing keys (verification uses public allowed_signers only)."))
+            continue
+        cred = hits_credential(p, raw) or hits_credential(rel, "")
+        if cred:
+            cred_lvl = DENY if os.environ.get("NN_UNATTENDED") == "1" else ASK
+            results.append((cred_lvl, f"'{raw}' is a credential or secret file ('{cred}'). Accessing credentials "
+                                      f"or secrets requires explicit user approval."))
             continue
         hit = matches(rel, cfg.get("sealed_paths")) or matches(raw, cfg.get("sealed_paths"))
         if hit:
@@ -3237,7 +3571,8 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
         cur = dirs[-1] if cd else cur
     dirs = list(dict.fromkeys(dirs))
     resolved, outs, lx = [], [], lex(c)  # lx: the line's words with its options, which toks leaves out
-    outw = out_words(lx)
+    toks = list(dict.fromkeys(toks))
+    outw = list(dict.fromkeys(out_words(lx)))
     for d in dirs:
         ctx.cwd = d
         outs += [(t, ctx.resolve_token(t)) for t in outw if len(t) < 4096]
@@ -3374,7 +3709,7 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
                     tools = tools or {"grep"}
                     # a tool named where a command starts is a command for sure. Only then is the project root itself
                     # checked: the words find and tree also turn up in text that a line writes to a file
-                    first = ps or py or any(COMMAND_START.match(sq[:m.start()]) and re.match(
+                    first = ps or py or any(_is_command_start(sq[:m.start()]) and re.match(
                         r"(?:\.exe)?(?:\s+[^=\s]|\s*(?:[)}`]|$))", sq[m.start() + len(n):]) for m, n in zip(found, names))
                     tool = next(iter(tools)) if len(tools) == 1 else ""  # several in one command: each one's rules are off
                     globs, cut = file_filters(seg, sq, tools, ps)
@@ -3618,13 +3953,16 @@ def check_bash(ctx: Ctx, cmd: str, depth=0, alt=True, sh=True, lang=False):
     if skey_hit:
         results.append((DENY, f"Accesses a signing private key file ('{skey_hit}'). Agents may never read, copy, or "
                               f"overwrite attestation signing keys (use public allowed_signers to verify)."))
-    elif SIGN_CTL.search(c) or (c != c_noq and SIGN_CTL.search(_unquote_words(c))):
+    elif _hits_sign_ctl(c) or (c != c_noq and _hits_sign_ctl(_unquote_words(c))):
         results.append((DENY, "Invoking attestation signing (`nn sign`/`nnharness sign`/`expctl sign`/`signing.py sign`/"
                               "`ssh-keygen -Y sign`/`--sign-key`/`generate_keypair`) is reserved for the human or "
                               "external verifier; agents may only verify signatures (`nn verify --signature`)."))
-    if WAIVER_CTL.search(c) or (c != c_noq and WAIVER_CTL.search(_unquote_words(c))):
+    if _hits_waiver_ctl(c) or (c != c_noq and _hits_waiver_ctl(_unquote_words(c))):
         results.append((DENY, "Adding or modifying OSPO/CVE waivers (`nn audit-stack waive` / `audit_stack.add_waiver`) "
                               "is reserved for human operators; agents may run read-only `nn audit-stack` to inspect findings."))
+    if RADAR_MUTATE.search(c) or (c != c_noq and RADAR_MUTATE.search(_unquote_words(c))):
+        results.append((ASK, "Mutates frontier radar state, dismisses CVEs, or stages advisory overlays "
+                             "(`nn radar check/decide/snooze/ignore/regret/stage-advisory`). Human approval is required."))
     cred = next((hits_credential(t, rel) for t, rel in resolved if hits_credential(t, rel)), None)
     if cred and not skey_hit:
         results.append((ASK, f"Accesses a credential or secret file ('{cred}'). Reading secrets via Bash needs "
@@ -3835,6 +4173,17 @@ def check_readonly(tool, ti):
     if tool in EDIT_TOOLS:
         return [(DENY, "Read-only agent: it may not edit files. Report what needs changing to the main session.")]
     if tool != "Bash":
+        ro_paths = []
+        for k in ("file_path", "notebook_path", "path", "glob", "pattern"):
+            v = ti.get(k) if isinstance(ti, dict) else None
+            if isinstance(v, str) and v:
+                ro_paths.append(v)
+        for p_ro in ro_paths:
+            hit_c = hits_signing_key(p_ro, "") or hits_credential(p_ro, "")
+            if hit_c:
+                return [(DENY, f"Read-only agent: this call reads credentials or secrets ('{hit_c}'). "
+                               f"Use bounded read commands on non-secret project files, or report what needs doing "
+                               f"to the main session.")]
         return []
     # each line with the number of shells it was handed through. r\m is rm to a POSIX shell, "rm" is rm
     why, lines = None, [(x, 0) for x in [ti["command"]] + readings(ti["command"])[0]]
@@ -3877,7 +4226,8 @@ def check_readonly(tool, ti):
         elif KILL.search(c) or PS_KILL.search(c):
             why = why or "signals processes"
         elif any(MUTATING.search(s) or LOOP_CTL.search(s) or FINAL_CTL.search(s) or FREEZE_CTL.search(s)
-                 or FINALIZE_PR_CTL.search(s) or SIGN_CTL.search(s) or WAIVER_CTL.search(s) for s in ro_forms):
+                 or FINALIZE_PR_CTL.search(s) or _hits_sign_ctl(s) or _hits_waiver_ctl(s)
+                 or RADAR_MUTATE.search(s) for s in ro_forms):
             why = why or "launches or stops work, or changes the repository or environment"
         elif any(AUDIT_CTL.search(s) for s in ro_forms):
             why = why or "audits the data splits, which is the main session's step and the user's decision"
@@ -3912,17 +4262,29 @@ ROUTINE = ("Destructive git operation", "A formatter would rewrite", "Applies a 
 
 
 def _classify_rule_ids(reasons):
-    """Map guard reasons to stable machine-readable Rule IDs (from nnharness.guard_rules)."""
+    """Map guard reasons to stable machine-readable Rule IDs (from trusted nnharness.guard_rules)."""
     try:
-        here = Path(__file__).resolve()
-        for base in (here.parents[1], here.parents[2] / "src"):
-            if (base / "nnharness").is_dir() and str(base) not in sys.path:
-                sys.path.insert(0, str(base))
-                break
+        _trusted_nnharness_base()
         from nnharness.guard_rules import classify_reasons
         return classify_reasons(reasons)
     except Exception:  # noqa: BLE001
         return [], False
+
+
+def _safe_alternative_hint(rule_ids):
+    """Return an actionable safe-alternative hint for the primary matched Rule ID, if any."""
+    if not rule_ids:
+        return ""
+    try:
+        _trusted_nnharness_base()
+        from nnharness.guard_rules import safe_alternative
+        for rid in rule_ids:
+            hint = safe_alternative(rid)
+            if hint:
+                return hint
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
 
 
 def beacon(payload, calls, decision, reason="", routine=False, rule_ids=None, elapsed_ms=None):
@@ -3962,6 +4324,9 @@ def respond(root, payload, fmt, agent, calls, results, unreadable=False, t0=None
     reasons = [r for k, r in results if k == decision]
     rule_ids, rid_routine = _classify_rule_ids(reasons)
     reason = "nn-training guard: " + " | ".join(dict.fromkeys(reasons))
+    hint = _safe_alternative_hint(rule_ids)
+    if hint and hint not in reason:
+        reason += f" | Safe alternative: {hint}"
     routine = decision == ASK and (rid_routine if rule_ids else all(r.startswith(ROUTINE) for r in reasons))
     if decision == ASK:
         why = nobody_to_ask(payload, agent)

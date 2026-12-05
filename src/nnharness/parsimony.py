@@ -29,6 +29,8 @@ _WORD_RE = re.compile(r"\S+")
 def _check_finite_vals(vals: Sequence[float], label: str) -> List[float]:
     out: List[float] = []
     for v in vals:
+        if isinstance(v, bool):
+            raise ValueError(f"{label} contains boolean value: {v!r}")
         fv = float(v)
         if not math.isfinite(fv):
             raise ValueError(f"{label} contains non-finite value: {v!r}")
@@ -127,13 +129,102 @@ def _python_ast_metrics(text: str) -> Dict[str, Any]:
     }
 
 
-def _count_non_comment_loc(text: str, ext: str, skip_lines: Optional[Set[int]] = None) -> int:
-    cleaned = text
-    if ext in _HTML_EXTS:
-        cleaned = _HTML_COMMENT_RE.sub("", cleaned)
-    elif ext in _SLASH_COMMENT_EXTS:
-        cleaned = _BLOCK_COMMENT_RE.sub("", cleaned)
+_HASH_COMMENT_EXTS = frozenset({".sh", ".bash", ".yaml", ".yml", ".toml"})
 
+
+def _strip_slash_comments(text: str) -> str:
+    """Strip `// ...` and `/* ... */` comments while preserving string literals."""
+    out: List[str] = []
+    i = 0
+    n = len(text)
+    state = 0  # 0=code, 1=block_comment, 2=line_comment, 3=dq, 4=sq, 5=backtick
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if state == 0:
+            if ch == "/" and nxt == "*":
+                state = 1
+                out.append(" ")
+                i += 2
+                continue
+            if ch == "/" and nxt == "/":
+                state = 2
+                i += 2
+                continue
+            if ch == '"':
+                state = 3
+                out.append(ch)
+                i += 1
+                continue
+            if ch == "'":
+                state = 4
+                out.append(ch)
+                i += 1
+                continue
+            if ch == "`":
+                state = 5
+                out.append(ch)
+                i += 1
+                continue
+            out.append(ch)
+            i += 1
+        elif state == 1:
+            if ch == "*" and nxt == "/":
+                state = 0
+                i += 2
+            else:
+                if ch == "\n":
+                    out.append("\n")
+                i += 1
+        elif state == 2:
+            if ch == "\n":
+                state = 0
+                out.append("\n")
+            i += 1
+        else:
+            quote = '"' if state == 3 else ("'" if state == 4 else "`")
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                state = 0
+            i += 1
+    return "".join(out)
+
+
+def _strip_non_python_comments(text: str, ext: str) -> str:
+    """Strip comments for non-Python files so deleting comments cannot game `words` or `non_comment_loc`."""
+    if ext in _HTML_EXTS:
+        return _HTML_COMMENT_RE.sub("", text)
+    if ext in _SLASH_COMMENT_EXTS:
+        return _strip_slash_comments(text)
+    if ext in _HASH_COMMENT_EXTS:
+        kept: List[str] = []
+        for ln in text.splitlines():
+            s = ln.lstrip()
+            if s.startswith("#"):
+                continue
+            # Strip inline ` # comment` outside quotes
+            in_q: Optional[str] = None
+            cut = len(ln)
+            for idx, ch in enumerate(ln):
+                if in_q is not None:
+                    if ch == in_q and (idx == 0 or ln[idx - 1] != "\\"):
+                        in_q = None
+                elif ch in ('"', "'"):
+                    in_q = ch
+                elif ch == "#" and (idx == 0 or ln[idx - 1].isspace()):
+                    cut = idx
+                    break
+            kept.append(ln[:cut])
+        return "\n".join(kept)
+    return text
+
+
+def _count_non_comment_loc(text: str, ext: str, skip_lines: Optional[Set[int]] = None) -> int:
+    cleaned = text if ext in _PY_EXTS else _strip_non_python_comments(text, ext)
     skip = skip_lines or set()
     loc = 0
     for idx, line in enumerate(cleaned.splitlines(), start=1):
@@ -142,12 +233,8 @@ def _count_non_comment_loc(text: str, ext: str, skip_lines: Optional[Set[int]] =
         s = line.strip()
         if not s:
             continue
-        if ext in _PY_EXTS or ext in (".sh", ".bash", ".yaml", ".yml", ".toml"):
-            if s.startswith("#"):
-                continue
-        elif ext in _SLASH_COMMENT_EXTS:
-            if s.startswith("//"):
-                continue
+        if ext in _PY_EXTS and s.startswith("#"):
+            continue
         loc += 1
     return loc
 
@@ -157,17 +244,18 @@ def measure_complexity(text: str, *, filename: str = "target.py") -> Dict[str, A
     src = str(text or "")
     ext = Path(filename or "target.py").suffix.lower() or ".py"
     is_py = ext in _PY_EXTS
-    words = len(_WORD_RE.findall(src))
     chars = len(src)
 
     if is_py:
+        words = len(_WORD_RE.findall(src))
         pym = _python_ast_metrics(src)
         ast_nodes = int(pym["ast_nodes"])
         branches = int(pym["cyclomatic_branches"])
         syntax_ok = bool(pym["syntax_ok"])
         non_comment_loc = _count_non_comment_loc(src, ext, skip_lines=pym.get("skip_lines"))
         if syntax_ok:
-            score = round(float(ast_nodes) + 3.0 * float(branches) + 0.5 * float(non_comment_loc), 4)
+            # Pure AST + cyclomatic complexity (excludes LOC so semicolon 1-liner packing has delta == 0)
+            score = round(float(ast_nodes) + 3.0 * float(branches), 4)
         else:
             score = round(4.0 * float(non_comment_loc) + 0.5 * float(words), 4)
         return {
@@ -182,6 +270,8 @@ def measure_complexity(text: str, *, filename: str = "target.py") -> Dict[str, A
             "score": score,
         }
 
+    cleaned = _strip_non_python_comments(src, ext)
+    words = len(_WORD_RE.findall(cleaned))
     non_comment_loc = _count_non_comment_loc(src, ext)
     score = round(float(words) + 2.0 * float(non_comment_loc), 4)
     return {
@@ -216,7 +306,7 @@ def compare_complexity(
     delta_loc = int(cand["non_comment_loc"]) - int(base["non_comment_loc"])
     delta_words = int(cand["words"]) - int(base["words"])
     delta_chars = int(cand["chars"]) - int(base["chars"])
-    simpler = bool(delta_score < 0.0)
+    simpler = bool(cand["syntax_ok"] and delta_score < 0.0)
     bloat_ratio = round(float(cand["score"]) / max(float(base["score"]), 1.0), 6)
     return {
         "filename": filename,
@@ -260,11 +350,15 @@ def parsimony_decision(
     rel_tie_epsilon: float = 0.005,
     rel_bloat_penalty_per_100: float = 0.002,
     filename: str = "target.py",
+    alpha: float = 0.05,
+    paired: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Apply the code-enforced Karpathy Occam / Parsimony Ratchet to a candidate comparison.
 
     When `tie_epsilon` / `bloat_penalty_per_100` are omitted (`None`), scales automatically relative to
-    `abs(base_mean)` and panel SE (never auto-keeping a statistically significant regression `<-2*SE`).
+    `abs(base_mean)` without a floor exceeding tiny non-zero scales. Multi-seed `keep_simpler` promotions
+    are gated by formal Student-t TOST non-inferiority (`non_inferior=True`), and syntax-broken Python
+    candidates always fail closed (`decision='discard'`).
     """
     if direction not in ("minimize", "maximize"):
         raise ValueError("direction must be 'minimize' or 'maximize'")
@@ -281,17 +375,19 @@ def parsimony_decision(
     cand_mean = statistics.fmean(xb)
     signed_gain = sign * (cand_mean - base_mean)
     se = _estimate_diff_se(xa, xb, sign)
-    scale_ref = max(abs(base_mean), 1.0) if abs(base_mean) >= 1.0 else max(abs(base_mean), 1e-6)
+    abs_base = abs(base_mean)
+    # Preserve exact scale-relativity for tiny non-zero scales (e.g. 1e-9 MSE) instead of flooring at 1e-6
+    scale_ref = abs_base if abs_base > 0.0 else (se if se > 0.0 else 1e-6)
 
     if tie_epsilon is None:
-        te = max(1e-6, float(rel_tie_epsilon) * scale_ref)
+        te = float(rel_tie_epsilon) * scale_ref
     else:
         te = float(tie_epsilon)
         if te < 0.0 or not math.isfinite(te):
             raise ValueError("tie_epsilon must be finite and >= 0")
 
     if bloat_penalty_per_100 is None:
-        bp = max(1e-6, float(rel_bloat_penalty_per_100) * scale_ref)
+        bp = float(rel_bloat_penalty_per_100) * scale_ref
     else:
         bp = float(bloat_penalty_per_100)
         if bp < 0.0 or not math.isfinite(bp):
@@ -301,6 +397,28 @@ def parsimony_decision(
     delta_score = float(comp["delta_score"])
     bloat_surcharge = (delta_score / 100.0) * bp if delta_score > 0.0 else 0.0
     effective_margin = bm + bloat_surcharge
+    tost_res: Optional[Dict[str, Any]] = None
+
+    # Fail closed on syntax-broken candidate Python source (RT-P1-22: NEVER keep_simpler on SyntaxError!)
+    if not comp["cand"]["syntax_ok"]:
+        return {
+            "ok": True,
+            "decision": "discard",
+            "keep": False,
+            "reason": "candidate Python source failed syntax check (syntax_ok=False); rejecting fail-closed",
+            "direction": direction,
+            "signed_gain": round(signed_gain, 8),
+            "base_mean": round(base_mean, 8),
+            "cand_mean": round(cand_mean, 8),
+            "se": round(se, 8),
+            "base_margin": round(bm, 8),
+            "bloat_surcharge": round(bloat_surcharge, 8),
+            "effective_margin": round(effective_margin, 8),
+            "tie_epsilon": te,
+            "bloat_penalty_per_100": bp,
+            "tost": None,
+            "complexity": comp,
+        }
 
     # Never classify a statistically significant regression (<-2 * SE) as a tie!
     sig_regression = (se > 0.0 and signed_gain < -2.0 * se)
@@ -313,12 +431,34 @@ def parsimony_decision(
             reason = f"metric regressed ({signed_gain:+.6g} < -{te:g})"
     elif abs(signed_gain) <= te:
         if comp["simpler"]:
-            decision = "keep_simpler"
-            keep = True
-            reason = (
-                f"Occam auto-keep: metric tied ({signed_gain:+.6g} within +/-{te:g}) "
-                f"while reducing complexity by {delta_score:+.2f}"
-            )
+            use_paired = (len(xa) == len(xb) and len(xa) >= 2) if paired is None else bool(paired)
+            if (len(xa) >= 2 or len(xb) >= 2) and se > 0.0 and te > 0.0:
+                from .decide import non_inferiority_test
+
+                tost_res = non_inferiority_test(
+                    xa, xb, margin=te, alpha=alpha, paired=use_paired, direction=direction
+                )
+                if tost_res["non_inferior"]:
+                    decision = "keep_simpler"
+                    keep = True
+                    reason = (
+                        f"Occam auto-keep (TOST non-inferior p={tost_res['p_lower']:.4g} < {alpha:g}): "
+                        f"metric tied ({signed_gain:+.6g} within +/-{te:g}) while reducing complexity by {delta_score:+.2f}"
+                    )
+                else:
+                    decision = "inconclusive"
+                    keep = False
+                    reason = (
+                        f"Occam auto-keep blocked by TOST non-inferiority gate "
+                        f"(p_lower={tost_res['p_lower']:.4g} >= {alpha:g}; noisy panel cannot rule out regression beyond -{te:g})"
+                    )
+            else:
+                decision = "keep_simpler"
+                keep = True
+                reason = (
+                    f"Occam auto-keep: metric tied ({signed_gain:+.6g} within +/-{te:g}) "
+                    f"while reducing complexity by {delta_score:+.2f}"
+                )
         elif delta_score > 0.0:
             decision = "reject_bloat"
             keep = False
@@ -362,7 +502,8 @@ def parsimony_decision(
         "base_margin": round(bm, 8),
         "bloat_surcharge": round(bloat_surcharge, 8),
         "effective_margin": round(effective_margin, 8),
-        "tie_epsilon": round(te, 8),
-        "bloat_penalty_per_100": round(bp, 8),
+        "tie_epsilon": te if te < 1e-6 else round(te, 8),
+        "bloat_penalty_per_100": bp if bp < 1e-6 else round(bp, 8),
+        "tost": tost_res,
         "complexity": comp,
     }

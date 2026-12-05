@@ -178,9 +178,34 @@ def _hash_file_normalized(
     return digest
 
 
+_VOLATILE_MANIFEST_KEYS = frozenset({
+    "generated_at",
+    "created_at",
+    "updated_at",
+    "recorded_at",
+    "timestamp",
+    "elapsed_ms",
+})
+
+
+def _strip_volatile_manifest_fields(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {
+            k: _strip_volatile_manifest_fields(v)
+            for k, v in obj.items()
+            if str(k) not in _VOLATILE_MANIFEST_KEYS
+        }
+    if isinstance(obj, list):
+        return [_strip_volatile_manifest_fields(x) for x in obj]
+    return obj
+
+
 def _is_excluded_rel(rel: str, runs_prefix: str, skip_rel: Optional[str]) -> bool:
     norm = strip_rel_prefix(rel).lstrip("/")
     if not norm:
+        return True
+    # Already explicitly committed in closure_core via `data_manifest_root_merkle` & canonical digest (RT-P3-11)
+    if norm == "experiments/data_manifest.json":
         return True
     if skip_rel and norm == skip_rel:
         return True
@@ -382,15 +407,19 @@ def compute_closure(
         "file_sha256": None,
     }
     if dm_path.is_file():
-        dm_obj = read_json_dict(dm_path) or {}
+        dm_obj = read_json_dict(dm_path)
         data_manifest_info["present"] = True
-        data_manifest_info["root_merkle_sha256"] = dm_obj.get("root_merkle_sha256")
-        try:
-            data_manifest_info["file_sha256"] = _hash_file_normalized(
-                dm_path, use_cache=use_cache, cache_stats=cache_stats
-            )
-        except OSError:
-            pass
+        if isinstance(dm_obj, dict):
+            data_manifest_info["root_merkle_sha256"] = dm_obj.get("root_merkle_sha256")
+            # Hash canonically excluding wall-clock `generated_at` so repeated `nn data-manifest` keeps closure identical
+            data_manifest_info["file_sha256"] = canonical_sha256(_strip_volatile_manifest_fields(dm_obj))
+        else:
+            try:
+                data_manifest_info["file_sha256"] = _hash_file_normalized(
+                    dm_path, use_cache=use_cache, cache_stats=cache_stats
+                )
+            except OSError:
+                pass
 
     # 6. Optional prompt template digest
     prompt_template_sha256: Optional[str] = None
@@ -526,13 +555,18 @@ def check_elastic_determinism(
     first_divergent_index: Optional[int] = None
     divergent_steps: List[Dict[str, Any]] = []
 
+    step_mismatches: List[Dict[str, Any]] = []
     for i in range(n_common):
         step_a, hash_a, _ = norm_a[i]
         step_b, hash_b, _ = norm_b[i]
-        if hash_a != hash_b:
+        step_diff = (step_a != step_b)
+        hash_diff = (hash_a != hash_b)
+        if hash_diff or step_diff:
             if first_divergent_step is None:
                 first_divergent_step = step_a
                 first_divergent_index = i
+            if step_diff and len(step_mismatches) < 25:
+                step_mismatches.append({"index": i, "step_a": step_a, "step_b": step_b})
             if len(divergent_steps) < 25:
                 divergent_steps.append({
                     "index": i,
@@ -540,6 +574,7 @@ def check_elastic_determinism(
                     "step_b": step_b,
                     "hash_a": hash_a,
                     "hash_b": hash_b,
+                    "reason": "step_label_mismatch" if (step_diff and not hash_diff) else "batch_hash_mismatch",
                 })
 
     length_match = (len(norm_a) == len(norm_b))
@@ -551,7 +586,13 @@ def check_elastic_determinism(
             )
         issues.append(f"step count mismatch: run A has {len(norm_a)} steps vs run B {len(norm_b)} steps")
 
-    if divergent_steps:
+    if step_mismatches:
+        issues.append(
+            f"step label mismatch at index {step_mismatches[0]['index']} "
+            f"(step_a={step_mismatches[0]['step_a']!r} vs step_b={step_mismatches[0]['step_b']!r}; "
+            f"{len(step_mismatches)} mismatched step label(s))"
+        )
+    if any(d.get("reason") == "batch_hash_mismatch" for d in divergent_steps):
         issues.append(
             f"batch_sha256 diverged at step {first_divergent_step} (index {first_divergent_index}; "
             f"{len(divergent_steps)} divergent step(s) recorded)"
@@ -622,25 +663,36 @@ def check_elastic_determinism(
 
 # ------------------------------------------------------------------ Rollout / Batch Invariance (TitanRL / Detent)
 
-def _extract_tokens_and_logprobs(rec: Any) -> Tuple[List[int], List[float], Optional[int]]:
+def _extract_tokens_and_logprobs(rec: Any) -> Tuple[List[int], List[float], Optional[int], List[str]]:
     if not isinstance(rec, dict):
         raise TypeError(f"rollout/trainer record must be a dict, got {type(rec).__name__}")
+    type_errors: List[str] = []
     raw_toks = rec.get("token_ids")
     if raw_toks is None:
         raw_toks = rec.get("tokens")
     if raw_toks is None:
         raw_toks = []
-    toks = [int(t) for t in raw_toks]
+    toks: List[int] = []
+    for pos, t in enumerate(raw_toks):
+        if isinstance(t, bool) or not isinstance(t, int):
+            type_errors.append(f"token_ids[{pos}] must be strict int (got {type(t).__name__}: {t!r})")
+        else:
+            toks.append(t)
 
     raw_lps = rec.get("logprobs")
     if raw_lps is None:
         raw_lps = rec.get("log_probs")
     if raw_lps is None:
         raw_lps = []
-    lps = [float(x) for x in raw_lps]
+    lps: List[float] = []
+    for pos, x in enumerate(raw_lps):
+        if isinstance(x, bool) or not isinstance(x, (int, float)):
+            type_errors.append(f"logprobs[{pos}] must be real float (got {type(x).__name__}: {x!r})")
+        else:
+            lps.append(float(x))
     bs = rec.get("batch_size")
     bs_int = int(bs) if isinstance(bs, int) and not isinstance(bs, bool) else None
-    return toks, lps, bs_int
+    return toks, lps, bs_int, type_errors
 
 
 def _validate_torch_flags(torch_flags: Dict[str, Any]) -> List[str]:
@@ -697,12 +749,25 @@ def check_rollout_invariance(
         r_rec = rollout_records[idx]
         t_rec = trainer_records[idx]
         rec_id = (r_rec.get("id") if isinstance(r_rec, dict) else None) or idx
-        r_toks, r_lps, r_bs = _extract_tokens_and_logprobs(r_rec)
-        t_toks, t_lps, t_bs = _extract_tokens_and_logprobs(t_rec)
+        r_toks, r_lps, r_bs, r_errs = _extract_tokens_and_logprobs(r_rec)
+        t_toks, t_lps, t_bs, t_errs = _extract_tokens_and_logprobs(t_rec)
         if r_bs is not None:
             batch_sizes_seen.add(r_bs)
         if t_bs is not None:
             batch_sizes_seen.add(t_bs)
+
+        if r_errs or t_errs:
+            tito_mismatches.append({
+                "index": idx,
+                "id": rec_id,
+                "reason": "; ".join((r_errs + t_errs)[:4]),
+            })
+            logprob_mismatches.append({
+                "index": idx,
+                "id": rec_id,
+                "reason": "invalid token/logprob types",
+            })
+            continue
 
         if r_toks != t_toks:
             tito_mismatches.append({
@@ -711,6 +776,17 @@ def check_rollout_invariance(
                 "rollout_len": len(r_toks),
                 "trainer_len": len(t_toks),
             })
+
+        if len(r_toks) == 0 or len(r_lps) != len(r_toks) or len(t_lps) != len(t_toks):
+            logprob_mismatches.append({
+                "index": idx,
+                "id": rec_id,
+                "reason": (
+                    f"missing or length-mismatched logprobs/tokens "
+                    f"(rollout tokens={len(r_toks)}/lps={len(r_lps)}, trainer tokens={len(t_toks)}/lps={len(t_lps)})"
+                ),
+            })
+            continue
 
         if len(r_lps) != len(t_lps):
             logprob_mismatches.append({
@@ -763,10 +839,10 @@ def check_rollout_invariance(
         issues.extend(torch_flag_issues)
 
     tito_exact = (len(tito_mismatches) == 0 and n_r == n_t and n_r > 0)
-    logprob_ok = (len(logprob_mismatches) == 0 and not non_finite_found and n_r == n_t and n_r > 0)
+    logprob_ok = (len(logprob_mismatches) == 0 and not non_finite_found and len(all_diffs) > 0 and n_r == n_t and n_r > 0)
     ok = bool(tito_exact and logprob_ok and (torch_flags_ok is not False))
 
-    if ok and max_diff == 0.0:
+    if ok and max_diff == 0.0 and len(all_diffs) > 0:
         det_tier = "bit_exact"
     elif ok:
         det_tier = "within_tolerance"

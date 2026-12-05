@@ -16,6 +16,7 @@ JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 PROCESS_SET_QUOTA = 0x0100
 PROCESS_TERMINATE = 0x0001
+ERROR_ALREADY_EXISTS = 183
 
 
 class JobObject:
@@ -81,9 +82,18 @@ class JobObject:
             k32.CloseHandle.restype = wintypes.BOOL
 
             self._k32 = k32
+            ctypes.set_last_error(0)
             h = k32.CreateJobObjectW(None, name)
+            last_err = ctypes.get_last_error()
             if not h:
-                self.error = f"CreateJobObjectW failed (err={ctypes.get_last_error()})"
+                self.error = f"CreateJobObjectW failed (err={last_err})"
+                return
+            if name is not None and last_err == ERROR_ALREADY_EXISTS:
+                k32.CloseHandle(h)
+                self.error = (
+                    f"CreateJobObjectW collision: named job {name!r} already exists "
+                    f"(err={ERROR_ALREADY_EXISTS})"
+                )
                 return
             info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
             if kill_on_close:
@@ -125,13 +135,21 @@ class JobObject:
         return bool(self._k32.TerminateJobObject(self.handle, int(exit_code)))
 
     def close(self) -> None:
-        if self.handle and os.name == "nt":
+        handle = getattr(self, "handle", None)
+        k32 = getattr(self, "_k32", None)
+        if handle and k32 is not None and os.name == "nt":
             try:
-                self._k32.CloseHandle(self.handle)
+                k32.CloseHandle(handle)
             except Exception:  # noqa: BLE001
                 pass
             self.handle = None
             self.active = False
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001
+            pass
 
     def __enter__(self) -> "JobObject":
         return self

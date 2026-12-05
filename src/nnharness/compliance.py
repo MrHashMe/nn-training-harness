@@ -34,12 +34,12 @@ import json
 import os
 import posixpath
 import re
-import shutil
 import sys
 import tarfile
 import tempfile
+import zlib
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from . import _common, _scrub, integrity, signing
 from .version import VERSION
@@ -50,8 +50,13 @@ DATA_MANIFEST_SCHEMA = "nnharness.data_manifest/v1"
 SCORECARD_SCHEMA = "nnharness.compliance_scorecard/v1"
 DATA_MANIFEST_REL = "experiments/data_manifest.json"
 
+MAX_CAPSULE_MEMBERS = 2048
+MAX_MEMBER_BYTES = 64 * 1024 * 1024  # 64 MiB per member
+MAX_TOTAL_EXTRACTED_BYTES = 256 * 1024 * 1024  # 256 MiB total archive ceiling
+_EXTRACT_CHUNK_BYTES = 65536  # 64 KiB streaming read/hash chunks
+
 # PII detection patterns (applied on top of `_scrub` secret & sealed-path scrubbers)
-_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z])")
 _SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 _PHONE_RE = re.compile(r"(?<!\w)(?:\+?1[-.\s])?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}(?!\w)")
 _CARD_RE = re.compile(r"\b(?:\d{4}[-\s]){3}\d{4}\b")
@@ -229,17 +234,19 @@ def _extract_file_leaf_digests(path: Path, salt_prefix: bytes) -> Tuple[List[str
         delim = "\t" if suf == ".tsv" else ","
         with open(path, "r", encoding="utf-8", errors="replace", newline="") as f:
             reader = csv.reader(f, delimiter=delim)
-            rows = [r for r in reader if any(cell.strip() for cell in r)]
-        if len(rows) >= 2:
-            header = [c.strip() for c in rows[0]]
-            for row in rows[1:]:
-                pair = {header[i] if i < len(header) else f"col_{i}": row[i] for i in range(len(row))}
-                rec = json.dumps(pair, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-                leaves.append(hashlib.sha256(salt_prefix + rec).hexdigest())
-            return leaves, st_size
-        for row in rows:
-            rec = json.dumps(row, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-            leaves.append(hashlib.sha256(salt_prefix + rec).hexdigest())
+            non_empty = (r for r in reader if any(cell.strip() for cell in r))
+            first_row = next(non_empty, None)
+            if first_row is not None:
+                second_row = next(non_empty, None)
+                if second_row is None:
+                    rec = json.dumps(first_row, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                    leaves.append(hashlib.sha256(salt_prefix + rec).hexdigest())
+                else:
+                    header = [c.strip() for c in first_row]
+                    for row in _chain_first_and_iter(second_row, non_empty):
+                        pair = {header[i] if i < len(header) else f"col_{i}": row[i] for i in range(len(row))}
+                        rec = json.dumps(pair, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                        leaves.append(hashlib.sha256(salt_prefix + rec).hexdigest())
         return leaves, st_size
 
     if suf in (".txt", ".md"):
@@ -261,6 +268,23 @@ def _extract_file_leaf_digests(path: Path, salt_prefix: bytes) -> Tuple[List[str
             h.update(chunk)
     leaves.append(h.hexdigest())
     return leaves, st_size
+
+
+def _chain_first_and_iter(first: Any, rest: Any) -> Any:
+    yield first
+    for item in rest:
+        yield item
+
+
+def _sha256_file_chunked(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(_EXTRACT_CHUNK_BYTES)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _compute_split_commitment(split_path: Path, salt_prefix: bytes) -> Dict[str, Any]:
@@ -327,6 +351,7 @@ def build_data_manifest(
         except ValueError:
             # Never leak host-specific absolute directories into shareable manifests
             rel_display = resolved.name
+        rel_display = scrub_pii_and_secrets_text(rel_display)
         split_entries[str(split_name)] = {
             "path": rel_display,
             "merkle_sha256": comm["merkle_sha256"],
@@ -347,12 +372,14 @@ def build_data_manifest(
     if not syn_prompt_hash and syn_in.get("prompt"):
         syn_prompt_hash = hashlib.sha256(str(syn_in["prompt"]).encode("utf-8")).hexdigest()
     syn_share_raw = syn_in.get("share", 0.0)
+    if isinstance(syn_share_raw, bool):
+        raise ValueError(f"synthetic_meta.share must be a finite float within [0.0, 1.0], got {syn_share_raw!r}")
     try:
         syn_share = float(syn_share_raw)
-    except (TypeError, ValueError):
-        syn_share = 0.0
-    if syn_share < 0.0 or syn_share > 1.0:
-        raise ValueError(f"synthetic_meta.share must be within [0.0, 1.0], got {syn_share!r}")
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"synthetic_meta.share must be a finite float within [0.0, 1.0], got {syn_share_raw!r}") from exc
+    if not _common.is_finite_real(syn_share) or syn_share < 0.0 or syn_share > 1.0:
+        raise ValueError(f"synthetic_meta.share must be a finite float within [0.0, 1.0], got {syn_share!r}")
 
     manifest: Dict[str, Any] = {
         "schema": DATA_MANIFEST_SCHEMA,
@@ -654,15 +681,16 @@ def evaluate_compliance_scorecard(
 
 def _select_run_dir(root: Path, cfg: Dict[str, Any], run_id: Optional[str]) -> Optional[Path]:
     runs_dir = root / (cfg.get("runs_dir") or "runs")
-    if not runs_dir.is_dir():
+    if not runs_dir.is_dir() or _common.is_reparse_or_symlink(runs_dir):
         return None
     if run_id:
         cand = runs_dir / run_id
-        return cand if cand.is_dir() else None
+        safe_cand = _common.safe_resolve_under(runs_dir, cand, allow_missing=False)
+        return safe_cand if (safe_cand is not None and safe_cand.is_dir()) else None
     cands = [
         d for d in sorted(runs_dir.iterdir())
-        if d.is_dir() and not d.name.startswith((".", "_"))
-        and any((d / f).is_file() for f in ("manifest.json", "score.json", "result.json"))
+        if d.is_dir() and not _common.is_reparse_or_symlink(d) and not d.name.startswith((".", "_"))
+        and any((d / f).is_file() and not _common.is_reparse_or_symlink(d / f) for f in ("manifest.json", "score.json", "result.json"))
     ]
     return cands[-1] if cands else None
 
@@ -826,9 +854,17 @@ def export_capsule(
                 scrubbed_files.append(arc_rel)
 
         def _bundle_if_exists(src: Path, arc_rel: str, *, preserve_chain: bool = False) -> None:
-            if not src.is_file():
+            # Fail closed on symlinks or Windows reparse points (or paths escaping project root)
+            if _common.is_reparse_or_symlink(src):
+                raise ValueError(f"unsafe_symlink_or_reparse: refusing to bundle link {src}")
+            if not src.exists():
                 return
-            data, was_sc = _scrub_file_bytes_for_capsule(src, cfg, preserve_chain=preserve_chain)
+            safe_src = _common.safe_resolve_under(root_p, src, allow_missing=False)
+            if safe_src is None:
+                raise ValueError(f"unsafe_path_escape: refusing to bundle {src} outside project root")
+            if not safe_src.is_file():
+                return
+            data, was_sc = _scrub_file_bytes_for_capsule(safe_src, cfg, preserve_chain=preserve_chain)
             if preserve_chain:
                 try:
                     chain_txt = data.decode("utf-8")
@@ -844,21 +880,30 @@ def export_capsule(
                     pass
             _add_bytes(arc_rel, data, was_scrubbed=was_sc)
 
-        # Core provenance artifacts
-        _bundle_if_exists(root_p / integrity.INTEGRITY_REL, "integrity.jsonl", preserve_chain=True)
-        _bundle_if_exists(root_p / integrity.FREEZE_REL, "frozen-hashes.json")
-        _bundle_if_exists(root_p / DATA_MANIFEST_REL, "data_manifest.json")
-        _bundle_if_exists(root_p / ".claude" / "state" / "audit-stack.json", "audit-stack.json")
-        _bundle_if_exists(root_p / ".claude" / "state" / "waivers.json", "waivers.json")
-        closure_src = root_p / ".claude" / "state" / "closure.json"
-        if not closure_src.is_file() and sel_run is not None and (sel_run / "closure.json").is_file():
-            closure_src = sel_run / "closure.json"
-        _bundle_if_exists(closure_src, "closure.json")
+        # Core provenance artifacts (reject symlinks/reparse escapes fail-closed)
+        try:
+            _bundle_if_exists(root_p / integrity.INTEGRITY_REL, "integrity.jsonl", preserve_chain=True)
+            _bundle_if_exists(root_p / integrity.FREEZE_REL, "frozen-hashes.json")
+            _bundle_if_exists(root_p / DATA_MANIFEST_REL, "data_manifest.json")
+            _bundle_if_exists(root_p / ".claude" / "state" / "audit-stack.json", "audit-stack.json")
+            _bundle_if_exists(root_p / ".claude" / "state" / "waivers.json", "waivers.json")
+            closure_src = root_p / ".claude" / "state" / "closure.json"
+            if not closure_src.exists() and not _common.is_reparse_or_symlink(closure_src) and sel_run is not None and (
+                (sel_run / "closure.json").exists() or _common.is_reparse_or_symlink(sel_run / "closure.json")
+            ):
+                closure_src = sel_run / "closure.json"
+            _bundle_if_exists(closure_src, "closure.json")
 
-        # Selected run artifacts
-        if sel_run is not None:
-            for fname in ("manifest.json", "score.json", "export_check.json", "rescore.json", "attestation.json"):
-                _bundle_if_exists(sel_run / fname, f"runs/{sel_run.name}/{fname}")
+            # Selected run artifacts
+            if sel_run is not None:
+                for fname in ("manifest.json", "score.json", "export_check.json", "rescore.json", "attestation.json"):
+                    _bundle_if_exists(sel_run / fname, f"runs/{sel_run.name}/{fname}")
+        except ValueError as exc:
+            return {
+                "ok": False,
+                "error": str(exc),
+                "capsule_path": str(out_p),
+            }
 
         # Compliance scorecard (scrubbed defensively)
         sc_clean = scrub_pii_and_secrets_obj(scorecard, cfg, redact_paths=False)
@@ -976,12 +1021,20 @@ def _is_safe_archive_member_name(name: str) -> bool:
 
 
 def _safe_extract_tar(tar_path: Path, dest_dir: Path) -> Tuple[bool, List[str]]:
-    """Extract a `.tar.gz` capsule strictly checking every member for tar-slip, symlinks, and devices."""
+    """Extract a `.tar.gz` capsule enforcing tar-slip, symlink, duplicate, member-count, and streaming byte caps."""
     issues: List[str] = []
     dest_root = dest_dir.resolve()
     try:
         with tarfile.open(tar_path, "r:*") as tf:
-            members = tf.getmembers()
+            members: List[tarfile.TarInfo] = []
+            for m in tf:
+                members.append(m)
+                if len(members) > MAX_CAPSULE_MEMBERS:
+                    issues.append(f"too_many_members: archive exceeds MAX_CAPSULE_MEMBERS ({MAX_CAPSULE_MEMBERS})")
+                    return False, issues
+            seen_norm: Set[str] = set()
+            seen_casefold: Set[str] = set()
+            declared_total = 0
             for m in members:
                 if not _is_safe_archive_member_name(m.name):
                     issues.append(f"tar_slip_rejected: unsafe archive member path {m.name!r}")
@@ -992,16 +1045,37 @@ def _safe_extract_tar(tar_path: Path, dest_dir: Path) -> Tuple[bool, List[str]]:
                 if not (m.isfile() or m.isdir()):
                     issues.append(f"unsafe_archive_member_type: unsupported member {m.name!r}")
                     continue
-                target = (dest_root / m.name).resolve()
-                try:
-                    target.relative_to(dest_root)
-                except ValueError:
+                norm_m = posixpath.normpath(str(m.name).replace("\\", "/"))
+                cf_m = norm_m.casefold()
+                if m.isfile():
+                    if norm_m in seen_norm or cf_m in seen_casefold:
+                        issues.append(f"duplicate_member: archive contains duplicate/colliding entry {m.name!r}")
+                        continue
+                    seen_norm.add(norm_m)
+                    seen_casefold.add(cf_m)
+                    if m.size < 0 or m.size > MAX_MEMBER_BYTES:
+                        issues.append(f"tar_bomb_member_size: member {m.name!r} declared size {m.size} > {MAX_MEMBER_BYTES}")
+                        continue
+                    declared_total += m.size
+                    if declared_total > MAX_TOTAL_EXTRACTED_BYTES:
+                        issues.append(
+                            f"tar_bomb_total_size: declared total bytes exceeded MAX_TOTAL_EXTRACTED_BYTES ({MAX_TOTAL_EXTRACTED_BYTES})"
+                        )
+                        continue
+                target = _common.safe_resolve_under(dest_root, Path(norm_m), allow_missing=True)
+                if target is None:
                     issues.append(f"tar_slip_rejected: member resolves outside capsule root {m.name!r}")
                     continue
             if issues:
                 return False, issues
+
+            actual_total = 0
             for m in members:
-                target = (dest_root / m.name).resolve()
+                norm_m = posixpath.normpath(str(m.name).replace("\\", "/"))
+                target = _common.safe_resolve_under(dest_root, Path(norm_m), allow_missing=True)
+                if target is None:
+                    issues.append(f"tar_slip_rejected: member resolves outside capsule root {m.name!r}")
+                    return False, issues
                 if m.isdir():
                     target.mkdir(parents=True, exist_ok=True)
                 elif m.isfile():
@@ -1010,10 +1084,36 @@ def _safe_extract_tar(tar_path: Path, dest_dir: Path) -> Tuple[bool, List[str]]:
                     if src_f is None:
                         issues.append(f"unreadable_member: {m.name!r}")
                         continue
+                    member_read = 0
+                    aborted = False
                     with src_f, open(target, "wb") as out_f:
-                        shutil.copyfileobj(src_f, out_f)
-    except (OSError, tarfile.TarError) as e:
-        issues.append(f"archive_error: {e}")
+                        while True:
+                            chunk = src_f.read(_EXTRACT_CHUNK_BYTES)
+                            if not chunk:
+                                break
+                            member_read += len(chunk)
+                            actual_total += len(chunk)
+                            if member_read > MAX_MEMBER_BYTES:
+                                issues.append(
+                                    f"tar_bomb_member_size: member {m.name!r} extracted bytes exceeded {MAX_MEMBER_BYTES}"
+                                )
+                                aborted = True
+                                break
+                            if actual_total > MAX_TOTAL_EXTRACTED_BYTES:
+                                issues.append(
+                                    f"tar_bomb_total_size: cumulative extracted bytes exceeded {MAX_TOTAL_EXTRACTED_BYTES}"
+                                )
+                                aborted = True
+                                break
+                            out_f.write(chunk)
+                    if aborted:
+                        try:
+                            target.unlink()
+                        except OSError:
+                            pass
+                        return False, issues
+    except (OSError, tarfile.TarError, EOFError, zlib.error) as e:
+        issues.append(f"archive_error: {type(e).__name__}: {e}")
     return len(issues) == 0, issues
 
 
@@ -1055,6 +1155,16 @@ def verify_capsule(
                     "issues": ex_issues,
                 }
         elif cap_p.is_dir():
+            if _common.is_reparse_or_symlink(Path(capsule_path)):
+                return {
+                    "ok": False,
+                    "capsule_path": str(cap_p),
+                    "files_verified": 0,
+                    "chain_ok": False,
+                    "pii_clean": False,
+                    "signature_verified": None,
+                    "issues": ["unsafe_symlink_or_reparse: refusing symlink/junction capsule directory"],
+                }
             work_dir = cap_p
         else:
             return {
@@ -1102,7 +1212,7 @@ def verify_capsule(
             issues.append("invalid capsule_manifest.json: 'files' must be an object")
             files_map = {}
 
-        # 1. Verify exact SHA-256 and byte size for every manifest-listed file
+        # 1. Verify exact SHA-256 and byte size for every manifest-listed file (streaming 64 KiB, no symlinks/junctions)
         files_verified = 0
         expected_rel_set = set()
         for rel, meta in sorted(files_map.items()):
@@ -1110,18 +1220,23 @@ def verify_capsule(
                 issues.append(f"unsafe_manifest_path: {rel!r}")
                 continue
             expected_rel_set.add(rel)
-            fp = (work_dir / rel).resolve()
-            try:
-                fp.relative_to(work_dir.resolve())
-            except ValueError:
-                issues.append(f"path_escape: {rel!r}")
+            raw_fp = work_dir / rel
+            if _common.is_reparse_or_symlink(raw_fp):
+                issues.append(f"unsafe_symlink_or_reparse: {rel!r}")
+                continue
+            fp = _common.safe_resolve_under(work_dir, Path(rel), allow_missing=False)
+            if fp is None:
+                if raw_fp.exists():
+                    issues.append(f"path_escape: {rel!r}")
+                else:
+                    issues.append(f"missing_file: {rel}")
                 continue
             if not fp.is_file():
                 issues.append(f"missing_file: {rel}")
                 continue
             want_sha = (meta or {}).get("sha256") if isinstance(meta, dict) else None
             want_sz = (meta or {}).get("size") if isinstance(meta, dict) else None
-            got_sha = _common.sha256_file(fp)
+            got_sha = _sha256_file_chunked(fp)
             got_sz = fp.stat().st_size
             if not want_sha or got_sha != want_sha:
                 issues.append(f"sha256_mismatch: {rel} (expected {str(want_sha)[:12]}, got {got_sha[:12]})")
@@ -1130,12 +1245,28 @@ def verify_capsule(
             else:
                 files_verified += 1
 
-        # Flag any unexpected unlisted files inside the capsule
+        # Flag any unexpected unlisted files or symlinks/junctions inside the capsule
         meta_allowed = {"capsule_manifest.json", "capsule_manifest.json.sig"}
-        for disk_p in sorted(p for p in work_dir.rglob("*") if p.is_file()):
-            rel_disk = disk_p.relative_to(work_dir).as_posix()
-            if rel_disk not in expected_rel_set and rel_disk not in meta_allowed:
-                issues.append(f"unlisted_file: {rel_disk}")
+        safe_disk_files: List[Tuple[str, Path]] = []
+        for root_walk, dirs_walk, files_walk in os.walk(work_dir, followlinks=False):
+            rw_p = Path(root_walk)
+            kept_dirs: List[str] = []
+            for dname in sorted(dirs_walk):
+                dp = rw_p / dname
+                if _common.is_reparse_or_symlink(dp):
+                    issues.append(f"unsafe_symlink_or_reparse: {dp.relative_to(work_dir).as_posix()}")
+                    continue
+                kept_dirs.append(dname)
+            dirs_walk[:] = kept_dirs
+            for fname in sorted(files_walk):
+                disk_p = rw_p / fname
+                rel_disk = disk_p.relative_to(work_dir).as_posix()
+                if _common.is_reparse_or_symlink(disk_p) or _common.safe_resolve_under(work_dir, Path(rel_disk), allow_missing=False) is None:
+                    issues.append(f"unsafe_symlink_or_reparse: {rel_disk}")
+                    continue
+                safe_disk_files.append((rel_disk, disk_p))
+                if rel_disk not in expected_rel_set and rel_disk not in meta_allowed:
+                    issues.append(f"unlisted_file: {rel_disk}")
 
         # 2. Verify bundled integrity.jsonl hash chain
         chain_p = work_dir / "integrity.jsonl"
@@ -1147,13 +1278,15 @@ def verify_capsule(
                 f"chain_tip_mismatch: manifest={str(man.get('chain_tip'))[:16]} vs bundled={chain_tip[:16]}"
             )
 
-        # 3. Verify zero raw PII / secret markers across all bundled files
+        # 3. Verify zero raw PII / secret markers across all safe bundled files
         pii_findings: List[str] = []
-        for disk_p in sorted(p for p in work_dir.rglob("*") if p.is_file()):
-            rel_disk = disk_p.relative_to(work_dir).as_posix()
+        for rel_disk, disk_p in safe_disk_files:
             if rel_disk.endswith(_SKIP_PII_SCAN_SUFFIXES):
                 continue
             try:
+                if disk_p.stat().st_size > MAX_MEMBER_BYTES:
+                    issues.append(f"member_too_large: {rel_disk}")
+                    continue
                 txt = disk_p.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
                 continue
@@ -1244,7 +1377,13 @@ def main_data_manifest(argv: Optional[List[str]] = None) -> int:
         splits[k.strip()] = v.strip()
 
     syn_meta: Optional[Dict[str, Any]] = None
-    if a.synthetic_generator or a.synthetic_prompt_hash or a.synthetic_terms_url or a.synthetic_share > 0.0:
+    if (
+        a.synthetic_generator
+        or a.synthetic_prompt_hash
+        or a.synthetic_terms_url
+        or not _common.is_finite_real(a.synthetic_share)
+        or a.synthetic_share != 0.0
+    ):
         syn_meta = {
             "generator": a.synthetic_generator,
             "prompt_hash": a.synthetic_prompt_hash,

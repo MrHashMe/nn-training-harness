@@ -127,7 +127,7 @@ def _bootstrap_nnharness():
         import importlib.util
         if importlib.util.find_spec("nnharness") is not None:
             return True
-    except Exception:
+    except (ImportError, OSError, ValueError, AttributeError):
         pass
     return "nnharness" in sys.modules
 
@@ -172,7 +172,7 @@ if _HAS_NNHARNESS:
     from nnharness.version import VERSION as HARNESS_VERSION  # noqa: E402
     from nnharness.winjob import JobObject as _WinJobObject  # noqa: E402
 else:
-    HARNESS_VERSION = "3.0.0"
+    HARNESS_VERSION = "8.0.0"
 
     def _nh_missing(*_a, **_kw):
         raise RuntimeError("nnharness package not found in .claude/nnharness or src/nnharness; run install.py")
@@ -681,8 +681,11 @@ def proc_start_time(pid):
     try:
         import psutil  # type: ignore
 
-        return psutil.Process(int(pid)).create_time()
-    except Exception:
+        try:
+            return psutil.Process(int(pid)).create_time()
+        except (psutil.Error, OSError, ValueError):
+            pass
+    except ImportError:
         pass
     if os.name == "nt":  # without psutil a pid that had gone to another process counted as the run's
         return _win_proc_start(pid)
@@ -837,8 +840,11 @@ def proc_parent(pid):
     try:
         import psutil  # type: ignore
 
-        return psutil.Process(int(pid)).ppid()
-    except Exception:
+        try:
+            return psutil.Process(int(pid)).ppid()
+        except (psutil.Error, OSError, ValueError):
+            pass
+    except ImportError:
         pass
     if os.name == "nt":
         return _win_parent(pid)
@@ -1305,7 +1311,7 @@ def provenance(root: Path, cfg):
 
 
 FROZEN_READ = 64 << 20
-FROZEN_KEPT = ".claude/state/frozen-hashes.json"
+FROZEN_KEPT = ".claude/state/frozen-size-cache.json"
 
 
 def frozen_state(root: Path, cfg, big="read"):
@@ -1866,7 +1872,7 @@ def optuna_summary(root: Path, cfg, limit_studies=5):
                          f"project interpreter, e.g. 'uv run python <expctl.py> status'"}
     try:
         optuna.logging.set_verbosity(optuna.logging.WARNING)
-    except Exception:  # noqa: BLE001
+    except (AttributeError, ValueError, TypeError):
         pass
     try:
         if storage_spec.startswith("journal:"):
@@ -2303,8 +2309,14 @@ def launch_run(args):
                         details=snap["failures"])
         # Re-hash the executed snapshot copy so source_hash matches the bytes that actually run (fixes D11 TOCTOU).
         max_bytes = float(cfg["snapshot"].get("max_file_mb", 50)) * 1e6
-        kept_out = set(snap.get("sealed_excluded") or [])
-        snap_files = [rel for rel in files if rel not in kept_out]
+        sealed_pats = cfg.get("sealed_paths") or []
+        s_links = sealed_links(src_root, sealed_pats) if sealed_pats else ()
+        kept_out = set(snap.get("sealed_kept_out") or [])
+        snap_files = [
+            rel for rel in files
+            if rel not in kept_out
+            and not (sealed_pats and any(path_matches(n, sealed_pats) for n in places(src_root, src_root / rel, rel, s_links)))
+        ]
         h_snap = hashlib.sha256()
         s_hashed, s_size_only = 0, []
         snap_dir = run_dir / "src"
@@ -2702,7 +2714,7 @@ def cmd_supervise(args):
                     sys.stderr.write(f"expctl supervisor: could not write {name} ({type(e).__name__}: {e}); it would "
                                      f"say {json.dumps(obj, default=str)}\n")
                     sys.stderr.flush()
-                except Exception:  # noqa: BLE001 - the log takes no line either
+                except (OSError, ValueError, TypeError):
                     pass
             return False
 
@@ -2851,8 +2863,11 @@ def cmd_supervise(args):
                 cfg_n = load_config(proj_root)
                 _nh_notify(cfg_n, "completed" if rc == 0 else "failed",
                            {"run_id": run_dir.name, "returncode": rc, "duration_s": end["duration_s"]})
-            except Exception:  # noqa: BLE001
-                pass
+            except (OSError, ValueError, TypeError, RuntimeError) as e:
+                try:
+                    sys.stderr.write(f"expctl supervisor: notify warning: {type(e).__name__}: {e}\n")
+                except OSError:
+                    pass
             return 0
         if left > 1:
             time.sleep(2)
@@ -3882,7 +3897,7 @@ def cmd_val_budget(args):
 
 
 def cmd_grader_check(args):
-    """Run the 6-probe ephemeral-worktree Grader Vaccine (anti-reward-hack validation)."""
+    """Run the 7-probe ephemeral-worktree Grader Vaccine (anti-reward-hack validation)."""
     if not _HAS_NNHARNESS:
         return fail(2, "nnharness.vaccine unavailable; run install.py")
     from nnharness.vaccine import main as _vaccine_main
@@ -4012,43 +4027,92 @@ def _norm_direction(val):
 
 def cmd_decide(args):
     """Unified pure-function decision engine usable by any loop or external workflow."""
-    a_vals = [float(x) for x in args.a.split(",") if x.strip()]
-    b_vals = [float(x) for x in args.b.split(",") if x.strip()]
-    a_times = [float(x) for x in args.a_times.split(",") if x.strip()] if args.a_times else None
-    b_times = [float(x) for x in args.b_times.split(",") if x.strip()] if args.b_times else None
-    base_text = Path(args.base_file).read_text(encoding="utf-8", errors="replace") if getattr(args, "base_file", None) else None
-    cand_text = Path(args.cand_file).read_text(encoding="utf-8", errors="replace") if getattr(args, "cand_file", None) else None
-    p_fname = Path(args.cand_file).name if getattr(args, "cand_file", None) else (
-        Path(args.base_file).name if getattr(args, "base_file", None) else "target.py"
-    )
-    out = _nh_decide(
-        a_vals, b_vals,
-        direction=_norm_direction(args.direction),
-        alpha=args.alpha,
-        tried=args.tried,
-        paired=bool(args.paired),
-        robust_scale=bool(args.robust),
-        min_margin=args.min_margin,
-        effect=args.effect,
-        stage=args.stage,
-        total_stages=args.total_stages,
-        objective_mode=args.objective,
-        target_quality=args.target_quality,
-        a_times=a_times,
-        b_times=b_times,
-        queries=getattr(args, "queries", None),
-        use_evalue=bool(getattr(args, "evalue", False)),
-        prior_sigma=getattr(args, "prior_sigma", None),
-        multiplicity_method=getattr(args, "multiplicity_method", "holm"),
-        parsimony=bool(getattr(args, "parsimony", False)),
-        base_text=base_text,
-        cand_text=cand_text,
-        parsimony_filename=p_fname,
-        tie_epsilon=float(getattr(args, "tie_epsilon", 0.005)),
-        bloat_penalty_per_100=float(getattr(args, "bloat_penalty", 0.002)),
-    )
+    try:
+        a_vals = [float(x) for x in args.a.split(",") if x.strip()]
+        b_vals = [float(x) for x in args.b.split(",") if x.strip()]
+        a_times = [float(x) for x in args.a_times.split(",") if x.strip()] if args.a_times else None
+        b_times = [float(x) for x in args.b_times.split(",") if x.strip()] if args.b_times else None
+        base_text = Path(args.base_file).read_text(encoding="utf-8", errors="replace") if getattr(args, "base_file", None) else None
+        cand_text = Path(args.cand_file).read_text(encoding="utf-8", errors="replace") if getattr(args, "cand_file", None) else None
+        p_fname = Path(args.cand_file).name if getattr(args, "cand_file", None) else (
+            Path(args.base_file).name if getattr(args, "base_file", None) else "target.py"
+        )
+        out = _nh_decide(
+            a_vals, b_vals,
+            direction=_norm_direction(args.direction),
+            alpha=args.alpha,
+            tried=args.tried,
+            paired=bool(args.paired),
+            robust_scale=bool(args.robust),
+            min_margin=args.min_margin,
+            effect=args.effect,
+            stage=args.stage,
+            total_stages=args.total_stages,
+            objective_mode=args.objective,
+            target_quality=args.target_quality,
+            a_times=a_times,
+            b_times=b_times,
+            queries=getattr(args, "queries", None),
+            use_evalue=bool(getattr(args, "evalue", False)),
+            prior_sigma=getattr(args, "prior_sigma", None),
+            multiplicity_method=getattr(args, "multiplicity_method", "holm"),
+            parsimony=bool(getattr(args, "parsimony", False)),
+            base_text=base_text,
+            cand_text=cand_text,
+            parsimony_filename=p_fname,
+            tie_epsilon=getattr(args, "tie_epsilon", None),
+            bloat_penalty_per_100=getattr(args, "bloat_penalty", None),
+        )
+    except (ValueError, TypeError, OSError) as e:
+        return fail(2, f"decide: {e}")
     print(json.dumps(clean(out), indent=1))
     return 0
+
+
+def _make_entrypoint_cmd(ep_name, *, fallback_mod=None, fallback_fn="main",
+                         fixed_prefix=(), inject_root=False, subcmd_root=False):
+    """Build a clean passthrough handler delegating to vendored `nnharness._entrypoints.<ep_name>`."""
+    def _handler(args):
+        if not _HAS_NNHARNESS:
+            return fail(2, f"nnharness unavailable for {ep_name}; run install.py")
+        fn = None
+        try:
+            import nnharness._entrypoints as _ep  # type: ignore
+
+            fn = getattr(_ep, ep_name, None)
+        except ImportError:
+            fn = None
+        if fn is None and fallback_mod:
+            try:
+                mod = __import__(fallback_mod, fromlist=[fallback_fn])
+                fn = getattr(mod, fallback_fn, None)
+            except ImportError:
+                fn = None
+        if not callable(fn):
+            return fail(2, f"command entrypoint '{ep_name}' not available in installed nnharness")
+        rest = list(getattr(args, "ep_args", None) or [])
+        if rest and rest[0] == "--":
+            rest = rest[1:]
+        if fixed_prefix:
+            rest = list(fixed_prefix) + rest
+        has_help = any(x in ("-h", "--help") for x in rest)
+        has_root = any(x == "--root" or x.startswith("--root=") for x in rest)
+        if not has_help and not has_root:
+            if inject_root:
+                root_s = str(find_root(args.root))
+                if subcmd_root and rest and not rest[0].startswith("-"):
+                    rest = [rest[0], "--root", root_s] + rest[1:]
+                else:
+                    rest = ["--root", root_s] + rest
+            elif args.root:
+                root_s = str(find_root(args.root))
+                if subcmd_root and rest and not rest[0].startswith("-"):
+                    rest = [rest[0], "--root", root_s] + rest[1:]
+                else:
+                    rest = ["--root", root_s] + rest
+        return int(fn(rest) or 0)
+
+    return _handler
 
 
 def cmd_plan(args):
@@ -4927,12 +4991,14 @@ def cmd_selftest(args):
 # ----------------------------------------------------------------------------- CLI
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="expctl", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog=os.environ.get("NN_PROG") or "expctl", description=__doc__.split("\n\n")[0])
     ap.add_argument("--root", help="project root (default: $CLAUDE_PROJECT_DIR or nearest dir with .claude/nn-training.json / .git)")
     _PUBLIC_CMDS = (
         "status,launch,stop,resume,watch,curve,compare,score,freeze,verify,sign,val-budget,"
         "grader-check,init,export-rl,alerts,finalize,mcp,ui,decide,plan,profile,export-check,"
-        "wrap,ls,report,doctor,final-eval,audit-splits,hash,selftest,env"
+        "wrap,ls,report,doctor,final-eval,audit-splits,hash,selftest,env,"
+        "audit-stack,audit-ckpt,gc-checkpoints,mfu,rollback,closure,determinism-check,"
+        "eval-import,rescore,scaling,data-manifest,capsule,sync,card,ablate,eval-compare,radar"
     )
     sub = ap.add_subparsers(dest="command", metavar="{" + _PUBLIC_CMDS + "}")
 
@@ -5063,7 +5129,7 @@ def main(argv=None):
     s.add_argument("--json", action="store_true", dest="as_json", help="emit JSON output (default)")
     s.set_defaults(fn=cmd_val_budget)
 
-    s = sub.add_parser("grader-check", add_help=False, help="6-probe ephemeral-worktree Grader Vaccine (anti-reward-hack check)")
+    s = sub.add_parser("grader-check", add_help=False, help="7-probe ephemeral-worktree Grader Vaccine (anti-reward-hack check)")
     s.add_argument("vaccine_args", nargs=argparse.REMAINDER, help="flags forwarded to nnharness.vaccine")
     s.set_defaults(fn=cmd_grader_check)
 
@@ -5131,8 +5197,8 @@ def main(argv=None):
     s.add_argument("--parsimony", action="store_true", help="apply code-enforced Karpathy Occam/parsimony ratchet (auto-keep simpler ties, penalize bloat)")
     s.add_argument("--base-file", help="baseline source file for --parsimony complexity analysis")
     s.add_argument("--cand-file", help="candidate source file for --parsimony complexity analysis")
-    s.add_argument("--tie-epsilon", type=float, default=0.005, help="statistical tie band for --parsimony Occam auto-keep (default: 0.005)")
-    s.add_argument("--bloat-penalty", type=float, default=0.002, help="margin surcharge per 100 complexity points added (default: 0.002)")
+    s.add_argument("--tie-epsilon", type=float, default=None, help="statistical tie band for --parsimony Occam auto-keep (default: scale-relative)")
+    s.add_argument("--bloat-penalty", type=float, default=None, help="margin surcharge per 100 complexity points added (default: scale-relative)")
     s.set_defaults(fn=cmd_decide)
 
     s = sub.add_parser("plan", help="Stage 1 (4-stage lifecycle): generate experiments/PLAN.json + PLAN.md with MDE power analysis")
@@ -5221,7 +5287,76 @@ def main(argv=None):
                         "each in a process of its own (minutes at most; not while a run is live)")
     s.set_defaults(fn=cmd_env)
 
-    args = ap.parse_args(argv)
+    # Full v7/v8 CLI parity passthroughs delegating to vendored nnharness._entrypoints
+    _PARITY_SPECS = (
+        ("audit-stack", "audit_stack_main", "nnharness.audit_stack", "main", (), True, True,
+         "audit lockfiles/models/endpoints for Dec-2026 CVEs, AGPL/BSL cliffs, and SSRF"),
+        ("audit-ckpt", "ckpt_guard_main", "nnharness.ckpt_guard", "main", (), False, True,
+         "static pickle/safetensors/ZIP checkpoint security scanner"),
+        ("gc-checkpoints", "ckpt_guard_main", "nnharness.ckpt_guard", "main", ("gc",), True, True,
+         "prune old checkpoint files while protecting best/healthy/pinned artifacts"),
+        ("mfu", "mfu_main", "nnharness.telemetry", "main", (), False, False,
+         "compute MFU/HFU across NVIDIA/AMD/Apple/TPU peaks"),
+        ("rollback", "rollback_main", "nnharness.telemetry", "rollback_main", (), True, False,
+         "plan poison-aware rollback from verified healthy checkpoints"),
+        ("closure", "closure_main", "nnharness.determinism", "main_closure", (), True, False,
+         "compute reproducible experiment closure digest"),
+        ("determinism-check", "determinism_main", "nnharness.determinism", "main_determinism", (), False, False,
+         "verify elastic batch determinism or RLVR rollout TITO invariance"),
+        ("eval-import", "eval_import_main", "nnharness.eval_bridge", "main_import", (), False, False,
+         "import Inspect AI / lm-eval / Giskard evaluation traces"),
+        ("rescore", "rescore_main", "nnharness.eval_bridge", "main_rescore", (), False, False,
+         "rescore frozen evaluation traces with updated verifier"),
+        ("scaling", "scaling_main", "nnharness.scaling", "main", (), False, True,
+         "validate CompleteP/Dion3/MuonH scaling or forecast empirical scaling laws"),
+        ("data-manifest", "data_manifest_main", "nnharness.compliance", "main_data_manifest", (), True, False,
+         "generate salted Merkle data_manifest.json for dataset splits"),
+        ("capsule", "capsule_main", "nnharness.compliance", "main_capsule", (), False, True,
+         "export, offline-verify, or scorecard ISO 42001 / AISVS Run Capsules"),
+        ("sync", "sync_main", "nnharness.mirrors", "main", (), True, False,
+         "sync runs into local SQLite / Trackio / MLflow / W&B mirrors"),
+        ("card", "cards_main", "nnharness.cards", "main", (), True, False,
+         "generate verifiable Model & Experiment Card from attested artifacts"),
+        ("ablate", "ablate_main", "nnharness.ablate", "main", (), True, False,
+         "plan/verify leave-one-out ablation attribution studies"),
+        ("eval-compare", "eval_compare_main", "nnharness.eval_bridge", "main_compare", (), False, False,
+         "compare per-item evaluation outcomes with exact McNemar test"),
+        ("radar", "radar_main", "nnharness.radar.engine", "main", (), False, True,
+         "frontier ecosystem & security advisory radar"),
+    )
+    for cname, ep_attr, fb_mod, fb_fn, f_pref, inj_root, sc_root, chelp in _PARITY_SPECS:
+        ps = sub.add_parser(cname, add_help=False, help=chelp)
+        ps.add_argument("ep_args", nargs=argparse.REMAINDER, help=f"flags forwarded to {cname}")
+        ps.set_defaults(fn=_make_entrypoint_cmd(
+            ep_attr, fallback_mod=fb_mod, fallback_fn=fb_fn,
+            fixed_prefix=f_pref, inject_root=inj_root, subcmd_root=sc_root,
+        ))
+
+    _PASSTHROUGH_MAP = {
+        "sign": "sign_args",
+        "grader-check": "vaccine_args",
+        "init": "init_args",
+        "export-rl": "rl_args",
+    }
+    for _spec in _PARITY_SPECS:
+        _PASSTHROUGH_MAP[_spec[0]] = "ep_args"
+
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    idx = 0
+    while idx < len(raw_argv) and raw_argv[idx].startswith("-"):
+        if raw_argv[idx] == "--root" and idx + 1 < len(raw_argv):
+            idx += 2
+        elif raw_argv[idx].startswith("--root="):
+            idx += 1
+        else:
+            break
+    if idx < len(raw_argv) and raw_argv[idx] in _PASSTHROUGH_MAP:
+        cmd_tok = raw_argv[idx]
+        tail = raw_argv[idx + 1:]
+        args = ap.parse_args(raw_argv[:idx + 1])
+        setattr(args, _PASSTHROUGH_MAP[cmd_tok], tail)
+    else:
+        args = ap.parse_args(raw_argv)
     if not getattr(args, "fn", None):
         ap.print_help()
         return 2

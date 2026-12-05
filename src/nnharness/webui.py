@@ -13,6 +13,13 @@ Endpoints:
   GET /api/runs                     Ranked runs, downsampled curves, Pareto frontier, visual artifacts
   GET /api/lineage                  Linear / branch-on-stall / MAP-Elites / UCT tree + FailureMemory/DEAD_ENDS
   GET /api/diff?a=..&b=..           Bounded sealed-path-safe unified diff between two runs/commits
+  GET /api/run/<id>                 Run detail (manifest, score, export check, scrubbed stdout tail)
+  GET /api/curve/<id>               Uncapped per-run step & wall-time curve series
+  GET /api/compare?a=..&b=..        Statistical comparison (`decide.decide_comparison`) between runs/panels
+  GET /api/traces?q=..              Read-only scrubbed trace search (`traces.search_traces`)
+  GET /api/compliance               Full OSPO audit findings, grader-vaccine status & capsule scorecard
+  GET /api/radar                    Quarantined Ecosystem Radar digest (or clean empty state)
+  GET /api/roots                    Allowlisted `--roots` projects for Mission Control switching
   GET /api/artifact/<run>/<file>    Sandboxed allowlisted visual artifact (PNG/JPEG/WebP/sanitized SVG)
   GET /api/events                   Server-Sent Events (`text/event-stream`) emitting `event: state`
                                     (supports `?once=1` for instant deterministic testing)
@@ -21,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import collections
 import hashlib
 import hmac
 import html
@@ -29,6 +37,8 @@ import json
 import os
 import re
 import secrets
+import select
+import socket
 import sqlite3
 import sys
 import threading
@@ -38,9 +48,22 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from ._common import atomic_write_json as _atomic_write_json, is_finite_num as _is_finite_num
+from ._common import (
+    atomic_write_json as _atomic_write_json,
+    is_finite_num as _is_finite_num,
+    is_reparse_or_symlink as _is_reparse_or_symlink,
+    safe_json_loads as _safe_json_loads,
+    safe_resolve_under as _safe_resolve_under,
+)
+from ._scrub import (
+    is_sensitive_path as _is_sensitive_path,
+    path_or_suffix_sensitive as _path_or_suffix_sensitive,
+    scrub_config_fingerprint as _scrub_config_fingerprint,
+    scrub_obj as _scrub_obj,
+    scrub_text as _scrub_text,
+)
 from .alerts import (
     _iso,
     load_config,
@@ -64,6 +87,25 @@ from .version import VERSION
 
 AUDIT_STACK_REL = ".claude/state/audit-stack.json"
 MIRROR_DRIFT_REL = ".claude/state/mirror-drift.json"
+GRADER_VACCINE_REL = ".claude/state/grader-vaccine.json"
+CAPSULE_REL_CANDIDATES = (
+    ".claude/state/capsule.json",
+    ".claude/state/compliance-capsule.json",
+    "experiments/capsule/scorecard.json",
+)
+RADAR_BRIEF_REL_CANDIDATES = (
+    ".claude/state/radar_brief.json",
+    "experiments/radar/radar_brief.json",
+    ".claude/state/radar/radar_brief.json",
+)
+RADAR_STATE_REL_CANDIDATES = (
+    ".claude/state/radar_state.json",
+    "experiments/radar/radar_state.json",
+)
+_TPL_TOKEN_RE = re.compile(
+    r"__(?:TITLE|PROJECT|MODE_LABEL|INLINE_CSS|STATIC_SNAPSHOT|INTERACTIVE_ENABLED|INLINE_JS)__"
+)
+_SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,160}$")
 
 
 def _safe_json_for_script(obj: Any) -> str:
@@ -82,19 +124,89 @@ _MAX_JSONL_BYTES = 8 * 1024 * 1024
 _MAX_JSONL_ROWS = 20000
 
 
+def _safe_resolve_file(
+    base: Path,
+    target: Path,
+    root: Path,
+    cfg: Dict[str, Any],
+) -> Optional[Path]:
+    """Resolve `target` strictly inside `base`, rejecting symlinks/reparse points and sealed/sensitive paths."""
+    resolved = _safe_resolve_under(base, target, allow_missing=False)
+    if resolved is None or not resolved.is_file() or _is_reparse_or_symlink(resolved):
+        return None
+    root_res = Path(root).resolve()
+    try:
+        rel = resolved.relative_to(root_res).as_posix()
+    except ValueError:
+        rel = str(resolved)
+    if _is_sensitive_path(rel, cfg) or _path_or_suffix_sensitive(str(resolved), cfg):
+        return None
+    return resolved
+
+
+def _safe_read_json_under(
+    base: Path,
+    target: Path,
+    root: Path,
+    cfg: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    resolved = _safe_resolve_file(base, target, root, cfg)
+    if resolved is None:
+        return None
+    return read_json_safe(resolved)
+
+
+def _safe_read_text_under(
+    base: Path,
+    target: Path,
+    root: Path,
+    cfg: Dict[str, Any],
+    *,
+    max_bytes: int = 128 * 1024,
+    tail: bool = False,
+) -> Optional[str]:
+    resolved = _safe_resolve_file(base, target, root, cfg)
+    if resolved is None:
+        return None
+    try:
+        with open(resolved, "rb") as f:
+            if tail:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                start = max(0, size - max_bytes)
+                f.seek(start)
+                raw = f.read(max_bytes)
+            else:
+                raw = f.read(max_bytes)
+        return raw.decode("utf-8", errors="replace")
+    except OSError:
+        return None
+
+
 def _read_jsonl_safe(
     path: Path,
     *,
     max_bytes: int = _MAX_JSONL_BYTES,
     max_rows: int = _MAX_JSONL_ROWS,
+    base_dir: Optional[Path] = None,
+    root: Optional[Path] = None,
+    cfg: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """Stream JSONL up to bounded byte & row limits to avoid OOM on giant logs."""
-    if not path.is_file():
+    """Stream JSONL up to bounded byte & row limits, refusing symlinks/reparse points and sealed paths."""
+    p = Path(path)
+    if _is_reparse_or_symlink(p) or _is_reparse_or_symlink(p.parent):
+        return []
+    if base_dir is not None and root is not None:
+        resolved = _safe_resolve_file(base_dir, p, root, cfg or {})
+        if resolved is None:
+            return []
+        p = resolved
+    elif not p.is_file():
         return []
     rows: List[Dict[str, Any]] = []
     bytes_read = 0
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
+        with open(p, "r", encoding="utf-8", errors="replace") as f:
             for ln in f:
                 bytes_read += len(ln.encode("utf-8", errors="replace"))
                 if bytes_read > max_bytes or len(rows) >= max_rows:
@@ -157,11 +269,16 @@ def _compute_pareto_ids(runs: List[Dict[str, Any]], maximize: bool) -> List[Dict
 
 
 _INTEGRITY_CACHE_LOCK = threading.Lock()
-_INTEGRITY_CACHE: Dict[Tuple[str, bool], Tuple[Any, Dict[str, Any]]] = {}
+_INTEGRITY_CACHE: "collections.OrderedDict[Tuple[str, bool], Tuple[Any, Dict[str, Any]]]" = collections.OrderedDict()
 
 _STATE_CACHE_LOCK = threading.Lock()
-_STATE_SNAPSHOT_CACHE: Dict[Tuple[str, bool], Tuple[float, Any, Dict[str, Any]]] = {}
+_STATE_SNAPSHOT_CACHE: "collections.OrderedDict[Tuple[str, bool], Tuple[float, Any, Any, int, Dict[str, Any]]]" = collections.OrderedDict()
 _STATE_CACHE_TTL_S = 1.0
+_LARGE_RUNS_THRESHOLD = 100
+_LARGE_RUNS_TTL_S = 3.0
+
+_RUNS_REV_CACHE_LOCK = threading.Lock()
+_RUNS_REV_CACHE: "collections.OrderedDict[Tuple[str, str], Tuple[float, Tuple[bool, int, int], int, str]]" = collections.OrderedDict()
 
 
 def _stat_sig(path: Path) -> Tuple[bool, int, int]:
@@ -173,22 +290,47 @@ def _stat_sig(path: Path) -> Tuple[bool, int, int]:
 
 
 def _compute_runs_rev(root: Path, cfg: Dict[str, Any]) -> str:
-    """Cheap stat-based revision hash over run directories so SSE clients detect run/metric changes."""
+    """Stat-based revision hash over run directories, throttled by `runs_dir` mtime/TTL on large projects."""
     runs_dir = root / (cfg.get("runs_dir") or "runs")
+    rdir_sig = _stat_sig(runs_dir)
+    ckey = (str(root), str(runs_dir))
+    now_mono = time.monotonic()
+    with _RUNS_REV_CACHE_LOCK:
+        hit = _RUNS_REV_CACHE.get(ckey)
+        if hit is not None:
+            ts_m, prev_dir_sig, prev_cnt, prev_rev = hit
+            if prev_cnt > _LARGE_RUNS_THRESHOLD and prev_dir_sig == rdir_sig and (now_mono - ts_m) < _LARGE_RUNS_TTL_S:
+                _RUNS_REV_CACHE.move_to_end(ckey)
+                return prev_rev
+
     h = hashlib.sha256()
+    cnt = 0
     if runs_dir.is_dir():
         try:
-            entries = sorted(d for d in runs_dir.iterdir() if d.is_dir() and not d.name.startswith((".", "_")))
+            entries: List[str] = []
+            with os.scandir(runs_dir) as it:
+                for e in it:
+                    if not e.name.startswith((".", "_")) and not e.is_symlink() and e.is_dir(follow_symlinks=False):
+                        entries.append(e.name)
+            entries.sort()
         except OSError:
             entries = []
-        for rd in entries:
-            h.update(rd.name.encode("utf-8", errors="replace"))
+        cnt = len(entries)
+        for name in entries:
+            rd = runs_dir / name
+            h.update(name.encode("utf-8", errors="replace"))
             for fn in ("manifest.json", "heartbeat.json", "result.json", "score.json", "metrics.jsonl"):
                 ex, sz, mt = _stat_sig(rd / fn)
                 if ex:
                     h.update(f":{fn}:{sz}:{mt}".encode("ascii"))
             h.update(b"\n")
-    return h.hexdigest()[:16]
+    rev = h.hexdigest()[:16]
+    done_mono = time.monotonic()
+    with _RUNS_REV_CACHE_LOCK:
+        while len(_RUNS_REV_CACHE) >= 64:
+            _RUNS_REV_CACHE.popitem(last=False)
+        _RUNS_REV_CACHE[ckey] = (done_mono, rdir_sig, cnt, rev)
+    return rev
 
 
 def _compute_lineage_rev(root: Path) -> str:
@@ -197,7 +339,7 @@ def _compute_lineage_rev(root: Path) -> str:
     loop_root = root / "experiments" / "loop"
     if loop_root.is_dir():
         try:
-            cdirs = sorted(d for d in loop_root.iterdir() if d.is_dir())
+            cdirs = sorted(d for d in loop_root.iterdir() if d.is_dir() and not _is_reparse_or_symlink(d))
         except OSError:
             cdirs = []
         for cdir in cdirs:
@@ -218,10 +360,15 @@ def _integrity_cache_sig(root: Path, cfg: Dict[str, Any]) -> Any:
     runs_dir = root / (cfg.get("runs_dir") or "runs")
     score_sigs: List[Tuple[str, int, int]] = []
     if runs_dir.is_dir():
-        for sp in sorted(runs_dir.glob("*/score.json")):
-            ex, sz, mt = _stat_sig(sp)
+        try:
+            with os.scandir(runs_dir) as it:
+                rnames = sorted(e.name for e in it if not e.name.startswith((".", "_")) and not e.is_symlink() and e.is_dir(follow_symlinks=False))
+        except OSError:
+            rnames = []
+        for rn in rnames:
+            ex, sz, mt = _stat_sig(runs_dir / rn / "score.json")
             if ex:
-                score_sigs.append((sp.parent.name, sz, mt))
+                score_sigs.append((rn, sz, mt))
     ledger_sigs: List[Tuple[str, int, int]] = []
     loop_root = root / "experiments" / "loop"
     if loop_root.is_dir():
@@ -256,18 +403,20 @@ def _cached_verify_integrity(
     with _INTEGRITY_CACHE_LOCK:
         hit = _INTEGRITY_CACHE.get(key)
         if hit is not None and hit[0] == sig:
+            _INTEGRITY_CACHE.move_to_end(key)
             return dict(hit[1]), sig, True
     res = verify_chain_readonly(root, cfg, verify_checkpoints=verify_checkpoints)
     with _INTEGRITY_CACHE_LOCK:
-        if len(_INTEGRITY_CACHE) > 64:
-            _INTEGRITY_CACHE.clear()
+        while len(_INTEGRITY_CACHE) >= 64:
+            _INTEGRITY_CACHE.popitem(last=False)
         _INTEGRITY_CACHE[key] = (sig, dict(res))
     return res, sig, False
 
 
-def _collect_ospo_audit_summary(root: Path) -> Dict[str, Any]:
+def _collect_ospo_audit_summary(root: Path, cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Read `.claude/state/audit-stack.json` strictly read-only into a sanitized dashboard summary."""
-    raw = read_json_safe(root / AUDIT_STACK_REL)
+    cfg_eff = cfg if isinstance(cfg, dict) else load_config(root)
+    raw = _safe_read_json_under(root, root / AUDIT_STACK_REL, root, cfg_eff)
     if not isinstance(raw, dict):
         return {
             "available": False,
@@ -340,7 +489,7 @@ def _collect_ospo_audit_summary(root: Path) -> Dict[str, Any]:
 
 def _collect_mirror_sync_summary(root: Path, cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Read `.claude/state/mirror-drift.json` and read-only WAL SQLite metadata without mutating disk."""
-    raw_drift = read_json_safe(root / MIRROR_DRIFT_REL)
+    raw_drift = _safe_read_json_under(root, root / MIRROR_DRIFT_REL, root, cfg)
     drift_available = isinstance(raw_drift, dict)
     resolved = bool(raw_drift.get("resolved")) if drift_available else False
     raw_findings = [f for f in ((raw_drift or {}).get("findings") or []) if isinstance(f, dict)]
@@ -401,27 +550,59 @@ def _collect_mirror_sync_summary(root: Path, cfg: Dict[str, Any]) -> Dict[str, A
 def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> Dict[str, Any]:
     """Collect the primary live state snapshot for `GET /api/state` and `GET /api/events`.
 
-    Uses a shared 1.0s TTL server-side snapshot cache keyed by `(runs_rev, lineage_rev, integrity_sig)`
-    so concurrent SSE tabs share one computation while any disk/tamper edit invalidates immediately.
+    Uses a shared server-side snapshot cache keyed by `(runs_rev, lineage_rev, integrity_sig, scrub_fp)`
+    with fast large-project (>100 runs) throttling so 2,000-run warm polls complete in <50ms while
+    any tamper/config/audit/runs_dir edit invalidates immediately.
     """
     root = Path(root).resolve()
     cfg = load_config(root)
-    integrity, ig_sig, ig_hit = _cached_verify_integrity(root, cfg, verify_checkpoints=verify_checkpoints)
-    runs_rev = _compute_runs_rev(root, cfg)
-    lineage_rev = _compute_lineage_rev(root)
+    scrub_fp = _scrub_config_fingerprint(cfg)
+    runs_dir = root / (cfg.get("runs_dir") or "runs")
     cfg_sig = _stat_sig(root / ".claude" / "nn-training.json")
     audit_sig = _stat_sig(root / AUDIT_STACK_REL)
     drift_sig = _stat_sig(root / MIRROR_DRIFT_REL)
-    sqlite_sig = _stat_sig(root / (cfg.get("runs_dir") or "runs") / "metrics.sqlite")
-    full_sig = (runs_rev, lineage_rev, ig_sig, cfg_sig, audit_sig, drift_sig, sqlite_sig)
+    sqlite_sig = _stat_sig(runs_dir / "metrics.sqlite")
+    fast_sig = (
+        _stat_sig(root / INTEGRITY_REL),
+        _stat_sig(root / FREEZE_REL),
+        _stat_sig(root / TAMPER_REL),
+        _stat_sig(runs_dir),
+        cfg_sig,
+        audit_sig,
+        drift_sig,
+        sqlite_sig,
+        scrub_fp,
+    )
     skey = (str(root), bool(verify_checkpoints))
     now_mono = time.monotonic()
+
+    # Fast-path for large projects (>100 runs): avoid 10k per-file stats on warm polls within TTL
+    with _STATE_CACHE_LOCK:
+        cached_fast = _STATE_SNAPSHOT_CACHE.get(skey)
+        if cached_fast is not None:
+            c_ts, c_fast_sig, _c_full_sig, c_run_cnt, c_snap = cached_fast
+            if (
+                c_run_cnt > _LARGE_RUNS_THRESHOLD
+                and c_fast_sig == fast_sig
+                and (now_mono - c_ts) < _LARGE_RUNS_TTL_S
+            ):
+                _STATE_SNAPSHOT_CACHE.move_to_end(skey)
+                snap_copy = dict(c_snap)
+                snap_copy["timestamp"] = _iso()
+                snap_copy["ts"] = round(time.time(), 3)
+                return snap_copy
+
+    integrity, ig_sig, ig_hit = _cached_verify_integrity(root, cfg, verify_checkpoints=verify_checkpoints)
+    runs_rev = _compute_runs_rev(root, cfg)
+    lineage_rev = _compute_lineage_rev(root)
+    full_sig = (runs_rev, lineage_rev, ig_sig, cfg_sig, audit_sig, drift_sig, sqlite_sig, scrub_fp)
 
     if ig_hit:
         with _STATE_CACHE_LOCK:
             cached = _STATE_SNAPSHOT_CACHE.get(skey)
-            if cached is not None and cached[1] == full_sig and (now_mono - cached[0]) < _STATE_CACHE_TTL_S:
-                snap_copy = dict(cached[2])
+            if cached is not None and cached[2] == full_sig and (now_mono - cached[0]) < _STATE_CACHE_TTL_S:
+                _STATE_SNAPSHOT_CACHE.move_to_end(skey)
+                snap_copy = dict(cached[4])
                 snap_copy["timestamp"] = _iso()
                 snap_copy["ts"] = round(time.time(), 3)
                 return snap_copy
@@ -511,7 +692,7 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
     }
 
     telemetry_summary = summarize_project_telemetry(root, cfg)
-    ospo_audit = _collect_ospo_audit_summary(root)
+    ospo_audit = _collect_ospo_audit_summary(root, cfg)
     mirror_sync = _collect_mirror_sync_summary(root, cfg)
     spike_runs_map: Dict[str, Dict[str, Any]] = {
         str(item["run_id"]): dict(item)
@@ -587,10 +768,12 @@ def collect_dashboard_state(root: Path, *, verify_checkpoints: bool = False) -> 
             "items": alerts_res["alerts"],
         },
     }
+    state_obj = _scrub_obj(state_obj, cfg, redact_paths=False)
+    done_mono = time.monotonic()
     with _STATE_CACHE_LOCK:
-        if len(_STATE_SNAPSHOT_CACHE) > 64:
-            _STATE_SNAPSHOT_CACHE.clear()
-        _STATE_SNAPSHOT_CACHE[skey] = (now_mono, full_sig, dict(state_obj))
+        while len(_STATE_SNAPSHOT_CACHE) >= 64:
+            _STATE_SNAPSHOT_CACHE.popitem(last=False)
+        _STATE_SNAPSHOT_CACHE[skey] = (done_mono, fast_sig, full_sig, len(runs), dict(state_obj))
     return state_obj
 
 
@@ -647,7 +830,7 @@ def collect_runs_payload(root: Path, *, max_curves: int = 12, curve_points: int 
         if r.get("independently_scored") and _is_finite_num(r.get("discrepancy")) and abs(float(r["discrepancy"])) > 1e-6
     ]
 
-    return {
+    payload = {
         "ok": True,
         "metric": {"name": m_name, "direction": m_dir},
         "total_runs": len(runs),
@@ -656,19 +839,21 @@ def collect_runs_payload(root: Path, *, max_curves: int = 12, curve_points: int 
         "curves": curves,
         "discrepancies": discrepancies,
     }
+    return _scrub_obj(payload, cfg, redact_paths=False)
 
 
 def collect_lineage_payload(root: Path) -> Dict[str, Any]:
     """Collect campaign search topologies (linear, branch-on-stall, MAP-Elites, UCT tree) + FailureMemory/DEAD_ENDS."""
     root = Path(root).resolve()
+    cfg = load_config(root)
     campaigns_out: List[Dict[str, Any]] = []
     loop_root = root / "experiments" / "loop"
-    if loop_root.is_dir():
-        for cdir in sorted(d for d in loop_root.iterdir() if d.is_dir()):
-            st = read_json_safe(cdir / "state.json") or {}
-            led = _read_jsonl_safe(cdir / "ledger.jsonl")
-            me_data = read_json_safe(cdir / "map_elites.json") or st.get("map_elites")
-            uct_data = read_json_safe(cdir / "uct_tree.json") or st.get("uct_tree")
+    if loop_root.is_dir() and not _is_reparse_or_symlink(loop_root):
+        for cdir in sorted(d for d in loop_root.iterdir() if d.is_dir() and not _is_reparse_or_symlink(d)):
+            st = _safe_read_json_under(cdir, cdir / "state.json", root, cfg) or {}
+            led = _read_jsonl_safe(cdir / "ledger.jsonl", base_dir=cdir, root=root, cfg=cfg)
+            me_data = _safe_read_json_under(cdir, cdir / "map_elites.json", root, cfg) or st.get("map_elites")
+            uct_data = _safe_read_json_under(cdir, cdir / "uct_tree.json", root, cfg) or st.get("uct_tree")
             brancher_data = st.get("brancher")
 
             # Build linear/DAG nodes & edges from ledger.jsonl
@@ -710,12 +895,9 @@ def collect_lineage_payload(root: Path) -> Dict[str, Any]:
                 edges.append({"from": parent_id, "to": nid, "status": status})
 
             camp_dead_ends = ""
-            de_p = cdir / "DEAD_ENDS.md"
-            if de_p.is_file():
-                try:
-                    camp_dead_ends = de_p.read_text(encoding="utf-8", errors="replace")[:8000]
-                except OSError:
-                    pass
+            raw_camp_de = _safe_read_text_under(cdir, cdir / "DEAD_ENDS.md", root, cfg, max_bytes=32 * 1024)
+            if raw_camp_de:
+                camp_dead_ends = _scrub_text(raw_camp_de[:8000], cfg, redact_paths=True)
 
             campaigns_out.append({
                 "name": cdir.name,
@@ -734,30 +916,30 @@ def collect_lineage_payload(root: Path) -> Dict[str, Any]:
             })
 
     fm = query_failure_memory_and_lessons(root, query="", limit=50)
-    dead_ends_candidates: List[Path] = [root / "DEAD_ENDS.md", root / "experiments" / "DEAD_ENDS.md"]
-    if loop_root.is_dir():
-        dead_ends_candidates.extend(sorted(loop_root.glob("*/DEAD_ENDS.md")))
+    dead_ends_candidates: List[Tuple[Path, Path]] = [
+        (root, root / "DEAD_ENDS.md"),
+        (root / "experiments", root / "experiments" / "DEAD_ENDS.md"),
+    ]
+    if loop_root.is_dir() and not _is_reparse_or_symlink(loop_root):
+        for cdir in sorted(d for d in loop_root.iterdir() if d.is_dir() and not _is_reparse_or_symlink(d)):
+            dead_ends_candidates.append((cdir, cdir / "DEAD_ENDS.md"))
 
     dead_ends_parts: List[str] = []
     dead_ends_files: List[str] = []
-    for cand in dead_ends_candidates:
-        if not cand.is_file():
+    for base_d, cand in dead_ends_candidates:
+        txt = _safe_read_text_under(base_d, cand, root, cfg, max_bytes=64 * 1024)
+        if not txt or not txt.strip():
             continue
-        try:
-            txt = cand.read_text(encoding="utf-8", errors="replace").strip()
-        except OSError:
-            continue
-        if not txt:
-            continue
+        clean_txt = _scrub_text(txt.strip(), cfg, redact_paths=True)
         try:
             rel = cand.relative_to(root).as_posix()
         except ValueError:
             rel = cand.as_posix()
         dead_ends_files.append(rel)
-        dead_ends_parts.append(txt if len(dead_ends_candidates) == 1 else f"<!-- {rel} -->\n{txt}")
-    dead_ends_md = "\n\n".join(dead_ends_parts)[:12000]
+        dead_ends_parts.append(clean_txt if len(dead_ends_candidates) == 1 else f"<!-- {rel} -->\n{clean_txt}")
+    dead_ends_md = _scrub_text("\n\n".join(dead_ends_parts)[:12000], cfg, redact_paths=True)
 
-    return {
+    payload = {
         "ok": True,
         "campaigns": campaigns_out,
         "failure_memory": fm["failures"],
@@ -767,6 +949,321 @@ def collect_lineage_payload(root: Path) -> Dict[str, Any]:
         "dead_ends_files": dead_ends_files,
         "dead_ends_md": dead_ends_md,
     }
+    return _scrub_obj(payload, cfg, redact_paths=False)
+
+
+# ------------------------------------------------------------------ Cockpit Read-Only Detail / Compare / Traces / Compliance / Radar
+
+def _validate_run_id_param(raw_run_id: str) -> Tuple[Optional[str], Optional[str]]:
+    if not isinstance(raw_run_id, str):
+        return None, "run_id must be a string"
+    low = raw_run_id.lower()
+    if "%2f" in low or "%5c" in low or "%00" in low:
+        return None, "Encoded path separator or null byte rejected"
+    rid = urllib.parse.unquote(raw_run_id).strip()
+    if (
+        not rid
+        or rid in (".", "..")
+        or rid.startswith(".")
+        or "/" in rid
+        or "\\" in rid
+        or ".." in rid
+        or "\x00" in rid
+        or not _SAFE_RUN_ID_RE.match(rid)
+    ):
+        return None, f"Invalid run_id rejected: {rid!r}"
+    return rid, None
+
+
+def collect_run_detail(root: Path, raw_run_id: str) -> Tuple[int, Dict[str, Any]]:
+    """Return scrubbed run detail (`manifest`, `score`, `result`, `heartbeat`, `export_check`, `stdout_tail`)."""
+    root_res = Path(root).resolve()
+    cfg = load_config(root_res)
+    rid, err = _validate_run_id_param(raw_run_id)
+    if err or not rid:
+        return HTTPStatus.BAD_REQUEST, {"ok": False, "error": err or "invalid run_id"}
+    runs_dir = (root_res / (cfg.get("runs_dir") or "runs")).resolve()
+    rdir = _safe_resolve_under(runs_dir, Path(rid), allow_missing=False)
+    if rdir is None or not rdir.is_dir():
+        return HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Run not found: {rid!r}"}
+
+    manifest = _safe_read_json_under(rdir, rdir / "manifest.json", root_res, cfg)
+    score = _safe_read_json_under(rdir, rdir / "score.json", root_res, cfg)
+    result = _safe_read_json_under(rdir, rdir / "result.json", root_res, cfg)
+    heartbeat = _safe_read_json_under(rdir, rdir / "heartbeat.json", root_res, cfg)
+    telemetry_obj = _safe_read_json_under(rdir, rdir / "telemetry.json", root_res, cfg)
+    export_check = _safe_read_json_under(rdir, rdir / "export_check.json", root_res, cfg)
+    if export_check is None:
+        for src in (score, result):
+            if isinstance(src, dict) and isinstance(src.get("export_check"), dict):
+                export_check = src["export_check"]
+                break
+
+    stdout_tail = ""
+    stdout_source = None
+    for log_name in ("stdout.log", "train.log", "run.log", "output.log"):
+        txt = _safe_read_text_under(rdir, rdir / log_name, root_res, cfg, max_bytes=8192, tail=True)
+        if txt is not None:
+            stdout_tail = _scrub_text(txt, cfg, redact_paths=True)
+            stdout_source = log_name
+            break
+
+    q_rows = _read_jsonl_safe(rdir / "quarantined_batches.jsonl", max_rows=200, base_dir=rdir, root=root_res, cfg=cfg)
+    payload = {
+        "ok": True,
+        "run_id": rid,
+        "manifest": manifest,
+        "score": score,
+        "result": result,
+        "heartbeat": heartbeat,
+        "telemetry": telemetry_obj,
+        "export_check": export_check,
+        "stdout_source": stdout_source,
+        "stdout_tail": stdout_tail,
+        "quarantined_batches": q_rows[:50],
+    }
+    return HTTPStatus.OK, _scrub_obj(payload, cfg, redact_paths=False)
+
+
+def _extract_wall_time_series(
+    rdir: Path,
+    root_res: Path,
+    cfg: Dict[str, Any],
+    *,
+    max_points: int = 120,
+) -> Dict[str, List[List[float]]]:
+    """Extract downsampled `[elapsed_s, value]` series from `metrics.jsonl` strictly symlink-safe & bounded."""
+    mpath = _safe_resolve_file(rdir, rdir / "metrics.jsonl", root_res, cfg)
+    if mpath is None:
+        return {}
+    rows = _read_jsonl_safe(mpath, max_bytes=4 * 1024 * 1024, max_rows=20000, base_dir=rdir, root=root_res, cfg=cfg)
+    if not rows:
+        return {}
+    t0: Optional[float] = None
+    raw_by_k: Dict[str, List[List[float]]] = {}
+    for row in rows:
+        tv = row.get("t") if _is_finite_num(row.get("t")) else (row.get("ts") if _is_finite_num(row.get("ts")) else None)
+        if tv is None:
+            continue
+        tf = float(tv)
+        if t0 is None:
+            t0 = tf
+        elapsed = max(0.0, round(tf - t0, 3))
+        for k, v in row.items():
+            if k in ("step", "t", "ts", "time", "at", "epoch"):
+                continue
+            if _is_finite_num(v):
+                raw_by_k.setdefault(str(k), []).append([elapsed, float(v)])
+    out: Dict[str, List[List[float]]] = {}
+    cap = max(2, int(max_points))
+    for k, pts in raw_by_k.items():
+        if len(pts) <= cap:
+            out[k] = pts
+        else:
+            step = (len(pts) - 1) / float(cap - 1)
+            out[k] = [pts[min(len(pts) - 1, int(round(i * step)))] for i in range(cap)]
+    return out
+
+
+def collect_run_curve_payload(
+    root: Path,
+    raw_run_id: str,
+    *,
+    metric: Optional[str] = None,
+    points: int = 120,
+) -> Tuple[int, Dict[str, Any]]:
+    """Return uncapped per-run step + wall-time curve series (`GET /api/curve/<id>`)."""
+    root_res = Path(root).resolve()
+    cfg = load_config(root_res)
+    rid, err = _validate_run_id_param(raw_run_id)
+    if err or not rid:
+        return HTTPStatus.BAD_REQUEST, {"ok": False, "error": err or "invalid run_id"}
+    runs_dir = (root_res / (cfg.get("runs_dir") or "runs")).resolve()
+    rdir = _safe_resolve_under(runs_dir, Path(rid), allow_missing=False)
+    if rdir is None or not rdir.is_dir():
+        return HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Run not found: {rid!r}"}
+    pts_cap = max(5, min(500, int(points)))
+    try:
+        curve = compute_run_curve(root_res, cfg, rid, points=pts_cap)
+    except _RpcError as e:
+        return HTTPStatus.BAD_REQUEST, {"ok": False, "error": e.message}
+    series_map = dict(curve.get("series") or {})
+    if metric and metric in series_map:
+        series_map = {metric: series_map[metric]}
+    time_series = _extract_wall_time_series(rdir, root_res, cfg, max_points=pts_cap)
+    if metric and metric in time_series:
+        time_series = {metric: time_series[metric]}
+    payload = {
+        "ok": True,
+        "run_id": rid,
+        "series": series_map,
+        "time_series": time_series,
+    }
+    return HTTPStatus.OK, _scrub_obj(payload, cfg, redact_paths=False)
+
+
+def collect_compare_payload(root: Path, raw_a: str, raw_b: str) -> Tuple[int, Dict[str, Any]]:
+    """Compare two runs (or comma-separated seed panels) via `decide.decide_comparison()`."""
+    root_res = Path(root).resolve()
+    cfg = load_config(root_res)
+    a_ids = [s.strip() for s in str(raw_a or "").split(",") if s.strip()]
+    b_ids = [s.strip() for s in str(raw_b or "").split(",") if s.strip()]
+    if not a_ids or not b_ids:
+        return HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Query parameters 'a' and 'b' are required"}
+    for rid in a_ids + b_ids:
+        _, err = _validate_run_id_param(rid)
+        if err:
+            return HTTPStatus.BAD_REQUEST, {"ok": False, "error": err}
+
+    runs = collect_runs(root_res, cfg)
+    by_id = {str(r.get("run_id")): r for r in runs}
+    a_vals: List[float] = []
+    b_vals: List[float] = []
+    missing: List[str] = []
+    for rid in a_ids:
+        r = by_id.get(rid)
+        if not r:
+            missing.append(rid)
+        elif _is_finite_num(r.get("metric_value")):
+            a_vals.append(float(r["metric_value"]))
+    for rid in b_ids:
+        r = by_id.get(rid)
+        if not r:
+            missing.append(rid)
+        elif _is_finite_num(r.get("metric_value")):
+            b_vals.append(float(r["metric_value"]))
+    if missing:
+        return HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Run(s) not found: {', '.join(missing)}"}
+    if not a_vals or not b_vals:
+        return HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Both 'a' and 'b' must have finite verified metric values"}
+
+    mcfg = cfg.get("metric") if isinstance(cfg.get("metric"), dict) else {}
+    direction = str(mcfg.get("direction") or "minimize")
+    m_name = str(mcfg.get("name") or "metric")
+    from .decide import decide_comparison
+    decision = decide_comparison(a_vals, b_vals, direction=direction)
+    payload = {
+        "ok": True,
+        "metric": {"name": m_name, "direction": direction},
+        "a_runs": a_ids,
+        "b_runs": b_ids,
+        "a_values": a_vals,
+        "b_values": b_vals,
+        "decision": decision,
+    }
+    return HTTPStatus.OK, _scrub_obj(payload, cfg, redact_paths=False)
+
+
+def collect_traces_payload(
+    root: Path,
+    *,
+    query: str = "",
+    campaign: Optional[str] = None,
+    verdict: Optional[str] = None,
+    regex: bool = False,
+    limit: int = 30,
+) -> Tuple[int, Dict[str, Any]]:
+    """Run strictly read-only scrubbed trace search (`GET /api/traces`)."""
+    root_res = Path(root).resolve()
+    cfg = load_config(root_res)
+    from .traces import search_traces
+    try:
+        res = search_traces(
+            root_res,
+            query=str(query or ""),
+            campaign=campaign or None,
+            verdict=verdict or None,
+            regex=bool(regex),
+            limit=max(1, min(100, int(limit))),
+            cfg=cfg,
+        )
+    except ValueError as exc:
+        return HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)}
+    return HTTPStatus.OK, _scrub_obj(res, cfg, redact_paths=False)
+
+
+def collect_compliance_payload(root: Path) -> Dict[str, Any]:
+    """Aggregate scrubbed OSPO audit findings, grader-vaccine status, and capsule scorecard."""
+    root_res = Path(root).resolve()
+    cfg = load_config(root_res)
+    ospo_raw = _safe_read_json_under(root_res, root_res / AUDIT_STACK_REL, root_res, cfg)
+    ospo_summary = _collect_ospo_audit_summary(root_res, cfg)
+    ospo_findings: List[Dict[str, Any]] = []
+    ospo_waivers: Any = {}
+    if isinstance(ospo_raw, dict):
+        ospo_findings = [f for f in (ospo_raw.get("findings") or []) if isinstance(f, dict)][:200]
+        ospo_waivers = ospo_raw.get("waivers") or {}
+
+    vaccine_raw = _safe_read_json_under(root_res, root_res / GRADER_VACCINE_REL, root_res, cfg)
+    vaccine = (
+        {"available": True, **vaccine_raw}
+        if isinstance(vaccine_raw, dict)
+        else {"available": False, "status": "not_run", "probes": []}
+    )
+
+    capsule_raw: Optional[Dict[str, Any]] = None
+    for rel in CAPSULE_REL_CANDIDATES:
+        obj = _safe_read_json_under(root_res, root_res / rel, root_res, cfg)
+        if isinstance(obj, dict):
+            capsule_raw = obj
+            break
+    capsule = (
+        {"available": True, **capsule_raw}
+        if isinstance(capsule_raw, dict)
+        else {"available": False, "status": "not_generated", "checks": []}
+    )
+
+    payload = {
+        "ok": True,
+        "ospo": {**ospo_summary, "findings": ospo_findings, "waivers": ospo_waivers},
+        "grader_vaccine": vaccine,
+        "capsule": capsule,
+    }
+    return _scrub_obj(payload, cfg, redact_paths=False)
+
+
+def collect_radar_payload(root: Path) -> Dict[str, Any]:
+    """Read quarantined Ecosystem Radar brief strictly read-only, or return clean empty state."""
+    root_res = Path(root).resolve()
+    cfg = load_config(root_res)
+    brief: Optional[Dict[str, Any]] = None
+    brief_source: Optional[str] = None
+    for rel in RADAR_BRIEF_REL_CANDIDATES:
+        obj = _safe_read_json_under(root_res, root_res / rel, root_res, cfg)
+        if isinstance(obj, dict):
+            brief = obj
+            brief_source = rel
+            break
+    rstate: Optional[Dict[str, Any]] = None
+    for rel in RADAR_STATE_REL_CANDIDATES:
+        obj = _safe_read_json_under(root_res, root_res / rel, root_res, cfg)
+        if isinstance(obj, dict):
+            rstate = obj
+            break
+
+    if brief is None:
+        return {
+            "ok": True,
+            "available": False,
+            "source": None,
+            "generated_at": None,
+            "items": [],
+            "advisories": [],
+            "summary": "No Ecosystem Radar brief generated yet. Run `nn radar check` to scan.",
+            "state": _scrub_obj(rstate, cfg, redact_paths=False) if rstate else None,
+        }
+    items = brief.get("items") or brief.get("advisories") or brief.get("findings") or []
+    payload = {
+        "ok": True,
+        "available": True,
+        "source": brief_source,
+        "generated_at": brief.get("generated_at") or brief.get("checked_at") or brief.get("at"),
+        "summary": brief.get("summary") or "",
+        "items": items[:100] if isinstance(items, list) else [],
+        "brief": brief,
+        "state": rstate,
+    }
+    return _scrub_obj(payload, cfg, redact_paths=False)
 
 
 # ------------------------------------------------------------------ Self-Contained Offline HTML Dashboard
@@ -809,16 +1306,17 @@ def render_dashboard_html(
     tpl = _load_static_asset("index.html")
     css = _load_static_asset("app.css")
     js = _load_static_asset("app.js")
-    return (
-        tpl
-        .replace("__TITLE__", title)
-        .replace("__PROJECT__", proj_lbl)
-        .replace("__MODE_LABEL__", mode_lbl)
-        .replace("__INLINE_CSS__", css)
-        .replace("__STATIC_SNAPSHOT__", snap_js)
-        .replace("__INTERACTIVE_ENABLED__", inter_js)
-        .replace("__INLINE_JS__", js)
-    )
+    repl = {
+        "__TITLE__": title,
+        "__PROJECT__": proj_lbl,
+        "__MODE_LABEL__": mode_lbl,
+        "__INLINE_CSS__": css,
+        "__STATIC_SNAPSHOT__": snap_js,
+        "__INTERACTIVE_ENABLED__": inter_js,
+        "__INLINE_JS__": js,
+    }
+    # Single-pass substitution prevents __INLINE_JS__ / __STATIC_SNAPSHOT__ re-expansion (RT-P1-14)
+    return _TPL_TOKEN_RE.sub(lambda m: repl[m.group(0)], tpl)
 
 
 _MAX_STATIC_ARTIFACT_BYTES = 2 * 1024 * 1024
@@ -874,13 +1372,16 @@ def _resolve_registered_visual_artifact(
 
     root_res = Path(root).resolve()
     runs_dir = (root_res / (cfg.get("runs_dir") or "runs")).resolve()
-    rdir = (runs_dir / run_id).resolve()
-    if rdir.parent != runs_dir:
-        return HTTPStatus.BAD_REQUEST, None, None, f"Run directory escapes runs_dir: {run_id!r}"
+    rdir = _safe_resolve_under(runs_dir, Path(run_id), allow_missing=False)
+    if rdir is None or rdir.parent != runs_dir:
+        cand_raw = runs_dir / run_id
+        if not cand_raw.exists() and not cand_raw.is_symlink():
+            return HTTPStatus.NOT_FOUND, None, None, f"Run not found: {run_id!r}"
+        return HTTPStatus.BAD_REQUEST, None, None, f"Run directory invalid or escapes runs_dir: {run_id!r}"
     if not rdir.is_dir():
         return HTTPStatus.NOT_FOUND, None, None, f"Run not found: {run_id!r}"
 
-    score_data = read_json_safe(rdir / "score.json")
+    score_data = _safe_read_json_under(rdir, rdir / "score.json", root_res, cfg)
     reg_list = score_data.get("visual_artifacts") if isinstance(score_data, dict) else None
     if not isinstance(reg_list, list):
         return HTTPStatus.NOT_FOUND, None, None, f"No visual artifacts registered for run {run_id!r}"
@@ -952,9 +1453,11 @@ def export_static_html(root: Path, out_path: Path) -> Dict[str, Any]:
     runs_payload = collect_runs_payload(root)
     static_artifacts = _collect_static_visual_artifacts(root, cfg, runs_payload.get("runs") or [])
     snapshot = {
-        "state": collect_dashboard_state(root),
-        "runs": runs_payload,
-        "lineage": collect_lineage_payload(root),
+        "state": _scrub_obj(collect_dashboard_state(root), cfg, redact_paths=False),
+        "runs": _scrub_obj(runs_payload, cfg, redact_paths=False),
+        "lineage": _scrub_obj(collect_lineage_payload(root), cfg, redact_paths=False),
+        "compliance": _scrub_obj(collect_compliance_payload(root), cfg, redact_paths=False),
+        "radar": _scrub_obj(collect_radar_payload(root), cfg, redact_paths=False),
         "static_artifacts": static_artifacts,
     }
     html_doc = render_dashboard_html(root, static_snapshot=snapshot)
@@ -975,7 +1478,7 @@ def export_static_html(root: Path, out_path: Path) -> Dict[str, Any]:
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _CAMPAIGN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 _COMMIT_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]{0,120}$")
-_CONTROL_ACTIONS = frozenset({"pause", "resume", "stop", "inject_hint", "pin_candidate"})
+_CONTROL_ACTIONS = frozenset({"pause", "resume", "stop", "inject_hint", "pin_candidate", "ping"})
 _MAX_CONTROL_BODY_BYTES = 65536
 
 
@@ -1008,21 +1511,35 @@ def _is_allowed_host_header(host_header: Optional[str], bound_host: str = "127.0
     return hostname in allowed
 
 
-def _is_allowed_origin_header(origin_header: Optional[str], bound_host: str = "127.0.0.1") -> bool:
-    """Validate optional `Origin` header for CSRF defense on interactive POST `/api/control`."""
+def _is_allowed_origin_header(
+    origin_header: Optional[str],
+    bound_host: str = "127.0.0.1",
+    bound_port: Optional[int] = None,
+) -> bool:
+    """Validate optional `Origin` header (host AND port pinned) for CSRF defense on interactive POST `/api/control`."""
     if origin_header is None:
         return True
     raw = str(origin_header).strip()
     if not raw or raw.lower() == "null":
         return False
-    parsed = urllib.parse.urlsplit(raw)
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        origin_port = parsed.port
+    except ValueError:
+        return False
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return False
-    return _is_allowed_host_header(parsed.netloc, bound_host=bound_host)
+    if not _is_allowed_host_header(parsed.netloc, bound_host=bound_host):
+        return False
+    if bound_port is not None:
+        eff_port = origin_port if origin_port is not None else (443 if parsed.scheme == "https" else 80)
+        if int(eff_port) != int(bound_port):
+            return False
+    return True
 
 
 def _resolve_safe_campaign_dir(root: Path, campaign: Any) -> Tuple[Optional[Path], Optional[str]]:
-    """Validate `campaign` against path traversal and resolve `<root>/experiments/loop/<campaign>`."""
+    """Validate `campaign` against path traversal & symlinks and resolve `<root>/experiments/loop/<campaign>`."""
     if not isinstance(campaign, str) or not campaign.strip():
         return None, "Field 'campaign' must be a non-empty string"
     cname = campaign.strip()
@@ -1036,8 +1553,10 @@ def _resolve_safe_campaign_dir(root: Path, campaign: Any) -> Tuple[Optional[Path
     ):
         return None, f"Invalid campaign name rejected (path traversal blocked): {cname!r}"
     loop_root = (Path(root).resolve() / "experiments" / "loop").resolve()
-    cdir = (loop_root / cname).resolve()
-    if cdir.parent != loop_root:
+    if loop_root.exists() and _is_reparse_or_symlink(loop_root):
+        return None, "experiments/loop/ is a symlink/reparse point (rejected)"
+    cdir = _safe_resolve_under(loop_root, Path(cname), allow_missing=True)
+    if cdir is None or cdir.parent != loop_root:
         return None, f"Campaign path escapes experiments/loop/: {cname!r}"
     return cdir, None
 
@@ -1050,6 +1569,8 @@ def _apply_control_action(root: Path, body: Dict[str, Any]) -> Tuple[int, Dict[s
             "ok": False,
             "error": f"Unsupported control action {action!r}; expected one of {sorted(_CONTROL_ACTIONS)}",
         }
+    if action == "ping":
+        return HTTPStatus.OK, {"ok": True, "action": "ping", "verified": True}
     cdir, cerr = _resolve_safe_campaign_dir(root, body.get("campaign"))
     if cerr or cdir is None:
         return HTTPStatus.BAD_REQUEST, {"ok": False, "error": cerr or "invalid campaign"}
@@ -1136,6 +1657,30 @@ def _apply_control_action(root: Path, body: Dict[str, Any]) -> Tuple[int, Dict[s
 _MAX_SSE_CLIENTS = 16
 
 
+def _build_project_roots_map(root: Path, extra_roots: Optional[Sequence[Path]] = None) -> Tuple[str, Dict[str, Path]]:
+    """Build deterministic allowlisted `{project_id: resolved_Path}` map for Mission Control `--roots`."""
+    ordered: List[Path] = []
+    seen_paths = set()
+    for p in [root] + list(extra_roots or []):
+        rp = Path(p).resolve()
+        if str(rp) not in seen_paths:
+            seen_paths.add(str(rp))
+            ordered.append(rp)
+    roots_map: Dict[str, Path] = {}
+    default_id = ""
+    for idx, rp in enumerate(ordered):
+        base = re.sub(r"[^A-Za-z0-9._-]+", "-", rp.name or f"project-{idx}").strip("-") or f"project-{idx}"
+        pid = base
+        suffix = 2
+        while pid in roots_map:
+            pid = f"{base}-{suffix}"
+            suffix += 1
+        roots_map[pid] = rp
+        if idx == 0:
+            default_id = pid
+    return default_id, roots_map
+
+
 class _DashboardServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -1149,8 +1694,10 @@ class _DashboardServer(ThreadingHTTPServer):
         interactive: bool = False,
         control_token: Optional[str] = None,
         max_sse_clients: int = _MAX_SSE_CLIENTS,
+        extra_roots: Optional[Sequence[Path]] = None,
     ):
         self.project_root = Path(root).resolve()
+        self.default_project_id, self.project_roots = _build_project_roots_map(self.project_root, extra_roots=extra_roots)
         self.bound_host = str(server_address[0])
         self.stop_event = threading.Event()
         self.verbose = verbose
@@ -1165,6 +1712,14 @@ class _DashboardServer(ThreadingHTTPServer):
         else:
             self._control_token = None
         super().__init__(server_address, handler_cls)
+
+    def resolve_project_root(self, project_id: Optional[str]) -> Tuple[Optional[Path], Optional[str]]:
+        if not project_id:
+            return self.project_root, None
+        pid = str(project_id).strip()
+        if pid in self.project_roots:
+            return self.project_roots[pid], None
+        return None, f"Unknown project {pid!r}; allowlisted projects: {sorted(self.project_roots)}"
 
     def acquire_sse_slot(self) -> bool:
         with self._sse_lock:
@@ -1188,6 +1743,7 @@ class _DashboardServer(ThreadingHTTPServer):
 
 class _DashboardHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 15.0  # Slowloris defense (RT-P2-08)
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         if getattr(self.server, "verbose", False):
@@ -1264,12 +1820,13 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             )
             return
 
-        # Strict loopback Origin validation (blocks cross-origin browser CSRF even if token were guessed)
+        # Strict loopback Origin validation with pinned server port (RT-P3-05)
         bound_host = getattr(self.server, "bound_host", "127.0.0.1")
-        if not _is_allowed_origin_header(self.headers.get("Origin"), bound_host=bound_host):
+        bound_port = self.server.server_address[1]
+        if not _is_allowed_origin_header(self.headers.get("Origin"), bound_host=bound_host, bound_port=bound_port):
             self._send_json(
                 HTTPStatus.FORBIDDEN,
-                {"ok": False, "error": "Forbidden Origin header (loopback Origin required)"},
+                {"ok": False, "error": "Forbidden Origin header (exact loopback Origin + port required)"},
             )
             return
 
@@ -1295,23 +1852,36 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             status_code = HTTPStatus.REQUEST_ENTITY_TOO_LARGE if clen > _MAX_CONTROL_BODY_BYTES else HTTPStatus.BAD_REQUEST
             self._send_json(status_code, {"ok": False, "error": f"Request body size must be between 1 and {_MAX_CONTROL_BODY_BYTES} bytes"})
             return
-        raw_body = self.rfile.read(clen)
         try:
-            body_obj = json.loads(raw_body.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError) as e:
+            raw_body = self.rfile.read(clen)
+            body_obj = _safe_json_loads(raw_body, max_bytes=_MAX_CONTROL_BODY_BYTES)
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError) as e:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid JSON body: {e}"})
             return
         if not isinstance(body_obj, dict):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "JSON body must be an object"})
             return
 
-        root: Path = self.server.project_root  # type: ignore[attr-defined]
-        status_code, resp_obj = _apply_control_action(root, body_obj)
+        proj_param = body_obj.get("project")
+        target_root, perr = self.server.resolve_project_root(str(proj_param) if proj_param else None)  # type: ignore[attr-defined]
+        if perr or target_root is None:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": perr or "Unknown project"})
+            return
+        status_code, resp_obj = _apply_control_action(target_root, body_obj)
         self._send_json(status_code, resp_obj)
 
     do_PUT = _method_not_allowed
     do_DELETE = _method_not_allowed
     do_PATCH = _method_not_allowed
+
+    def _resolve_active_root(self, qs: Dict[str, List[str]]) -> Optional[Path]:
+        proj_vals = qs.get("project") or []
+        proj_id = proj_vals[0] if proj_vals else None
+        root_p, perr = self.server.resolve_project_root(proj_id)  # type: ignore[attr-defined]
+        if perr or root_p is None:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": perr or "Unknown project"})
+            return None
+        return root_p
 
     def do_GET(self) -> None:  # noqa: N802
         if not self._check_host_header():
@@ -1319,7 +1889,45 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         route = parsed.path
         qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
-        root: Path = self.server.project_root  # type: ignore[attr-defined]
+
+        if route == "/api/roots":
+            default_id = getattr(self.server, "default_project_id", "default")
+            roots_map: Dict[str, Path] = getattr(self.server, "project_roots", {default_id: self.server.project_root})  # type: ignore[attr-defined]
+            items = [
+                {"id": pid, "name": p.name, "is_default": pid == default_id}
+                for pid, p in roots_map.items()
+            ]
+            self._send_json(HTTPStatus.OK, {"ok": True, "default": default_id, "roots": items})
+            return
+
+        if route == "/api/control/verify":
+            interactive = bool(getattr(self.server, "interactive", False))
+            expected_tok: Optional[str] = getattr(self.server, "_control_token", None)
+            if not interactive:
+                self._send_json(HTTPStatus.METHOD_NOT_ALLOWED, {"ok": False, "error": "Interactive mode not enabled"})
+                return
+            bound_host = getattr(self.server, "bound_host", "127.0.0.1")
+            bound_port = self.server.server_address[1]
+            if not _is_allowed_origin_header(self.headers.get("Origin"), bound_host=bound_host, bound_port=bound_port):
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden Origin header"})
+                return
+            auth_hdr = self.headers.get("Authorization") or ""
+            provided_tok = auth_hdr[7:].strip() if auth_hdr.startswith("Bearer ") else ""
+            if not expected_tok or not provided_tok or not hmac.compare_digest(
+                provided_tok.encode("utf-8"), expected_tok.encode("utf-8")
+            ):
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"ok": False, "error": "Invalid bearer token"},
+                    extra_headers={"WWW-Authenticate": 'Bearer realm="nn-ui-control"'},
+                )
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, "verified": True})
+            return
+
+        root = self._resolve_active_root(qs)
+        if root is None:
+            return
 
         if route in ("/", "/index.html"):
             interactive = bool(getattr(self.server, "interactive", False))
@@ -1353,6 +1961,56 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": e.message})
             return
 
+        if route.startswith("/api/run/"):
+            raw_rid = route[len("/api/run/"):]
+            status_code, resp_obj = collect_run_detail(root, raw_rid)
+            self._send_json(status_code, resp_obj)
+            return
+
+        if route.startswith("/api/curve/"):
+            raw_rid = route[len("/api/curve/"):]
+            metric_p = (qs.get("metric") or [None])[0]
+            try:
+                pts_p = int((qs.get("points") or ["120"])[0])
+            except ValueError:
+                pts_p = 120
+            status_code, resp_obj = collect_run_curve_payload(root, raw_rid, metric=metric_p, points=pts_p)
+            self._send_json(status_code, resp_obj)
+            return
+
+        if route == "/api/compare":
+            a_vals = qs.get("a") or []
+            b_vals = qs.get("b") or []
+            if not a_vals or not b_vals:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Query parameters 'a' and 'b' are required"})
+                return
+            status_code, resp_obj = collect_compare_payload(root, a_vals[0], b_vals[0])
+            self._send_json(status_code, resp_obj)
+            return
+
+        if route == "/api/traces":
+            q_val = (qs.get("q") or [""])[0]
+            camp_val = (qs.get("campaign") or [None])[0]
+            st_val = (qs.get("verdict") or qs.get("status") or [None])[0]
+            rx_val = (qs.get("regex") or ["0"])[0].lower() in ("1", "true", "yes")
+            try:
+                lim_val = int((qs.get("limit") or ["30"])[0])
+            except ValueError:
+                lim_val = 30
+            status_code, resp_obj = collect_traces_payload(
+                root, query=q_val, campaign=camp_val, verdict=st_val, regex=rx_val, limit=lim_val
+            )
+            self._send_json(status_code, resp_obj)
+            return
+
+        if route == "/api/compliance":
+            self._send_json(HTTPStatus.OK, collect_compliance_payload(root))
+            return
+
+        if route == "/api/radar":
+            self._send_json(HTTPStatus.OK, collect_radar_payload(root))
+            return
+
         if route == "/api/events":
             self._handle_sse(root, qs)
             return
@@ -1372,6 +2030,34 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown endpoint: {route}"})
+
+    def _sse_client_disconnected(self, wait_s: float, stop_ev: threading.Event) -> bool:
+        """Sleep up to `wait_s` while polling socket EOF via `select.select` (<1s slot release on disconnect)."""
+        deadline = time.monotonic() + max(0.05, float(wait_s))
+        conn = self.connection
+        while not stop_ev.is_set():
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                return False
+            slice_s = min(0.25, rem)
+            try:
+                rlist, _, xlist = select.select([conn], [], [conn], slice_s)
+            except (OSError, ValueError):
+                return True
+            if xlist:
+                return True
+            if rlist:
+                try:
+                    peeked = conn.recv(1, socket.MSG_PEEK)
+                    if not peeked:
+                        return True
+                    # Drain unexpected client bytes if any without blocking
+                    conn.recv(256)
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    return True
+        return True
 
     def _handle_sse(self, root: Path, qs: Dict[str, List[str]]) -> None:
         once = (qs.get("once") or [""])[0] in ("1", "true", "yes")
@@ -1399,11 +2085,21 @@ class _DashboardHandler(BaseHTTPRequestHandler):
 
             stop_ev: threading.Event = self.server.stop_event  # type: ignore[attr-defined]
             seq = 0
+            last_state_digest: Optional[str] = None
             while not stop_ev.is_set():
                 seq += 1
                 snap = collect_dashboard_state(root)
-                payload = json.dumps(snap, separators=(",", ":"), default=str)
-                chunk = f"id: {seq}\nevent: state\ndata: {payload}\n\n".encode("utf-8")
+                sig_view = {k: v for k, v in snap.items() if k not in ("timestamp", "ts")}
+                cur_digest = hashlib.sha256(
+                    json.dumps(sig_view, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+                ).hexdigest()
+                if last_state_digest is None or cur_digest != last_state_digest:
+                    last_state_digest = cur_digest
+                    payload = json.dumps(snap, separators=(",", ":"), default=str)
+                    chunk = f"id: {seq}\nevent: state\ndata: {payload}\n\n".encode("utf-8")
+                else:
+                    # Emit SSE comment keepalive when state is unchanged (eliminates DOM flicker)
+                    chunk = b": keepalive\n\n"
                 try:
                     self.wfile.write(chunk)
                     self.wfile.flush()
@@ -1411,7 +2107,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                     break
                 if once:
                     break
-                if stop_ev.wait(interval):
+                if self._sse_client_disconnected(interval, stop_ev):
                     break
         finally:
             self.server.release_sse_slot()  # type: ignore[attr-defined]
@@ -1426,11 +2122,13 @@ def create_server(
     interactive: bool = False,
     control_token: Optional[str] = None,
     max_sse_clients: int = _MAX_SSE_CLIENTS,
+    extra_roots: Optional[Sequence[Path]] = None,
 ) -> ThreadingHTTPServer:
     """Create a ThreadingHTTPServer bound to `host` (default `127.0.0.1`).
 
     Strictly read-only by default (`interactive=False`). When `interactive=True`, generates an
     in-memory-only 256-bit CSPRNG bearer token guarding `POST /api/control`.
+    Optional `extra_roots` enables multi-project Mission Control switching via `GET /api/roots`.
     """
     norm_host = str(host or "127.0.0.1").strip().lower().strip("[]")
     if interactive and norm_host not in _LOOPBACK_HOSTS:
@@ -1447,42 +2145,41 @@ def create_server(
         interactive=interactive,
         control_token=control_token,
         max_sse_clients=max_sse_clients,
+        extra_roots=extra_roots,
     )
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(
-        prog="nn ui",
-        description="Zero-dependency live local dashboard (SSE + inline SVG) and offline HTML exporter.",
+def serve_dashboard(
+    root: Path,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    verbose: bool = False,
+    interactive: bool = False,
+    control_token: Optional[str] = None,
+    extra_roots: Optional[Sequence[Path]] = None,
+    open_browser: bool = False,
+) -> int:
+    """Launch and serve the local WebUI dashboard (blocking until Ctrl+C)."""
+    srv = create_server(
+        root,
+        host=host,
+        port=port,
+        verbose=verbose,
+        interactive=interactive,
+        control_token=control_token,
+        extra_roots=extra_roots,
     )
-    ap.add_argument("--root", default=".", help="Project root directory (default: .)")
-    ap.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
-    ap.add_argument("--port", type=int, default=8765, help="Port to bind (0 selects a free ephemeral port; default: 8765)")
-    ap.add_argument("--export", dest="export_path", default=None, help="Export a frozen standalone offline HTML report and exit")
-    ap.add_argument("--open", action="store_true", dest="open_browser", help="Open the local dashboard in the default browser")
-    ap.add_argument(
-        "--interactive",
-        action="store_true",
-        help="Opt-in human-only interactive controls (POST /api/control protected by an in-memory 256-bit Bearer token)",
-    )
-    ap.add_argument("--verbose", action="store_true", help="Log HTTP requests to stderr")
-    args = ap.parse_args(argv)
-
-    root = Path(args.root).resolve()
-    if args.export_path:
-        res = export_static_html(root, Path(args.export_path))
-        print(json.dumps(res, indent=2))
-        return 0 if res.get("ok") else 1
-
-    srv = create_server(root, host=args.host, port=args.port, verbose=args.verbose, interactive=args.interactive)
     bind_host, bind_port = srv.server_address[:2]
     url = f"http://{bind_host}:{bind_port}/"
-    if args.interactive:
-        print(f"nn ui: serving INTERACTIVE local dashboard for {root} at {url} (Ctrl+C to stop)", flush=True)
+    n_roots = len(getattr(srv, "project_roots", {}))
+    roots_note = f" ({n_roots} projects)" if n_roots > 1 else ""
+    if interactive:
+        print(f"nn ui: serving INTERACTIVE local dashboard for {root}{roots_note} at {url} (Ctrl+C to stop)", flush=True)
         print(f"nn ui: HUMAN-ONLY control bearer token (memory-only, paste in browser drawer): {srv.control_token}", flush=True)
     else:
-        print(f"nn ui: serving read-only dashboard for {root} at {url} (Ctrl+C to stop)", flush=True)
-    if args.open_browser:
+        print(f"nn ui: serving read-only dashboard for {root}{roots_note} at {url} (Ctrl+C to stop)", flush=True)
+    if open_browser:
         try:
             webbrowser.open(url)
         except Exception:  # noqa: BLE001
@@ -1495,6 +2192,54 @@ def main(argv: Optional[List[str]] = None) -> int:
         srv.shutdown()
         srv.server_close()
     return 0
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="nn ui",
+        description="Zero-dependency live local dashboard (SSE + inline SVG) and offline HTML exporter.",
+    )
+    ap.add_argument("--root", default=".", help="Project root directory (default: .)")
+    ap.add_argument(
+        "--roots",
+        default=None,
+        help="Optional comma-separated list of additional project roots for multi-project Mission Control",
+    )
+    ap.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
+    ap.add_argument("--port", type=int, default=8765, help="Port to bind (0 selects a free ephemeral port; default: 8765)")
+    ap.add_argument("--export", dest="export_path", default=None, help="Export a frozen standalone offline HTML report and exit")
+    ap.add_argument("--open", action="store_true", dest="open_browser", help="Open the local dashboard in the default browser")
+    ap.add_argument(
+        "--interactive",
+        action="store_true",
+        help="Opt-in human-only interactive controls (POST /api/control protected by an in-memory 256-bit Bearer token)",
+    )
+    ap.add_argument("--verbose", action="store_true", help="Log HTTP requests to stderr")
+    args = ap.parse_args(argv)
+
+    parsed_roots: List[Path] = []
+    if args.roots:
+        for item in str(args.roots).split(","):
+            s = item.strip()
+            if s:
+                parsed_roots.append(Path(s).resolve())
+    root = parsed_roots[0] if (args.roots and args.root == ".") else Path(args.root).resolve()
+    extra_roots = [p for p in parsed_roots if p != root]
+
+    if args.export_path:
+        res = export_static_html(root, Path(args.export_path))
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+
+    return serve_dashboard(
+        root,
+        host=args.host,
+        port=args.port,
+        verbose=args.verbose,
+        interactive=args.interactive,
+        extra_roots=extra_roots,
+        open_browser=args.open_browser,
+    )
 
 
 if __name__ == "__main__":

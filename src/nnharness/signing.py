@@ -22,6 +22,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -286,6 +288,8 @@ def sign_file(
         return _fail("ssh-keygen executable not found in PATH")
     if not _valid_namespace(namespace):
         return _fail(f"invalid signing namespace: {namespace!r}")
+    if not _valid_identity(identity):
+        return _fail(f"invalid signing identity: {identity!r}")
     if not target.is_file():
         return _fail(f"file to sign not found: {target}")
     if not key.is_file():
@@ -293,26 +297,40 @@ def sign_file(
 
     file_sha = _sha256_file(target)
     sig_path = Path(str(target) + ".sig")
-    if sig_path.exists():
-        try:
-            sig_path.unlink()
-        except OSError as e:
-            return _fail(f"could not remove existing signature file {sig_path}: {e}", file_sha)
 
+    # Sign via an isolated temp copy in `target.parent` and atomically `os.replace()` onto
+    # `sig_path` ONLY on success, so failed signing NEVER destroys a pre-existing valid `.sig`!
     try:
-        proc = subprocess.run(
-            [exe, "-Y", "sign", "-f", str(key), "-n", namespace, str(target)],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=30,
-            **_subprocess_flags(),
-        )
-    except (OSError, subprocess.SubprocessError) as e:
-        return _fail(f"failed to invoke ssh-keygen -Y sign: {e}", file_sha)
+        with tempfile.TemporaryDirectory(prefix=".nn-sign-", dir=str(target.parent)) as tmp_dir:
+            tmp_target = Path(tmp_dir) / target.name
+            shutil.copyfile(target, tmp_target)
+            tmp_sig = Path(str(tmp_target) + ".sig")
+            try:
+                proc = subprocess.run(
+                    [exe, "-Y", "sign", "-f", str(key), "-n", namespace, str(tmp_target)],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=30,
+                    **_subprocess_flags(),
+                )
+            except (OSError, subprocess.SubprocessError) as e:
+                return _fail(f"failed to invoke ssh-keygen -Y sign: {e}", file_sha)
 
-    if proc.returncode != 0 or not sig_path.is_file():
-        err = (proc.stderr or proc.stdout or b"").decode("utf-8", "replace").strip()
-        return _fail(err or f"ssh-keygen -Y sign exited with code {proc.returncode}", file_sha)
+            if proc.returncode != 0 or not tmp_sig.is_file():
+                err = (proc.stderr or proc.stdout or b"").decode("utf-8", "replace").strip()
+                return _fail(err or f"ssh-keygen -Y sign exited with code {proc.returncode}", file_sha)
+
+            sig_sha = _sha256_file(tmp_sig)
+            for attempt in range(20):
+                try:
+                    os.replace(tmp_sig, sig_path)
+                    break
+                except PermissionError:
+                    if attempt >= 19:
+                        raise
+                    time.sleep(0.025)
+    except OSError as e:
+        return _fail(f"failed to write signature file {sig_path}: {e}", file_sha)
 
     return {
         "ok": True,
@@ -321,7 +339,7 @@ def sign_file(
         "namespace": namespace,
         "identity": identity,
         "file_sha256": file_sha,
-        "sig_sha256": _sha256_file(sig_path),
+        "sig_sha256": sig_sha,
         "error": None,
     }
 

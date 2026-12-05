@@ -1,0 +1,161 @@
+# Isolated dual-lane Ecosystem & Research Watchtower workflow (`nnharness.radar`).
+# - 100% 40-char SHA-pinned actions; ZERO Actions cache sharing with tests.yml or release.yml.
+# - Persists durable state on an isolated orphan `radar-state` branch (defeats 60-day cron
+#   auto-disable AND 7-day cache eviction without cluttering `main`).
+# - Never pushes to `main`, never auto-merges code, and never accesses PyPI/release secrets.
+name: ecosystem-radar
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"  # Lane 1: 6h urgent security, PEP 691 yank & license-flip watch
+    - cron: "0 7 * * 1"    # Lane 2: weekly Monday 07:00 UTC full exploratory digest
+  workflow_dispatch:
+    inputs:
+      lane:
+        description: "Radar lane to execute (urgent or all)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - urgent
+          - all
+      llm_mode:
+        description: "Optional tool-less pinned-checkpoint LLM rubric mode"
+        required: false
+        default: "off"
+        type: choice
+        options:
+          - "off"
+          - "auto"
+
+concurrency:
+  group: ecosystem-radar
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  radar-watchtower:
+    name: Ecosystem & Research Watchtower
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - name: Checkout repository (read-only snapshot)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Setup Python 3.11 (no shared pip cache)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Determine effective lane and LLM mode
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE_CRON: ${{ github.event.schedule }}
+          INPUT_LANE: ${{ github.event.inputs.lane }}
+          INPUT_LLM: ${{ github.event.inputs.llm_mode }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            LANE="${INPUT_LANE:-all}"
+            LLM_MODE="${INPUT_LLM:-off}"
+          elif [ "$SCHEDULE_CRON" = "0 7 * * 1" ]; then
+            LANE="all"
+            LLM_MODE="off"
+          else
+            LANE="urgent"
+            LLM_MODE="off"
+          fi
+          case "$LANE" in
+            urgent|all) ;;
+            *) LANE="urgent" ;;
+          esac
+          case "$LLM_MODE" in
+            off|auto) ;;
+            *) LLM_MODE="off" ;;
+          esac
+          echo "lane=$LANE" >> "$GITHUB_OUTPUT"
+          echo "llm_mode=$LLM_MODE" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout or initialize isolated orphan radar-state branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_URL: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
+          STATE_DIR: ${{ runner.temp }}/radar-state
+        run: |
+          rm -rf "$STATE_DIR"
+          mkdir -p "$STATE_DIR"
+          if git ls-remote --exit-code --heads "$REPO_URL" radar-state >/dev/null 2>&1; then
+            git clone --depth 1 --branch radar-state --single-branch "$REPO_URL" "$STATE_DIR"
+          else
+            git -C "$STATE_DIR" init -b radar-state
+            git -C "$STATE_DIR" remote add origin "$REPO_URL"
+          fi
+
+      - name: Run nnharness.radar check & stage Lane 1 advisory overlay
+        env:
+          PYTHONPATH: src
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
+          S2_API_KEY: ${{ secrets.S2_API_KEY }}
+          STATE_DIR: ${{ runner.temp }}/radar-state
+          LANE: ${{ steps.mode.outputs.lane }}
+          LLM_MODE: ${{ steps.mode.outputs.llm_mode }}
+        run: |
+          python -m nnharness.radar.engine check \
+            --root . \
+            --state-dir "$STATE_DIR" \
+            --lane "$LANE" \
+            --llm-mode "$LLM_MODE" \
+            --json > "${{ runner.temp }}/radar-run.json"
+          python -m nnharness.radar.engine digest \
+            --root . \
+            --state-dir "$STATE_DIR" \
+            --format md > "${{ runner.temp }}/radar-digest.md"
+          python -m nnharness.radar.engine stage-advisory \
+            --root . \
+            --state-dir "$STATE_DIR" \
+            --out "$STATE_DIR/staged-advisories.json"
+
+      - name: Persist durable state strictly to orphan radar-state branch (never main)
+        env:
+          STATE_DIR: ${{ runner.temp }}/radar-state
+          LANE: ${{ steps.mode.outputs.lane }}
+        run: |
+          git -C "$STATE_DIR" config user.name "github-actions[bot]"
+          git -C "$STATE_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$STATE_DIR" add -A
+          if ! git -C "$STATE_DIR" diff --cached --quiet; then
+            git -C "$STATE_DIR" commit -m "radar(${LANE}): update heartbeat, watermarks & quarantined brief"
+            git -C "$STATE_DIR" push origin HEAD:refs/heads/radar-state
+          fi
+
+      - name: Update single rolling GitHub Digest Issue (zero per-item spam)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DIGEST_MD: ${{ runner.temp }}/radar-digest.md
+          STATE_DIR: ${{ runner.temp }}/radar-state
+          LANE: ${{ steps.mode.outputs.lane }}
+        run: |
+          URGENT_COUNT=$(python -c "import json, os; d=json.load(open(os.path.join(os.environ['STATE_DIR'],'radar_brief.json'), encoding='utf-8')); print(len(d.get('urgent') or []))")
+          DIGEST_COUNT=$(python -c "import json, os; d=json.load(open(os.path.join(os.environ['STATE_DIR'],'radar_brief.json'), encoding='utf-8')); print(len(d.get('digest') or []))")
+          if [ "$LANE" = "urgent" ] && [ "$URGENT_COUNT" = "0" ]; then
+            echo "Lane 1 quiet (0 urgent alerts); heartbeat updated on radar-state."
+            exit 0
+          fi
+          ISSUE_TITLE="Ecosystem & Research Radar Digest (Rolling)"
+          ISSUE_NUM=$(gh issue list --state open --label "ecosystem-radar" --search "$ISSUE_TITLE in:title" --json number --jq '.[0].number // empty' || true)
+          if [ -n "$ISSUE_NUM" ]; then
+            gh issue edit "$ISSUE_NUM" --body-file "$DIGEST_MD"
+          else
+            gh label create "ecosystem-radar" --description "Automated quarantined ecosystem radar rolling digest" --color "0E8A16" 2>/dev/null || true
+            gh issue create --title "$ISSUE_TITLE" --label "ecosystem-radar" --body-file "$DIGEST_MD"
+          fi
+          echo "Updated rolling digest issue (urgent=$URGENT_COUNT, digest=$DIGEST_COUNT)"

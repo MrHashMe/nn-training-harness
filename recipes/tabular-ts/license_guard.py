@@ -26,8 +26,13 @@ BSL_MIN_VERSIONS = {
 
 
 def _split_pkg_ver(spec: str) -> Tuple[str, Tuple[int, ...]]:
+    # Strip PEP-508 environment markers (`; ...`), direct URLs (` @ ...`), and optional `[extras]`
     raw = str(spec or "").strip().lower()
-    m = re.match(r"^([a-z0-9_.-]+?)(?:\s*(?:==|>=|<=|>|<|~=)\s*([0-9][0-9a-zA-Z._-]*))?$", raw)
+    raw = raw.split(";", 1)[0].split(" @ ", 1)[0].strip()
+    m = re.match(
+        r"^([a-z0-9_.-]+?)(?:\s*\[[^\]]*\])?(?:\s*(?:==|>=|<=|>|<|~=|!=)\s*([0-9][0-9a-zA-Z._!+-]*)(?:\s*,.*)?)?$",
+        raw,
+    )
     if not m:
         return raw, ()
     name = m.group(1).replace("_", "-")

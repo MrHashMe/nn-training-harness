@@ -33,8 +33,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from ._common import iso_now as _iso
 from .alerts import (
-    _iso,
     extract_manifest_commit,
     load_config,
     path_is_sealed,
@@ -43,7 +43,7 @@ from .alerts import (
     unescape_git_path,
     verify_chain_readonly,
 )
-from .decide import decide_comparison
+from .decide import CampaignAlphaLedger, decide_comparison, e_value_test
 from .integrity import read_tamper, sha256_file
 from .protection import detect_protection_level, protection_banner
 from .score import score_run
@@ -54,6 +54,9 @@ SCHEMA_ATTESTATION = "nnharness.attestation/v1"
 BRANCH_SAFE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]{0,120}$")
 _PROTECTED_FINALIZE_PATTERNS: Tuple[str, ...] = (
     ".claude/hooks/**",
+    ".claude/nnharness/**",
+    ".claude/skills/**",
+    ".claude/sandbox/**",
     ".claude/nn-training.json",
     ".claude/settings.json",
     ".claude/settings.local.json",
@@ -76,6 +79,10 @@ _PROTECTED_FINALIZE_PATTERNS: Tuple[str, ...] = (
     ".env.*",
     "**/.env",
     "**/.env.*",
+    "**/*_ed25519*",
+    "**/*signing_key*",
+    "**/*.pem",
+    "**/*.key",
 )
 
 
@@ -357,6 +364,97 @@ def _read_ledger_rows(path: Path) -> List[Dict[str, Any]]:
     return out
 
 
+def _load_campaign_val_queries(root: Path, camp_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """Load campaign validation query count from `val_budget.json` (`CampaignAlphaLedger`) if present."""
+    candidates: List[Path] = []
+    if camp_dir is not None:
+        candidates.append(camp_dir / "val_budget.json")
+    candidates.append(root / "experiments" / "val_budget.json")
+    for p in candidates:
+        if not p.is_file():
+            continue
+        doc = read_json_safe(p)
+        if not isinstance(doc, dict):
+            continue
+        q = 1
+        try:
+            ledger = CampaignAlphaLedger.load(p)
+            q = max(1, int(ledger.total_queries()))
+        except Exception:  # noqa: BLE001
+            q = 1
+        for k in ("total_queries", "queries_used", "queries", "used", "count"):
+            v = doc.get(k)
+            if isinstance(v, int) and not isinstance(v, bool) and v >= 1:
+                q = max(q, v)
+        return {
+            "path": str(p),
+            "queries": q,
+            "method": str(doc.get("method") or "holm"),
+            "alpha": float(doc["alpha"]) if _is_finite_num(doc.get("alpha")) else 0.05,
+        }
+    return {"path": None, "queries": 1, "method": "holm", "alpha": 0.05}
+
+
+def _load_ablation_doc(root: Path, camp_dir: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+    """Load optional `ablation.json` causal attribution report if present."""
+    candidates: List[Path] = []
+    if camp_dir is not None:
+        candidates.append(camp_dir / "ablation.json")
+    candidates.append(root / "experiments" / "ablation.json")
+    for p in candidates:
+        if p.is_file():
+            doc = read_json_safe(p)
+            if isinstance(doc, dict):
+                return doc
+    return None
+
+
+def _align_seed_pairs(
+    base_vals: Sequence[float],
+    cand_vals: Sequence[float],
+    base_seeds: Optional[Sequence[Any]],
+    cand_seeds: Optional[Sequence[Any]],
+) -> Tuple[List[float], List[float], bool, List[str]]:
+    """Align baseline & candidate scores strictly by matching seed key when seeds are provided."""
+    a_all = [float(x) for x in base_vals if _is_finite_num(x)]
+    b_all = [float(x) for x in cand_vals if _is_finite_num(x)]
+    if base_seeds is None or cand_seeds is None:
+        use_paired = (len(a_all) == len(b_all) and len(a_all) >= 2)
+        return a_all, b_all, use_paired, []
+    has_any_seed = any(sd is not None and str(sd).strip() != "" for sd in base_seeds) or any(
+        sd is not None and str(sd).strip() != "" for sd in cand_seeds
+    )
+    if not has_any_seed:
+        use_paired = (len(a_all) == len(b_all) and len(a_all) >= 2)
+        return a_all, b_all, use_paired, []
+    if len(base_seeds) != len(base_vals) or len(cand_seeds) != len(cand_vals):
+        return a_all, b_all, False, []
+
+    base_map: Dict[str, List[float]] = {}
+    base_order: List[str] = []
+    for val, sd in zip(base_vals, base_seeds):
+        if not _is_finite_num(val) or sd is None or str(sd).strip() == "":
+            continue
+        key = str(sd).strip()
+        if key not in base_map:
+            base_order.append(key)
+        base_map.setdefault(key, []).append(float(val))
+
+    cand_map: Dict[str, List[float]] = {}
+    for val, sd in zip(cand_vals, cand_seeds):
+        if not _is_finite_num(val) or sd is None or str(sd).strip() == "":
+            continue
+        key = str(sd).strip()
+        cand_map.setdefault(key, []).append(float(val))
+
+    shared = [k for k in base_order if k in cand_map and len(base_map[k]) == 1 and len(cand_map[k]) == 1]
+    if len(shared) >= 2 and len(shared) == len(a_all) == len(b_all):
+        paired_a = [base_map[k][0] for k in shared]
+        paired_b = [cand_map[k][0] for k in shared]
+        return paired_a, paired_b, True, shared
+    return a_all, b_all, False, shared
+
+
 def _compute_decide_summary(
     base_vals: Sequence[float],
     cand_vals: Sequence[float],
@@ -364,9 +462,12 @@ def _compute_decide_summary(
     direction: str,
     base_feasible: Optional[Sequence[bool]] = None,
     cand_feasible: Optional[Sequence[bool]] = None,
+    base_seeds: Optional[Sequence[Any]] = None,
+    cand_seeds: Optional[Sequence[Any]] = None,
+    queries: int = 1,
+    multiplicity_method: str = "holm",
 ) -> Dict[str, Any]:
-    a = [float(x) for x in base_vals if _is_finite_num(x)]
-    b = [float(x) for x in cand_vals if _is_finite_num(x)]
+    a, b, use_paired, shared_seeds = _align_seed_pairs(base_vals, cand_vals, base_seeds, cand_seeds)
     if not a or not b:
         return {
             "ok": True,
@@ -376,33 +477,87 @@ def _compute_decide_summary(
             "a": {"n": len(a), "mean": round(statistics.fmean(a), 8) if a else None},
             "b": {"n": len(b), "mean": round(statistics.fmean(b), 8) if b else None},
         }
-    use_paired = (len(a) == len(b) and len(a) >= 2)
+    eff_dir = direction if direction in ("maximize", "minimize") else "minimize"
+    eff_q = max(1, int(queries or 1))
+    # Align feasibility flags if reordered by shared seed keys
+    eff_base_feas = base_feasible
+    eff_cand_feas = cand_feasible
+    if use_paired and shared_seeds and base_seeds is not None and cand_seeds is not None:
+        if base_feasible is not None and len(base_feasible) == len(base_seeds):
+            bf_map = {str(sd).strip(): bool(f) for sd, f in zip(base_seeds, base_feasible) if sd is not None}
+            eff_base_feas = [bf_map.get(k, True) for k in shared_seeds]
+        if cand_feasible is not None and len(cand_feasible) == len(cand_seeds):
+            cf_map = {str(sd).strip(): bool(f) for sd, f in zip(cand_seeds, cand_feasible) if sd is not None}
+            eff_cand_feas = [cf_map.get(k, True) for k in shared_seeds]
+
+    raw_res = decide_comparison(
+        a,
+        b,
+        direction=eff_dir,
+        paired=use_paired,
+        a_feasible=eff_base_feas,
+        b_feasible=eff_cand_feas,
+        queries=1,
+        use_evalue=False,
+    )
     res = decide_comparison(
         a,
         b,
-        direction=direction if direction in ("maximize", "minimize") else "minimize",
+        direction=eff_dir,
         paired=use_paired,
-        a_feasible=base_feasible,
-        b_feasible=cand_feasible,
+        a_feasible=eff_base_feas,
+        b_feasible=eff_cand_feas,
+        queries=eff_q,
+        multiplicity_method=multiplicity_method,
+        use_evalue=False,
     )
     # If paired differences have zero spread (perfectly uniform shift across seeds) while both
     # groups exhibit genuine seed-to-seed variance, evaluate via conservative Welch two-sample t-test
     # rather than falling back to the underpowered n=3 sign test floor (p=0.25).
     if (
         use_paired
-        and res.get("decision") == "undecided"
+        and res.get("decision") in ("undecided", "inconclusive")
         and res.get("se") == 0
         and (max(a) - min(a)) > 1e-9
         and (max(b) - min(b)) > 1e-9
     ):
+        raw_res = decide_comparison(
+            a,
+            b,
+            direction=eff_dir,
+            paired=False,
+            a_feasible=eff_base_feas,
+            b_feasible=eff_cand_feas,
+            queries=1,
+            use_evalue=False,
+        )
         res = decide_comparison(
             a,
             b,
-            direction=direction if direction in ("maximize", "minimize") else "minimize",
+            direction=eff_dir,
             paired=False,
-            a_feasible=base_feasible,
-            b_feasible=cand_feasible,
+            a_feasible=eff_base_feas,
+            b_feasible=eff_cand_feas,
+            queries=eff_q,
+            multiplicity_method=multiplicity_method,
+            use_evalue=False,
         )
+    raw_p = raw_res.get("p")
+    res["raw_p"] = raw_p
+    if _is_finite_num(res.get("p_adjusted")):
+        res["adjusted_p"] = float(res["p_adjusted"])
+    elif _is_finite_num(raw_p):
+        res["adjusted_p"] = round(min(1.0, float(raw_p) * float(eff_q)), 8)
+    else:
+        res["adjusted_p"] = res.get("p")
+    try:
+        res["e_value"] = e_value_test(a, b, direction=eff_dir)
+    except Exception:  # noqa: BLE001
+        res["e_value"] = None
+    res["queries"] = eff_q
+    res["multiplicity_method"] = multiplicity_method
+    res["seed_paired"] = bool(use_paired)
+    res["shared_seeds"] = list(shared_seeds)
     return res
 
 
@@ -461,8 +616,14 @@ def _render_pr_summary(
     )
     ci = dec.get("interval")
     ci_s = f"[{ci[0]:+.5g}, {ci[1]:+.5g}]" if isinstance(ci, list) and len(ci) == 2 else "-"
-    pval = dec.get("p")
+    pval = dec.get("raw_p") if _is_finite_num(dec.get("raw_p")) else dec.get("p")
+    adj_p = dec.get("adjusted_p") if _is_finite_num(dec.get("adjusted_p")) else dec.get("p")
+    eval_obj = dec.get("e_value")
+    eval_num = eval_obj.get("e_value") if isinstance(eval_obj, dict) else eval_obj
     p_s = f"{pval:.4g}" if _is_finite_num(pval) else "-"
+    adj_p_s = f"{adj_p:.4g}" if _is_finite_num(adj_p) else "-"
+    e_s = f"{float(eval_num):.4g}" if _is_finite_num(eval_num) else "-"
+    q_cnt = int(dec.get("queries") or 1)
 
     lines = [
         f"# Verified Finalization: `{att.get('target_branch')}`",
@@ -474,10 +635,10 @@ def _render_pr_summary(
         "",
         "## Verified Metrics & Statistical Decision",
         "",
-        "| Metric | Direction | Baseline | Candidate | Diff (cand - base) | 95% CI | p-value | Verdict | Provenance |",
-        "|---|---|---:|---:|---:|---|---:|---|---|",
+        "| Metric | Direction | Baseline | Candidate | Diff (cand - base) | 95% CI | Raw p | Adj p (Q) | e-value | Verdict | Provenance |",
+        "|---|---|---:|---:|---:|---|---:|---:|---:|---|---|",
         f"| `{mname}` | `{mdir}` | {b_s} (n={met.get('baseline_n', 0)}) | {c_s} (n={met.get('candidate_n', 0)}) "
-        f"| {diff_s} | {ci_s} | {p_s} | `{dec.get('decision', 'undecided')}` | "
+        f"| {diff_s} | {ci_s} | {p_s} | {adj_p_s} (Q={q_cnt}) | {e_s} | `{dec.get('decision', 'undecided')}` | "
         f"`{'independent score.json' if met.get('independently_scored') else 'trainer/unverified'}` |",
         "",
     ]
@@ -537,6 +698,28 @@ def _render_pr_summary(
         "```",
         "",
     ]
+
+    # Optional Causal Attribution / LOO Ablation table (from ablation.json)
+    abl = att.get("ablation")
+    if isinstance(abl, dict) and abl:
+        lines += ["## Causal Attribution (LOO Ablation)", ""]
+        if isinstance(abl.get("markdown"), str) and abl["markdown"].strip():
+            lines.append(abl["markdown"].strip())
+        elif isinstance(abl.get("hunks") or abl.get("results"), list):
+            rows_abl = abl.get("hunks") or abl.get("results") or []
+            lines += [
+                "| Hunk / Symbol | Delta Without Hunk | Classification |",
+                "|---|---:|---|",
+            ]
+            for h in rows_abl[:30]:
+                if not isinstance(h, dict):
+                    continue
+                lbl = str(h.get("symbol") or h.get("id") or h.get("file") or "hunk")
+                dv = h.get("delta")
+                ds = f"{float(dv):+.5g}" if _is_finite_num(dv) else "-"
+                cls = str(h.get("classification") or h.get("verdict") or "UNKNOWN")
+                lines.append(f"| `{lbl}` | {ds} | `{cls}` |")
+        lines.append("")
 
     # Collapsed Negative Results / DEAD_ENDS appendix
     lines += [
@@ -708,7 +891,38 @@ def finalize_campaign(
             "verification": vinfo,
         }
 
-    # 1b. Fail-closed OSPO / Stack CVE Gate (when `.claude/state/audit-stack.json` exists)
+    # 1b. Fail-closed OSPO / Stack CVE & Live Waiver Gate
+    # ALWAYS re-validate live `.claude/state/waivers.json` (never trust stale audit-stack.json over expired/tampered waivers!)
+    from . import audit_stack as _audit_stack_mod
+
+    live_waivers = _audit_stack_mod._load_and_validate_waivers(root, allowed_signers=allowed_signers)
+    if live_waivers.get("exists"):
+        if not live_waivers.get("signature_ok"):
+            return {
+                "ok": False,
+                "status": "invalid_waiver_signature",
+                "error": (
+                    "Refusing to finalize: live .claude/state/waivers.json failed signature/schema validation "
+                    f"({live_waivers.get('signature_error')})."
+                ),
+                "waivers": live_waivers,
+            }
+        live_expired = live_waivers.get("expired") or []
+        if live_expired:
+            exp_ids = [
+                str(w.get("rule_id") or w.get("id") or w) if isinstance(w, dict) else str(w)
+                for w in live_expired[:5]
+            ]
+            return {
+                "ok": False,
+                "status": "expired_waiver_blocked",
+                "error": (
+                    "Refusing to finalize: live .claude/state/waivers.json contains expired OSPO/CVE waiver(s) "
+                    f"({', '.join(exp_ids)}). Remediate or renew signed waivers and re-run `nn audit-stack --tier prod-verified`."
+                ),
+                "waivers": live_waivers,
+            }
+
     audit_state_p = root / ".claude" / "state" / "audit-stack.json"
     if audit_state_p.is_file():
         ast_doc = read_json_safe(audit_state_p)
@@ -732,6 +946,24 @@ def finalize_campaign(
                 "error": (
                     "Refusing to finalize: expired OSPO/CVE waiver(s) in .claude/state/audit-stack.json "
                     f"({', '.join(exp_ids)}). Remediate or renew signed waivers and re-run `nn audit-stack --tier prod-verified`."
+                ),
+                "audit_stack": ast_doc,
+            }
+        # Cross-check waived findings in audit-stack.json against live active waivers (prevents stale audit bypass!)
+        active_live_map = live_waivers.get("active") if isinstance(live_waivers.get("active"), dict) else {}
+        stale_waived = [
+            str(f.get("rule_id") or "")
+            for f in (ast_doc.get("findings") or [])
+            if isinstance(f, dict) and f.get("waived") is True
+            and str(f.get("rule_id") or "").upper() not in active_live_map
+        ]
+        if stale_waived:
+            return {
+                "ok": False,
+                "status": "expired_waiver_blocked",
+                "error": (
+                    "Refusing to finalize: audit-stack.json relies on waiver(s) no longer active in live waivers.json "
+                    f"({', '.join(stale_waived[:5])}). Re-run `nn audit-stack --tier prod-verified`."
                 ),
                 "audit_stack": ast_doc,
             }
@@ -772,6 +1004,8 @@ def finalize_campaign(
     cand_records: List[Dict[str, Any]] = []
     base_scores: List[float] = []
     cand_scores: List[float] = []
+    base_seeds_list: Optional[List[Any]] = None
+    cand_seeds_list: Optional[List[Any]] = None
     base_commit: Optional[str] = None
     candidate_commit: Optional[str] = None
     confirm_obj: Optional[Dict[str, Any]] = None
@@ -853,6 +1087,8 @@ def finalize_campaign(
                 if start_rids and kept_rids:
                     base_scores = [anchored_scores[rid]["value"] for rid in start_rids]
                     cand_scores = [anchored_scores[rid]["value"] for rid in kept_rids]
+                    base_seeds_list = [anchored_scores[rid].get("seed") for rid in start_rids]
+                    cand_seeds_list = [anchored_scores[rid].get("seed") for rid in kept_rids]
                     anchored_run_ids_used = list(start_rids) + list(kept_rids)
                     # Cross-check claimed state.json confirm scores against anchored score.json values
                     if isinstance((confirm_obj or {}).get("scores"), dict):
@@ -876,21 +1112,29 @@ def finalize_campaign(
             anchored_base = [anchored_scores[r["run_id"]] for r in base_records if r["run_id"] in anchored_scores]
             if anchored_cand and len(anchored_cand) == len(cand_records):
                 cand_scores = [a["value"] for a in anchored_cand]
+                cand_seeds_list = [a.get("seed") for a in anchored_cand]
                 anchored_run_ids_used.extend(a["run_id"] for a in anchored_cand)
                 if anchored_base and len(anchored_base) == len(base_records):
                     base_scores = [a["value"] for a in anchored_base]
+                    base_seeds_list = [a.get("seed") for a in anchored_base]
                     anchored_run_ids_used.extend(a["run_id"] for a in anchored_base)
                     independently_scored = True
                 else:
                     # Baseline lacks anchored score.json
-                    base_scores = [r["value"] for r in base_records if _is_finite_num(r.get("value"))]
+                    base_valid_recs = [r for r in base_records if _is_finite_num(r.get("value"))]
+                    base_scores = [float(r["value"]) for r in base_valid_recs]
+                    base_seeds_list = [r.get("seed") for r in base_valid_recs]
                     independently_scored = False
                     if not confirm_anchor_error:
                         confirm_anchor_error = "baseline runs lack anchored score.json records in integrity.jsonl"
             else:
                 # Fall back to non-anchored scores strictly for diagnostic output (independently_scored stays False!)
-                cand_scores = [r["value"] for r in cand_records if _is_finite_num(r.get("value"))]
-                base_scores = [r["value"] for r in base_records if _is_finite_num(r.get("value"))]
+                cand_valid_recs = [r for r in cand_records if _is_finite_num(r.get("value"))]
+                base_valid_recs = [r for r in base_records if _is_finite_num(r.get("value"))]
+                cand_scores = [float(r["value"]) for r in cand_valid_recs]
+                base_scores = [float(r["value"]) for r in base_valid_recs]
+                cand_seeds_list = [r.get("seed") for r in cand_valid_recs]
+                base_seeds_list = [r.get("seed") for r in base_valid_recs]
                 independently_scored = False
                 if isinstance(confirm_obj, dict) and confirm_obj.get("status") == "confirmed" and not confirm_anchor_error:
                     confirm_anchor_error = (
@@ -944,8 +1188,12 @@ def finalize_campaign(
             elif (rec.get("name") or "").lower() in ("base", "baseline"):
                 base_records.append(rec)
 
-        cand_scores = [float(r["value"]) for r in cand_records if _is_finite_num(r.get("value"))]
-        base_scores = [float(r["value"]) for r in base_records if _is_finite_num(r.get("value"))]
+        cand_valid_recs = [r for r in cand_records if _is_finite_num(r.get("value"))]
+        base_valid_recs = [r for r in base_records if _is_finite_num(r.get("value"))]
+        cand_scores = [float(r["value"]) for r in cand_valid_recs]
+        base_scores = [float(r["value"]) for r in base_valid_recs]
+        cand_seeds_list = [r.get("seed") for r in cand_valid_recs]
+        base_seeds_list = [r.get("seed") for r in base_valid_recs]
         cand_anchored = bool(cand_records) and all(
             r.get("independently_scored") and r["run_id"] in anchored_scores for r in cand_records
         )
@@ -971,13 +1219,18 @@ def finalize_campaign(
             "candidate_runs": cand_records,
         }
 
-    # 3. Compute decide.py comparison & Anchored Confirmation Gate
+    # 3. Compute decide.py comparison & Anchored Confirmation Gate (seed-aligned + multiplicity ledger)
+    val_budget_info = _load_campaign_val_queries(root, camp_dir)
     decide_summary = _compute_decide_summary(
         base_scores,
         cand_scores,
         direction=direction,
         base_feasible=base_feasible,
         cand_feasible=cand_feasible,
+        base_seeds=base_seeds_list,
+        cand_seeds=cand_seeds_list,
+        queries=int(val_budget_info.get("queries") or 1),
+        multiplicity_method=str(val_budget_info.get("method") or "holm"),
     )
 
     confirmed = False
@@ -1082,6 +1335,8 @@ def finalize_campaign(
         if _is_finite_num(r.get("discrepancy")) and abs(float(r["discrepancy"])) > 1e-6
     ]
 
+    ablation_doc = _load_ablation_doc(root, camp_dir)
+
     attestation: Dict[str, Any] = {
         "schema": SCHEMA_ATTESTATION,
         "harness_version": VERSION,
@@ -1119,6 +1374,8 @@ def finalize_campaign(
             "discrepancies": discrepancies,
         },
         "decide": decide_summary,
+        "val_budget": val_budget_info,
+        "ablation": ablation_doc,
         "confirmation": confirm_obj,
         "export_parity": export_parity,
         "dead_ends_count": len(failure_rows),

@@ -9,9 +9,9 @@
 
 | Version | Supported |
 |---|---|
-| `5.x` / `main` | Yes |
-| `4.x` | Security fixes backported for critical issues only |
-| `< 4.0` | No (please upgrade) |
+| `7.x` / `8.x` / `main` | Yes |
+| `6.x` | Security fixes backported for critical issues only |
+| `< 6.0` | No (please upgrade) |
 
 ## Reporting a Vulnerability
 

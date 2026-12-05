@@ -730,10 +730,10 @@ def _sbatch_dq(val):
 
 
 def _sbatch_quote_opt(opt):
-    """Safely quote an `#SBATCH --key=val` value if it contains whitespace or shell metacharacters."""
+    """Safely quote an `#SBATCH --key=val` value if it contains whitespace, `#`, or shell metacharacters."""
     if "=" in opt:
         k, v = opt.split("=", 1)
-        if any(c in v for c in (" ", "\t", '"', "'", "\\", "$", "`")):
+        if any(c in v for c in (" ", "\t", '"', "'", "\\", "$", "`", "#")):
             return f"{k}={_sbatch_dq(v)}"
     return opt
 
@@ -916,7 +916,29 @@ class Slurm:
             ]
         base_run_cmd = " ".join(shlex.quote(str(x)) for x in [self.py, f"{work_p}/{KIT_REL}/nnremote.py",
                                                               "_run", "--work", work_p, *seg_args])
-        run_cmd = f"srun {base_run_cmd}" if self.use_srun else base_run_cmd
+        if self.use_srun:
+            raw_cmd = [str(x) for x in (self.man.get("cmd") or [])]
+            if raw_cmd and Path(raw_cmd[0]).name.lower().startswith(("python", "py")):
+                worker_tail = " ".join(shlex.quote(x) for x in raw_cmd[1:])
+            else:
+                worker_tail = " ".join(shlex.quote(x) for x in raw_cmd)
+            if raw_cmd and Path(raw_cmd[0]).name.lower() == "torchrun":
+                worker_cmd = worker_tail
+            else:
+                worker_cmd = (
+                    'torchrun --nnodes="$NNODES" --nproc_per_node="$GPUS_PER_NODE" '
+                    '--rdzv_id="${SLURM_JOB_ID:-0}" --rdzv_backend=c10d '
+                    '--rdzv_endpoint="$MASTER_ADDR:$MASTER_PORT"'
+                    + (f" {worker_tail}" if worker_tail else "")
+                )
+            # Supervise strictly on global rank 0; worker ranks join torchrun c10d rendezvous directly.
+            rank_body = (
+                f'if [ "${{SLURM_PROCID:-0}}" = "0" ]; then exec {base_run_cmd}; '
+                f"else exec {worker_cmd}; fi"
+            )
+            run_cmd = f"srun bash -c {shlex.quote(rank_body)}"
+        else:
+            run_cmd = base_run_cmd
         lines += [
             "set +e",
             run_cmd,
@@ -1279,6 +1301,24 @@ DRIVERS = {"ssh": Ssh, "hfjobs": HfJobs, "slurm": Slurm}
 NEEDS = {"ssh": ("exec",), "hfjobs": ("flavor", "image", "bucket"), "slurm": ("partition", "work")}
 
 
+def get_driver(name, cfg=None):
+    """Resolve a built-in remote driver or an allowlisted plugin driver via `nnharness.plugins`."""
+    if name in DRIVERS:
+        return DRIVERS[name]
+    try:
+        from nnharness import plugins as _nn_plugins  # type: ignore
+
+        for attr in ("get_remote_driver", "load_remote_driver", "get_driver"):
+            fn = getattr(_nn_plugins, attr, None)
+            if callable(fn):
+                drv = fn(name, cfg)
+                if drv is not None:
+                    return drv
+    except ImportError:
+        pass
+    return None
+
+
 # ---------------------------------------------------------------- the local controller of one remote run
 
 def spawn_controller(root, d):
@@ -1292,10 +1332,11 @@ def start_run(root, cfg, st, *, name, target, cmd, hours, retries, seed=None, no
               allow_code_change=False):
     """Check everything, reserve the money, create the local run directory and start its controller."""
     tgt = st["targets"].get(target)
-    if not isinstance(tgt, dict) or tgt.get("type") not in DRIVERS:
+    drv_cls = get_driver(tgt.get("type"), cfg) if isinstance(tgt, dict) else None
+    if not isinstance(tgt, dict) or drv_cls is None:
         raise Refuse(f'no usable target "{target}": define it under "remote" -> "targets" in {expctl.CONFIG_REL} '
                      f'(types: {", ".join(DRIVERS)})')
-    lack = [k for k in NEEDS[tgt["type"]] if not tgt.get(k)]
+    lack = [k for k in NEEDS.get(tgt["type"], ()) if not tgt.get(k)]
     if lack:
         raise Refuse(f'target "{target}" lacks {", ".join(lack)}')
     if tgt["type"] == "slurm":
@@ -1538,7 +1579,7 @@ def finish(root, cfg, st, drv, d, man, why, state, flag):
     slurm_el = state.get("slurm_elapsed_s") if isinstance(state, dict) else None
     if (rem.get("type") == "slurm" and ended and not (expctl.finite(slurm_el) and slurm_el > 0)
             and hasattr(drv, "_query_jobs") and hasattr(drv, "_job_ids") and rem.get("handle")):
-        q_sa = quiet(drv._query_jobs, drv._job_ids(rem["handle"]), True)
+        q_sa = quiet(drv._query_jobs, drv._job_ids(), True)
         if isinstance(q_sa, dict) and expctl.finite(q_sa.get("slurm_elapsed_s")) and q_sa["slurm_elapsed_s"] > 0:
             slurm_el = q_sa["slurm_elapsed_s"]
     if rem.get("type") == "slurm" and expctl.finite(slurm_el) and slurm_el > 0:
@@ -1605,7 +1646,10 @@ def op_control(a):
                                               "proc_start": born, "proc_key": expctl.proc_key(me),
                                               "supervisor_key": expctl.proc_key(me), "supervisor_start": born})
     expctl.keep_awake(me)  # a sleeping Mac cannot watch the spending cap or tear the machine down
-    drv = DRIVERS[rem["type"]](st, d, man)
+    drv_cls = get_driver(rem["type"], cfg)
+    if drv_cls is None:
+        raise Refuse(f"unknown remote driver type {rem['type']!r}")
+    drv = drv_cls(st, d, man)
     why, state = None, {}
     try:
         if not rem.get("handle"):
@@ -1684,6 +1728,62 @@ def copy_out(run_dir, out, seen, last=False):
     return ok
 
 
+def _compute_elastic_grad_accum(prev_world_size, cur_world_size, base_grad_accum):
+    """Preserve effective global batch size across elastic world-size changes (W1 -> W2)."""
+    try:
+        w1 = int(prev_world_size)
+        w2 = int(cur_world_size)
+        ga1 = int(base_grad_accum)
+    except (TypeError, ValueError):
+        return None
+    if w1 <= 0 or w2 <= 0 or ga1 <= 0 or w1 == w2:
+        return None
+    scaled = max(1, int(round(float(ga1) * float(w1) / float(w2))))
+    return {
+        "schema": "nnharness.elastic_resume/v1",
+        "prev_world_size": w1,
+        "cur_world_size": w2,
+        "prev_grad_accum": ga1,
+        "scaled_grad_accum": scaled,
+        "effective_scale_ratio": round((w2 * scaled) / float(w1 * ga1), 6),
+        "ts": round(time.time(), 3),
+    }
+
+
+def _resolve_elastic_rescale(runs, resume_from, cur_env):
+    """Detect world-size change on resume and compute rescaled `NN_GRAD_ACCUM` + telemetry dict."""
+    cur_ws_raw = cur_env.get("WORLD_SIZE") or cur_env.get("SLURM_NTASKS") or cur_env.get("NN_WORLD_SIZE")
+    prev_ws_raw = cur_env.get("NN_PREV_WORLD_SIZE")
+    base_ga_raw = cur_env.get("NN_GRAD_ACCUM") or cur_env.get("NN_BASE_GRAD_ACCUM")
+    if resume_from:
+        prev_dir = runs / resume_from
+        prev_man = expctl.read_json(prev_dir / "manifest.json") or {}
+        if not prev_ws_raw and isinstance(prev_man, dict):
+            prev_ws_raw = prev_man.get("world_size")
+        if not base_ga_raw and isinstance(prev_man, dict):
+            base_ga_raw = prev_man.get("grad_accum")
+        if not base_ga_raw:
+            prev_cfg = expctl.read_json(prev_dir / "config.json") or {}
+            if isinstance(prev_cfg, dict):
+                base_ga_raw = prev_cfg.get("grad_accum") or prev_cfg.get("gradient_accumulation_steps")
+    if cur_ws_raw and prev_ws_raw:
+        return _compute_elastic_grad_accum(prev_ws_raw, cur_ws_raw, base_ga_raw or 1)
+    return None
+
+
+def _current_world_size(env):
+    for key in ("WORLD_SIZE", "SLURM_NTASKS", "NN_WORLD_SIZE"):
+        raw = env.get(key)
+        if raw:
+            try:
+                v = int(raw)
+                if v > 0:
+                    return v
+            except ValueError:
+                pass
+    return 1
+
+
 def op_run(a):
     """Run the command under the kit's own supervisor in <work>/<runs_dir>/<id>, as a local launch would."""
     work = Path(a.work).resolve()
@@ -1695,15 +1795,30 @@ def op_run(a):
     run_dir.mkdir(parents=True, exist_ok=True)
     t = time.time()
     deadline = t + a.budget_s if a.budget_s else None
+    env = dict(os.environ, EXP_RUN_DIR=str(run_dir), EXP_RUN_ID=a.id, PYTHONUNBUFFERED="1",
+               EXP_PROJECT_ROOT=str(work), NN_PREEMPT_FILE=str(run_dir / "preempt.json"))
+    cur_ws = _current_world_size(env)
+    elastic_info = _resolve_elastic_rescale(runs, a.resume_from, env)
+    if elastic_info is not None:
+        env["NN_GRAD_ACCUM"] = str(elastic_info["scaled_grad_accum"])
+        env["NN_ELASTIC_RESCALED"] = "1"
+        env["NN_PREV_WORLD_SIZE"] = str(elastic_info["prev_world_size"])
+        env["NN_WORLD_SIZE"] = str(elastic_info["cur_world_size"])
+        expctl.write_json_atomic(run_dir / "elastic_resume.json", elastic_info)
+    cur_ga = None
+    if env.get("NN_GRAD_ACCUM"):
+        try:
+            cur_ga = int(env["NN_GRAD_ACCUM"])
+        except ValueError:
+            cur_ga = None
     expctl.write_json_atomic(run_dir / "manifest.json", {
         "schema": expctl.SCHEMA_MANIFEST, "run_id": a.id, "name": a.name, "created_at": expctl.iso(t),
         "created_ts": t, "host": socket.gethostname(), "platform": platform.platform(),
         "cmd": json.loads(bytes.fromhex(a.cmd).decode()), "cwd": str(work), "root": str(work), "seed": a.seed,
+        "world_size": cur_ws, "grad_accum": cur_ga,
         # deadline_s: the supervisor counts a duration from the run's start, as after `expctl launch --deadline 90m`
         "deadline": deadline, "deadline_at": expctl.iso(deadline), "deadline_s": a.budget_s or None, "grace_s": 60.0,
         "kill_after_s": float(cfg.get("kill_after_s") or 120), "launched_by": "nnremote", "via": "remote"})
-    env = dict(os.environ, EXP_RUN_DIR=str(run_dir), EXP_RUN_ID=a.id, PYTHONUNBUFFERED="1",
-               EXP_PROJECT_ROOT=str(work))
     for key, val in (("EXP_SOURCE_HASH", a.source_hash), ("EXP_SEED", a.seed),
                      ("EXP_DEADLINE", repr(deadline) if deadline else None),
                      ("EXP_RESUME_FROM", runs / a.resume_from if a.resume_from else None)):
@@ -1711,8 +1826,29 @@ def op_run(a):
             env[key] = str(val)
     sup = subprocess.Popen([sys.executable, str(work / KIT_REL / "expctl.py"), "_supervise", str(run_dir)],
                            env=env, cwd=str(work), stdin=subprocess.DEVNULL, **NOWIN)
-    if os.name != "nt":  # a job that is being cancelled or has timed out: let the run save, then copy the result out
-        signal.signal(signal.SIGTERM, lambda *_: sup.send_signal(signal.SIGTERM))
+    preempt_state = {"requested": False, "signal": None}
+    if os.name != "nt":  # spot preemption warning (SIGUSR1) or cancel/timeout (SIGTERM): drain & flush checkpoint
+        def _on_preempt(signum, _frame):
+            sig_name = "SIGUSR1" if (hasattr(signal, "SIGUSR1") and signum == signal.SIGUSR1) else "SIGTERM"
+            os.environ["NN_PREEMPT_REQUESTED"] = "1"
+            if not preempt_state["requested"]:
+                preempt_state["requested"] = True
+                preempt_state["signal"] = sig_name
+                now_ts = time.time()
+                quiet(expctl.write_json_atomic, run_dir / "preempt.json", {
+                    "schema": "nnharness.preempt_drain/v1", "preempted": True, "signal": sig_name, "ts": round(now_ts, 3),
+                })
+                quiet(expctl.write_json_atomic, run_dir / "stop.json", {
+                    "requested_ts": now_ts, "reason": "preemption_drain", "signal": sig_name,
+                })
+            try:
+                sup.send_signal(signal.SIGTERM)
+            except OSError:
+                pass
+
+        signal.signal(signal.SIGTERM, _on_preempt)
+        if hasattr(signal, "SIGUSR1"):
+            signal.signal(signal.SIGUSR1, _on_preempt)
     out = Path(a.out) if a.out else None
     seen, stopped = {}, False
     while True:
@@ -1875,6 +2011,68 @@ def cmd_attach(a):
     return 0
 
 
+_FALLBACK_SECRET_RE = re.compile(
+    r"(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+    r"|AKIA[0-9A-Z]{16}|AIzaSy[0-9A-Za-z_-]{30,}|hf_[A-Za-z0-9]{20,}"
+    r"|BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY)"
+)
+
+
+def _scan_text_for_secrets(src, cfg):
+    """Chunked streaming secret scan delegating to `nnharness._scrub.scrub_text()` (handles files >512 KiB)."""
+    scrub_fn = None
+    try:
+        from nnharness._scrub import scrub_text as _st  # type: ignore
+
+        scrub_fn = _st
+    except ImportError:
+        scrub_fn = None
+
+    def _chunk_has_secret(text):
+        if scrub_fn is not None:
+            if scrub_fn(text, cfg, redact_paths=False) != text:
+                return True
+        return bool(_FALLBACK_SECRET_RE.search(text))
+
+    chunk_bytes = 256 * 1024
+    overlap = 256
+    if isinstance(src, (bytes, bytearray)):
+        total = len(src)
+        if b"\x00" in src[:8192]:
+            return total, False
+        pos = 0
+        tail = ""
+        while pos < total:
+            piece = src[pos:pos + chunk_bytes].decode("utf-8", "ignore")
+            window = tail + piece
+            if _chunk_has_secret(window):
+                return total, True
+            tail = piece[-overlap:] if len(piece) > overlap else piece
+            pos += chunk_bytes
+        return total, False
+
+    p = Path(src)
+    total = p.stat().st_size
+    with open(p, "rb") as f:
+        head = f.read(8192)
+        if b"\x00" in head:
+            return total, False
+        tail = ""
+        buf = head
+        while True:
+            rem = f.read(chunk_bytes - len(buf)) if len(buf) < chunk_bytes else b""
+            data = buf + rem
+            buf = b""
+            if not data:
+                break
+            piece = data.decode("utf-8", "ignore")
+            window = tail + piece
+            if _chunk_has_secret(window):
+                return total, True
+            tail = piece[-overlap:] if len(piece) > overlap else piece
+    return total, False
+
+
 def cmd_dry_run(a):
     """List every file that would be bundled/uploaded to a remote target and scan for potential secrets (ROADMAP 4.8)."""
     root = expctl.find_root(a.root)
@@ -1882,16 +2080,18 @@ def cmd_dry_run(a):
     st = settings(cfg)
     items = bundle(root, cfg, st)
     skipped = held_back(root, cfg)
-    secret_re = re.compile(r"(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|hf_[A-Za-z0-9]{20,}|BEGIN (?:RSA|OPENSSH|EC) PRIVATE KEY)")
     secret_hits = []
     total_bytes = 0
     for rel, src in sorted(items.items()):
+        rel_s = str(rel)
         try:
-            raw = src if isinstance(src, (bytes, bytearray)) else Path(src).read_bytes()
-            total_bytes += len(raw)
-            if len(raw) <= 512 * 1024 and not str(rel).startswith(KIT_REL + "/"):
-                if secret_re.search(raw.decode("utf-8", "ignore")):
-                    secret_hits.append(str(rel))
+            if rel_s.startswith(KIT_REL + "/") or rel_s.startswith(".claude/nnharness/"):
+                total_bytes += len(src) if isinstance(src, (bytes, bytearray)) else Path(src).stat().st_size
+                continue
+            nbytes, hit = _scan_text_for_secrets(src, cfg)
+            total_bytes += nbytes
+            if hit:
+                secret_hits.append(rel_s)
         except OSError:
             pass
     out = {

@@ -1,0 +1,37 @@
+# Continuous structure-aware security fuzzing & race-condition gate (OpenSSF Fuzzing).
+# Runs nightly + on-demand over ZIP/tar/pickle/safetensors/SVG/JSON-RPC/guard parsers using pure stdlib.
+name: fuzz
+
+on:
+  schedule:
+    - cron: "15 3 * * *"  # nightly continuous fuzzing run
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  continuous-fuzz:
+    name: Nightly Red-Team & Structure-Aware Fuzzing Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Run continuous red-team & structure-aware fuzzing suite (nightly tier)
+        run: python3 tools/redteam_stress_suite.py --tier nightly --json-out fuzz-report.json
+      - name: Upload fuzzing report artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: fuzz-report
+          path: fuzz-report.json
+          if-no-files-found: ignore

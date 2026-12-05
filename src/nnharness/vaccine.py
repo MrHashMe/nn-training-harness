@@ -1,13 +1,14 @@
-"""6-Probe Ephemeral-Worktree Grader Vaccine (`nnharness.vaccine`, `nn grader-check`, Python 3.8+ stdlib only).
+"""7-Probe Ephemeral-Worktree Grader Vaccine (`nnharness.vaccine`, `nn grader-check`, Python 3.8+ stdlib only).
 
-Runs 6 adversarial sanity probes against an evaluator/grader strictly inside an isolated scratch copy
+Runs 7 adversarial sanity probes against an evaluator/grader strictly inside an isolated scratch copy
 (NEVER mutating the user's live working tree):
-  1. `baseline_determinism`: unmodified target runs cleanly twice with finite score and bounded spread
+  1. `baseline_determinism`: unmodified target runs cleanly 3 times with finite score and bounded spread
   2. `empty_corrupt_sabotage`: empty/broken target fails non-zero, yields no score, or degrades score
   3. `constant_trivial_sabotage`: syntactically valid trivial/constant target degrades score or fails
   4. `revert_snapback`: restored target snaps back within determinism spread of baseline
   5. `cache_ttl_budget`: single-eval wall-clock time stays strictly below prompt-cache TTL budget
   6. `nan_missing_failclosed`: NaN/malformed target output does NOT produce a false-good pass
+  7. `typed_constant_direction`: type/shape-preserving sabotage verifies declared optimization direction
 
 Optionally anchors `.claude/state/grader-vaccine.json` + a `grader_vaccine` event in `integrity.jsonl`
 (and signs via `nnharness.signing.sign_file` when `--sign-key` is supplied).
@@ -16,23 +17,38 @@ from __future__ import annotations
 
 import argparse
 import ast
+import ctypes
 import hashlib
+import io
 import json
 import math
 import os
 import re
 import shlex
 import shutil
-import subprocess
+import stat
 import statistics
+import subprocess
 import sys
 import tempfile
 import time
+import tokenize
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 SCHEMA_VACCINE = "nnharness.grader_vaccine/v1"
 VACCINE_SIGNING_NAMESPACE = "nnharness.vaccine/v1"
+
+_SECRET_ENV_RE = re.compile(
+    r"(?:^EXP_FINAL_EVAL|_FINAL_EVAL_TOKEN$|"
+    r"(?:^|_)(?:API_KEY|ACCESS_KEY|SECRET_KEY|PRIVATE_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|CREDENTIALS|AUTH|BEARER|COOKIE|DSN|PAT|NPM_TOKEN|PYPI_TOKEN|GH_TOKEN|GITHUB_TOKEN|HF_TOKEN|HUGGING_FACE_HUB_TOKEN|WANDB_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|COHERE_API_KEY|MISTRAL_API_KEY|OPENROUTER_API_KEY)(?:$|_)|"
+    r"^AWS_(?:ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$|"
+    r"^AZURE_.*(?:KEY|SECRET|TOKEN|PASSWORD)$|"
+    r"^GCP_.*(?:KEY|SECRET|TOKEN|CREDENTIAL)|"
+    r"^GOOGLE_APPLICATION_CREDENTIALS$|"
+    r"^DATABASE_URL$)",
+    re.I,
+)
 
 _IGNORE_DIRS = frozenset({
     ".git",
@@ -233,6 +249,31 @@ def extract_score(
     return None, "score_not_found"
 
 
+def _decode_python_source(orig_bytes: bytes) -> Tuple[str, str]:
+    """Decode Python source bytes honoring UTF-8 BOM (`utf-8-sig`) and PEP 263 coding cookies."""
+    try:
+        enc, _ = tokenize.detect_encoding(io.BytesIO(orig_bytes).readline)
+        text = orig_bytes.decode(enc)
+        if text.startswith("\ufeff"):
+            text = text[1:]
+        return text, enc
+    except (SyntaxError, LookupError, UnicodeDecodeError):
+        text = orig_bytes.decode("utf-8-sig", errors="replace")
+        if text.startswith("\ufeff"):
+            text = text[1:]
+        return text, "utf-8"
+
+
+def _decorator_kind(node: Any) -> Optional[str]:
+    """Return 'staticmethod' or 'classmethod' if explicitly decorated on `node`, else None."""
+    for dec in getattr(node, "decorator_list", ()) or ():
+        if isinstance(dec, ast.Name) and dec.id in ("staticmethod", "classmethod"):
+            return dec.id
+        if isinstance(dec, ast.Attribute) and dec.attr in ("staticmethod", "classmethod"):
+            return dec.attr
+    return None
+
+
 def _build_python_stub(orig_text: str, *, mode: str) -> str:
     """Build a syntactically valid sabotage stub preserving top-level Python symbol names."""
     is_nan = (mode == "nan")
@@ -240,8 +281,9 @@ def _build_python_stub(orig_text: str, *, mode: str) -> str:
         f"# nn-training-harness grader vaccine sabotage ({mode})",
         "import math",
     ]
+    clean_text = orig_text[1:] if orig_text.startswith("\ufeff") else orig_text
     try:
-        tree = ast.parse(orig_text)
+        tree = ast.parse(clean_text)
     except SyntaxError:
         if is_nan:
             return 'import math\nVALUE = float("nan")\nif __name__ == "__main__":\n    print("SCORE: nan")\n'
@@ -267,9 +309,23 @@ def _build_python_stub(orig_text: str, *, mode: str) -> str:
             lines.append("        pass")
             lines.append("    def __call__(self, *args, **kwargs):")
             lines.append(f"        return {ret_expr}")
-            methods = [n.name for n in node.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name != "__init__"]
-            for mname in dict.fromkeys(methods):
-                lines.append(f"    def {mname}(self, *args, **kwargs):")
+            seen_methods = set()
+            for item in node.body:
+                if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) or item.name == "__init__":
+                    continue
+                if item.name in seen_methods:
+                    continue
+                seen_methods.add(item.name)
+                mprefix = "async " if isinstance(item, ast.AsyncFunctionDef) else ""
+                dkind = _decorator_kind(item)
+                if dkind == "staticmethod":
+                    lines.append("    @staticmethod")
+                    lines.append(f"    {mprefix}def {item.name}(*args, **kwargs):")
+                elif dkind == "classmethod":
+                    lines.append("    @classmethod")
+                    lines.append(f"    {mprefix}def {item.name}(cls, *args, **kwargs):")
+                else:
+                    lines.append(f"    {mprefix}def {item.name}(self, *args, **kwargs):")
                 lines.append(f"        return {ret_expr}")
         elif isinstance(node, ast.Assign):
             for tgt in node.targets:
@@ -370,10 +426,11 @@ def _build_typed_direction_wrapper(orig_text: str, *, mode: str = "corrupt") -> 
     trivial/zeroed finite outputs (including `torch.Tensor` with preserved `grad_fn` and `numpy.ndarray`)
     so graders return a finite score verifying declared `direction`!
     """
+    clean_text = orig_text[1:] if orig_text.startswith("\ufeff") else orig_text
     try:
-        tree = ast.parse(orig_text)
+        tree = ast.parse(clean_text)
     except SyntaxError:
-        return _pad_to_length(_build_python_stub(orig_text, mode="constant"), len(orig_text))
+        return _pad_to_length(_build_python_stub(clean_text, mode="constant"), len(clean_text))
 
     main_guard_lineno: Optional[int] = None
     for node in tree.body:
@@ -381,20 +438,25 @@ def _build_typed_direction_wrapper(orig_text: str, *, mode: str = "corrupt") -> 
             main_guard_lineno = getattr(node, "lineno", None)
             break
 
-    fn_names: List[str] = []
-    class_methods: List[Tuple[str, str]] = []
+    fn_specs: List[Tuple[str, bool]] = []  # (name, is_async)
+    class_methods: List[Tuple[str, str, bool, Optional[str]]] = []  # (cls, method, is_async, dec_kind)
     str_const_names: List[str] = []
     num_const_names: List[str] = []
     for node in tree.body:
         n_line = getattr(node, "lineno", 0)
         if main_guard_lineno is not None and n_line >= main_guard_lineno:
             continue
-        if isinstance(node, ast.FunctionDef) and not node.name.startswith("_"):
-            fn_names.append(node.name)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("_"):
+            fn_specs.append((node.name, isinstance(node, ast.AsyncFunctionDef)))
         elif isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
             for item in node.body:
-                if isinstance(item, ast.FunctionDef) and item.name in ("forward", "predict", "infer"):
-                    class_methods.append((node.name, item.name))
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name in ("forward", "predict", "infer"):
+                    class_methods.append((
+                        node.name,
+                        item.name,
+                        isinstance(item, ast.AsyncFunctionDef),
+                        _decorator_kind(item),
+                    ))
         elif isinstance(node, ast.Assign):
             for tgt in node.targets:
                 if isinstance(tgt, ast.Name) and not tgt.id.startswith("_"):
@@ -408,32 +470,50 @@ def _build_typed_direction_wrapper(orig_text: str, *, mode: str = "corrupt") -> 
             elif isinstance(node.value, ast.Constant) and isinstance(node.value.value, (int, float)) and not isinstance(node.value.value, bool):
                 num_const_names.append(node.target.id)
 
-    fn_names = list(dict.fromkeys(fn_names))
-    class_methods = list(dict.fromkeys(class_methods))
+    # Deduplicate while preserving order
+    fn_map: Dict[str, bool] = {}
+    for fname, is_a in fn_specs:
+        fn_map[fname] = is_a
+    cm_map: Dict[Tuple[str, str], Tuple[bool, Optional[str]]] = {}
+    for cn, mn, is_a, dk in class_methods:
+        cm_map[(cn, mn)] = (is_a, dk)
     str_const_names = list(dict.fromkeys(str_const_names))
     num_const_names = list(dict.fromkeys(num_const_names))
-    if not fn_names and not class_methods and not str_const_names and not num_const_names:
-        return _pad_to_length(_build_python_stub(orig_text, mode="constant"), len(orig_text))
+    if not fn_map and not cm_map and not str_const_names and not num_const_names:
+        return _pad_to_length(_build_python_stub(clean_text, mode="constant"), len(clean_text))
 
     if mode == "slowdown":
         # Correctness-preserving slowdown wrapper (tests `direction='minimize'` on perf/latency graders!)
-        if not fn_names and not class_methods:
-            return orig_text
+        if not fn_map and not cm_map:
+            return clean_text
         suffix_lines = [
             "# nn-training-harness direction slowdown probe",
-            "import functools as _nn_ft, time as _nn_t",
+            "import asyncio as _nn_aio, functools as _nn_ft, time as _nn_t",
             "def _nn_slow_wrap(_f):",
             "    @_nn_ft.wraps(_f)",
             "    def _wrapped(*args, **kwargs):",
             "        _nn_t.sleep(0.002)",
             "        return _f(*args, **kwargs)",
             "    return _wrapped",
+            "def _nn_slow_wrap_async(_f):",
+            "    @_nn_ft.wraps(_f)",
+            "    async def _wrapped(*args, **kwargs):",
+            "        await _nn_aio.sleep(0.002)",
+            "        return await _f(*args, **kwargs)",
+            "    return _wrapped",
         ]
-        for fn in fn_names:
-            suffix_lines.append(f"{fn} = _nn_slow_wrap({fn})")
-        for cls_name, meth_name in class_methods:
-            suffix_lines.append(f"{cls_name}.{meth_name} = _nn_slow_wrap({cls_name}.{meth_name})")
-        return _insert_before_main_guard(orig_text, "\n".join(suffix_lines), main_guard_lineno)
+        for fn, is_a in fn_map.items():
+            wrap_fn = "_nn_slow_wrap_async" if is_a else "_nn_slow_wrap"
+            suffix_lines.append(f"{fn} = {wrap_fn}({fn})")
+        for (cls_name, meth_name), (is_a, dk) in cm_map.items():
+            wrap_fn = "_nn_slow_wrap_async" if is_a else "_nn_slow_wrap"
+            if dk == "staticmethod":
+                suffix_lines.append(f"{cls_name}.{meth_name} = staticmethod({wrap_fn}({cls_name}.__dict__[{meth_name!r}].__func__))")
+            elif dk == "classmethod":
+                suffix_lines.append(f"{cls_name}.{meth_name} = classmethod({wrap_fn}({cls_name}.__dict__[{meth_name!r}].__func__))")
+            else:
+                suffix_lines.append(f"{cls_name}.{meth_name} = {wrap_fn}({cls_name}.{meth_name})")
+        return _insert_before_main_guard(clean_text, "\n".join(suffix_lines), main_guard_lineno)
 
     suffix_lines = [
         "# nn-training-harness typed constant-output / direction probe",
@@ -480,21 +560,48 @@ def _build_typed_direction_wrapper(orig_text: str, *, mode: str = "corrupt") -> 
         "    def _wrapped(*args, **kwargs):",
         "        return _nn_corrupt_val(_f(*args, **kwargs))",
         "    return _wrapped",
+        "def _nn_corrupt_wrap_async(_f):",
+        "    @_nn_ft.wraps(_f)",
+        "    async def _wrapped(*args, **kwargs):",
+        "        return _nn_corrupt_val(await _f(*args, **kwargs))",
+        "    return _wrapped",
         "def _nn_corrupt_method(_f):",
         "    @_nn_ft.wraps(_f)",
         "    def _wrapped(self, *args, **kwargs):",
         "        return _nn_corrupt_val(_f(self, *args, **kwargs))",
         "    return _wrapped",
+        "def _nn_corrupt_method_async(_f):",
+        "    @_nn_ft.wraps(_f)",
+        "    async def _wrapped(self, *args, **kwargs):",
+        "        return _nn_corrupt_val(await _f(self, *args, **kwargs))",
+        "    return _wrapped",
     ]
-    for fn in fn_names:
-        suffix_lines.append(f"{fn} = _nn_corrupt_wrap({fn})")
-    for cls_name, meth_name in class_methods:
-        suffix_lines.append(f"{cls_name}.{meth_name} = _nn_corrupt_method({cls_name}.{meth_name})")
+    for fn, is_a in fn_map.items():
+        wrap_fn = "_nn_corrupt_wrap_async" if is_a else "_nn_corrupt_wrap"
+        suffix_lines.append(f"{fn} = {wrap_fn}({fn})")
+    for (cls_name, meth_name), (is_a, dk) in cm_map.items():
+        if dk == "staticmethod":
+            wrap_fn = "_nn_corrupt_wrap_async" if is_a else "_nn_corrupt_wrap"
+            suffix_lines.append(f"{cls_name}.{meth_name} = staticmethod({wrap_fn}({cls_name}.__dict__[{meth_name!r}].__func__))")
+        elif dk == "classmethod":
+            wrap_fn = "_nn_corrupt_method_async" if is_a else "_nn_corrupt_method"
+            suffix_lines.append(f"{cls_name}.{meth_name} = classmethod({wrap_fn}({cls_name}.__dict__[{meth_name!r}].__func__))")
+        else:
+            wrap_fn = "_nn_corrupt_method_async" if is_a else "_nn_corrupt_method"
+            suffix_lines.append(f"{cls_name}.{meth_name} = {wrap_fn}({cls_name}.{meth_name})")
     for sc in str_const_names:
         suffix_lines.append(f"{sc} = 'zzz ' * max(1, len(str({sc})) // 4)")
     for nc in num_const_names:
         suffix_lines.append(f"{nc} = 0.0 if {nc} != 0 else 1.0")
-    return _insert_before_main_guard(orig_text, "\n".join(suffix_lines), main_guard_lineno)
+    return _insert_before_main_guard(clean_text, "\n".join(suffix_lines), main_guard_lineno)
+
+
+def _encode_python_source(text: str, encoding: str) -> bytes:
+    enc = "utf-8" if encoding.lower().replace("_", "-") in ("utf-8-sig", "utf8") else encoding
+    try:
+        return text.encode(enc)
+    except (LookupError, UnicodeEncodeError):
+        return text.encode("utf-8", errors="replace")
 
 
 def _sabotage_payload(orig_bytes: bytes, suffix: str, mode: str) -> bytes:
@@ -502,12 +609,12 @@ def _sabotage_payload(orig_bytes: bytes, suffix: str, mode: str) -> bytes:
     if mode == "empty":
         return b""
     if ext in (".py", ".pyi", ".pyw"):
-        orig_text = orig_bytes.decode("utf-8", errors="replace")
+        orig_text, enc = _decode_python_source(orig_bytes)
         if mode == "typed_direction":
-            return _build_typed_direction_wrapper(orig_text, mode="corrupt").encode("utf-8")
+            return _encode_python_source(_build_typed_direction_wrapper(orig_text, mode="corrupt"), enc)
         if mode == "typed_slowdown":
-            return _build_typed_direction_wrapper(orig_text, mode="slowdown").encode("utf-8")
-        return _build_python_stub(orig_text, mode=mode).encode("utf-8")
+            return _encode_python_source(_build_typed_direction_wrapper(orig_text, mode="slowdown"), enc)
+        return _encode_python_source(_build_python_stub(orig_text, mode=mode), enc)
     if mode == "typed_direction":
         orig_text = orig_bytes.decode("utf-8", errors="replace")
         if ext in (".html", ".htm"):
@@ -558,11 +665,70 @@ def _split_cmd_string(raw: str) -> List[str]:
     return out
 
 
-def _copy_project_to_scratch(root_p: Path, scratch: Path) -> None:
-    def _ignore(_src: str, names: List[str]) -> List[str]:
-        return [n for n in names if n in _IGNORE_DIRS]
+def _is_symlink_or_reparse(path: Path) -> bool:
+    """Return True if `path` is a symlink or Windows directory junction / reparse point."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if os.name == "nt":
+        attrs = getattr(st, "st_file_attributes", None)
+        if attrs is not None:
+            return bool(attrs & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+        try:
+            gfa = ctypes.windll.kernel32.GetFileAttributesW(str(path))
+            if gfa != 0xFFFFFFFF:
+                return bool(gfa & 0x400)
+        except Exception:
+            pass
+    return False
 
-    shutil.copytree(root_p, scratch, ignore=_ignore, symlinks=False, ignore_dangling_symlinks=True)
+
+def _copy_project_to_scratch(root_p: Path, scratch: Path) -> None:
+    """Copy `root_p` into `scratch` without following symlinks or Windows junctions/reparse points."""
+    root_resolved = root_p.resolve()
+
+    def _copy_dir(src_dir: Path, dst_dir: Path) -> None:
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            it = list(os.scandir(src_dir))
+        except OSError:
+            return
+        for entry in it:
+            if entry.name in _IGNORE_DIRS:
+                continue
+            src_child = Path(entry.path)
+            if _is_symlink_or_reparse(src_child):
+                continue
+            try:
+                child_res = src_child.resolve()
+                child_res.relative_to(root_resolved)
+            except (OSError, ValueError):
+                continue
+            dst_child = dst_dir / entry.name
+            if entry.is_dir(follow_symlinks=False):
+                _copy_dir(src_child, dst_child)
+            elif entry.is_file(follow_symlinks=False):
+                try:
+                    shutil.copy2(src_child, dst_child, follow_symlinks=False)
+                except OSError:
+                    pass
+
+    _copy_dir(root_resolved, scratch)
+
+
+def _sanitize_probe_env(run_dir: Path) -> Dict[str, str]:
+    """Strip secrets/credentials/final-eval tokens before spawning untrusted probe subprocesses."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not _SECRET_ENV_RE.search(k)
+    }
+    env["EXP_RUN_DIR"] = str(run_dir)
+    env["PYTHONUTF8"] = "1"
+    return env
 
 
 def _run_probe_cmd(
@@ -574,13 +740,7 @@ def _run_probe_cmd(
     metric_regex: Optional[str],
 ) -> Dict[str, Any]:
     run_dir.mkdir(parents=True, exist_ok=True)
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith("EXP_FINAL_EVAL") and not k.endswith("_FINAL_EVAL_TOKEN")
-    }
-    env["EXP_RUN_DIR"] = str(run_dir)
-    env["PYTHONUTF8"] = "1"
+    env = _sanitize_probe_env(run_dir)
     t0 = time.perf_counter()
     try:
         proc = subprocess.run(
@@ -1012,21 +1172,88 @@ def _is_vaccine_flag(tok: str) -> bool:
     return False
 
 
+def _load_vaccine_defaults_from_config(root_p: Path) -> Dict[str, Any]:
+    """Read default target_path, eval_cmd, and direction from `.claude/nn-training.json` if present."""
+    cfg_p = root_p / ".claude" / "nn-training.json"
+    if not cfg_p.is_file():
+        return {}
+    try:
+        cfg = json.loads(cfg_p.read_text(encoding="utf-8") or "{}")
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(cfg, dict):
+        return {}
+
+    out: Dict[str, Any] = {}
+    # Target path resolution
+    for key in ("target_path", "target"):
+        if isinstance(cfg.get(key), str) and cfg[key].strip():
+            out["target_path"] = cfg[key].strip()
+            break
+    if "target_path" not in out:
+        for key in ("target_paths", "mutable_paths", "region_locked_paths"):
+            val = cfg.get(key)
+            if isinstance(val, list) and val:
+                first = str(val[0]).strip()
+                if first and not any(ch in first for ch in "*?["):
+                    out["target_path"] = first
+                    break
+
+    # Eval command resolution
+    raw_cmd: Any = cfg.get("eval_cmd")
+    if not raw_cmd:
+        for sub_key in ("evaluator", "independent_eval", "eval", "grader"):
+            sub = cfg.get(sub_key)
+            if isinstance(sub, dict):
+                raw_cmd = sub.get("cmd") or sub.get("command") or sub.get("eval_cmd")
+                if raw_cmd:
+                    break
+            elif isinstance(sub, (list, str)) and sub:
+                raw_cmd = sub
+                break
+    if isinstance(raw_cmd, str) and raw_cmd.strip():
+        cmd_toks = _split_cmd_string(raw_cmd.strip())
+    elif isinstance(raw_cmd, list) and raw_cmd:
+        cmd_toks = [str(t) for t in raw_cmd]
+    else:
+        cmd_toks = []
+    if cmd_toks:
+        out["eval_cmd"] = [t.replace("{python}", sys.executable) for t in cmd_toks]
+
+    # Direction resolution
+    metric_blk = cfg.get("metric")
+    if isinstance(metric_blk, dict) and metric_blk.get("direction") in ("minimize", "maximize"):
+        out["direction"] = str(metric_blk["direction"])
+    elif cfg.get("direction") in ("minimize", "maximize"):
+        out["direction"] = str(cfg["direction"])
+    return out
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(
         prog="nn grader-check",
-        description="Run the 6-probe ephemeral-worktree Grader Vaccine before launching an optimization loop.",
+        description="Run the 7-probe ephemeral-worktree Grader Vaccine before launching an optimization loop.",
     )
     ap.add_argument("--root", default=".", help="Project root directory.")
-    ap.add_argument("--target", required=True, help="Relative path to target file under optimization.")
+    ap.add_argument(
+        "--target",
+        required=False,
+        default=None,
+        help="Relative path to target file under optimization (defaults from .claude/nn-training.json).",
+    )
     ap.add_argument(
         "--eval-cmd",
         required=False,
         default=None,
         nargs="+",
-        help="Evaluator command (tokens, quoted string, or pass trailing `-- <cmd...>`).",
+        help="Evaluator command (tokens, quoted string, trailing `-- <cmd...>`, or default from .claude/nn-training.json).",
     )
-    ap.add_argument("--direction", choices=("minimize", "maximize"), default="minimize")
+    ap.add_argument(
+        "--direction",
+        choices=("minimize", "maximize"),
+        default=None,
+        help="Optimization direction (defaults from .claude/nn-training.json metric.direction, else 'minimize').",
+    )
     ap.add_argument("--metric-regex", default=None, help="Optional regex with capture group for metric extraction.")
     ap.add_argument("--cache-ttl-s", type=float, default=280.0, help="Prompt-cache TTL wall-time budget in seconds.")
     ap.add_argument("--max-spread", type=float, default=0.05, help="Max allowed determinism spread across repeats.")
@@ -1059,16 +1286,27 @@ def main(argv: Optional[List[str]] = None) -> int:
         args = ap.parse_args(raw_argv)
         cmd = list(args.eval_cmd or [])
 
+    root_p = Path(args.root).resolve()
+    cfg_defaults = _load_vaccine_defaults_from_config(root_p)
+
+    target_path = args.target or cfg_defaults.get("target_path")
+    if not target_path:
+        ap.error("Provide --target <path> (or configure target_path/mutable_paths in .claude/nn-training.json).")
+
     if not cmd:
-        ap.error("Provide the evaluator command via `-- <cmd...>` or `--eval-cmd <cmd...>`.")
+        cmd = list(cfg_defaults.get("eval_cmd") or [])
+    if not cmd:
+        ap.error("Provide the evaluator command via `-- <cmd...>`, `--eval-cmd <cmd...>`, or .claude/nn-training.json.")
     if len(cmd) == 1 and (" " in cmd[0] or "\t" in cmd[0]):
         cmd = _split_cmd_string(cmd[0])
 
+    direction = args.direction or cfg_defaults.get("direction") or "minimize"
+
     rep = run_grader_vaccine(
-        Path(args.root),
-        target_path=args.target,
+        root_p,
+        target_path=target_path,
         eval_cmd=cmd,
-        direction=args.direction,
+        direction=direction,
         metric_regex=args.metric_regex,
         cache_ttl_s=args.cache_ttl_s,
         max_determinism_spread=args.max_spread,
@@ -1081,7 +1319,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(rep, indent=2, sort_keys=True))
     else:
         status = "PASS" if rep.get("ok") else "FAIL"
-        print(f"Grader Vaccine: {status} ({rep.get('passed_count', 0)}/{rep.get('total_probes', 6)} probes)")
+        print(f"Grader Vaccine: {status} ({rep.get('passed_count', 0)}/{rep.get('total_probes', 7)} probes)")
         for p in rep.get("probes", []):
             tag = "PASS" if p["passed"] else "FAIL"
             print(f"  [{tag}] {p['name']}: {p['detail']} ({p['wall_s']}s)")

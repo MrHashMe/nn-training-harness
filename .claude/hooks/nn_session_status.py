@@ -2,8 +2,9 @@
 """Session-start hook for the nn-training harness (stdlib only).
 
 Puts a compact, current experiment status into the agent's context at session start, resume, /clear and after
-compaction, so the agent never acts on stale memory of which runs are alive. Output is bounded (~2 KB). Never
-fails the session: on any error it prints a one-line note instead.
+compaction, so the agent never acts on stale memory of which runs are alive. Output is bounded (~2.4 KB) with
+static guidance ordered BEFORE volatile live-state fields for prompt-prefix KV-cache stability. Never fails the
+session: on any error it prints a one-line note instead.
 
 Supports Claude Code, Codex, Cursor (`--agent cursor`), Antigravity (`--agent agy` -> `injectSteps`),
 and Gemini CLI (`--agent gemini` -> `SessionStart`).
@@ -14,6 +15,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any, Dict, List, Optional
 
 
 def _detect_agent(argv: list, payload: dict) -> str:
@@ -45,6 +47,96 @@ def _find_root(payload: dict, here: Path) -> Path:
     return here.parents[2].resolve()
 
 
+def _read_json_small(path: Path) -> Optional[Dict[str, Any]]:
+    if not path.is_file():
+        return None
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+        return obj if isinstance(obj, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _briefing_summary_lines(root: Path, *, is_compact: bool) -> List[str]:
+    """Build compact <=4-line summary of PLAN.json, grader-vaccine, audit-stack, and HANDOFF.md."""
+    out: List[str] = []
+
+    # 1. experiments/PLAN.json (metric, budget, constraints)
+    plan = _read_json_small(root / "experiments" / "PLAN.json")
+    if plan:
+        m_obj = plan.get("metric") if isinstance(plan.get("metric"), dict) else {}
+        m_name = m_obj.get("name") or plan.get("metric_name") or plan.get("primary_metric") or "?"
+        m_dir = m_obj.get("direction") or plan.get("direction") or ""
+        m_str = f"{m_name}({m_dir})" if m_dir else str(m_name)
+        budget = plan.get("budget") or plan.get("budget_usd") or plan.get("max_runs") or plan.get("time_budget")
+        cons = plan.get("constraints")
+        cons_s = ""
+        if isinstance(cons, dict) and cons:
+            cons_s = ",".join(f"{k}={v}" for k, v in list(cons.items())[:3])
+        elif isinstance(cons, list) and cons:
+            cons_s = ",".join(str(x) for x in cons[:3])
+        parts = [f"metric={m_str}"]
+        if budget is not None:
+            parts.append(f"budget={budget}")
+        if cons_s:
+            parts.append(f"constraints={cons_s}")
+        out.append("Plan (experiments/PLAN.json): " + "; ".join(parts))
+
+    # 2. .claude/state/grader-vaccine.json (pass/fail)
+    vac = _read_json_small(root / ".claude" / "state" / "grader-vaccine.json")
+    if vac:
+        v_ok = vac.get("ok")
+        status = "PASS" if v_ok is True else ("FAIL" if v_ok is False else "UNKNOWN")
+        passed = vac.get("passed")
+        total = vac.get("total")
+        if passed is None and isinstance(vac.get("probes"), list):
+            probes = vac["probes"]
+            total = len(probes)
+            passed = sum(1 for pr in probes if isinstance(pr, dict) and pr.get("passed"))
+        detail = f" ({passed}/{total} probes)" if (passed is not None and total is not None) else ""
+        out.append(f"Vaccine (.claude/state/grader-vaccine.json): {status}{detail}")
+
+    # 3. .claude/state/audit-stack.json (blockers/tier)
+    ast = _read_json_small(root / ".claude" / "state" / "audit-stack.json")
+    if ast:
+        a_ok = ast.get("ok")
+        status = "PASS" if a_ok is True else ("BLOCKED" if a_ok is False else "UNKNOWN")
+        tier = str(ast.get("verification_tier") or "unknown")
+        sm = ast.get("summary") if isinstance(ast.get("summary"), dict) else {}
+        blocking = sm.get("blocking_count")
+        exp_w = sm.get("expired_waivers_count")
+        if blocking is None:
+            blocking = sum(
+                1 for f in (ast.get("findings") or [])
+                if isinstance(f, dict) and not f.get("waived")
+                and str(f.get("severity") or "").lower() in ("critical", "high")
+            )
+        extra = f", expired_waivers={exp_w}" if exp_w else ""
+        out.append(f"Audit-stack (.claude/state/audit-stack.json): {status} (tier={tier}, blocking={blocking}{extra})")
+
+    # 4. HANDOFF.md pointer (or inline <=15 lines on post-compaction)
+    handoff_p: Optional[Path] = None
+    for cand in (root / "HANDOFF.md", root / "experiments" / "HANDOFF.md"):
+        if cand.is_file():
+            handoff_p = cand
+            break
+    if handoff_p is not None:
+        try:
+            rel_h = handoff_p.relative_to(root).as_posix()
+            raw_lines = [ln.rstrip() for ln in handoff_p.read_text(encoding="utf-8", errors="replace").splitlines()]
+            non_empty = [ln for ln in raw_lines if ln.strip()]
+            if is_compact and non_empty:
+                snippet = [ln[:140] for ln in non_empty[:15]]
+                out.append(f"Handoff ({rel_h}, top {len(snippet)}/{len(non_empty)} lines):")
+                out.extend("  " + ln for ln in snippet)
+            else:
+                out.append(f"Handoff: {rel_h} ({len(non_empty)} lines; read before resuming)")
+        except OSError:
+            pass
+
+    return out
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     raw = sys.stdin.read()
@@ -56,40 +148,48 @@ def main(argv=None):
         payload = {}
     agent = _detect_agent(argv, payload)
     source = payload.get("source") or payload.get("matcher") or "startup"
+    is_compact = str(source).strip().lower() == "compact"
     # the hook is installed at <project>/.claude/hooks/, which also holds inside a worktree of the project
     root = _find_root(payload, Path(__file__).resolve())
     scripts = root / ".claude" / "skills" / "nn-training" / "scripts"
-    lines = []
+    static_lines: List[str] = []
+    volatile_lines: List[str] = []
     try:
         sys.path.insert(0, str(scripts))
         import expctl  # type: ignore
 
         cfg = expctl.load_config(root)
         st = expctl.build_status(root, cfg, with_gpu=True)
-        lines.append("nn-training harness - live experiment status (authoritative; do not rely on memory of runs):")
-        try:
-            for cand in (root / ".claude", Path(__file__).resolve().parents[2] / "src", root / "src"):
-                if (cand / "nnharness").is_dir() and str(cand) not in sys.path:
-                    sys.path.insert(0, str(cand))
-                    break
-            from nnharness.protection import detect_protection_level, protection_banner
-            lines.append(protection_banner(detect_protection_level(root, cfg)))
-        except Exception:  # noqa: BLE001
-            pass
-        lines.append(expctl.brief_text(st))
+
+        # Static guidance FIRST (KV-cache prefix stability across turns/resumes)
+        static_lines.append("nn-training harness - live experiment status (authoritative; do not rely on memory of runs):")
         prot = []
         if cfg.get("sealed_paths"):
             prot.append("sealed=" + ",".join(cfg["sealed_paths"][:4]))
         if cfg.get("frozen_paths"):
             prot.append("frozen=" + ",".join(cfg["frozen_paths"][:4]))
         if prot:
-            lines.append("Protocol guards: " + "; ".join(prot))
+            static_lines.append("Protocol guards: " + "; ".join(prot))
         else:
-            lines.append("Protocol guards not configured yet: set sealed_paths/frozen_paths/metric in .claude/nn-training.json (Phase 2).")
+            static_lines.append("Protocol guards not configured yet: set sealed_paths/frozen_paths/metric in .claude/nn-training.json (Phase 2).")
         rel = os.path.relpath(scripts / "expctl.py", root).replace("\\", "/")
-        lines.append(f"Refresh with: {expctl.py_cmd(cfg)} {rel} status --brief  (JSON: drop --brief). Use the nn-training skill.")
-        if source == "compact":
-            lines.append("Context was just compacted: re-read the latest entry of the experiment journal before acting on runs.")
+        static_lines.append(f"Refresh with: {expctl.py_cmd(cfg)} {rel} status --brief  (JSON: drop --brief). Use the nn-training skill.")
+        if is_compact:
+            static_lines.append("Context was just compacted: re-read the latest entry of the experiment journal before acting on runs.")
+
+        # Volatile live state strictly AFTER static guidance
+        try:
+            for cand in (Path(__file__).resolve().parents[1], Path(__file__).resolve().parents[2] / "src", root / ".claude", root / "src"):
+                if (cand / "nnharness").is_dir() and str(cand) not in sys.path:
+                    sys.path.insert(0, str(cand))
+                    break
+            from nnharness.protection import detect_protection_level, protection_banner
+            volatile_lines.append(protection_banner(detect_protection_level(root, cfg)))
+        except Exception:  # noqa: BLE001
+            pass
+        volatile_lines.extend(_briefing_summary_lines(root, is_compact=is_compact))
+        volatile_lines.append(expctl.brief_text(st))
+        lines = static_lines + volatile_lines
     except Exception as e:  # noqa: BLE001
         lines = [f"nn-training harness: status unavailable ({type(e).__name__}: {str(e)[:160]}). "
                  f"Run the expctl status command manually."]

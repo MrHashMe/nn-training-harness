@@ -33,6 +33,7 @@ SYNC_FILES = (
     ".claude/nn-training.json",
     "benchmarks/demo_cpu.py",
     "tools/sync_trackio.py",
+    "tools/export_lineage.py",
 )
 
 SYNC_TREES = (

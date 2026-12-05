@@ -1,14 +1,19 @@
-"""Pure-stdlib WAL SQLite warehouse & crash-isolated unidirectional mirrors (`nn sync`).
+"""Pure-stdlib WAL SQLite warehouse, crash-isolated unidirectional mirrors & OTLP exporter (`nn sync`).
 
 Upgrades the `v3` SQLite warehouse to high-concurrency WAL mode with:
   - `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;`
+  - Streaming per-run ingestion with `executemany()` + `run_sync_fingerprints` incremental
+    skip & deleted-run pruning (`sync_project`)
   - Metric schema consistency validation (`validate_metric_schema`)
-  - Bounded out-of-band crash-isolated mirror queue (`BoundedMirrorQueue`) recording
-    explicit `dropped_events` watermarks so hanging/500/tarpit endpoints NEVER crash or slow training
+  - Bounded out-of-band crash-isolated mirror queue (`BoundedMirrorQueue` / `CrashIsolatedMirror`)
+    with a 3-consecutive-timeout circuit breaker recording explicit `dropped_events` watermarks
+    so hanging/500/tarpit endpoints NEVER crash, leak threads, or slow training
   - Trackio `0.46+` lazy adapter with `TRACKIO_HANDLE_SIGTERM=1` graceful flush & idempotent pushes
-  - Hardened unidirectional MLflow `3.18+` REST mirror fenced against SSRF (`169.254.169.254`,
-    private/link-local IPs), `CVE-2026-53995` (`<3.18.0`), `CVE-2026-142248` (AI Gateway LiteLLM),
+  - Hardened unidirectional MLflow `3.18+` REST mirror fenced against DNS/IP SSRF (via `nnharness._net`
+    IP-pinned `safe_http_fetch` with redirect re-validation & 4 MiB response cap), 1,000-metric
+    `log-batch` chunking, `CVE-2026-53995` (`<3.18.0`), `CVE-2026-142248` (AI Gateway LiteLLM),
     and `CVE-2026-64849` (webhooks)
+  - Pure-stdlib scrubbed OpenTelemetry OTLP/HTTP JSON export (`export_otlp_json` / `--export-otlp`)
   - Split-brain drift auditing (`audit_mirror_drift` / `--audit-drift`) flagging remote UI edits
     against the authoritative local `nn` ledger without ever letting remote state override local truth
 
@@ -19,33 +24,47 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib
-import ipaddress
 import json
 import math
 import os
+import queue
 import random
 import re
 import sqlite3
 import sys
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from ._common import (
     atomic_write_json as _atomic_write_json,
     is_finite_num as _is_finite_num,
+    is_reparse_or_symlink as _is_reparse_or_symlink,
     iso_now as _iso,
+    load_config_fast as _load_config_fast,
     read_json_dict as _read_json_dict,
+)
+from ._net import (
+    resolve_and_check_host as _net_resolve_and_check_host,
+    safe_http_fetch as _net_safe_http_fetch,
+    validate_remote_uri_ssrf as _net_validate_remote_uri_ssrf,
+)
+from ._scrub import (
+    SECRET_ENV_RE as _SECRET_ENV_RE,
+    scrub_obj as _scrub_obj,
 )
 
 SCHEMA_VERSION = "nnharness.sqlite/v2"
 MIRROR_DRIFT_REL = ".claude/state/mirror-drift.json"
+MAX_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024
+_MLFLOW_LOG_BATCH_LIMIT = 1000
+_SYNC_COMMIT_BATCH = 50
 _RESERVED_METRIC_KEYS = frozenset({"t", "ts", "step", "epoch", "batch_id", "timing_split", "per_rank_step_ms"})
 _NON_FINITE_STRINGS = frozenset({"nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"})
+_RUN_MARKER_FILES = frozenset({"manifest.json", "metrics.jsonl", "score.json", "result.json"})
+_FINGERPRINT_FILES = frozenset({"manifest.json", "metrics.jsonl", "score.json", "result.json", "exit.json"})
 _METADATA_HOSTS = frozenset({
     "169.254.169.254",
     "metadata.google.internal",
@@ -69,6 +88,8 @@ def _get_db_lock(db_key: str) -> threading.Lock:
 
 
 def _read_json(path: Path) -> Dict[str, Any]:
+    if _is_reparse_or_symlink(path):
+        return {}
     return _read_json_dict(path) or {}
 
 
@@ -208,8 +229,31 @@ def init_db(conn: sqlite3.Connection) -> None:
             PRIMARY KEY (run_id, mirror_type, target, experiment),
             FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS run_sync_fingerprints (
+            run_id TEXT PRIMARY KEY,
+            metrics_size INTEGER NOT NULL DEFAULT 0,
+            metrics_mtime_ns INTEGER NOT NULL DEFAULT 0,
+            manifest_mtime_ns INTEGER NOT NULL DEFAULT 0,
+            score_mtime_ns INTEGER NOT NULL DEFAULT 0,
+            result_mtime_ns INTEGER NOT NULL DEFAULT 0,
+            exit_mtime_ns INTEGER NOT NULL DEFAULT 0,
+            meta_sig TEXT NOT NULL DEFAULT '',
+            dir_name TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE CASCADE
+        );
         """
     )
+    # Forward-migrate any pre-existing minimal 5-column run_sync_fingerprints table cleanly
+    fp_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(run_sync_fingerprints)").fetchall()}
+    for col_name, col_ddl in (
+        ("result_mtime_ns", "INTEGER NOT NULL DEFAULT 0"),
+        ("exit_mtime_ns", "INTEGER NOT NULL DEFAULT 0"),
+        ("meta_sig", "TEXT NOT NULL DEFAULT ''"),
+        ("dir_name", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if col_name not in fp_cols:
+            conn.execute(f"ALTER TABLE run_sync_fingerprints ADD COLUMN {col_name} {col_ddl}")
 
 
 def _discover_runs_dir(root: Path, runs_dir: Optional[Path] = None) -> Path:
@@ -222,39 +266,39 @@ def _discover_runs_dir(root: Path, runs_dir: Optional[Path] = None) -> Path:
 
 
 def _parse_metrics_jsonl(path: Path) -> Tuple[Dict[int, Dict[str, Any]], int]:
-    """Parse metrics.jsonl into a merged per-step mapping plus count of skipped malformed lines."""
+    """Stream-parse metrics.jsonl into a merged per-step mapping plus count of skipped malformed lines."""
     per_step: Dict[int, Dict[str, Any]] = {}
     skipped = 0
-    if not path.is_file():
+    if _is_reparse_or_symlink(path) or not path.is_file():
         return per_step, skipped
     try:
-        raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for idx, line in enumerate(f):
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    row = json.loads(s)
+                except ValueError:
+                    skipped += 1
+                    continue
+                if not isinstance(row, dict):
+                    skipped += 1
+                    continue
+                step_raw = row.get("step")
+                step = int(step_raw) if _is_finite_num(step_raw) else idx
+                entry = per_step.setdefault(step, {"epoch": None, "ts": None, "values": {}})
+                if _is_finite_num(row.get("epoch")):
+                    entry["epoch"] = float(row["epoch"])
+                ts_val = row.get("t") if row.get("t") is not None else row.get("ts")
+                if _is_finite_num(ts_val):
+                    entry["ts"] = float(ts_val)
+                for k, v in row.items():
+                    if k in _RESERVED_METRIC_KEYS:
+                        continue
+                    entry["values"][str(k)] = v
     except OSError:
         return per_step, skipped
-    for idx, line in enumerate(raw_lines):
-        s = line.strip()
-        if not s:
-            continue
-        try:
-            row = json.loads(s)
-        except ValueError:
-            skipped += 1
-            continue
-        if not isinstance(row, dict):
-            skipped += 1
-            continue
-        step_raw = row.get("step")
-        step = int(step_raw) if _is_finite_num(step_raw) else idx
-        entry = per_step.setdefault(step, {"epoch": None, "ts": None, "values": {}})
-        if _is_finite_num(row.get("epoch")):
-            entry["epoch"] = float(row["epoch"])
-        ts_val = row.get("t") if row.get("t") is not None else row.get("ts")
-        if _is_finite_num(ts_val):
-            entry["ts"] = float(ts_val)
-        for k, v in row.items():
-            if k in _RESERVED_METRIC_KEYS:
-                continue
-            entry["values"][str(k)] = v
     return per_step, skipped
 
 
@@ -343,9 +387,112 @@ def _extract_run_row(run_dir: Path, now_ts: float) -> Dict[str, Any]:
 
 
 def _is_run_dir(d: Path) -> bool:
-    if not d.is_dir() or d.name.startswith((".", "_")):
+    if _is_reparse_or_symlink(d) or not d.is_dir() or d.name.startswith((".", "_")):
         return False
-    return any((d / f).is_file() for f in ("manifest.json", "metrics.jsonl", "score.json", "result.json"))
+    return any((d / f).is_file() for f in _RUN_MARKER_FILES)
+
+
+def _scan_run_dir_fingerprint(
+    run_dir: Path,
+    *,
+    already_checked_dir: bool = False,
+) -> Optional[Tuple[int, int, int, int, int, int, str]]:
+    """Inspect a candidate run directory in a single os.scandir() pass.
+
+    Returns None if `run_dir` is a symlink/reparse point or lacks run marker files.
+    Otherwise returns:
+        (metrics_size, metrics_mtime_ns, manifest_mtime_ns, score_mtime_ns,
+         result_mtime_ns, exit_mtime_ns, meta_sig)
+    """
+    if not already_checked_dir and _is_reparse_or_symlink(run_dir):
+        return None
+    has_marker = False
+    metrics_size = 0
+    metrics_mtime_ns = 0
+    manifest_mtime_ns = 0
+    score_mtime_ns = 0
+    result_mtime_ns = 0
+    exit_mtime_ns = 0
+    manifest_size = 0
+    score_size = 0
+    result_size = 0
+    exit_size = 0
+    is_nt = os.name == "nt"
+    try:
+        with os.scandir(run_dir) as it:
+            for e in it:
+                name = e.name
+                if name not in _FINGERPRINT_FILES:
+                    continue
+                try:
+                    if e.is_symlink() or not e.is_file(follow_symlinks=False):
+                        continue
+                    st = e.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if is_nt and (int(getattr(st, "st_file_attributes", 0) or 0) & 0x0400):
+                    continue
+                if name in _RUN_MARKER_FILES:
+                    has_marker = True
+                mt_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000)))
+                sz = int(st.st_size)
+                if name == "metrics.jsonl":
+                    metrics_size = sz
+                    metrics_mtime_ns = mt_ns
+                elif name == "manifest.json":
+                    manifest_mtime_ns = mt_ns
+                    manifest_size = sz
+                elif name == "score.json":
+                    score_mtime_ns = mt_ns
+                    score_size = sz
+                elif name == "result.json":
+                    result_mtime_ns = mt_ns
+                    result_size = sz
+                elif name == "exit.json":
+                    exit_mtime_ns = mt_ns
+                    exit_size = sz
+    except OSError:
+        return None
+    if not has_marker:
+        return None
+    meta_sig = f"{manifest_size}:{score_size}:{result_size}:{exit_size}"
+    return (
+        metrics_size,
+        metrics_mtime_ns,
+        manifest_mtime_ns,
+        score_mtime_ns,
+        result_mtime_ns,
+        exit_mtime_ns,
+        meta_sig,
+    )
+
+
+def _iter_candidate_run_dirs(rdir: Path) -> List[Tuple[str, Path]]:
+    """List non-hidden, non-symlink subdirectories under `rdir` sorted deterministically by name."""
+    if not rdir.is_dir() or _is_reparse_or_symlink(rdir):
+        return []
+    is_nt = os.name == "nt"
+    out: List[Tuple[str, Path]] = []
+    try:
+        with os.scandir(rdir) as it:
+            for e in it:
+                name = e.name
+                if name.startswith((".", "_")):
+                    continue
+                try:
+                    if e.is_symlink() or not e.is_dir(follow_symlinks=False):
+                        continue
+                    if is_nt:
+                        st = e.stat(follow_symlinks=False)
+                        if int(getattr(st, "st_file_attributes", 0) or 0) & 0x0400:
+                            continue
+                except OSError:
+                    continue
+                out.append((name, Path(e.path)))
+    except OSError:
+        return []
+    out.sort(key=lambda item: item[0])
+    return out
 
 
 def validate_metric_schema(db_path: Path) -> Dict[str, Any]:
@@ -405,8 +552,93 @@ def validate_metric_schema(db_path: Path) -> Dict[str, Any]:
     return _run_with_sqlite_retry(_run)
 
 
+_UPSERT_RUN_SQL = """
+    INSERT INTO runs (
+        run_id, name, state, created_at, created_ts, ended_at, ended_ts, duration_s,
+        seed, source_hash, git_commit, frozen_hash, launched_by, target,
+        metric_name, metric_direction, trainer_value, verified_score, score_status,
+        independently_scored, constraints_ok, checkpoint_sha256, discrepancy,
+        tags_json, manifest_json, result_json, score_json, synced_ts
+    ) VALUES (
+        :run_id, :name, :state, :created_at, :created_ts, :ended_at, :ended_ts, :duration_s,
+        :seed, :source_hash, :git_commit, :frozen_hash, :launched_by, :target,
+        :metric_name, :metric_direction, :trainer_value, :verified_score, :score_status,
+        :independently_scored, :constraints_ok, :checkpoint_sha256, :discrepancy,
+        :tags_json, :manifest_json, :result_json, :score_json, :synced_ts
+    )
+    ON CONFLICT(run_id) DO UPDATE SET
+        name = excluded.name,
+        state = excluded.state,
+        created_at = excluded.created_at,
+        created_ts = excluded.created_ts,
+        ended_at = excluded.ended_at,
+        ended_ts = excluded.ended_ts,
+        duration_s = excluded.duration_s,
+        seed = excluded.seed,
+        source_hash = excluded.source_hash,
+        git_commit = excluded.git_commit,
+        frozen_hash = excluded.frozen_hash,
+        launched_by = excluded.launched_by,
+        target = excluded.target,
+        metric_name = excluded.metric_name,
+        metric_direction = excluded.metric_direction,
+        trainer_value = excluded.trainer_value,
+        verified_score = excluded.verified_score,
+        score_status = excluded.score_status,
+        independently_scored = excluded.independently_scored,
+        constraints_ok = excluded.constraints_ok,
+        checkpoint_sha256 = excluded.checkpoint_sha256,
+        discrepancy = excluded.discrepancy,
+        tags_json = excluded.tags_json,
+        manifest_json = excluded.manifest_json,
+        result_json = excluded.result_json,
+        score_json = excluded.score_json,
+        synced_ts = excluded.synced_ts
+"""
+
+_UPSERT_STEP_SQL = """
+    INSERT INTO metric_steps (run_id, step, epoch, ts, metrics_json)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(run_id, step) DO UPDATE SET
+        epoch = excluded.epoch,
+        ts = excluded.ts,
+        metrics_json = excluded.metrics_json
+"""
+
+_UPSERT_METRIC_SQL = """
+    INSERT INTO metrics (run_id, step, metric_key, value, raw_value, epoch, ts)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(run_id, step, metric_key) DO UPDATE SET
+        value = excluded.value,
+        raw_value = excluded.raw_value,
+        epoch = excluded.epoch,
+        ts = excluded.ts
+"""
+
+_UPSERT_FINGERPRINT_SQL = """
+    INSERT INTO run_sync_fingerprints (
+        run_id, metrics_size, metrics_mtime_ns, manifest_mtime_ns, score_mtime_ns,
+        result_mtime_ns, exit_mtime_ns, meta_sig, dir_name
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(run_id) DO UPDATE SET
+        metrics_size = excluded.metrics_size,
+        metrics_mtime_ns = excluded.metrics_mtime_ns,
+        manifest_mtime_ns = excluded.manifest_mtime_ns,
+        score_mtime_ns = excluded.score_mtime_ns,
+        result_mtime_ns = excluded.result_mtime_ns,
+        exit_mtime_ns = excluded.exit_mtime_ns,
+        meta_sig = excluded.meta_sig,
+        dir_name = excluded.dir_name
+"""
+
+
 def sync_project(root: Path, db_path: Path, *, runs_dir: Optional[Path] = None) -> Dict[str, Any]:
-    """Ingest all run directories under `root` into `db_path` idempotently using WAL SQLite."""
+    """Incrementally stream run directories under `root` into `db_path` using WAL SQLite.
+
+    Uses `run_sync_fingerprints` to skip unchanged runs on repeat syncs (zero JSON/metrics reads
+    and zero DB writes for unchanged runs), streams one run at a time with `executemany()` to keep
+    peak memory bounded, and prunes runs deleted from disk cleanly via `ON DELETE CASCADE`.
+    """
     root_p = Path(root).resolve()
     rdir = _discover_runs_dir(root_p, runs_dir)
     db_p = Path(db_path)
@@ -414,92 +646,84 @@ def sync_project(root: Path, db_path: Path, *, runs_dir: Optional[Path] = None) 
         db_p = (root_p / db_p).resolve()
     db_p.parent.mkdir(parents=True, exist_ok=True)
 
-    run_dirs = sorted(d for d in rdir.iterdir() if _is_run_dir(d)) if rdir.is_dir() else []
     now_ts = round(time.time(), 3)
-
-    # Pre-read files outside the SQLite write transaction so lock hold time is minimal
-    prepared: List[Tuple[Dict[str, Any], Dict[int, Dict[str, Any]]]] = []
-    skipped_lines = 0
-    for d in run_dirs:
-        row = _extract_run_row(d, now_ts)
-        per_step, skipped = _parse_metrics_jsonl(d / "metrics.jsonl")
-        skipped_lines += skipped
-        prepared.append((row, per_step))
-
     db_lock = _get_db_lock(str(db_p))
 
-    def _do_sync() -> Tuple[int, int, int, int, int, str]:
+    def _do_sync() -> Dict[str, Any]:
         with db_lock:
             conn = connect_db(db_p)
             try:
                 init_db(conn)
                 jm = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+                existing_runs: Set[str] = {
+                    str(r[0]) for r in conn.execute("SELECT run_id FROM runs").fetchall()
+                }
+                fp_by_dir: Dict[str, Tuple[str, Tuple[int, int, int, int, int, int, str]]] = {}
+                for r in conn.execute(
+                    """
+                    SELECT run_id, metrics_size, metrics_mtime_ns, manifest_mtime_ns, score_mtime_ns,
+                           result_mtime_ns, exit_mtime_ns, meta_sig, dir_name
+                    FROM run_sync_fingerprints
+                    """
+                ).fetchall():
+                    rid_s = str(r[0])
+                    if rid_s not in existing_runs:
+                        continue
+                    fp_tup = (
+                        int(r[1]),
+                        int(r[2]),
+                        int(r[3]),
+                        int(r[4]),
+                        int(r[5]),
+                        int(r[6]),
+                        str(r[7] or ""),
+                    )
+                    dname_s = str(r[8] or rid_s)
+                    fp_by_dir[dname_s] = (rid_s, fp_tup)
+
+                meta_cached: Dict[str, str] = {
+                    str(k): str(v) for k, v in conn.execute("SELECT key, value FROM sync_meta").fetchall()
+                }
+
+                candidates = _iter_candidate_run_dirs(rdir)
+                active_run_ids: List[str] = []
+                active_run_id_set: Set[str] = set()
+                updated_run_ids: List[str] = []
+                runs_skipped = 0
+                skipped_lines = 0
                 steps_up = 0
                 metrics_up = 0
-                with conn:
-                    for row, per_step in prepared:
+                batch_pending = 0
+
+                try:
+                    for dname, dpath in candidates:
+                        cur_fp = _scan_run_dir_fingerprint(dpath, already_checked_dir=True)
+                        if cur_fp is None:
+                            continue
+                        cached = fp_by_dir.get(dname)
+                        if cached is not None and cached[1] == cur_fp:
+                            rid = cached[0]
+                            active_run_ids.append(rid)
+                            active_run_id_set.add(rid)
+                            runs_skipped += 1
+                            continue
+
+                        # Stream-parse single changed/new run and upsert immediately via executemany()
+                        row = _extract_run_row(dpath, now_ts)
+                        per_step, skipped = _parse_metrics_jsonl(dpath / "metrics.jsonl")
+                        skipped_lines += skipped
                         rid = row["run_id"]
-                        conn.execute(
-                            """
-                            INSERT INTO runs (
-                                run_id, name, state, created_at, created_ts, ended_at, ended_ts, duration_s,
-                                seed, source_hash, git_commit, frozen_hash, launched_by, target,
-                                metric_name, metric_direction, trainer_value, verified_score, score_status,
-                                independently_scored, constraints_ok, checkpoint_sha256, discrepancy,
-                                tags_json, manifest_json, result_json, score_json, synced_ts
-                            ) VALUES (
-                                :run_id, :name, :state, :created_at, :created_ts, :ended_at, :ended_ts, :duration_s,
-                                :seed, :source_hash, :git_commit, :frozen_hash, :launched_by, :target,
-                                :metric_name, :metric_direction, :trainer_value, :verified_score, :score_status,
-                                :independently_scored, :constraints_ok, :checkpoint_sha256, :discrepancy,
-                                :tags_json, :manifest_json, :result_json, :score_json, :synced_ts
-                            )
-                            ON CONFLICT(run_id) DO UPDATE SET
-                                name = excluded.name,
-                                state = excluded.state,
-                                created_at = excluded.created_at,
-                                created_ts = excluded.created_ts,
-                                ended_at = excluded.ended_at,
-                                ended_ts = excluded.ended_ts,
-                                duration_s = excluded.duration_s,
-                                seed = excluded.seed,
-                                source_hash = excluded.source_hash,
-                                git_commit = excluded.git_commit,
-                                frozen_hash = excluded.frozen_hash,
-                                launched_by = excluded.launched_by,
-                                target = excluded.target,
-                                metric_name = excluded.metric_name,
-                                metric_direction = excluded.metric_direction,
-                                trainer_value = excluded.trainer_value,
-                                verified_score = excluded.verified_score,
-                                score_status = excluded.score_status,
-                                independently_scored = excluded.independently_scored,
-                                constraints_ok = excluded.constraints_ok,
-                                checkpoint_sha256 = excluded.checkpoint_sha256,
-                                discrepancy = excluded.discrepancy,
-                                tags_json = excluded.tags_json,
-                                manifest_json = excluded.manifest_json,
-                                result_json = excluded.result_json,
-                                score_json = excluded.score_json,
-                                synced_ts = excluded.synced_ts
-                            """,
-                            row,
-                        )
+                        active_run_ids.append(rid)
+                        active_run_id_set.add(rid)
+
+                        step_batch: List[Tuple[Any, ...]] = []
+                        metric_batch: List[Tuple[Any, ...]] = []
                         for step in sorted(per_step):
                             entry = per_step[step]
                             vals = entry["values"]
-                            conn.execute(
-                                """
-                                INSERT INTO metric_steps (run_id, step, epoch, ts, metrics_json)
-                                VALUES (?, ?, ?, ?, ?)
-                                ON CONFLICT(run_id, step) DO UPDATE SET
-                                    epoch = excluded.epoch,
-                                    ts = excluded.ts,
-                                    metrics_json = excluded.metrics_json
-                                """,
-                                (rid, step, entry["epoch"], entry["ts"], json.dumps(_clean_json_val(vals), sort_keys=True)),
+                            step_batch.append(
+                                (rid, step, entry["epoch"], entry["ts"], json.dumps(_clean_json_val(vals), sort_keys=True))
                             )
-                            steps_up += 1
                             for mk, mv in sorted(vals.items()):
                                 if _is_finite_num(mv):
                                     fval: Optional[float] = float(mv)
@@ -507,19 +731,61 @@ def sync_project(root: Path, db_path: Path, *, runs_dir: Optional[Path] = None) 
                                 else:
                                     fval = None
                                     raw_v = str(_clean_json_val(mv))
-                                conn.execute(
-                                    """
-                                    INSERT INTO metrics (run_id, step, metric_key, value, raw_value, epoch, ts)
-                                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                                    ON CONFLICT(run_id, step, metric_key) DO UPDATE SET
-                                        value = excluded.value,
-                                        raw_value = excluded.raw_value,
-                                        epoch = excluded.epoch,
-                                        ts = excluded.ts
-                                    """,
-                                    (rid, step, mk, fval, raw_v, entry["epoch"], entry["ts"]),
-                                )
-                                metrics_up += 1
+                                metric_batch.append((rid, step, mk, fval, raw_v, entry["epoch"], entry["ts"]))
+
+                        conn.execute(_UPSERT_RUN_SQL, row)
+                        if rid in existing_runs:
+                            conn.execute("DELETE FROM metric_steps WHERE run_id = ?", (rid,))
+                            conn.execute("DELETE FROM metrics WHERE run_id = ?", (rid,))
+                        if step_batch:
+                            conn.executemany(_UPSERT_STEP_SQL, step_batch)
+                        if metric_batch:
+                            conn.executemany(_UPSERT_METRIC_SQL, metric_batch)
+                        conn.execute(
+                            _UPSERT_FINGERPRINT_SQL,
+                            (
+                                rid,
+                                cur_fp[0],
+                                cur_fp[1],
+                                cur_fp[2],
+                                cur_fp[3],
+                                cur_fp[4],
+                                cur_fp[5],
+                                cur_fp[6],
+                                dname,
+                            ),
+                        )
+
+                        updated_run_ids.append(rid)
+                        steps_up += len(step_batch)
+                        metrics_up += len(metric_batch)
+                        batch_pending += 1
+                        # Release per-run structures immediately so peak RAM stays flat
+                        del per_step, step_batch, metric_batch
+
+                        if batch_pending >= _SYNC_COMMIT_BATCH:
+                            conn.commit()
+                            batch_pending = 0
+
+                    # Prune runs deleted from disk (ON DELETE CASCADE removes steps, metrics & fingerprints)
+                    stale_rids = sorted(existing_runs - active_run_id_set)
+                    runs_pruned = 0
+                    if stale_rids:
+                        conn.executemany("DELETE FROM runs WHERE run_id = ?", [(rid,) for rid in stale_rids])
+                        runs_pruned = len(stale_rids)
+
+                    if updated_run_ids or runs_pruned or not meta_cached.get("total_steps") or not meta_cached.get("total_metrics"):
+                        total_runs = int(conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0])
+                        total_steps = int(conn.execute("SELECT COUNT(*) FROM metric_steps").fetchone()[0])
+                        total_metrics = int(conn.execute("SELECT COUNT(*) FROM metrics").fetchone()[0])
+                    else:
+                        total_runs = int(conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0])
+                        if total_runs == len(active_run_id_set):
+                            total_steps = int(meta_cached["total_steps"])
+                            total_metrics = int(meta_cached["total_metrics"])
+                        else:
+                            total_steps = int(conn.execute("SELECT COUNT(*) FROM metric_steps").fetchone()[0])
+                            total_metrics = int(conn.execute("SELECT COUNT(*) FROM metrics").fetchone()[0])
 
                     meta_rows = [
                         ("schema_version", SCHEMA_VERSION),
@@ -527,42 +793,51 @@ def sync_project(root: Path, db_path: Path, *, runs_dir: Optional[Path] = None) 
                         ("root", str(root_p)),
                         ("runs_dir", str(rdir)),
                         ("last_sync_ts", str(now_ts)),
-                        ("runs_synced", str(len(prepared))),
+                        ("runs_synced", str(total_runs)),
+                        ("last_runs_updated", str(len(updated_run_ids))),
+                        ("last_runs_skipped", str(runs_skipped)),
+                        ("last_runs_pruned", str(runs_pruned)),
+                        ("total_steps", str(total_steps)),
+                        ("total_metrics", str(total_metrics)),
                     ]
                     conn.executemany(
                         "INSERT INTO sync_meta (key, value) VALUES (?, ?) "
                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                         meta_rows,
                     )
+                    conn.commit()
+                except Exception:
+                    try:
+                        conn.rollback()
+                    except sqlite3.Error:
+                        pass
+                    raise
 
-                total_runs = int(conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0])
-                total_steps = int(conn.execute("SELECT COUNT(*) FROM metric_steps").fetchone()[0])
-                total_metrics = int(conn.execute("SELECT COUNT(*) FROM metrics").fetchone()[0])
-                return steps_up, metrics_up, total_runs, total_steps, total_metrics, jm
+                return {
+                    "ok": True,
+                    "schema": SCHEMA_VERSION,
+                    "journal_mode": jm,
+                    "root": str(root_p),
+                    "runs_dir": str(rdir),
+                    "db": str(db_p),
+                    "runs_synced": len(updated_run_ids),
+                    "runs_skipped": runs_skipped,
+                    "runs_pruned": runs_pruned,
+                    "run_ids": active_run_ids,
+                    "updated_run_ids": updated_run_ids,
+                    "steps_upserted": steps_up,
+                    "metrics_upserted": metrics_up,
+                    "skipped_lines": skipped_lines,
+                    "totals": {
+                        "runs": total_runs,
+                        "metric_steps": total_steps,
+                        "metrics": total_metrics,
+                    },
+                }
             finally:
                 conn.close()
 
-    steps_upserted, metrics_upserted, total_runs, total_steps, total_metrics, journal_mode = _run_with_sqlite_retry(_do_sync)
-    synced_ids = [row["run_id"] for row, _ in prepared]
-
-    return {
-        "ok": True,
-        "schema": SCHEMA_VERSION,
-        "journal_mode": journal_mode,
-        "root": str(root_p),
-        "runs_dir": str(rdir),
-        "db": str(db_p),
-        "runs_synced": len(synced_ids),
-        "run_ids": synced_ids,
-        "steps_upserted": steps_upserted,
-        "metrics_upserted": metrics_upserted,
-        "skipped_lines": skipped_lines,
-        "totals": {
-            "runs": total_runs,
-            "metric_steps": total_steps,
-            "metrics": total_metrics,
-        },
-    }
+    return _run_with_sqlite_retry(_do_sync)
 
 
 def query_leaderboard(db_path: Path, *, limit: int = 20) -> List[Dict[str, Any]]:
@@ -611,20 +886,75 @@ def _run_push_fingerprint(r: sqlite3.Row, step_rows: List[sqlite3.Row]) -> str:
 # ------------------------------------------------------------------ Bounded Crash-Isolated Mirror Queue
 
 
-class BoundedMirrorQueue:
-    """Out-of-band bounded mirror queue ensuring hanging/500/tarpit endpoints never stall or crash callers."""
+class _MirrorWorker:
+    """Single reusable daemon worker that exits promptly when stopped or abandoned after timeout."""
 
-    def __init__(self, *, max_queue: int = 1000, timeout_s: float = 5.0) -> None:
+    def __init__(self) -> None:
+        self.task_q: "queue.Queue[Optional[Tuple[Callable[[], Any], Dict[str, Any], threading.Event]]]" = queue.Queue(maxsize=1)
+        self.abandoned = threading.Event()
+        self.thread = threading.Thread(target=self._loop, name="nnharness-mirror-worker", daemon=True)
+        self.thread.start()
+
+    def _loop(self) -> None:
+        while not self.abandoned.is_set():
+            item = self.task_q.get()
+            if item is None:
+                return
+            fn, box, done_ev = item
+            try:
+                box["val"] = fn()
+                box["ok"] = True
+            except Exception as exc:  # noqa: BLE001
+                box["err"] = f"{type(exc).__name__}: {exc}"
+            finally:
+                box["done"] = True
+                done_ev.set()
+            if self.abandoned.is_set():
+                return
+
+    def stop(self, join_timeout: float = 0.25) -> None:
+        self.abandoned.set()
+        try:
+            self.task_q.put_nowait(None)
+        except queue.Full:
+            pass
+        if self.thread.is_alive():
+            self.thread.join(timeout=max(0.01, float(join_timeout)))
+
+
+class BoundedMirrorQueue:
+    """Out-of-band bounded mirror queue with 3-timeout circuit breaker & zero worker-thread leaks."""
+
+    def __init__(
+        self,
+        *,
+        max_queue: int = 1000,
+        timeout_s: float = 5.0,
+        max_consecutive_timeouts: int = 3,
+    ) -> None:
         self.max_queue = max(1, int(max_queue))
         self.timeout_s = max(0.02, float(timeout_s))
+        self.max_consecutive_timeouts = max(1, int(max_consecutive_timeouts))
         self._items: List[Tuple[str, Callable[[], Any]]] = []
         self.dropped_events = 0
         self.completed = 0
         self.failed = 0
         self.timed_out = 0
+        self._consecutive_timeouts = 0
+        self.circuit_open = False
+        self.circuit_trips = 0
+        self._orphaned_threads: List[threading.Thread] = []
         self.errors: List[Dict[str, Any]] = []
 
+    def reset_circuit(self) -> None:
+        """Manually close an open circuit breaker and reset consecutive timeout counter."""
+        self.circuit_open = False
+        self._consecutive_timeouts = 0
+
     def enqueue(self, label: str, fn: Callable[[], Any]) -> bool:
+        if self.circuit_open:
+            self.dropped_events += 1
+            return False
         if len(self._items) >= self.max_queue:
             self.dropped_events += 1
             return False
@@ -632,56 +962,89 @@ class BoundedMirrorQueue:
         return True
 
     def drain(self) -> List[Tuple[str, bool, Any, Optional[str]]]:
-        """Execute queued items with hard per-item wall-clock isolation; never raises."""
+        """Execute queued items with hard per-item wall-clock isolation & circuit breaker; never raises."""
         results: List[Tuple[str, bool, Any, Optional[str]]] = []
         items = list(self._items)
         self._items.clear()
+        if not items:
+            return results
 
-        for label, fn in items:
-            box: Dict[str, Any] = {"done": False, "ok": False, "val": None, "err": None}
+        worker: Optional[_MirrorWorker] = None
+        circuit_err_logged = False
+        try:
+            for label, fn in items:
+                if self.circuit_open:
+                    self.dropped_events += 1
+                    err_msg = (
+                        f"mirror circuit breaker open after {self.max_consecutive_timeouts} consecutive timeouts "
+                        f"(event dropped)"
+                    )
+                    if not circuit_err_logged:
+                        self.errors.append({"item": label, "reason": "circuit_open", "error": err_msg})
+                        circuit_err_logged = True
+                    results.append((label, False, None, err_msg))
+                    continue
 
-            def _runner(_fn: Callable[[], Any] = fn, _box: Dict[str, Any] = box) -> None:
-                try:
-                    _box["val"] = _fn()
-                    _box["ok"] = True
-                except Exception as exc:  # noqa: BLE001
-                    _box["err"] = f"{type(exc).__name__}: {exc}"
-                finally:
-                    _box["done"] = True
+                if worker is None:
+                    worker = _MirrorWorker()
 
-            th = threading.Thread(target=_runner, daemon=True)
-            th.start()
-            th.join(timeout=self.timeout_s)
-            if not box["done"]:
-                self.timed_out += 1
-                self.failed += 1
-                self.dropped_events += 1
-                err_msg = f"mirror call timed out after {self.timeout_s:.2f}s (crash-isolated)"
-                self.errors.append({"item": label, "reason": "timeout", "error": err_msg})
-                results.append((label, False, None, err_msg))
-            elif not box["ok"]:
-                self.failed += 1
-                err_msg = str(box["err"] or "mirror error")
-                self.errors.append({"item": label, "reason": "exception", "error": err_msg})
-                results.append((label, False, None, err_msg))
-            else:
-                self.completed += 1
-                results.append((label, True, box["val"], None))
+                box: Dict[str, Any] = {"done": False, "ok": False, "val": None, "err": None}
+                done_ev = threading.Event()
+                worker.task_q.put((fn, box, done_ev))
+                finished = done_ev.wait(timeout=self.timeout_s)
+
+                if not finished and not box["done"]:
+                    # Abandon hung daemon worker cleanly so it exits immediately once fn() returns
+                    worker.abandoned.set()
+                    self._orphaned_threads.append(worker.thread)
+                    worker = None
+                    self.timed_out += 1
+                    self.failed += 1
+                    self.dropped_events += 1
+                    self._consecutive_timeouts += 1
+                    err_msg = f"mirror call timed out after {self.timeout_s:.2f}s (crash-isolated)"
+                    self.errors.append({"item": label, "reason": "timeout", "error": err_msg})
+                    results.append((label, False, None, err_msg))
+                    if self._consecutive_timeouts >= self.max_consecutive_timeouts:
+                        self.circuit_open = True
+                        self.circuit_trips += 1
+                elif not box["ok"]:
+                    self._consecutive_timeouts = 0
+                    self.failed += 1
+                    err_msg = str(box["err"] or "mirror error")
+                    self.errors.append({"item": label, "reason": "exception", "error": err_msg})
+                    results.append((label, False, None, err_msg))
+                else:
+                    self._consecutive_timeouts = 0
+                    self.completed += 1
+                    results.append((label, True, box["val"], None))
+        finally:
+            if worker is not None:
+                worker.stop(join_timeout=min(0.25, self.timeout_s))
+            self._orphaned_threads = [t for t in self._orphaned_threads if t.is_alive()]
         return results
 
     def stats(self) -> Dict[str, Any]:
+        self._orphaned_threads = [t for t in self._orphaned_threads if t.is_alive()]
         return {
             "max_queue": self.max_queue,
             "timeout_s": self.timeout_s,
+            "max_consecutive_timeouts": self.max_consecutive_timeouts,
             "completed": self.completed,
             "failed": self.failed,
             "timed_out": self.timed_out,
             "dropped_events": self.dropped_events,
+            "circuit_open": self.circuit_open,
+            "circuit_trips": self.circuit_trips,
+            "active_orphaned_threads": len(self._orphaned_threads),
             "errors": list(self.errors[:20]),
         }
 
 
-# ------------------------------------------------------------------ SSRF & MLflow CVE Fence (Lazy audit_stack + Fallback)
+CrashIsolatedMirror = BoundedMirrorQueue
+
+
+# ------------------------------------------------------------------ SSRF & MLflow CVE Fence (nnharness._net + audit_stack)
 
 
 def _parse_semver(ver: Optional[str]) -> Optional[Tuple[int, int, int]]:
@@ -693,127 +1056,54 @@ def _parse_semver(ver: Optional[str]) -> Optional[Tuple[int, int, int]]:
     return (int(m.group(1)), int(m.group(2) or 0), int(m.group(3) or 0))
 
 
-_NAT64_WK_NET = ipaddress.IPv6Network("64:ff9b::/96")
-_NAT64_LOCAL_NET = ipaddress.IPv6Network("64:ff9b:1::/48")
-
-
-def _parse_ip_loose(host: str) -> Optional[Any]:
-    """Parse standard IPv4/IPv6 plus legacy 1/2/3/4-part decimal/hex/octal IPv4 literals."""
-    try:
-        return ipaddress.ip_address(host)
-    except ValueError:
-        pass
-    parts = host.split(".")
-    if not (1 <= len(parts) <= 4) or any(not p for p in parts):
-        return None
-    vals: List[int] = []
-    for p in parts:
-        try:
-            if p.startswith(("0x", "0X")):
-                vals.append(int(p, 16))
-            elif p.startswith("0") and len(p) > 1 and all(c in "01234567" for c in p):
-                vals.append(int(p, 8))
-            elif p.isdigit():
-                vals.append(int(p, 10))
-            else:
-                return None
-        except ValueError:
-            return None
-    if len(vals) == 1:
-        n = vals[0]
-        if 0 <= n <= 0xFFFFFFFF:
-            return ipaddress.IPv4Address(n)
-    elif len(vals) == 2:
-        if 0 <= vals[0] <= 0xFF and 0 <= vals[1] <= 0xFFFFFF:
-            return ipaddress.IPv4Address((vals[0] << 24) | vals[1])
-    elif len(vals) == 3:
-        if 0 <= vals[0] <= 0xFF and 0 <= vals[1] <= 0xFF and 0 <= vals[2] <= 0xFFFF:
-            return ipaddress.IPv4Address((vals[0] << 24) | (vals[1] << 16) | vals[2])
-    elif len(vals) == 4:
-        if all(0 <= v <= 0xFF for v in vals):
-            return ipaddress.IPv4Address((vals[0] << 24) | (vals[1] << 16) | (vals[2] << 8) | vals[3])
-    return None
-
-
 def _validate_remote_uri_ssrf_fallback(uri: str, *, allow_loopback: bool = False) -> Tuple[bool, str]:
-    """Pure-stdlib SSRF validator fallback with full parity (CGNAT, IPv4-mapped/6to4/Teredo/NAT64 unwrap)."""
-    raw = str(uri or "").strip()
-    if not raw:
-        return False, "Empty tracking URI"
-    parsed = urllib.parse.urlsplit(raw)
-    scheme = (parsed.scheme or "").lower()
-    if scheme not in ("http", "https"):
-        return False, f"Disallowed URI scheme {scheme!r}; only http/https permitted"
-    host = (parsed.hostname or "").strip().lower().rstrip(".")
-    if not host:
-        return False, "Missing hostname in URI"
-    if host in _METADATA_HOSTS:
-        return False, f"Blocked cloud metadata host {host!r} (SSRF protection)"
-    if host == "localhost" or host.endswith(".localhost"):
-        if allow_loopback:
-            return True, "loopback_allowed"
-        return False, f"Blocked loopback host {host!r} (pass allow_loopback=True to opt in)"
-
-    ip = _parse_ip_loose(host)
-    if ip is None:
-        return True, "ok"
-
-    # Unwrap IPv4-mapped (::ffff:a.b.c.d), 6to4 (2002::/16), NAT64 (64:ff9b::/96), and Teredo FIRST
-    # before evaluating is_loopback / is_global so [::ffff:127.0.0.1] allows loopback when opted in
-    # and embedded RFC 6598 CGNAT (100.64.0.0/10) / private / link-local IPs are always blocked.
-    cur = ip
-    for _ in range(4):
-        if isinstance(cur, ipaddress.IPv6Address):
-            if cur.ipv4_mapped is not None:
-                cur = cur.ipv4_mapped
-                continue
-            if cur.sixtofour is not None:
-                cur = cur.sixtofour
-                continue
-            if cur in _NAT64_WK_NET:
-                cur = ipaddress.IPv4Address(int(cur) & 0xFFFFFFFF)
-                continue
-            if cur in _NAT64_LOCAL_NET:
-                return False, f"Blocked NAT64 local-use IP {host!r} (SSRF protection)"
-            if cur.teredo is not None:
-                for t_ip in cur.teredo:
-                    if t_ip.is_loopback:
-                        if not allow_loopback:
-                            return False, f"Blocked Teredo loopback IP {host!r} (pass allow_loopback=True to opt in)"
-                    elif not t_ip.is_global:
-                        return False, f"Blocked Teredo non-global IP {host!r} (SSRF protection)"
-                return True, "ok"
-        break
-
-    if cur.is_loopback:
-        if allow_loopback:
-            return True, "loopback_allowed"
-        return False, f"Blocked loopback IP {host!r} (pass allow_loopback=True to opt in)"
-    if not cur.is_global:
-        return False, f"Blocked non-global/private/CGNAT/link-local IP {host!r} (SSRF protection)"
-    return True, "ok"
+    """Canonical pure-stdlib syntactic SSRF validator delegating to `nnharness._net`."""
+    return _net_validate_remote_uri_ssrf(uri, allow_loopback=allow_loopback, allow_http=True)
 
 
-def validate_remote_uri_ssrf(uri: str, *, allow_loopback: bool = False) -> Tuple[bool, str]:
-    """Validate remote tracking URI against SSRF (metadata, CGNAT, link-local, private, non-HTTP schemes).
+def validate_remote_uri_ssrf(
+    uri: str,
+    *,
+    allow_loopback: bool = False,
+    resolve_dns: bool = True,
+) -> Tuple[bool, str]:
+    """Validate remote tracking URI against IP & DNS-rebinding SSRF (fail-closed).
 
-    Runs the built-in strict validator (unwrapping IPv4-mapped/6to4/NAT64/Teredo and rejecting `not is_global`),
-    and layers `nnharness.audit_stack.validate_remote_uri_ssrf` for non-loopback targets when available.
+    1. Runs `nnharness._net.validate_remote_uri_ssrf` (rejects backslashes, userinfo, non-HTTP(S),
+       metadata hosts, `.internal`/`.local`, obfuscated IPs, CGNAT, IPv4-mapped/6to4/NAT64/Teredo).
+    2. When `resolve_dns=True` (default), resolves all A/AAAA DNS records via
+       `nnharness._net.resolve_and_check_host` and fails closed if resolution fails or ANY returned
+       IP targets loopback (unless `allow_loopback=True`), RFC1918, link-local, metadata, or CGNAT
+       (blocking e.g. `127.0.0.1.nip.io` and DNS-to-private-IP SSRF).
+    3. Layers `nnharness.audit_stack.validate_remote_uri_ssrf` for non-loopback targets when available.
     """
-    fb_ok, fb_reason = _validate_remote_uri_ssrf_fallback(uri, allow_loopback=allow_loopback)
-    if not fb_ok:
-        return False, fb_reason
-    if fb_reason == "loopback_allowed":
-        return True, fb_reason
+    ok_uri, reason_uri = _net_validate_remote_uri_ssrf(uri, allow_loopback=allow_loopback, allow_http=True)
+    if not ok_uri:
+        return False, reason_uri
+
+    if resolve_dns:
+        parsed = urllib.parse.urlparse(str(uri or "").strip())
+        scheme = (parsed.scheme or "").lower()
+        host = parsed.hostname or ""
+        try:
+            port = parsed.port or (443 if scheme == "https" else 80)
+        except ValueError:
+            return False, "URI contains invalid port"
+        ok_dns, _ips, reason_dns = _net_resolve_and_check_host(host, port, allow_loopback=allow_loopback)
+        if not ok_dns:
+            return False, f"DNS SSRF check failed: {reason_dns}"
+
+    if "loopback explicitly allowed" in reason_uri:
+        return True, reason_uri
     try:
         from . import audit_stack as _as  # type: ignore
         if hasattr(_as, "validate_remote_uri_ssrf"):
             res = _as.validate_remote_uri_ssrf(uri, allow_loopback=allow_loopback)
-            if isinstance(res, tuple) and len(res) == 2:
-                return bool(res[0]), str(res[1])
+            if isinstance(res, tuple) and len(res) == 2 and not bool(res[0]):
+                return False, str(res[1])
     except Exception:  # noqa: BLE001
         pass
-    return True, fb_reason
+    return True, reason_uri
 
 
 def check_mlflow_security(
@@ -934,34 +1224,48 @@ def _has_ed25519_sig(root: Optional[Path], run_id: str) -> bool:
     return (rdir / "attestation.json.sig").is_file() or (rp / "attestation.json.sig").is_file()
 
 
-def _make_stdlib_http_transport(*, allow_loopback: bool, timeout_s: float) -> Callable[[str, str, Optional[Dict[str, Any]]], Dict[str, Any]]:
-    class _SsrfSafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
-            ok, reason = validate_remote_uri_ssrf(newurl, allow_loopback=allow_loopback)
-            if not ok:
-                raise urllib.error.URLError(f"Redirect blocked by SSRF fence: {reason}")
-            return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-    opener = urllib.request.build_opener(_SsrfSafeRedirectHandler())
+def _make_stdlib_http_transport(
+    *,
+    allow_loopback: bool,
+    timeout_s: float,
+    max_bytes: int = MAX_HTTP_RESPONSE_BYTES,
+) -> Callable[[str, str, Optional[Dict[str, Any]]], Dict[str, Any]]:
+    """Build an IP-pinned, DNS-SSRF-hardened, redirect-revalidating, 4 MiB-capped HTTP(S) transport."""
+    cap_bytes = max(1, int(max_bytes))
 
     def _transport(method: str, url: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        ok, reason = validate_remote_uri_ssrf(url, allow_loopback=allow_loopback)
-        if not ok:
-            raise ValueError(f"SSRF blocked: {reason}")
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
-        headers = {"Accept": "application/json"}
+        headers: Dict[str, str] = {"Accept": "application/json"}
         if data is not None:
             headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
-        with opener.open(req, timeout=timeout_s) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            if not raw.strip():
-                return {}
-            try:
-                obj = json.loads(raw)
-                return obj if isinstance(obj, dict) else {"raw": obj}
-            except ValueError:
-                return {"raw": raw}
+        res = _net_safe_http_fetch(
+            url,
+            method=method.upper(),
+            headers=headers,
+            body=data,
+            timeout_s=timeout_s,
+            max_bytes=cap_bytes,
+            max_redirects=5,
+            allow_loopback=allow_loopback,
+            allow_http=True,
+            max_retries=0,
+        )
+        if not res.get("ok"):
+            err = str(res.get("error") or f"HTTP {res.get('status', 0)}")
+            if "SSRF" in err or "max_bytes" in err:
+                raise ValueError(err)
+            raise RuntimeError(err)
+        raw_bytes = res.get("body") or b""
+        if len(raw_bytes) > cap_bytes:
+            raise ValueError(f"response body exceeded max_bytes ({cap_bytes} bytes)")
+        raw = raw_bytes.decode("utf-8", errors="replace")
+        if not raw.strip():
+            return {}
+        try:
+            obj = json.loads(raw)
+            return obj if isinstance(obj, dict) else {"raw": obj}
+        except ValueError:
+            return {"raw": raw}
 
     return _transport
 
@@ -1104,6 +1408,7 @@ def push_to_trackio(
         "failed": qstats["failed"],
         "timed_out": qstats["timed_out"],
         "dropped_events": qstats["dropped_events"],
+        "circuit_open": qstats["circuit_open"],
         "errors": qstats["errors"],
         "run_ids": pushed_runs,
         "skipped_run_ids": skipped_runs,
@@ -1319,17 +1624,29 @@ def push_to_mlflow(
                         "step": int(_steps[-1]["step"]) if _steps else 0,
                     })
 
-                if metrics_batch or tags:
+                if metrics_batch:
+                    for offset in range(0, len(metrics_batch), _MLFLOW_LOG_BATCH_LIMIT):
+                        chunk = metrics_batch[offset:offset + _MLFLOW_LOG_BATCH_LIMIT]
+                        transport(
+                            "POST",
+                            f"{base_uri}/api/2.0/mlflow/runs/log-batch",
+                            {
+                                "run_id": remote_id,
+                                "metrics": chunk,
+                                "tags": tags if offset == 0 else [],
+                            },
+                        )
+                elif tags:
                     transport(
                         "POST",
                         f"{base_uri}/api/2.0/mlflow/runs/log-batch",
                         {
                             "run_id": remote_id,
-                            "metrics": metrics_batch[:1000],
+                            "metrics": [],
                             "tags": tags,
                         },
                     )
-                return remote_id, len(metrics_batch[:1000])
+                return remote_id, len(metrics_batch)
 
             queue.enqueue(rid, _push_run)
 
@@ -1366,6 +1683,7 @@ def push_to_mlflow(
         "failed": qstats["failed"],
         "timed_out": qstats["timed_out"],
         "dropped_events": qstats["dropped_events"],
+        "circuit_open": qstats["circuit_open"],
         "errors": qstats["errors"],
         "logged_metrics": logged_metrics,
         "run_ids": pushed_runs,
@@ -1647,6 +1965,383 @@ def audit_mirror_drift(
     return report
 
 
+# ------------------------------------------------------------------ OpenTelemetry OTLP/HTTP JSON Export (Opp #31)
+
+
+def _otlp_hex_id(seed: str, length: int) -> str:
+    """Return a deterministic non-all-zero lowercase hex ID of `length` chars for OTLP traceId/spanId."""
+    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:length]
+    if set(digest) == {"0"}:
+        return "1" + digest[1:]
+    return digest
+
+
+def _otlp_time_ns(ts_s: Optional[float], fallback_s: float) -> str:
+    """Encode Unix timestamp in seconds as an OTLP Proto3 JSON fixed64 nanosecond string."""
+    val = float(ts_s) if _is_finite_num(ts_s) else float(fallback_s)
+    if val < 0.0:
+        val = 0.0
+    return str(int(round(val * 1_000_000_000)))
+
+
+def _otlp_attr(key: str, val: Any) -> Dict[str, Any]:
+    """Encode a key/value attribute in standard OTLP/HTTP JSON KeyValue format, redacting secret keys."""
+    ks = str(key)
+    if _SECRET_ENV_RE.search(ks):
+        return {"key": ks, "value": {"stringValue": "[REDACTED_SECRET]"}}
+    if isinstance(val, bool):
+        return {"key": ks, "value": {"boolValue": val}}
+    if isinstance(val, int):
+        return {"key": ks, "value": {"intValue": str(val)}}
+    if _is_finite_num(val):
+        return {"key": ks, "value": {"doubleValue": float(val)}}
+    return {"key": ks, "value": {"stringValue": str(val)}}
+
+
+def _otlp_span_status(state: str) -> Dict[str, Any]:
+    st = str(state or "").strip().lower()
+    if st in {"completed", "scored", "finished", "ok", "keep"}:
+        return {"code": 1}
+    if st in {"failed", "crashed", "error", "timeout", "killed", "interrupted", "discard", "rejected", "pruned"}:
+        return {"code": 2, "message": st}
+    return {"code": 0}
+
+
+def export_otlp_json(
+    root: Path,
+    *,
+    endpoint: Optional[str] = None,
+    out_path: Optional[Path] = None,
+    run_id: Optional[str] = None,
+    headers: Optional[Dict[str, str]] = None,
+    allow_loopback: bool = False,
+    timeout_s: float = 10.0,
+) -> Dict[str, Any]:
+    """Export run telemetry metrics & spans in standard OpenTelemetry OTLP/HTTP JSON format.
+
+    - Pure stdlib only; builds `resourceSpans` + `resourceMetrics` following OTLP/HTTP JSON schema.
+    - Scrubs every key, attribute, span, and metric via `nnharness._scrub.scrub_obj` + `SECRET_ENV_RE`
+      so zero secrets, API keys, or sealed tokens/paths leak.
+    - When `out_path` is provided, writes atomically via `nnharness._common.atomic_write_json`.
+    - When `endpoint` is provided, POSTs via SSRF-hardened `nnharness._net.safe_http_fetch`.
+    """
+    root_p = Path(root).resolve()
+    cfg = _load_config_fast(root_p)
+    rdir = _discover_runs_dir(root_p)
+
+    req_rid: Optional[str] = None
+    if run_id is not None:
+        req_rid = str(run_id).strip()
+        if not req_rid or "/" in req_rid or "\\" in req_rid or ".." in req_rid or "\x00" in req_rid:
+            return {
+                "ok": False,
+                "schema": "otlp/http-json/v1",
+                "root": str(root_p),
+                "runs_exported": 0,
+                "run_ids": [],
+                "spans_exported": 0,
+                "metrics_exported": 0,
+                "datapoints_exported": 0,
+                "out_path": None,
+                "endpoint": endpoint,
+                "blocked": False,
+                "http_status": 0,
+                "error": f"Invalid run_id: {run_id!r}",
+                "payload": {"resourceSpans": [], "resourceMetrics": []},
+            }
+
+    now_s = time.time()
+    candidates = _iter_candidate_run_dirs(rdir)
+    selected_dirs: List[Tuple[Path, Dict[str, Any]]] = []
+    for dname, dpath in candidates:
+        if _scan_run_dir_fingerprint(dpath, already_checked_dir=True) is None:
+            continue
+        row = _extract_run_row(dpath, now_s)
+        rid = str(row["run_id"])
+        if req_rid is not None and rid != req_rid and dname != req_rid:
+            continue
+        selected_dirs.append((dpath, row))
+
+    if req_rid is not None and not selected_dirs:
+        return {
+            "ok": False,
+            "schema": "otlp/http-json/v1",
+            "root": str(root_p),
+            "runs_exported": 0,
+            "run_ids": [],
+            "spans_exported": 0,
+            "metrics_exported": 0,
+            "datapoints_exported": 0,
+            "out_path": None,
+            "endpoint": endpoint,
+            "blocked": False,
+            "http_status": 0,
+            "error": f"Run not found: {req_rid}",
+            "payload": {"resourceSpans": [], "resourceMetrics": []},
+        }
+
+    resource_spans: List[Dict[str, Any]] = []
+    resource_metrics: List[Dict[str, Any]] = []
+    exported_run_ids: List[str] = []
+    total_spans = 0
+    total_metrics = 0
+    total_datapoints = 0
+
+    for dpath, row in selected_dirs:
+        rid = str(row["run_id"])
+        rname = str(row.get("name") or rid)
+        state = str(row.get("state") or "unknown")
+        exported_run_ids.append(rid)
+
+        per_step, _skipped = _parse_metrics_jsonl(dpath / "metrics.jsonl")
+        tel_data = _read_json(dpath / "telemetry.json")
+        raw_tags: Dict[str, Any] = {}
+        try:
+            parsed_tags = json.loads(row.get("tags_json") or "{}")
+            if isinstance(parsed_tags, dict):
+                raw_tags = parsed_tags
+        except ValueError:
+            raw_tags = {}
+
+        # Build OTLP Resource attributes for this run
+        res_attrs: List[Dict[str, Any]] = [
+            _otlp_attr("service.name", "nn-training-harness"),
+            _otlp_attr("nn.run_id", rid),
+            _otlp_attr("nn.run_name", rname),
+            _otlp_attr("nn.state", state),
+            _otlp_attr("nn.independently_scored", bool(row.get("independently_scored"))),
+        ]
+        for attr_k, row_k in (
+            ("nn.seed", "seed"),
+            ("nn.git_commit", "git_commit"),
+            ("nn.source_hash", "source_hash"),
+            ("nn.frozen_hash", "frozen_hash"),
+            ("nn.metric_name", "metric_name"),
+            ("nn.metric_direction", "metric_direction"),
+            ("nn.launched_by", "launched_by"),
+            ("nn.target", "target"),
+            ("nn.checkpoint_sha256", "checkpoint_sha256"),
+        ):
+            if row.get(row_k) is not None:
+                res_attrs.append(_otlp_attr(attr_k, row[row_k]))
+        for tk, tv in sorted(raw_tags.items()):
+            res_attrs.append(_otlp_attr(f"nn.tag.{tk}", tv))
+
+        # Determine run start / end timestamps in seconds
+        step_ts = [float(e["ts"]) for e in per_step.values() if _is_finite_num(e.get("ts"))]
+        start_s = (
+            float(row["created_ts"])
+            if _is_finite_num(row.get("created_ts"))
+            else (min(step_ts) if step_ts else now_s)
+        )
+        if _is_finite_num(row.get("ended_ts")):
+            end_s = max(start_s, float(row["ended_ts"]))
+        elif _is_finite_num(row.get("duration_s")):
+            end_s = start_s + max(0.0, float(row["duration_s"]))
+        elif step_ts:
+            end_s = max(start_s, max(step_ts))
+        else:
+            end_s = start_s
+
+        trace_id = _otlp_hex_id(f"nnharness:trace:{rid}", 32)
+        run_span_id = _otlp_hex_id(f"nnharness:span:{rid}:run", 16)
+
+        span_attrs: List[Dict[str, Any]] = [
+            _otlp_attr("nn.run_id", rid),
+            _otlp_attr("nn.state", state),
+            _otlp_attr("nn.steps_count", len(per_step)),
+        ]
+        if _is_finite_num(row.get("duration_s")):
+            span_attrs.append(_otlp_attr("nn.duration_s", float(row["duration_s"])))
+        if _is_finite_num(row.get("trainer_value")):
+            span_attrs.append(_otlp_attr("nn.trainer_value", float(row["trainer_value"])))
+        if _is_finite_num(row.get("verified_score")):
+            span_attrs.append(_otlp_attr("nn.verified_score", float(row["verified_score"])))
+        if row.get("constraints_ok") is not None:
+            span_attrs.append(_otlp_attr("nn.constraints_ok", bool(row["constraints_ok"])))
+
+        run_spans: List[Dict[str, Any]] = [
+            {
+                "traceId": trace_id,
+                "spanId": run_span_id,
+                "name": f"nn.run.{rname}",
+                "kind": 1,
+                "startTimeUnixNano": _otlp_time_ns(start_s, now_s),
+                "endTimeUnixNano": _otlp_time_ns(end_s, start_s),
+                "attributes": span_attrs,
+                "status": _otlp_span_status(state),
+            }
+        ]
+
+        # Optional child span for independent verification / scoring
+        if row.get("score_json"):
+            sc_span_id = _otlp_hex_id(f"nnharness:span:{rid}:score", 16)
+            sc_attrs: List[Dict[str, Any]] = [
+                _otlp_attr("nn.run_id", rid),
+                _otlp_attr("nn.score_status", str(row.get("score_status") or "unknown")),
+                _otlp_attr("nn.independently_scored", bool(row.get("independently_scored"))),
+            ]
+            if _is_finite_num(row.get("verified_score")):
+                sc_attrs.append(_otlp_attr("nn.verified_score", float(row["verified_score"])))
+            if _is_finite_num(row.get("discrepancy")):
+                sc_attrs.append(_otlp_attr("nn.discrepancy", float(row["discrepancy"])))
+            sc_ok = bool(row.get("independently_scored")) and row.get("constraints_ok") is not False
+            run_spans.append({
+                "traceId": trace_id,
+                "spanId": sc_span_id,
+                "parentSpanId": run_span_id,
+                "name": f"nn.score.{row.get('metric_name') or 'metric'}",
+                "kind": 1,
+                "startTimeUnixNano": _otlp_time_ns(end_s, start_s),
+                "endTimeUnixNano": _otlp_time_ns(end_s, start_s),
+                "attributes": sc_attrs,
+                "status": {"code": 1} if sc_ok else {"code": 2, "message": str(row.get("score_status") or "unverified")},
+            })
+
+        total_spans += len(run_spans)
+        resource_spans.append({
+            "resource": {"attributes": list(res_attrs)},
+            "scopeSpans": [
+                {
+                    "scope": {"name": "nnharness.mirrors", "version": "1.0.0"},
+                    "spans": run_spans,
+                }
+            ],
+        })
+
+        # Build OTLP Gauge metrics grouped by metric key
+        metric_points: Dict[str, List[Dict[str, Any]]] = {}
+        for step in sorted(per_step):
+            entry = per_step[step]
+            pt_ns = _otlp_time_ns(entry.get("ts"), end_s)
+            pt_base_attrs = [
+                _otlp_attr("nn.run_id", rid),
+                _otlp_attr("nn.step", int(step)),
+            ]
+            if _is_finite_num(entry.get("epoch")):
+                pt_base_attrs.append(_otlp_attr("nn.epoch", float(entry["epoch"])))
+            for mk, mv in sorted(entry["values"].items()):
+                if _is_finite_num(mv):
+                    metric_points.setdefault(str(mk), []).append({
+                        "timeUnixNano": pt_ns,
+                        "asDouble": float(mv),
+                        "attributes": list(pt_base_attrs),
+                    })
+
+        if _is_finite_num(row.get("verified_score")):
+            vkey = f"verified/{row.get('metric_name') or 'score'}"
+            last_step = max(per_step.keys()) if per_step else 0
+            metric_points.setdefault(vkey, []).append({
+                "timeUnixNano": _otlp_time_ns(end_s, now_s),
+                "asDouble": float(row["verified_score"]),
+                "attributes": [
+                    _otlp_attr("nn.run_id", rid),
+                    _otlp_attr("nn.step", int(last_step)),
+                    _otlp_attr("nn.independently_scored", bool(row.get("independently_scored"))),
+                ],
+            })
+
+        if isinstance(tel_data, dict):
+            tel_ns = _otlp_time_ns(end_s, now_s)
+            for tk, tv in sorted(tel_data.items()):
+                if _is_finite_num(tv):
+                    metric_points.setdefault(f"nn.telemetry.{tk}", []).append({
+                        "timeUnixNano": tel_ns,
+                        "asDouble": float(tv),
+                        "attributes": [_otlp_attr("nn.run_id", rid)],
+                    })
+
+        otlp_metrics: List[Dict[str, Any]] = []
+        for mk, dps in sorted(metric_points.items()):
+            total_datapoints += len(dps)
+            otlp_metrics.append({
+                "name": mk,
+                "unit": "1",
+                "gauge": {
+                    "dataPoints": dps,
+                },
+            })
+        total_metrics += len(otlp_metrics)
+        resource_metrics.append({
+            "resource": {"attributes": list(res_attrs)},
+            "scopeMetrics": [
+                {
+                    "scope": {"name": "nnharness.mirrors", "version": "1.0.0"},
+                    "metrics": otlp_metrics,
+                }
+            ],
+        })
+
+    # Scrub the complete OTLP/HTTP JSON payload so zero secrets/tokens/sealed paths ever leak
+    otlp_payload: Dict[str, Any] = _scrub_obj(
+        {
+            "resourceSpans": resource_spans,
+            "resourceMetrics": resource_metrics,
+        },
+        cfg,
+        redact_paths=True,
+    )
+
+    written_path: Optional[str] = None
+    if out_path is not None:
+        out_p = Path(out_path)
+        if not out_p.is_absolute():
+            out_p = (root_p / out_p).resolve()
+        _atomic_write_json(out_p, otlp_payload)
+        written_path = str(out_p)
+
+    ok = True
+    blocked = False
+    http_status = 0
+    error_msg: Optional[str] = None
+
+    if endpoint is not None:
+        ep = str(endpoint).strip()
+        post_headers: Dict[str, str] = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        if isinstance(headers, dict):
+            for hk, hv in headers.items():
+                post_headers[str(hk)] = str(hv)
+        body_bytes = json.dumps(otlp_payload, separators=(",", ":")).encode("utf-8")
+        fetch_res = _net_safe_http_fetch(
+            ep,
+            method="POST",
+            headers=post_headers,
+            body=body_bytes,
+            timeout_s=float(timeout_s),
+            max_bytes=MAX_HTTP_RESPONSE_BYTES,
+            max_redirects=5,
+            allow_loopback=allow_loopback,
+            allow_http=True,
+            max_retries=0,
+        )
+        http_status = int(fetch_res.get("status") or 0)
+        if not fetch_res.get("ok"):
+            ok = False
+            error_msg = str(fetch_res.get("error") or f"HTTP {http_status}")
+            if "SSRF" in error_msg:
+                blocked = True
+
+    return {
+        "ok": ok,
+        "schema": "otlp/http-json/v1",
+        "root": str(root_p),
+        "runs_exported": len(exported_run_ids),
+        "run_ids": exported_run_ids,
+        "spans_exported": total_spans,
+        "metrics_exported": total_metrics,
+        "datapoints_exported": total_datapoints,
+        "out_path": written_path,
+        "endpoint": endpoint,
+        "blocked": blocked,
+        "http_status": http_status,
+        "error": error_msg,
+        "payload": otlp_payload,
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(
         description="Sync nn-training-harness runs into WAL SQLite and optional crash-isolated Trackio/MLflow mirrors."
@@ -1674,6 +2369,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--validate-schema", action="store_true", help="Run metric schema consistency validation")
     ap.add_argument("--audit-drift", action="store_true", help="Audit remote mirror snapshot for split-brain drift vs local ledger")
     ap.add_argument("--remote-snapshot", default=None, help="Path to JSON snapshot of remote mirror runs for --audit-drift")
+    ap.add_argument("--export-otlp", action="store_true", help="Export run telemetry spans & metrics in OpenTelemetry OTLP/HTTP JSON format")
+    ap.add_argument("--otlp-endpoint", default=None, help="Optional OTLP/HTTP JSON endpoint URL to POST exported telemetry (SSRF-hardened)")
+    ap.add_argument("--otlp-out", default=None, help="Optional file path to atomically write OTLP/HTTP JSON export")
+    ap.add_argument("--otlp-run-id", default=None, help="Optional single run_id to export with --export-otlp")
     ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
     a = ap.parse_args(argv)
 
@@ -1750,11 +2449,29 @@ def main(argv: Optional[List[str]] = None) -> int:
             drift_res = audit_mirror_drift(root, Path(res["db"]), remote_data)
             res["drift_audit"] = drift_res
 
+    if a.export_otlp or a.otlp_endpoint or a.otlp_out:
+        otlp_res = export_otlp_json(
+            root,
+            endpoint=a.otlp_endpoint,
+            out_path=Path(a.otlp_out) if a.otlp_out else None,
+            run_id=a.otlp_run_id,
+            allow_loopback=bool(a.allow_loopback),
+            timeout_s=float(a.timeout),
+        )
+        otlp_out_obj = dict(otlp_res)
+        if a.otlp_out or a.otlp_endpoint:
+            otlp_out_obj.pop("payload", None)
+        res["otlp"] = otlp_out_obj
+        if not otlp_res.get("ok"):
+            res["ok"] = False
+            exit_code = 1
+
     if a.json:
         print(json.dumps(res, indent=2))
     else:
         print(
-            f"Synced {res['runs_synced']} run(s), {res['steps_upserted']} step(s), "
+            f"Synced {res['runs_synced']} run(s) (skipped {res.get('runs_skipped', 0)} unchanged, "
+            f"pruned {res.get('runs_pruned', 0)} deleted), {res['steps_upserted']} step(s), "
             f"{res['metrics_upserted']} metric point(s) -> {res['db']} (WAL={res.get('journal_mode')})"
         )
         if "trackio" in res:
@@ -1781,6 +2498,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(f"Drift audit PASS: 0 split-brain discrepancies across {dr.get('remote_runs_checked', 0)} remote run(s)")
             else:
                 sys.stderr.write(f"SPLIT_BRAIN_DRIFT: {dr.get('drift_count', 0)} discrepancy(s) found\n")
+        if "otlp" in res:
+            ot = res["otlp"]
+            if ot.get("ok"):
+                print(
+                    f"Exported OTLP JSON: {ot.get('runs_exported', 0)} run(s), "
+                    f"{ot.get('spans_exported', 0)} span(s), {ot.get('datapoints_exported', 0)} datapoint(s)"
+                )
+            else:
+                sys.stderr.write(f"OTLP export failed: {ot.get('error')}\n")
     return exit_code
 
 

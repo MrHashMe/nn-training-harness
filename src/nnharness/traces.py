@@ -8,8 +8,10 @@ Python 3.8+, pure standard library only.
 """
 from __future__ import annotations
 
+import collections
 import json
 import math
+import os
 import re
 import threading
 import time
@@ -20,6 +22,7 @@ from ._common import atomic_write_json, is_finite_num, iso_now, load_config
 from ._scrub import (
     is_sensitive_path as path_is_sensitive_for_trace,
     parse_diff_git_paths as _parse_diff_git_paths,
+    path_or_suffix_sensitive,
     scrub_config_fingerprint,
     scrub_diff_text,
     scrub_obj as _scrub_obj,
@@ -38,8 +41,30 @@ _MAX_REGEX_TOTAL_QUANTS = 5
 _MAX_REGEX_WILDCARD_UNBOUNDED = 2
 
 _TRACE_DOC_CACHE_LOCK = threading.Lock()
-_TRACE_DOC_CACHE: Dict[Tuple[str, int, int, int, str], Dict[str, Any]] = {}
+_TRACE_DOC_CACHE: "collections.OrderedDict[Tuple[str, int, int, int, str], Dict[str, Any]]" = collections.OrderedDict()
 _MAX_TRACE_CACHE_ENTRIES = 4096
+
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
+
+
+def _is_reparse_or_symlink(path: Path) -> bool:
+    """Detect POSIX symlinks and Windows reparse points/junctions safely."""
+    try:
+        from . import _common as _cm  # type: ignore
+        if hasattr(_cm, "is_reparse_or_symlink"):
+            return bool(_cm.is_reparse_or_symlink(path))
+    except ImportError:
+        pass
+    try:
+        if path.is_symlink():
+            return True
+        st = os.lstat(str(path))
+        attrs = getattr(st, "st_file_attributes", 0)
+        if attrs and (attrs & _FILE_ATTRIBUTE_REPARSE_POINT):
+            return True
+    except OSError:
+        return False
+    return False
 
 __all__ = [
     "SCHEMA_TRACE",
@@ -206,16 +231,16 @@ def _compile_safe_regex(pattern: str) -> Any:
         branch_pure_lit = True
         branch_first: Optional[str] = None
         branch_can_empty = True
-        # Track the most recent wide variable atom across nullable/optional atoms
-        prev_wide: Optional[Tuple[str, str]] = None
+        # Track ALL wide variable atoms reachable across nullable/optional gaps (defeats `a+b*a+b*a+!` / `\w+\s*\w+\s*\w+!`)
+        reachable_wides: List[Tuple[str, str]] = []
 
         def _finish_branch() -> None:
-            nonlocal branch_pure_lit, branch_first, branch_can_empty, prev_wide
+            nonlocal branch_pure_lit, branch_first, branch_can_empty, reachable_wides
             branches.append((branch_pure_lit, branch_first, branch_can_empty))
             branch_pure_lit = True
             branch_first = None
             branch_can_empty = True
-            prev_wide = None
+            reachable_wides = []
 
         while i < n:
             ch = pattern[i]
@@ -348,11 +373,14 @@ def _compile_safe_regex(pattern: str) -> Any:
                             seen_firsts.add(fch)
 
                 if is_wide:
-                    if prev_wide is not None and _atoms_can_overlap(prev_wide[0], prev_wide[1], atom_kind, atom_sig):
+                    if any(_atoms_can_overlap(pk, ps, atom_kind, atom_sig) for pk, ps in reachable_wides):
                         raise ValueError("adjacent overlapping variable quantifiers are disallowed (ReDoS guard)")
-                    prev_wide = (atom_kind, atom_sig)
-                elif lo > 0:
-                    prev_wide = None
+                    if lo > 0 and not atom_can_empty:
+                        reachable_wides = [(atom_kind, atom_sig)]
+                    else:
+                        reachable_wides.append((atom_kind, atom_sig))
+                elif lo > 0 and not atom_can_empty:
+                    reachable_wides = []
 
                 if lo == 0:
                     atom_can_empty = True
@@ -360,8 +388,14 @@ def _compile_safe_regex(pattern: str) -> Any:
             else:
                 if inner_has_quant:
                     expr_has_quant = True
-                if atom_kind != "anchor" and not atom_can_empty:
-                    prev_wide = None
+                    if any(_atoms_can_overlap(pk, ps, atom_kind, atom_sig) for pk, ps in reachable_wides):
+                        raise ValueError("adjacent overlapping variable quantifiers are disallowed (ReDoS guard)")
+                    if atom_can_empty:
+                        reachable_wides.append((atom_kind, atom_sig))
+                    else:
+                        reachable_wides = [(atom_kind, atom_sig)]
+                elif atom_kind != "anchor" and not atom_can_empty:
+                    reachable_wides = []
                 if atom_kind == "lit" and lit_ch is not None:
                     if branch_first is None:
                         branch_first = lit_ch
@@ -397,20 +431,37 @@ def _extract_snippet(blob: str, needle_pos: int, max_chars: int) -> str:
 
 
 def _load_trace_doc(tf: Path, root_p: Path, cfg_eff: Dict[str, Any], cur_fp: str) -> Optional[Dict[str, Any]]:
+    # Reject symlinks / Windows reparse points on trace file or its parent directory (prevents .env/sealed leaks)
+    if _is_reparse_or_symlink(tf) or _is_reparse_or_symlink(tf.parent):
+        return None
+    traces_root = (root_p / "experiments" / "traces").resolve()
     try:
-        st = tf.stat()
+        real_tf = tf.resolve()
+        real_tf.relative_to(traces_root)
+    except (OSError, ValueError):
+        return None
+    try:
+        rel_root = real_tf.relative_to(root_p).as_posix()
+    except ValueError:
+        return None
+    if path_is_sensitive_for_trace(rel_root, cfg_eff) or path_or_suffix_sensitive(str(real_tf), cfg_eff):
+        return None
+
+    try:
+        st = real_tf.stat()
     except OSError:
         return None
     mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
     ino = int(getattr(st, "st_ino", 0))
-    cache_key = (str(tf), ino, int(st.st_size), mtime_ns, cur_fp)
+    cache_key = (str(real_tf), ino, int(st.st_size), mtime_ns, cur_fp)
     with _TRACE_DOC_CACHE_LOCK:
         hit = _TRACE_DOC_CACHE.get(cache_key)
         if hit is not None:
+            _TRACE_DOC_CACHE.move_to_end(cache_key)
             return hit
 
     try:
-        raw = json.loads(tf.read_text(encoding="utf-8"))
+        raw = json.loads(real_tf.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(raw, dict):
@@ -459,8 +510,11 @@ def _load_trace_doc(tf: Path, root_p: Path, cfg_eff: Dict[str, Any], cur_fp: str
         "trace_path": rel_p,
     }
     with _TRACE_DOC_CACHE_LOCK:
-        if len(_TRACE_DOC_CACHE) >= _MAX_TRACE_CACHE_ENTRIES:
-            _TRACE_DOC_CACHE.clear()
+        if cache_key in _TRACE_DOC_CACHE:
+            _TRACE_DOC_CACHE.move_to_end(cache_key)
+        else:
+            while len(_TRACE_DOC_CACHE) >= _MAX_TRACE_CACHE_ENTRIES:
+                _TRACE_DOC_CACHE.popitem(last=False)
         _TRACE_DOC_CACHE[cache_key] = doc
     return doc
 

@@ -503,7 +503,7 @@ def unit_tests():
     with tempfile.TemporaryDirectory() as d:
         root, data, real, opened = Path(d), bytes(4 << 20), nnloop.BIG, []
         big, sha = root / "val.bin", nnloop.hashlib.sha256
-        put(root / ".claude/state/frozen-hashes.json", "{}")
+        put(root / E.FROZEN_KEPT, "{}")
         put(root / ".claude/state/remote-ledger.jsonl", "")
         got = nnloop.protected_files(root, [".claude/state/*"], "runs")
         check(got == [".claude/state/remote-ledger.jsonl"],

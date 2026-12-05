@@ -9,18 +9,41 @@ validated on held-out tasks.
 from __future__ import annotations
 
 import ast
+import bisect
 import builtins
 import concurrent.futures
 import hashlib
 import json
 import math
+import operator
 import os
 import random
 import re
+import statistics
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        fv = float(val)
+        return int(fv) if math.isfinite(fv) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        fv = float(val)
+        return fv if math.isfinite(fv) else default
+    except (TypeError, ValueError):
+        return default
 
 
 # ------------------------------------------------------------------ 1. Negative-Result / Failure Memory
@@ -170,8 +193,11 @@ class PostStallBrancher:
         b = self.branches[branch_id]
         if b["runs_used"] >= self.branch_budget_runs:
             raise RuntimeError(f"{branch_id} exceeded capped exploration budget ({self.branch_budget_runs} runs)")
+        val_opt = _finite_float(score)
+        if val_opt is None:
+            raise ValueError(f"branch score must be a finite real number, got {score!r}")
         b["runs_used"] += 1
-        val = float(score)
+        val = float(val_opt)
         if qualified:
             b["scores"].append(val)
         else:
@@ -297,14 +323,17 @@ class MapElitesArchive:
         """Attempt insertion into `island` cell `descriptor`. Rejects duplicate code_hash."""
         idx = int(island) % self.num_islands
         cell = tuple(int(x) for x in descriptor)
+        fscore = _finite_float(score)
+        if fscore is None:
+            return {"accepted": False, "reason": "non_finite_score", "island": idx, "cell": list(cell)}
         if code_hash in self.seen_hashes:
             return {"accepted": False, "reason": "duplicate_code_hash", "island": idx, "cell": cell}
         self.seen_hashes.add(code_hash)
         self.insertions += 1
         grid = self.islands[idx]
         cur = grid.get(cell)
-        entry = {"score": float(score), "code_hash": code_hash, "cell": list(cell), "payload": dict(payload)}
-        accepted = cur is None or self._better(float(score), float(cur["score"]))
+        entry = {"score": fscore, "code_hash": code_hash, "cell": list(cell), "payload": dict(payload)}
+        accepted = cur is None or self._better(fscore, float(cur["score"]))
         if accepted:
             grid[cell] = entry
         migrated = 0
@@ -989,7 +1018,7 @@ class NoveltyFilter:
             norm.visit(tree)
             if norm.tokens:
                 return norm.tokens
-        except (SyntaxError, ValueError, TypeError):
+        except (SyntaxError, ValueError, TypeError, RecursionError):
             pass
 
         # 2. Fallback: unified diff or non-Python code -> normalized non-whitespace tokens
@@ -1117,20 +1146,26 @@ class NoveltyFilter:
         return obj
 
 
-# ------------------------------------------------------------------ 7. UCB1 Reward-Per-Dollar Bandit Model Router
+# ------------------------------------------------------------------ 7. Discounted Rank-Normalized Thompson Model Router
 class BanditModelRouter:
-    """Role-tagged UCB1 reward-per-dollar multi-model router.
+    """Role-tagged, rank/quantile-normalized discounted Thompson Sampling model router (Opp #22).
 
-    Explores every model in `models` once first per role (`draft`, `debug`, `improve`),
-    then maximizes:
-        mean(max(0, gain) / max(min_usd, usd)) + exploration_c * sqrt(ln(N) / n_m)
+    Replaces stationary raw-scale UCB1 with scale-invariant rank-normalized `[0, 1]` rewards,
+    exponential discounting (`gamma=0.92`) for non-stationary campaign regimes, and regime-conditioned
+    Beta-Thompson Sampling (`early_explore`, `post_stall`, `exploit`, `default`) while maintaining
+    100% API and serialization backwards compatibility.
     """
+
+    REGIMES: Tuple[str, ...] = ("default", "early_explore", "post_stall", "exploit")
 
     def __init__(
         self,
         models: Sequence[str],
         exploration_c: float = 1.0,
         min_usd: float = 0.01,
+        *,
+        gamma: float = 0.92,
+        seed: int = 20261205,
     ):
         clean: List[str] = []
         for m in models:
@@ -1142,7 +1177,13 @@ class BanditModelRouter:
         self.models: List[str] = clean
         self.exploration_c = max(0.0, float(exploration_c))
         self.min_usd = max(1e-6, float(min_usd))
+        g = float(gamma)
+        self.gamma = min(1.0, max(0.5, g if math.isfinite(g) else 0.92))
+        self.seed = int(seed)
+        self._draw_counter: int = 0
         self._stats: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        self._role_history: Dict[str, List[float]] = {}
+        self._role_obs: Dict[str, List[Tuple[str, float]]] = {}
 
     @staticmethod
     def _empty_arm() -> Dict[str, Any]:
@@ -1152,6 +1193,10 @@ class BanditModelRouter:
             "total_gain": 0.0,
             "total_usd": 0.0,
             "improvements": 0,
+            "disc_alpha": 0.0,
+            "disc_beta": 0.0,
+            "disc_pulls": 0.0,
+            "disc_reward_sum": 0.0,
         }
 
     def _role_key(self, role: str) -> str:
@@ -1164,25 +1209,122 @@ class BanditModelRouter:
             rstats.setdefault(m, self._empty_arm())
         return rstats
 
-    def select(self, role: str = "improve") -> str:
-        """Choose the next model for `role`: explore each arm once first, then UCB1."""
-        rstats = self._role_stats(role)
+    def _recompute_discounted_posteriors(self, role_key: str) -> None:
+        """Recompute scale-invariant rank/magnitude-normalized discounted Beta counts from role history."""
+        obs = self._role_obs.get(role_key)
+        if not obs:
+            return
+        rstats = self._role_stats(role_key)
+        pos_vals = [r for _, r in obs if r > 0.0]
+        pos_models = {m for m, r in obs if r > 0.0}
+        max_v = max(pos_vals) if pos_vals else 0.0
+        distinct_pos = len({round(v, 9) for v in pos_vals})
+        n_pos = float(len(pos_vals))
+
+        da_map: Dict[str, float] = {m: 0.0 for m in rstats}
+        db_map: Dict[str, float] = {m: 0.0 for m in rstats}
+        dp_map: Dict[str, float] = {m: 0.0 for m in rstats}
+
+        n_obs = len(obs)
+        g = self.gamma
+        for idx, (m, r) in enumerate(obs):
+            if m not in da_map:
+                da_map[m] = 0.0
+                db_map[m] = 0.0
+                dp_map[m] = 0.0
+            age = n_obs - 1 - idx
+            w = g ** age
+            if r <= 0.0 or max_v <= 0.0:
+                u = 0.0
+            elif distinct_pos == 1 and len(pos_models) == 1 and len(self.models) > 1:
+                # Single positive arm seen so far: reward above 0 without starving uncalibrated arms
+                u = 0.60
+            else:
+                less = sum(1 for v in pos_vals if v < r)
+                equal = sum(1 for v in pos_vals if v == r)
+                emp_cdf = (float(less) + 0.5 * float(equal)) / n_pos
+                rel_mag = r / max_v
+                u = min(1.0, max(0.02, 0.25 * emp_cdf + 0.75 * rel_mag))
+            da_map[m] += w * u
+            db_map[m] += w * (1.0 - u)
+            dp_map[m] += w
+
+        for m, arm in rstats.items():
+            arm["disc_alpha"] = da_map.get(m, 0.0)
+            arm["disc_beta"] = db_map.get(m, 0.0)
+            arm["disc_pulls"] = dp_map.get(m, 0.0)
+            arm["disc_reward_sum"] = da_map.get(m, 0.0)
+
+    def _rank_normalize(self, role_key: str, raw_reward: float) -> float:
+        """Map raw reward-per-dollar to scale-invariant `[0, 1]` score across observed role history."""
+        if raw_reward <= 0.0:
+            return 0.0
+        hist = self._role_history.setdefault(role_key, [])
+        pos_hist = [v for v in hist if v > 0.0]
+        if not pos_hist:
+            return 1.0
+        max_v = max(max(pos_hist), raw_reward)
+        less = sum(1 for v in pos_hist if v < raw_reward)
+        equal = sum(1 for v in pos_hist if v == raw_reward)
+        emp_cdf = (float(less) + 0.5 * float(equal)) / float(len(pos_hist))
+        rel_mag = raw_reward / max_v if max_v > 0.0 else 0.0
+        return min(1.0, max(0.02, 0.25 * emp_cdf + 0.75 * rel_mag))
+
+    def select(self, role: str = "improve", *, regime: str = "default") -> str:
+        """Choose next model for `role`: explore each arm once first, then discounted Thompson Sampling."""
+        rk = self._role_key(role)
+        rstats = self._role_stats(rk)
         for m in self.models:
             if int(rstats[m]["pulls"]) == 0:
                 return m
         if len(self.models) == 1:
             return self.models[0]
+
+        reg = str(regime or "default").strip().lower()
+        if reg not in self.REGIMES:
+            reg = "default"
+        # Regime-conditioned posterior sharpness (higher kappa = tighter exploitation, lower = broader TS exploration)
+        reg_mult = {
+            "early_explore": 0.5,
+            "post_stall": 0.4,
+            "default": 1.0,
+            "exploit": 2.0,
+        }[reg]
+        base_temp = max(0.25, self.exploration_c) if self.exploration_c > 0.0 else 0.05
+        kappa = (6.0 * reg_mult) / base_temp
+        ucb_c = (0.35 * self.exploration_c) / max(0.25, reg_mult)
+
         total_pulls = sum(int(rstats[m]["pulls"]) for m in self.models)
-        log_n = math.log(float(max(1, total_pulls)))
+        log_n = math.log(float(max(2, total_pulls)))
+        draw_id = self._draw_counter
+        self._draw_counter += 1
+        seed_blob = f"{self.seed}:{rk}:{reg}:{total_pulls}:{draw_id}".encode("utf-8")
+        rng = random.Random(int.from_bytes(hashlib.blake2b(seed_blob, digest_size=8).digest(), "little"))
+
         best_model = self.models[0]
-        best_ucb = float("-inf")
+        best_sample = float("-inf")
         for m in self.models:
             arm = rstats[m]
-            n_m = max(1, int(arm["pulls"]))
-            mean_r = float(arm["reward_sum"]) / float(n_m)
-            ucb = mean_r + self.exploration_c * math.sqrt(log_n / float(n_m))
-            if ucb > best_ucb:
-                best_ucb = ucb
+            da = float(arm.get("disc_alpha", 0.0))
+            db = float(arm.get("disc_beta", 0.0))
+            dp = float(arm.get("disc_pulls", 0.0))
+            if da == 0.0 and db == 0.0 and int(arm["pulls"]) > 0:
+                # Backwards-compat reconstruction for legacy serialized routers without disc_alpha/disc_beta
+                n_m = float(max(1, int(arm["pulls"])))
+                mean_raw = float(arm["reward_sum"]) / n_m
+                all_means = [float(rstats[x]["reward_sum"]) / float(max(1, int(rstats[x]["pulls"]))) for x in self.models]
+                mx_m = max(all_means) if all_means else 0.0
+                p_est = (mean_raw / mx_m) if mx_m > 0.0 else 0.0
+                da = p_est * min(n_m, 10.0)
+                db = (1.0 - p_est) * min(n_m, 10.0)
+                dp = min(n_m, 10.0)
+            a_post = max(1e-3, 1.0 + kappa * da)
+            b_post = max(1e-3, 1.0 + kappa * db)
+            ts_draw = rng.betavariate(a_post, b_post)
+            ucb_bonus = ucb_c * math.sqrt(log_n / max(0.5, dp if dp > 0.0 else float(max(1, int(arm["pulls"])))))
+            sample = ts_draw + ucb_bonus
+            if sample > best_sample:
+                best_sample = sample
                 best_model = m
         return best_model
 
@@ -1201,7 +1343,8 @@ class BanditModelRouter:
             raise ValueError("model name must be non-empty")
         if m not in self.models:
             self.models.append(m)
-        rstats = self._role_stats(role)
+        rk = self._role_key(role)
+        rstats = self._role_stats(rk)
         arm = rstats.setdefault(m, self._empty_arm())
 
         fgain = _finite_float(gain)
@@ -1210,16 +1353,29 @@ class BanditModelRouter:
         eff_gain = max(0.0, fgain if fgain is not None else 0.0) if improved else 0.0
         reward = eff_gain / eff_usd
 
+        norm_r = self._rank_normalize(rk, reward)
+        hist = self._role_history.setdefault(rk, [])
+        hist.append(reward)
+        if len(hist) > 256:
+            del hist[:-256]
+
+        obs = self._role_obs.setdefault(rk, [])
+        obs.append((m, reward))
+        if len(obs) > 256:
+            del obs[:-256]
+
         arm["pulls"] = int(arm["pulls"]) + 1
         arm["reward_sum"] = float(arm["reward_sum"]) + reward
         arm["total_gain"] = float(arm["total_gain"]) + eff_gain
         arm["total_usd"] = float(arm["total_usd"]) + (fusd if (fusd is not None and fusd >= 0.0) else 0.0)
         if improved:
             arm["improvements"] = int(arm["improvements"]) + 1
+        self._recompute_discounted_posteriors(rk)
         return {
             "model": m,
-            "role": self._role_key(role),
+            "role": rk,
             "reward_per_usd": round(reward, 6),
+            "normalized_reward": round(norm_r, 6),
             "pulls": arm["pulls"],
         }
 
@@ -1238,9 +1394,12 @@ class BanditModelRouter:
                 tot_gain += float(arm["total_gain"])
                 tot_usd += float(arm["total_usd"])
                 tot_imp += int(arm["improvements"])
+                da = float(arm.get("disc_alpha", 0.0))
+                db = float(arm.get("disc_beta", 0.0))
                 roles_out[rk][m] = {
                     "pulls": pulls,
                     "mean_reward_per_usd": round(float(arm["reward_sum"]) / float(pulls), 6) if pulls else 0.0,
+                    "discounted_win_prob": round((1.0 + da) / (2.0 + da + db), 4),
                     "total_gain": round(float(arm["total_gain"]), 6),
                     "total_usd": round(float(arm["total_usd"]), 6),
                     "improvements": int(arm["improvements"]),
@@ -1250,6 +1409,8 @@ class BanditModelRouter:
             "models": list(self.models),
             "exploration_c": self.exploration_c,
             "min_usd": self.min_usd,
+            "gamma": self.gamma,
+            "policy": "discounted_rank_thompson",
             "roles": roles_out,
             "totals": {
                 "pulls": tot_pulls,
@@ -1265,6 +1426,11 @@ class BanditModelRouter:
             "models": list(self.models),
             "exploration_c": self.exploration_c,
             "min_usd": self.min_usd,
+            "gamma": self.gamma,
+            "seed": self.seed,
+            "draw_counter": self._draw_counter,
+            "role_history": {rk: list(vals) for rk, vals in self._role_history.items()},
+            "role_obs": {rk: [[m, r] for m, r in obs] for rk, obs in self._role_obs.items()},
             "stats": {
                 rk: {m: dict(arm) for m, arm in rstats.items()}
                 for rk, rstats in self._stats.items()
@@ -1273,32 +1439,66 @@ class BanditModelRouter:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "BanditModelRouter":
-        models = list(data.get("models") or [])
+        if not isinstance(data, dict):
+            raise ValueError("BanditModelRouter.from_dict expects a dict")
+        models = [str(m).strip() for m in (data.get("models") or []) if str(m or "").strip()]
+        if not models:
+            models = ["default"]
         obj = cls(
             models=models,
-            exploration_c=float(data.get("exploration_c", 1.0)),
-            min_usd=float(data.get("min_usd", 0.01)),
+            exploration_c=_safe_float(data.get("exploration_c"), 1.0),
+            min_usd=max(1e-6, _safe_float(data.get("min_usd"), 0.01)),
+            gamma=_safe_float(data.get("gamma"), 0.92),
+            seed=_safe_int(data.get("seed"), 20261205),
         )
+        obj._draw_counter = max(0, _safe_int(data.get("draw_counter"), 0))
+        raw_hist = data.get("role_history")
+        if isinstance(raw_hist, dict):
+            for rk, vals in raw_hist.items():
+                if isinstance(vals, list):
+                    obj._role_history[obj._role_key(rk)] = [
+                        fv for fv in (_finite_float(v) for v in vals) if fv is not None
+                    ][-256:]
+        raw_obs = data.get("role_obs")
+        if isinstance(raw_obs, dict):
+            for rk, obs_list in raw_obs.items():
+                if isinstance(obs_list, list):
+                    clean_obs: List[Tuple[str, float]] = []
+                    for item in obs_list:
+                        if isinstance(item, (list, tuple)) and len(item) == 2:
+                            ms = str(item[0] or "").strip()
+                            fv = _finite_float(item[1])
+                            if ms and fv is not None:
+                                clean_obs.append((ms, fv))
+                    obj._role_obs[obj._role_key(rk)] = clean_obs[-256:]
         raw_stats = data.get("stats") or {}
-        for rk, rstats in raw_stats.items():
-            if not isinstance(rstats, dict):
-                continue
-            rk_norm = obj._role_key(rk)
-            obj._stats[rk_norm] = {}
-            for m, arm in rstats.items():
-                if not isinstance(arm, dict):
+        if isinstance(raw_stats, dict):
+            for rk, rstats in raw_stats.items():
+                if not isinstance(rstats, dict):
                     continue
-                if m not in obj.models:
-                    obj.models.append(str(m))
-                base = obj._empty_arm()
-                base.update({
-                    "pulls": int(arm.get("pulls", 0)),
-                    "reward_sum": float(arm.get("reward_sum", 0.0)),
-                    "total_gain": float(arm.get("total_gain", 0.0)),
-                    "total_usd": float(arm.get("total_usd", 0.0)),
-                    "improvements": int(arm.get("improvements", 0)),
-                })
-                obj._stats[rk_norm][str(m)] = base
+                rk_norm = obj._role_key(rk)
+                obj._stats[rk_norm] = {}
+                for m, arm in rstats.items():
+                    if not isinstance(arm, dict):
+                        continue
+                    ms = str(m).strip()
+                    if not ms:
+                        continue
+                    if ms not in obj.models:
+                        obj.models.append(ms)
+                    base = obj._empty_arm()
+                    base.update({
+                        "pulls": max(0, _safe_int(arm.get("pulls"), 0)),
+                        "reward_sum": _safe_float(arm.get("reward_sum"), 0.0),
+                        "total_gain": _safe_float(arm.get("total_gain"), 0.0),
+                        "total_usd": max(0.0, _safe_float(arm.get("total_usd"), 0.0)),
+                        "improvements": max(0, _safe_int(arm.get("improvements"), 0)),
+                        "disc_alpha": max(0.0, _safe_float(arm.get("disc_alpha"), 0.0)),
+                        "disc_beta": max(0.0, _safe_float(arm.get("disc_beta"), 0.0)),
+                        "disc_pulls": max(0.0, _safe_float(arm.get("disc_pulls"), 0.0)),
+                        "disc_reward_sum": max(0.0, _safe_float(arm.get("disc_reward_sum"), 0.0)),
+                    })
+                    obj._stats[rk_norm][ms] = base
         return obj
 
 
@@ -2163,6 +2363,7 @@ class ParetoArchive:
         *,
         mc_samples: int = 8192,
         mc_seed: int = 42,
+        dominance_mode: str = "deterministic",
     ):
         objs: List[Tuple[str, str]] = []
         seen_names: Set[str] = set()
@@ -2182,10 +2383,15 @@ class ParetoArchive:
         if not objs:
             raise ValueError("ParetoArchive requires at least one objective")
 
+        dm = str(dominance_mode or "deterministic").strip().lower()
+        if dm not in ("deterministic", "probabilistic"):
+            raise ValueError(f"dominance_mode must be 'deterministic' or 'probabilistic', got {dominance_mode!r}")
+
         self.objectives: List[Tuple[str, str]] = objs
         self._signs: List[float] = [1.0 if d == "maximize" else -1.0 for _, d in objs]
         self.mc_samples = max(256, int(mc_samples))
         self.mc_seed = int(mc_seed)
+        self.dominance_mode: str = dm
 
         self.ref_point: Optional[List[float]] = None
         if ref_point is not None:
@@ -2194,6 +2400,85 @@ class ParetoArchive:
         self._frontier: Dict[str, Dict[str, Any]] = {}
         self._seen_min_y: Optional[List[float]] = None
         self._seen_max_y: Optional[List[float]] = None
+        self._cached_hv: Optional[float] = None
+        self._cached_ref_max: Optional[List[float]] = None
+        self._cum_gpu_hours: float = 0.0
+        self._cum_usd: float = 0.0
+        self._shift_history: List[Dict[str, Any]] = []
+
+    def _coerce_vector_with_ci(self, raw: Any) -> Tuple[List[float], Optional[List[Tuple[float, float]]]]:
+        """Extract mean vector and optional `(ci_low, ci_high)` bounds when metrics carry `(mean, lo, hi)`."""
+        if isinstance(raw, dict):
+            vec: List[float] = []
+            cis: List[Tuple[float, float]] = []
+            any_ci = False
+            for name, _ in self.objectives:
+                if name not in raw:
+                    raise ValueError(f"Missing objective {name!r} in metrics")
+                val = raw[name]
+                if isinstance(val, (tuple, list)) and len(val) == 3:
+                    fm = _finite_float(val[0])
+                    flo = _finite_float(val[1])
+                    fhi = _finite_float(val[2])
+                    if fm is None or flo is None or fhi is None:
+                        raise ValueError(f"Non-finite CI tuple for objective {name!r}: {val!r}")
+                    vec.append(fm)
+                    cis.append((min(flo, fhi), max(flo, fhi)))
+                    any_ci = True
+                elif isinstance(val, dict) and "mean" in val:
+                    fm = _finite_float(val.get("mean"))
+                    flo = _finite_float(val.get("ci_low", fm))
+                    fhi = _finite_float(val.get("ci_high", fm))
+                    if fm is None or flo is None or fhi is None:
+                        raise ValueError(f"Non-finite CI dict for objective {name!r}: {val!r}")
+                    vec.append(fm)
+                    cis.append((min(flo, fhi), max(flo, fhi)))
+                    any_ci = True
+                else:
+                    fv = _finite_float(val)
+                    if fv is None:
+                        raise ValueError(f"Non-finite value for objective {name!r}: {val!r}")
+                    vec.append(fv)
+                    cis.append((fv, fv))
+            return vec, (cis if any_ci else None)
+        vec = self._coerce_vector(raw)
+        return vec, None
+
+    def _ci_to_max_space(self, ci_raw: Optional[List[Tuple[float, float]]]) -> Optional[List[Tuple[float, float]]]:
+        if ci_raw is None:
+            return None
+        out: List[Tuple[float, float]] = []
+        for s, (lo, hi) in zip(self._signs, ci_raw):
+            a, b = s * lo, s * hi
+            out.append((min(a, b), max(a, b)))
+        return out
+
+    def _probabilistically_dominates(
+        self,
+        ya: Sequence[float],
+        yb: Sequence[float],
+        ci_a: Optional[Sequence[Tuple[float, float]]],
+        ci_b: Optional[Sequence[Tuple[float, float]]],
+    ) -> bool:
+        """Return True iff `a` dominates `b` with non-overlapping CI separation on >=1 objective (Opp #26)."""
+        if ci_a is None and ci_b is None:
+            strict = False
+            for va, vb in zip(ya, yb):
+                if va < vb:
+                    return False
+                if va > vb:
+                    strict = True
+            return strict
+        eff_a = ci_a if ci_a is not None else [(v, v) for v in ya]
+        eff_b = ci_b if ci_b is not None else [(v, v) for v in yb]
+        strict_sep = False
+        for (a_lo, a_hi), (b_lo, b_hi) in zip(eff_a, eff_b):
+            # Must not be probabilistically worse (conservative a_hi < b_lo or mean a < mean b)
+            if a_hi < b_lo or a_lo < b_lo - 1e-12:
+                return False
+            if a_lo > b_hi:
+                strict_sep = True
+        return strict_sep
 
     def _coerce_vector(self, raw: Any) -> List[float]:
         if isinstance(raw, dict):
@@ -2263,7 +2548,7 @@ class ParetoArchive:
         """Exact 2D dominated hypervolume above origin (0, 0) via sweep-line."""
         if not pts:
             return 0.0
-        ordered = sorted(pts, key=lambda p: (p[0], p[1]), reverse=True)
+        ordered = sorted(pts, reverse=True)
         hv = 0.0
         max_y = 0.0
         for x, y in ordered:
@@ -2274,23 +2559,58 @@ class ParetoArchive:
 
     @classmethod
     def _hv_3d(cls, pts: Sequence[Tuple[float, float, float]]) -> float:
-        """Exact 3D dominated hypervolume above origin (0, 0, 0) via z-slice sweep."""
-        if not pts:
+        """Exact O(N log N) 3D dominated hypervolume above origin (0, 0, 0) via incremental 2D staircase."""
+        n = len(pts)
+        if n == 0:
             return 0.0
-        ordered = sorted(pts, key=lambda p: p[2], reverse=True)
+        if n == 1:
+            p0 = pts[0]
+            return p0[0] * p0[1] * p0[2]
+        ordered = sorted(pts, key=operator.itemgetter(2), reverse=True)
         hv = 0.0
-        active_2d: List[Tuple[float, float]] = []
+        # 2D non-dominated staircase sorted by x ascending (and strictly y descending)
+        xs: List[float] = []
+        ys: List[float] = []
+        bisect_left = bisect.bisect_left
+        area_2d = 0.0
         i = 0
-        n = len(ordered)
+        m = 0
         while i < n:
             z_cur = ordered[i][2]
-            while i < n and ordered[i][2] == z_cur:
-                active_2d.append((ordered[i][0], ordered[i][1]))
+            while i < n:
+                pt = ordered[i]
+                if pt[2] != z_cur:
+                    break
+                x = pt[0]
+                y = pt[1]
                 i += 1
+                right = bisect_left(xs, x)
+                if right < m and ys[right] >= y:
+                    continue
+                if right < m and xs[right] == x:
+                    right += 1
+                left = right
+                while left > 0 and ys[left - 1] <= y:
+                    left -= 1
+                x_prev = xs[left - 1] if left > 0 else 0.0
+                old_a = 0.0
+                stop_j = right + 1 if right < m else right
+                xp = x_prev
+                for j in range(left, stop_j):
+                    xj = xs[j]
+                    old_a += (xj - xp) * ys[j]
+                    xp = xj
+                new_a = (x - x_prev) * y
+                if right < m:
+                    new_a += (xs[right] - x) * ys[right]
+                area_2d += new_a - old_a
+                xs[left:right] = (x,)
+                ys[left:right] = (y,)
+                m += 1 - (right - left)
             z_next = ordered[i][2] if i < n else 0.0
             dz = z_cur - z_next
-            if dz > 0.0:
-                hv += cls._hv_2d(active_2d) * dz
+            if dz > 0.0 and area_2d > 0.0:
+                hv += area_2d * dz
         return hv
 
     def _hv_mc(self, pts: Sequence[Tuple[float, ...]]) -> float:
@@ -2326,6 +2646,33 @@ class ParetoArchive:
         return box_vol * (float(hits) / float(samples))
 
     def _compute_hv_from_y(self, y_points: Sequence[Sequence[float]], ref_max: Sequence[float]) -> float:
+        if not y_points:
+            return 0.0
+        dim = len(self.objectives)
+        if dim == 1:
+            r0 = ref_max[0]
+            best = 0.0
+            for y in y_points:
+                v = y[0] - r0
+                if v > best:
+                    best = v
+            return best
+        if dim == 2:
+            r0, r1 = ref_max[0], ref_max[1]
+            pts2 = [
+                (y[0] - r0, y[1] - r1)
+                for y in y_points
+                if y[0] > r0 and y[1] > r1
+            ]
+            return self._hv_2d(pts2)
+        if dim == 3:
+            r0, r1, r2 = ref_max[0], ref_max[1], ref_max[2]
+            pts3 = [
+                (y[0] - r0, y[1] - r1, y[2] - r2)
+                for y in y_points
+                if y[0] > r0 and y[1] > r1 and y[2] > r2
+            ]
+            return self._hv_3d(pts3)
         shifted: List[Tuple[float, ...]] = []
         for y in y_points:
             u = tuple(y_i - r_i for y_i, r_i in zip(y, ref_max))
@@ -2333,13 +2680,6 @@ class ParetoArchive:
                 shifted.append(u)
         if not shifted:
             return 0.0
-        dim = len(self.objectives)
-        if dim == 1:
-            return max(p[0] for p in shifted)
-        if dim == 2:
-            return self._hv_2d([(p[0], p[1]) for p in shifted])
-        if dim == 3:
-            return self._hv_3d([(p[0], p[1], p[2]) for p in shifted])
         return self._hv_mc(shifted)
 
     def hypervolume(self, ref_point: Optional[Any] = None) -> float:
@@ -2369,50 +2709,174 @@ class ParetoArchive:
         item_id: str,
         metrics: Any,
         payload: Optional[Dict[str, Any]] = None,
+        *,
+        ci_metrics: Optional[Dict[str, Tuple[float, float]]] = None,
+        cost_gpu_hours: float = 0.0,
+        cost_usd: float = 0.0,
     ) -> Dict[str, Any]:
         """Insert candidate into the archive, pruning dominated frontier entries and computing HV gain."""
         cid = str(item_id).strip()
         if not cid:
             raise ValueError("item_id must be non-empty")
-        raw_vec = self._coerce_vector(metrics)
+        raw_vec, embedded_ci = self._coerce_vector_with_ci(metrics)
+        if ci_metrics is not None and isinstance(ci_metrics, dict):
+            parsed_ci: List[Tuple[float, float]] = []
+            for (name, _), val in zip(self.objectives, raw_vec):
+                pair = ci_metrics.get(name)
+                if isinstance(pair, (tuple, list)) and len(pair) == 2:
+                    flo = _finite_float(pair[0])
+                    fhi = _finite_float(pair[1])
+                    if flo is not None and fhi is not None:
+                        parsed_ci.append((min(flo, fhi), max(flo, fhi)))
+                        continue
+                parsed_ci.append((val, val))
+            embedded_ci = parsed_ci
+
         y_new = [s * v for s, v in zip(self._signs, raw_vec)]
+        ci_y_new = self._ci_to_max_space(embedded_ci)
         metrics_dict = {name: val for (name, _), val in zip(self.objectives, raw_vec)}
 
-        # Compute ref_max shared across before/after so hv_gain is strictly monotonic even when ref_point is None
+        cg = max(0.0, _safe_float(cost_gpu_hours, 0.0))
+        cu = max(0.0, _safe_float(cost_usd, 0.0))
+        self._cum_gpu_hours += cg
+        self._cum_usd += cu
+
+        # Compute ref_max shared across before/after; reuse cached HV when ref_max is unchanged!
         ref_max = self._effective_ref_max(extra_y=y_new)
-        before_y = [e["y"] for k, e in self._frontier.items() if k != cid]
-        hv_before = self._compute_hv_from_y(before_y, ref_max)
+        if (
+            self._cached_hv is not None
+            and self._cached_ref_max == ref_max
+            and cid not in self._frontier
+        ):
+            hv_before = self._cached_hv
+        else:
+            before_y = [e["y"] for k, e in self._frontier.items() if k != cid]
+            hv_before = self._compute_hv_from_y(before_y, ref_max)
 
         self._update_seen_bounds(y_new)
 
-        # Check if any existing frontier entry dominates the incoming candidate
-        for other_id, entry in self._frontier.items():
-            if other_id == cid:
-                continue
-            if self.dominates(entry["metrics"], metrics_dict):
-                return {
-                    "on_frontier": False,
-                    "dominated_removed": [],
-                    "hv_before": round(hv_before, 8),
-                    "hv_after": round(hv_before, 8),
-                    "hv_gain": 0.0,
-                    "frontier_size": len(self._frontier),
-                }
-
-        # Prune any existing frontier items dominated by the incoming candidate
         dominated_removed: List[str] = []
-        for other_id, entry in list(self._frontier.items()):
-            if other_id == cid:
-                continue
-            if self.dominates(metrics_dict, entry["metrics"]):
-                dominated_removed.append(other_id)
-                self._frontier.pop(other_id, None)
+        dup_of: Optional[str] = None
+        is_dominated = False
+
+        if self.dominance_mode == "probabilistic":
+            for other_id, entry in self._frontier.items():
+                if other_id == cid:
+                    continue
+                ey = entry["y"]
+                if all(abs(a - b) <= 1e-12 for a, b in zip(ey, y_new)):
+                    dup_of = other_id
+                    break
+                if self._probabilistically_dominates(ey, y_new, entry.get("ci_y"), ci_y_new):
+                    is_dominated = True
+                    break
+                if self._probabilistically_dominates(y_new, ey, ci_y_new, entry.get("ci_y")):
+                    dominated_removed.append(other_id)
+        else:
+            dim = len(y_new)
+            if dim == 3:
+                n0, n1, n2 = y_new[0], y_new[1], y_new[2]
+                for other_id, entry in self._frontier.items():
+                    if other_id == cid:
+                        continue
+                    ey = entry["y"]
+                    e0, e1, e2 = ey[0], ey[1], ey[2]
+                    d0 = e0 - n0
+                    d1 = e1 - n1
+                    d2 = e2 - n2
+                    if -1e-12 <= d0 <= 1e-12 and -1e-12 <= d1 <= 1e-12 and -1e-12 <= d2 <= 1e-12:
+                        dup_of = other_id
+                        break
+                    if e0 >= n0 and e1 >= n1 and e2 >= n2:
+                        if e0 > n0 or e1 > n1 or e2 > n2:
+                            is_dominated = True
+                            break
+                    elif n0 >= e0 and n1 >= e1 and n2 >= e2:
+                        if n0 > e0 or n1 > e1 or n2 > e2:
+                            dominated_removed.append(other_id)
+            else:
+                for other_id, entry in self._frontier.items():
+                    if other_id == cid:
+                        continue
+                    ey = entry["y"]
+                    all_eq = True
+                    e_ge = True
+                    n_ge = True
+                    e_gt = False
+                    n_gt = False
+                    for k in range(dim):
+                        ek = ey[k]
+                        nk = y_new[k]
+                        diff = ek - nk
+                        if diff > 1e-12 or diff < -1e-12:
+                            all_eq = False
+                        if ek < nk:
+                            e_ge = False
+                            n_gt = True
+                        elif ek > nk:
+                            n_ge = False
+                            e_gt = True
+                    if all_eq:
+                        dup_of = other_id
+                        break
+                    if e_ge and e_gt:
+                        is_dominated = True
+                        break
+                    if n_ge and n_gt:
+                        dominated_removed.append(other_id)
+
+        if dup_of is not None:
+            self._cached_hv = hv_before
+            self._cached_ref_max = list(ref_max)
+            self._shift_history.append({
+                "step": len(self._shift_history) + 1,
+                "item_id": cid,
+                "on_frontier": False,
+                "cum_gpu_hours": round(self._cum_gpu_hours, 6),
+                "cum_usd": round(self._cum_usd, 6),
+                "hypervolume": round(hv_before, 8),
+                "frontier_size": len(self._frontier),
+            })
+            return {
+                "on_frontier": False,
+                "duplicate_of": dup_of,
+                "dominated_removed": [],
+                "hv_before": round(hv_before, 8),
+                "hv_after": round(hv_before, 8),
+                "hv_gain": 0.0,
+                "frontier_size": len(self._frontier),
+            }
+        if is_dominated:
+            self._cached_hv = hv_before
+            self._cached_ref_max = list(ref_max)
+            self._shift_history.append({
+                "step": len(self._shift_history) + 1,
+                "item_id": cid,
+                "on_frontier": False,
+                "cum_gpu_hours": round(self._cum_gpu_hours, 6),
+                "cum_usd": round(self._cum_usd, 6),
+                "hypervolume": round(hv_before, 8),
+                "frontier_size": len(self._frontier),
+            })
+            return {
+                "on_frontier": False,
+                "dominated_removed": [],
+                "hv_before": round(hv_before, 8),
+                "hv_after": round(hv_before, 8),
+                "hv_gain": 0.0,
+                "frontier_size": len(self._frontier),
+            }
+
+        for other_id in dominated_removed:
+            self._frontier.pop(other_id, None)
         dominated_removed.sort()
 
         self._frontier[cid] = {
             "item_id": cid,
             "metrics": metrics_dict,
             "y": y_new,
+            "ci_y": ci_y_new,
+            "ci_raw": embedded_ci,
             "payload": dict(payload) if isinstance(payload, dict) else ({} if payload is None else {"value": payload}),
             "visits": 0,
             "created_ts": round(time.time(), 3),
@@ -2420,7 +2884,18 @@ class ParetoArchive:
 
         after_y = [e["y"] for e in self._frontier.values()]
         hv_after = self._compute_hv_from_y(after_y, ref_max)
+        self._cached_hv = hv_after
+        self._cached_ref_max = list(ref_max)
         hv_gain = max(0.0, hv_after - hv_before)
+        self._shift_history.append({
+            "step": len(self._shift_history) + 1,
+            "item_id": cid,
+            "on_frontier": True,
+            "cum_gpu_hours": round(self._cum_gpu_hours, 6),
+            "cum_usd": round(self._cum_usd, 6),
+            "hypervolume": round(hv_after, 8),
+            "frontier_size": len(self._frontier),
+        })
         return {
             "on_frontier": True,
             "dominated_removed": dominated_removed,
@@ -2429,6 +2904,10 @@ class ParetoArchive:
             "hv_gain": round(hv_gain, 8),
             "frontier_size": len(self._frontier),
         }
+
+    def frontier_shift_curve(self) -> List[Dict[str, Any]]:
+        """Return hypervolume progression over cumulative GPU-hours and USD (Cost-of-Discovery, Opp #26)."""
+        return [dict(row) for row in self._shift_history]
 
     def _crowding_distances(self) -> Dict[str, float]:
         ids = sorted(self._frontier.keys())
@@ -2507,12 +2986,17 @@ class ParetoArchive:
             "ref_point": list(self.ref_point) if self.ref_point is not None else None,
             "mc_samples": self.mc_samples,
             "mc_seed": self.mc_seed,
+            "dominance_mode": self.dominance_mode,
+            "cum_gpu_hours": round(self._cum_gpu_hours, 6),
+            "cum_usd": round(self._cum_usd, 6),
+            "shift_history": [dict(r) for r in self._shift_history],
             "seen_min_y": list(self._seen_min_y) if self._seen_min_y is not None else None,
             "seen_max_y": list(self._seen_max_y) if self._seen_max_y is not None else None,
             "frontier": [
                 {
                     "item_id": e["item_id"],
                     "metrics": dict(e["metrics"]),
+                    "ci_raw": [list(p) for p in e["ci_raw"]] if e.get("ci_raw") else None,
                     "payload": dict(e.get("payload") or {}),
                     "visits": int(e.get("visits", 0)),
                     "created_ts": float(e.get("created_ts", 0.0)),
@@ -2523,37 +3007,220 @@ class ParetoArchive:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ParetoArchive":
-        objs = [(str(o[0]), str(o[1])) for o in (data.get("objectives") or [])]
-        obj = cls(
-            objectives=objs,
-            ref_point=data.get("ref_point"),
-            mc_samples=int(data.get("mc_samples", 8192)),
-            mc_seed=int(data.get("mc_seed", 42)),
-        )
-        if data.get("seen_min_y") is not None and data.get("seen_max_y") is not None:
-            obj._seen_min_y = [float(v) for v in data["seen_min_y"]]
-            obj._seen_max_y = [float(v) for v in data["seen_max_y"]]
+        if not isinstance(data, dict):
+            raise ValueError("ParetoArchive.from_dict expects a dict")
+        objs: List[Tuple[str, str]] = []
+        for o in data.get("objectives") or []:
+            if isinstance(o, (list, tuple)) and len(o) == 2:
+                name = str(o[0] or "").strip()
+                d = str(o[1] or "minimize").strip().lower()
+                if name and d in ("minimize", "maximize"):
+                    objs.append((name, d))
+        if not objs:
+            objs = [("score", "minimize")]
+        dm = str(data.get("dominance_mode") or "deterministic").strip().lower()
+        if dm not in ("deterministic", "probabilistic"):
+            dm = "deterministic"
+        ref_pt = data.get("ref_point")
+        try:
+            obj = cls(
+                objectives=objs,
+                ref_point=ref_pt,
+                mc_samples=max(256, _safe_int(data.get("mc_samples"), 8192)),
+                mc_seed=_safe_int(data.get("mc_seed"), 42),
+                dominance_mode=dm,
+            )
+        except (TypeError, ValueError):
+            obj = cls(objectives=objs, ref_point=None, dominance_mode=dm)
+        obj._cum_gpu_hours = max(0.0, _safe_float(data.get("cum_gpu_hours"), 0.0))
+        obj._cum_usd = max(0.0, _safe_float(data.get("cum_usd"), 0.0))
+        if isinstance(data.get("shift_history"), list):
+            obj._shift_history = [dict(r) for r in data["shift_history"] if isinstance(r, dict)]
+        smin = data.get("seen_min_y")
+        smax = data.get("seen_max_y")
+        if isinstance(smin, list) and isinstance(smax, list) and len(smin) == len(objs) and len(smax) == len(objs):
+            pmin = [_finite_float(v) for v in smin]
+            pmax = [_finite_float(v) for v in smax]
+            if all(v is not None for v in pmin) and all(v is not None for v in pmax):
+                obj._seen_min_y = [float(v) for v in pmin]  # type: ignore[arg-type]
+                obj._seen_max_y = [float(v) for v in pmax]  # type: ignore[arg-type]
         for e in data.get("frontier") or []:
             if not isinstance(e, dict):
                 continue
             cid = str(e.get("item_id") or "").strip()
             if not cid:
                 continue
-            raw_vec = obj._coerce_vector(e.get("metrics") or {})
+            try:
+                raw_vec = obj._coerce_vector(e.get("metrics") or {})
+            except (TypeError, ValueError):
+                continue
             y = [s * v for s, v in zip(obj._signs, raw_vec)]
+            ci_raw = None
+            if isinstance(e.get("ci_raw"), list) and len(e["ci_raw"]) == len(objs):
+                parsed_ci = []
+                for p in e["ci_raw"]:
+                    if isinstance(p, (list, tuple)) and len(p) == 2:
+                        flo, fhi = _finite_float(p[0]), _finite_float(p[1])
+                        if flo is not None and fhi is not None:
+                            parsed_ci.append((min(flo, fhi), max(flo, fhi)))
+                if len(parsed_ci) == len(objs):
+                    ci_raw = parsed_ci
             obj._frontier[cid] = {
                 "item_id": cid,
                 "metrics": {name: val for (name, _), val in zip(obj.objectives, raw_vec)},
                 "y": y,
-                "payload": dict(e.get("payload") or {}),
-                "visits": int(e.get("visits", 0)),
-                "created_ts": float(e.get("created_ts", 0.0)),
+                "ci_raw": ci_raw,
+                "ci_y": obj._ci_to_max_space(ci_raw),
+                "payload": dict(e.get("payload") or {}) if isinstance(e.get("payload"), dict) else {},
+                "visits": max(0, _safe_int(e.get("visits"), 0)),
+                "created_ts": _safe_float(e.get("created_ts"), 0.0),
             }
             obj._update_seen_bounds(y)
         return obj
 
 
-# ------------------------------------------------------------------ 13. ComputeWise-Safe Top-K Halving Scheduler
+# ------------------------------------------------------------------ 13. Power-Law Curve Extrapolator & Safe Halving
+class PowerLawCurveExtrapolator:
+    """Weighted power-law learning-curve extrapolator `y(s) = c + a * s^(-b)` (Opp #22).
+
+    Fits decaying curves (minimizing loss or negated maximizing reward) using later-step weighting
+    and computes an uncertainty band `[lcb, ucb]` at `target_step` so steep late-bloomers are not
+    prematurely killed by early-rung halving.
+    """
+
+    def __init__(self, direction: str = "minimize"):
+        d = str(direction or "minimize").strip().lower()
+        if d not in ("minimize", "maximize"):
+            raise ValueError(f"direction must be 'minimize' or 'maximize', got {direction!r}")
+        self.direction = d
+
+    def predict(
+        self,
+        history: Sequence[Tuple[float, float]],
+        target_step: float,
+    ) -> Dict[str, Any]:
+        """Extrapolate `(step, score)` observations to `target_step` with optimistic/pessimistic bounds."""
+        pts: List[Tuple[float, float]] = []
+        for s_raw, y_raw in history:
+            sf = _finite_float(s_raw)
+            yf = _finite_float(y_raw)
+            if sf is not None and yf is not None and sf > 0.0:
+                pts.append((sf, yf))
+        pts.sort(key=lambda p: p[0])
+        tgt = _finite_float(target_step)
+        if not pts or tgt is None or tgt <= 0.0:
+            return {
+                "ok": False,
+                "predicted": None,
+                "lcb": None,
+                "ucb": None,
+                "std_err": 0.0,
+                "extrapolated": False,
+            }
+        last_s, last_y = pts[-1]
+        if len(pts) < 2 or tgt <= last_s:
+            return {
+                "ok": True,
+                "predicted": last_y,
+                "lcb": last_y,
+                "ucb": last_y,
+                "std_err": 0.0,
+                "asymptote": last_y,
+                "exponent": 0.0,
+                "r2": 1.0,
+                "extrapolated": False,
+            }
+
+        # Work in minimizing-loss orientation (y_min = score if minimize else -score)
+        sign = 1.0 if self.direction == "minimize" else -1.0
+        xs = [p[0] for p in pts]
+        ys = [sign * p[1] for p in pts]
+
+        # Non-decreasing curve in minimize space -> conservative flat prediction with residual band
+        if ys[-1] >= ys[0]:
+            spread = max(abs(ys[-1] - ys[0]), 1e-6)
+            pred_min = ys[-1]
+            se = 0.5 * spread
+            pred_orig = sign * pred_min
+            lo = min(sign * (pred_min - 1.5 * se), sign * (pred_min + 1.5 * se))
+            hi = max(sign * (pred_min - 1.5 * se), sign * (pred_min + 1.5 * se))
+            return {
+                "ok": True,
+                "predicted": round(pred_orig, 6),
+                "lcb": round(lo, 6),
+                "ucb": round(hi, 6),
+                "std_err": round(se, 6),
+                "asymptote": round(pred_orig, 6),
+                "exponent": 0.0,
+                "r2": 0.0,
+                "extrapolated": True,
+            }
+
+        y_min = min(ys)
+        y_max = max(ys)
+        span = max(y_max - y_min, 1e-6)
+        log_xs = [math.log(x) for x in xs]
+        weights = [x / last_s for x in xs]  # later rungs weighted higher
+        w_sum = sum(weights)
+
+        # Grid-search asymptote `c < y_min`, solving exact weighted OLS for log(y - c) = log(a) - b * log(x)
+        best_sse = float("inf")
+        best_params = (y_min - 0.1 * span, span, 0.3)
+        c_cands = [y_min - frac * span for frac in (
+            0.01, 0.03, 0.06, 0.10, 0.15, 0.22, 0.30, 0.40, 0.55, 0.75, 1.0, 1.4, 2.0, 3.0, 5.0
+        )]
+        if y_min > 0.0:
+            c_cands.extend([0.0, 0.25 * y_min, 0.5 * y_min, 0.75 * y_min, 0.9 * y_min])
+
+        for c in c_cands:
+            if c >= y_min - 1e-9:
+                continue
+            log_dy = [math.log(max(1e-12, y - c)) for y in ys]
+            mx = sum(w * lx for w, lx in zip(weights, log_xs)) / w_sum
+            my = sum(w * ly for w, ly in zip(weights, log_dy)) / w_sum
+            sxx = sum(w * (lx - mx) ** 2 for w, lx in zip(weights, log_xs))
+            if sxx <= 1e-12:
+                continue
+            sxy = sum(w * (lx - mx) * (ly - my) for w, lx, ly in zip(weights, log_xs, log_dy))
+            b = max(0.05, min(2.0, -sxy / sxx))
+            log_a = my + b * mx
+            a = math.exp(min(60.0, max(-60.0, log_a)))
+            sse = sum(w * ((c + a * (x ** -b)) - y) ** 2 for w, x, y in zip(weights, xs, ys))
+            if sse < best_sse:
+                best_sse = sse
+                best_params = (c, a, b)
+
+        c_hat, a_hat, b_hat = best_params
+        pred_min = c_hat + a_hat * (tgt ** -b_hat)
+        # Clamp extreme wild extrapolation to a sane floor below y_min
+        pred_min = max(y_min - 2.0 * span, min(y_max, pred_min))
+
+        rmse = math.sqrt(best_sse / max(1e-9, w_sum))
+        mean_y = sum(ys) / float(len(ys))
+        ss_tot = sum((y - mean_y) ** 2 for y in ys)
+        ss_res = sum(((c_hat + a_hat * (x ** -b_hat)) - y) ** 2 for x, y in zip(xs, ys))
+        r2 = max(0.0, 1.0 - ss_res / ss_tot) if ss_tot > 1e-18 else 1.0
+
+        extrap_ratio = max(1.0, tgt / last_s)
+        # Uncertainty widens with fit residual + log extrapolation distance + small-N factor
+        se = max(rmse, 0.05 * abs(ys[-1] - pred_min)) * math.sqrt(1.0 + 0.5 * math.log(extrap_ratio)) / math.sqrt(max(1.0, len(pts) - 1.0))
+        opt_min = pred_min - 1.5 * se
+        pes_min = pred_min + 1.5 * se
+
+        pred_orig = sign * pred_min
+        lo = min(sign * opt_min, sign * pes_min)
+        hi = max(sign * opt_min, sign * pes_min)
+        return {
+            "ok": True,
+            "predicted": round(pred_orig, 6),
+            "lcb": round(lo, 6),
+            "ucb": round(hi, 6),
+            "std_err": round(se, 6),
+            "asymptote": round(sign * c_hat, 6),
+            "exponent": round(b_hat, 4),
+            "r2": round(r2, 4),
+            "extrapolated": True,
+        }
 class SafeHalvingScheduler:
     """ComputeWise-calibrated rung halving scheduler with Top-K safety floor.
 
@@ -2569,6 +3236,8 @@ class SafeHalvingScheduler:
         keep_top_k: int = 2,
         keep_fraction: float = 0.5,
         direction: str = "minimize",
+        *,
+        use_curve_extrapolation: bool = False,
     ):
         clean_rungs = sorted({int(r) for r in (rungs or ())})
         if not clean_rungs or any(r <= 0 for r in clean_rungs):
@@ -2584,6 +3253,8 @@ class SafeHalvingScheduler:
         self.keep_top_k: int = max(1, int(keep_top_k))
         self.keep_fraction: float = frac
         self.direction: str = d
+        self.use_curve_extrapolation: bool = bool(use_curve_extrapolation)
+        self._extrapolator = PowerLawCurveExtrapolator(direction=d)
         self._records: Dict[int, Dict[str, Dict[str, Any]]] = {}
         self._decisions: Dict[int, Dict[str, Any]] = {}
 
@@ -2609,20 +3280,49 @@ class SafeHalvingScheduler:
         self._decisions.pop(r, None)
         return {"candidate_id": cid, "rung": r, "score": fscore, "cost_s": eff_cost}
 
-    def _rank_rung(self, entries: Dict[str, Dict[str, Any]]) -> List[str]:
+    def _candidate_history(self, cid: str, up_to_rung: int) -> List[Tuple[float, float]]:
+        hist: List[Tuple[float, float]] = []
+        for r_k in sorted(self._records.keys()):
+            if r_k > up_to_rung:
+                continue
+            rec = self._records[r_k].get(cid)
+            if rec is not None and rec.get("score") is not None:
+                hist.append((float(r_k), float(rec["score"])))
+        return hist
+
+    def _rank_rung(
+        self,
+        entries: Dict[str, Dict[str, Any]],
+        *,
+        rung: Optional[int] = None,
+        use_extrapolation: bool = False,
+    ) -> Tuple[List[str], Dict[str, Dict[str, Any]]]:
+        extrap_info: Dict[str, Dict[str, Any]] = {}
+        final_rung = float(max(self.rungs))
+
         def _sort_key(cid: str) -> Tuple[int, float, str]:
             sc = entries[cid].get("score")
             if sc is None:
                 return (1, 0.0, cid)
-            val = float(sc) if self.direction == "minimize" else -float(sc)
+            eff = float(sc)
+            if use_extrapolation and rung is not None and float(rung) < final_rung:
+                hist = self._candidate_history(cid, rung)
+                if len(hist) >= 2:
+                    pr = self._extrapolator.predict(hist, final_rung)
+                    extrap_info[cid] = pr
+                    if pr.get("ok") and pr.get("lcb") is not None and pr.get("ucb") is not None:
+                        # Optimistic final-rung bound preserves steep late-bloomers!
+                        eff = float(pr["lcb"]) if self.direction == "minimize" else float(pr["ucb"])
+            val = eff if self.direction == "minimize" else -eff
             return (0, val, cid)
 
-        return sorted(entries.keys(), key=_sort_key)
+        return sorted(entries.keys(), key=_sort_key), extrap_info
 
-    def decide_rung(self, rung: int) -> Dict[str, Any]:
+    def decide_rung(self, rung: int, *, use_extrapolation: Optional[bool] = None) -> Dict[str, Any]:
         """Compute promoted and pruned candidates at `rung` enforcing `max(keep_top_k, ceil(n * keep_fraction))`."""
         r = int(rung)
-        if r in self._decisions:
+        use_ext = self.use_curve_extrapolation if use_extrapolation is None else bool(use_extrapolation)
+        if not use_ext and r in self._decisions:
             cached = self._decisions[r]
             return {
                 "rung": cached["rung"],
@@ -2633,13 +3333,13 @@ class SafeHalvingScheduler:
                 "winner": cached["winner"],
             }
         entries = self._records.get(r) or {}
-        ordered = self._rank_rung(entries)
+        ordered, extrap_info = self._rank_rung(entries, rung=r, use_extrapolation=use_ext)
         n = len(ordered)
         keep_n = min(n, max(self.keep_top_k, int(math.ceil(n * self.keep_fraction)))) if n > 0 else 0
         promoted = ordered[:keep_n]
         pruned = ordered[keep_n:]
         scores = {cid: entries[cid]["score"] for cid in ordered}
-        dec = {
+        dec: Dict[str, Any] = {
             "rung": r,
             "promoted": promoted,
             "pruned": pruned,
@@ -2647,8 +3347,11 @@ class SafeHalvingScheduler:
             "keep_top_k": self.keep_top_k,
             "winner": promoted[0] if promoted else None,
         }
-        self._decisions[r] = dec
-        return {
+        if use_ext and extrap_info:
+            dec["extrapolations"] = extrap_info
+        if not use_ext:
+            self._decisions[r] = dec
+        out = {
             "rung": dec["rung"],
             "promoted": list(dec["promoted"]),
             "pruned": list(dec["pruned"]),
@@ -2656,6 +3359,9 @@ class SafeHalvingScheduler:
             "keep_top_k": dec["keep_top_k"],
             "winner": dec["winner"],
         }
+        if "extrapolations" in dec:
+            out["extrapolations"] = dec["extrapolations"]
+        return out
 
     def is_promoted(self, candidate_id: str, rung: int) -> bool:
         """Return True iff `candidate_id` survives the cut at `rung`."""
@@ -2710,6 +3416,7 @@ class SafeHalvingScheduler:
             "keep_top_k": self.keep_top_k,
             "keep_fraction": self.keep_fraction,
             "direction": self.direction,
+            "use_curve_extrapolation": self.use_curve_extrapolation,
             "records": {
                 str(r): {cid: dict(rec) for cid, rec in entries.items()}
                 for r, entries in sorted(self._records.items())
@@ -2718,24 +3425,39 @@ class SafeHalvingScheduler:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "SafeHalvingScheduler":
+        if not isinstance(data, dict):
+            raise ValueError("SafeHalvingScheduler.from_dict expects a dict")
+        raw_rungs = data.get("rungs") if isinstance(data.get("rungs"), list) else []
+        clean_rungs = [r for r in (_safe_int(x, 0) for x in raw_rungs) if r > 0]
+        if not clean_rungs:
+            clean_rungs = [1]
+        frac = _safe_float(data.get("keep_fraction"), 0.5)
+        if not (0.0 < frac <= 1.0):
+            frac = 0.5
+        d = str(data.get("direction") or "minimize").strip().lower()
+        if d not in ("minimize", "maximize"):
+            d = "minimize"
         obj = cls(
-            rungs=[int(r) for r in (data.get("rungs") or [])],
-            keep_top_k=int(data.get("keep_top_k", 2)),
-            keep_fraction=float(data.get("keep_fraction", 0.5)),
-            direction=str(data.get("direction", "minimize")),
+            rungs=clean_rungs,
+            keep_top_k=max(1, _safe_int(data.get("keep_top_k"), 2)),
+            keep_fraction=frac,
+            direction=d,
+            use_curve_extrapolation=bool(data.get("use_curve_extrapolation", False)),
         )
-        raw_recs = data.get("records") or {}
+        raw_recs = data.get("records") if isinstance(data.get("records"), dict) else {}
         for r_key, entries in raw_recs.items():
             if not isinstance(entries, dict):
                 continue
-            r_int = int(r_key)
+            r_int = _safe_int(r_key, 0)
+            if r_int <= 0:
+                continue
             obj._records[r_int] = {}
             for cid, rec in entries.items():
                 if isinstance(rec, dict):
                     obj._records[r_int][str(cid)] = {
                         "score": _finite_float(rec.get("score")),
-                        "cost_s": max(0.0, float(_finite_float(rec.get("cost_s")) or 0.0)),
-                        "ts": float(rec.get("ts") or 0.0),
+                        "cost_s": max(0.0, _safe_float(rec.get("cost_s"), 0.0)),
+                        "ts": _safe_float(rec.get("ts"), 0.0),
                     }
         return obj
 
@@ -3003,19 +3725,21 @@ class MetaScratchpad:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "MetaScratchpad":
-        obj = cls(max_entries=int(data.get("max_entries", 200)))
+        if not isinstance(data, dict):
+            return cls()
+        obj = cls(max_entries=max(1, _safe_int(data.get("max_entries"), 200)))
         for w in data.get("wins") or []:
             if not isinstance(w, dict):
                 continue
             obj.wins.append({
-                "iteration": int(w.get("iteration", 0)),
+                "iteration": _safe_int(w.get("iteration"), 0),
                 "commit": str(w.get("commit") or ""),
-                "gain": float(_finite_float(w.get("gain")) or 0.0),
+                "gain": _safe_float(w.get("gain"), 0.0),
                 "summary": str(w.get("summary") or ""),
                 "diff_excerpt": str(w.get("diff_excerpt") or ""),
-                "island": int(w.get("island", 0)),
+                "island": _safe_int(w.get("island"), 0),
                 "tags": [str(t).lower() for t in (w.get("tags") or []) if str(t).strip()],
-                "ts": float(w.get("ts") or 0.0),
+                "ts": _safe_float(w.get("ts"), 0.0),
             })
         return obj
 
@@ -3382,39 +4106,57 @@ class AdaEvolveController:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "AdaEvolveController":
-        strat = data.get("strategy") or {}
+        if not isinstance(data, dict):
+            return cls()
+        strat = data.get("strategy") if isinstance(data.get("strategy"), dict) else {}
+        d = str(data.get("direction") or "minimize").strip().lower()
+        if d not in ("minimize", "maximize"):
+            d = "minimize"
+        ema_a = _safe_float(data.get("ema_alpha"), 0.35)
+        if not (0.0 < ema_a <= 1.0):
+            ema_a = 0.35
         obj = cls(
-            num_islands=int(data.get("num_islands", 3)),
-            direction=str(data.get("direction", "minimize")),
-            ema_alpha=float(data.get("ema_alpha", 0.35)),
-            stall_pivot_after=int(data.get("stall_pivot_after", 4)),
-            exploration_c=float(strat.get("exploration_c", 1.0)),
-            novelty_threshold=float(strat.get("novelty_threshold", 0.88)),
-            max_elites_per_island=int(data.get("max_elites_per_island", 12)),
+            num_islands=max(1, _safe_int(data.get("num_islands"), 3)),
+            direction=d,
+            ema_alpha=ema_a,
+            stall_pivot_after=max(1, _safe_int(data.get("stall_pivot_after"), 4)),
+            exploration_c=_safe_float(strat.get("exploration_c"), 1.0),
+            novelty_threshold=_safe_float(strat.get("novelty_threshold"), 0.88),
+            max_elites_per_island=max(1, _safe_int(data.get("max_elites_per_island"), 12)),
         )
         style = str(strat.get("mutation_style") or "tweak")
         if style not in cls.MUTATION_STYLES:
             style = "tweak"
         obj.strategy["mutation_style"] = style
-        obj.strategy["pivot_count"] = int(strat.get("pivot_count", 0))
+        obj.strategy["pivot_count"] = max(0, _safe_int(strat.get("pivot_count"), 0))
         obj.strategy["last_pivot_reason"] = str(strat.get("last_pivot_reason") or "")
-        obj.global_trials = int(data.get("global_trials", 0))
-        obj.global_stalls = int(data.get("global_stalls", 0))
-        obj.total_improvements = int(data.get("total_improvements", 0))
-        raw_islands = data.get("islands") or []
+        obj.global_trials = max(0, _safe_int(data.get("global_trials"), 0))
+        obj.global_stalls = max(0, _safe_int(data.get("global_stalls"), 0))
+        obj.total_improvements = max(0, _safe_int(data.get("total_improvements"), 0))
+        raw_islands = data.get("islands") if isinstance(data.get("islands"), list) else []
         for idx, raw in enumerate(raw_islands[:obj.num_islands]):
             if not isinstance(raw, dict):
                 continue
             isl = obj._empty_island(idx)
+            valid_elites: List[Dict[str, Any]] = []
+            for e in (raw.get("elites") if isinstance(raw.get("elites"), list) else []):
+                if not isinstance(e, dict):
+                    continue
+                sc = _finite_float(e.get("score"))
+                if sc is None:
+                    continue
+                ec = dict(e)
+                ec["score"] = sc
+                valid_elites.append(ec)
             isl.update({
-                "trials": int(raw.get("trials", 0)),
-                "improvements": int(raw.get("improvements", 0)),
-                "stalls": int(raw.get("stalls", 0)),
-                "ema_gain": float(raw.get("ema_gain", 0.0)),
-                "ema_hit_rate": float(raw.get("ema_hit_rate", 0.0)),
-                "total_gain": float(raw.get("total_gain", 0.0)),
+                "trials": max(0, _safe_int(raw.get("trials"), 0)),
+                "improvements": max(0, _safe_int(raw.get("improvements"), 0)),
+                "stalls": max(0, _safe_int(raw.get("stalls"), 0)),
+                "ema_gain": _safe_float(raw.get("ema_gain"), 0.0),
+                "ema_hit_rate": _safe_float(raw.get("ema_hit_rate"), 0.0),
+                "total_gain": _safe_float(raw.get("total_gain"), 0.0),
                 "best_score": _finite_float(raw.get("best_score")),
-                "elites": [dict(e) for e in (raw.get("elites") or []) if isinstance(e, dict)],
+                "elites": valid_elites,
             })
             obj.islands[idx] = isl
         obj._novelty.threshold = float(obj.strategy["novelty_threshold"])
@@ -3426,10 +4168,27 @@ _DEFAULT_FORBIDDEN_CALLS: Set[str] = {
     "eval",
     "exec",
     "__import__",
+    "builtins.eval",
+    "builtins.exec",
+    "builtins.__import__",
+    "importlib.import_module",
+    "importlib.__import__",
     "os.system",
     "os.popen",
     "os.kill",
     "os.killpg",
+    "os.fork",
+    "os.execv",
+    "os.execl",
+    "os.execve",
+    "os.execvp",
+    "os.execvpe",
+    "os.execlp",
+    "os.execlpe",
+    "os.spawnv",
+    "os.spawnl",
+    "os.spawnve",
+    "os.spawnvp",
     "subprocess.run",
     "subprocess.Popen",
     "subprocess.call",
@@ -3443,6 +4202,32 @@ _DEFAULT_FORBIDDEN_CALLS: Set[str] = {
     "requests.post",
     "httpx.get",
     "httpx.post",
+    "ctypes.CDLL",
+    "ctypes.WinDLL",
+    "ctypes.cdll.LoadLibrary",
+    "ctypes.windll.LoadLibrary",
+}
+
+_DANGEROUS_DYNAMIC_ATTRS: Set[str] = {
+    "eval",
+    "exec",
+    "__import__",
+    "system",
+    "popen",
+    "execv",
+    "execl",
+    "execve",
+    "execvp",
+    "execvpe",
+    "execlp",
+    "execlpe",
+    "spawnv",
+    "spawnl",
+    "spawnve",
+    "spawnvp",
+    "Popen",
+    "rmtree",
+    "import_module",
 }
 
 
@@ -3459,7 +4244,7 @@ def _dotted_name(node: ast.AST) -> str:
 
 
 def _find_forbidden_calls(tree: ast.AST, forbidden: Set[str]) -> List[str]:
-    """AST-level check for forbidden calls (tracks `from mod import fn as alias` bindings)."""
+    """AST-level check for forbidden calls (tracks imports, builtins, importlib, getattr, ctypes)."""
     aliases: Dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -3473,20 +4258,56 @@ def _find_forbidden_calls(tree: ast.AST, forbidden: Set[str]) -> List[str]:
                 aliases[local] = f"{mod}.{alias.name}" if mod else alias.name
 
     hits: List[str] = []
+
+    def _add_hit(name: str) -> None:
+        if name and name not in hits:
+            hits.append(name)
+
     for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "ctypes" or alias.name.startswith("ctypes."):
+                    _add_hit("ctypes")
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if mod == "ctypes" or mod.startswith("ctypes."):
+                _add_hit("ctypes")
         if not isinstance(node, ast.Call):
             continue
         raw_name = _dotted_name(node.func)
-        if not raw_name:
-            continue
-        resolved = raw_name
-        head = raw_name.split(".", 1)[0]
-        if head in aliases:
-            tail = raw_name[len(head):]
-            resolved = aliases[head] + tail
-        if raw_name in forbidden or resolved in forbidden:
-            if resolved not in hits:
-                hits.append(resolved)
+        if raw_name:
+            resolved = raw_name
+            head = raw_name.split(".", 1)[0]
+            if head in aliases:
+                tail = raw_name[len(head):]
+                resolved = aliases[head] + tail
+            if raw_name in forbidden or resolved in forbidden:
+                _add_hit(resolved)
+            elif resolved.startswith("ctypes.") or resolved == "ctypes":
+                _add_hit(resolved)
+            # Detect dynamic `getattr(obj, "system"|"popen"|"exec*"|"eval"|...)`
+            if resolved in ("getattr", "builtins.getattr") and len(node.args) >= 2:
+                attr_arg = node.args[1]
+                if isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str):
+                    attr_s = attr_arg.value.strip()
+                    if attr_s in _DANGEROUS_DYNAMIC_ATTRS or attr_s.startswith(("exec", "spawn")):
+                        _add_hit(f"getattr:{attr_s}")
+        # Detect subscript-based builtin dispatch: `__builtins__["eval"](...)`
+        if isinstance(node.func, ast.Subscript):
+            slc = node.func.slice
+            # Python 3.8 wraps slice in ast.Index(value=ast.Constant); 3.9+ uses ast.Constant directly
+            val_node = slc if isinstance(slc, ast.Constant) else getattr(slc, "value", slc)
+            if isinstance(val_node, ast.Constant) and isinstance(val_node.value, str):
+                if val_node.value in _DANGEROUS_DYNAMIC_ATTRS:
+                    _add_hit(f"subscript:{val_node.value}")
+        # Detect chained call: `getattr(os, "system")(...)` or `importlib.import_module("os").system(...)`
+        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Call):
+            inner_name = _dotted_name(node.func.value.func)
+            if inner_name:
+                head = inner_name.split(".", 1)[0]
+                inner_res = (aliases[head] + inner_name[len(head):]) if head in aliases else inner_name
+                if inner_res in ("importlib.import_module", "__import__", "builtins.__import__"):
+                    _add_hit(f"{inner_res}.{node.func.attr}")
     return hits
 
 
@@ -3555,7 +4376,16 @@ class ProposalScreener:
         if forbidden_calls is not None:
             self.forbidden_calls: Set[str] = {str(c).strip() for c in forbidden_calls if str(c).strip()}
         elif allow_network_calls:
-            self.forbidden_calls = {"eval", "exec", "__import__", "os.system", "os.popen", "shutil.rmtree"}
+            _net_calls = {
+                "urllib.request.urlopen",
+                "socket.create_connection",
+                "socket.socket",
+                "requests.get",
+                "requests.post",
+                "httpx.get",
+                "httpx.post",
+            }
+            self.forbidden_calls = set(_DEFAULT_FORBIDDEN_CALLS) - _net_calls
         else:
             self.forbidden_calls = set(_DEFAULT_FORBIDDEN_CALLS)
 
@@ -3665,23 +4495,46 @@ class ProposalScreener:
                 if base_code:
                     eb_res = check_proposed_content(base_code, code)
                     if not eb_res.get("allowed"):
-                        gate_counts["rejected_evolve_blocks"] += 1
-                        rejected.append({
-                            "id": cid,
-                            "gate": "evolve_blocks",
-                            "reason": str(eb_res.get("reason") or "modified code outside # EVOLVE-BLOCK"),
-                        })
-                        continue
+                        eb_reason = str(eb_res.get("reason") or "modified code outside # EVOLVE-BLOCK")
+                        eb_err = str(eb_res.get("error") or "")
+                        eb_low = (eb_reason + " " + eb_err).lower()
+                        is_py_syntax = False
+                        if filename.lower().endswith(".py") and any(
+                            k in eb_low for k in ("token", "unterminated", "lexical neutrality", "eof in multi-line")
+                        ):
+                            try:
+                                ast.parse(code, filename=filename)
+                            except SyntaxError:
+                                is_py_syntax = True
+                        if not is_py_syntax:
+                            gate_counts["rejected_evolve_blocks"] += 1
+                            rejected.append({
+                                "id": cid,
+                                "gate": "evolve_blocks",
+                                "reason": eb_reason,
+                            })
+                            continue
                 else:
                     eb_parse = parse_evolve_blocks(code)
                     if not eb_parse.get("ok"):
-                        gate_counts["rejected_evolve_blocks"] += 1
-                        rejected.append({
-                            "id": cid,
-                            "gate": "evolve_blocks",
-                            "reason": str(eb_parse.get("error") or "invalid # EVOLVE-BLOCK markers"),
-                        })
-                        continue
+                        eb_err = str(eb_parse.get("error") or "invalid # EVOLVE-BLOCK markers")
+                        eb_low = eb_err.lower()
+                        is_py_syntax = False
+                        if filename.lower().endswith(".py") and any(
+                            k in eb_low for k in ("token", "unterminated", "lexical neutrality", "eof in multi-line")
+                        ):
+                            try:
+                                ast.parse(code, filename=filename)
+                            except SyntaxError:
+                                is_py_syntax = True
+                        if not is_py_syntax:
+                            gate_counts["rejected_evolve_blocks"] += 1
+                            rejected.append({
+                                "id": cid,
+                                "gate": "evolve_blocks",
+                                "reason": eb_err,
+                            })
+                            continue
 
             # Gate 2: Python syntax + AST forbidden-call sanity
             if filename.lower().endswith(".py") and code.strip():
@@ -3854,3 +4707,295 @@ class ProposalScreener:
             "gpu_s_saved_est": gpu_s_saved_est,
             "gate_counts": gate_counts,
         }
+
+
+# ------------------------------------------------------------------ 17. Pure-Stdlib TPE Surrogate (Opp #22)
+class TpeSurrogate:
+    """Pure-stdlib Tree-structured Parzen Estimator (TPE) hyperparameter surrogate (Opp #22).
+
+    Supports continuous (`float`), log-uniform (`log=True`), integer (`int`), and `categorical`
+    search dimensions using 1D Gaussian Parzen KDE with Scott's rule bandwidth + `l(x)/g(x)`
+    Expected Improvement acquisition, plus warm-starting directly from campaign `ledger.jsonl`.
+    """
+
+    def __init__(
+        self,
+        space: Dict[str, Dict[str, Any]],
+        *,
+        direction: str = "minimize",
+        gamma: float = 0.25,
+        n_startup: int = 6,
+        seed: int = 20261205,
+    ):
+        if not isinstance(space, dict) or not space:
+            raise ValueError("TpeSurrogate requires a non-empty search space dict")
+        d = str(direction or "minimize").strip().lower()
+        if d not in ("minimize", "maximize"):
+            raise ValueError(f"direction must be 'minimize' or 'maximize', got {direction!r}")
+        self.space: Dict[str, Dict[str, Any]] = {}
+        for k, spec in space.items():
+            if not isinstance(spec, dict):
+                raise ValueError(f"space[{k!r}] must be a dict")
+            stype = str(spec.get("type") or "float").strip().lower()
+            if stype in ("float", "int"):
+                lo = _finite_float(spec.get("low"))
+                hi = _finite_float(spec.get("high"))
+                if lo is None or hi is None or hi <= lo:
+                    raise ValueError(f"space[{k!r}] requires finite low < high")
+                is_log = bool(spec.get("log", False))
+                if is_log and lo <= 0.0:
+                    raise ValueError(f"space[{k!r}] log scale requires low > 0")
+                self.space[str(k)] = {"type": stype, "low": lo, "high": hi, "log": is_log}
+            elif stype == "categorical":
+                choices = list(spec.get("choices") or [])
+                if not choices:
+                    raise ValueError(f"space[{k!r}] categorical requires non-empty choices")
+                self.space[str(k)] = {"type": "categorical", "choices": choices}
+            else:
+                raise ValueError(f"unsupported space type for {k!r}: {stype!r}")
+
+        self.direction = d
+        self.gamma = min(0.5, max(0.05, _safe_float(gamma, 0.25)))
+        self.n_startup = max(2, _safe_int(n_startup, 6))
+        self.seed = _safe_int(seed, 20261205)
+        self._rng = random.Random(self.seed)
+        self.trials: List[Dict[str, Any]] = []
+
+    def _to_unit(self, spec: Dict[str, Any], val: Any) -> float:
+        lo, hi = float(spec["low"]), float(spec["high"])
+        fv = float(val)
+        if spec.get("log"):
+            l_lo, l_hi = math.log(lo), math.log(hi)
+            u = (math.log(max(lo, min(hi, fv))) - l_lo) / max(1e-12, l_hi - l_lo)
+        else:
+            u = (fv - lo) / max(1e-12, hi - lo)
+        return min(1.0, max(0.0, u))
+
+    def _from_unit(self, spec: Dict[str, Any], u: float) -> Any:
+        u_c = min(1.0, max(0.0, float(u)))
+        lo, hi = float(spec["low"]), float(spec["high"])
+        if spec.get("log"):
+            val = math.exp(math.log(lo) + u_c * (math.log(hi) - math.log(lo)))
+        else:
+            val = lo + u_c * (hi - lo)
+        if spec["type"] == "int":
+            return int(max(int(round(lo)), min(int(round(hi)), int(round(val)))))
+        return float(val)
+
+    def _sample_prior(self) -> Dict[str, Any]:
+        """Sample startup configurations with stratified coverage to avoid blind corners."""
+        idx = len(self.trials)
+        n_s = max(1, self.n_startup)
+        cand: Dict[str, Any] = {}
+        for dim_i, (k, spec) in enumerate(self.space.items()):
+            if spec["type"] == "categorical":
+                choices = spec["choices"]
+                if idx < n_s:
+                    cand[k] = choices[(idx + dim_i) % len(choices)]
+                else:
+                    cand[k] = self._rng.choice(choices)
+            else:
+                if idx < n_s:
+                    # Stratified bin jitter per dimension using coprime stride for quasi-Latin coverage
+                    slot = (idx * (2 * dim_i + 1) + dim_i) % n_s
+                    u = (float(slot) + self._rng.random()) / float(n_s)
+                else:
+                    u = self._rng.random()
+                cand[k] = self._from_unit(spec, u)
+        return cand
+
+    def observe(self, params: Dict[str, Any], score: float) -> Dict[str, Any]:
+        """Record an observed `(params, score)` evaluation."""
+        fscore = _finite_float(score)
+        if fscore is None:
+            raise ValueError(f"TpeSurrogate.observe requires finite score, got {score!r}")
+        clean: Dict[str, Any] = {}
+        for k, spec in self.space.items():
+            if k not in params:
+                continue
+            v = params[k]
+            if spec["type"] == "categorical":
+                if v in spec["choices"]:
+                    clean[k] = v
+            else:
+                fv = _finite_float(v)
+                if fv is not None:
+                    clean[k] = int(round(fv)) if spec["type"] == "int" else fv
+        rec = {"params": clean, "score": fscore}
+        self.trials.append(rec)
+        return rec
+
+    def warm_start_from_ledger(
+        self,
+        ledger_path: Path,
+        *,
+        param_key: str = "params",
+        score_key: str = "score",
+    ) -> int:
+        """Warm-start surrogate observations from an existing campaign `ledger.jsonl`."""
+        p = Path(ledger_path)
+        if not p.is_file():
+            return 0
+        loaded = 0
+        for ln in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            try:
+                row = json.loads(s)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            prms = row.get(param_key)
+            sc = _finite_float(row.get(score_key))
+            if isinstance(prms, dict) and sc is not None:
+                if any(k in prms for k in self.space):
+                    self.observe(prms, sc)
+                    loaded += 1
+        return loaded
+
+    @staticmethod
+    def _kde_bandwidth(vals: Sequence[float]) -> float:
+        n = len(vals)
+        if n <= 1:
+            return 0.25
+        sd = statistics.stdev(vals)
+        scott = 1.06 * sd * (float(n) ** -0.2)
+        # Bergstra/Optuna floor prevents mode collapse when early good points cluster tightly
+        floor_h = max(0.06, 0.35 / math.sqrt(float(n)))
+        return min(0.45, max(floor_h, scott))
+
+    @staticmethod
+    def _kde_log_density(x: float, samples: Sequence[float], bw: float) -> float:
+        n = len(samples)
+        if n == 0:
+            return 0.0
+        inv_2h2 = 0.5 / (bw * bw)
+        norm = 1.0 / (bw * math.sqrt(2.0 * math.pi))
+        # Bergstra et al. prior_weight=1.0 mixed with observed kernels (uniform density 1.0 on [0, 1])
+        prior_w = 1.0 / float(n + 1)
+        obs_dens = sum(norm * math.exp(-((x - s) ** 2) * inv_2h2) for s in samples) / float(n)
+        dens = prior_w * 1.0 + (1.0 - prior_w) * obs_dens
+        return math.log(max(1e-300, dens))
+
+    def suggest(self, n_candidates: int = 24) -> Dict[str, Any]:
+        """Suggest next parameter dict maximizing TPE Expected Improvement `log(l(x) / g(x))`."""
+        if len(self.trials) < self.n_startup:
+            return self._sample_prior()
+
+        ordered = sorted(
+            self.trials,
+            key=lambda r: float(r["score"]) if self.direction == "minimize" else -float(r["score"]),
+        )
+        n_good = max(2, min(len(ordered) - 1, int(math.ceil(self.gamma * len(ordered)))))
+        good_trials = ordered[:n_good]
+        bad_trials = ordered[n_good:]
+
+        # Precompute per-dimension KDE parameters for good (l) and bad (g) sets
+        dim_models: Dict[str, Dict[str, Any]] = {}
+        for k, spec in self.space.items():
+            if spec["type"] == "categorical":
+                choices = spec["choices"]
+                k_c = len(choices)
+                g_cnt = {c: 1.0 for c in choices}
+                b_cnt = {c: 1.0 for c in choices}
+                for t in good_trials:
+                    if k in t["params"] and t["params"][k] in g_cnt:
+                        g_cnt[t["params"][k]] += 1.0
+                for t in bad_trials:
+                    if k in t["params"] and t["params"][k] in b_cnt:
+                        b_cnt[t["params"][k]] += 1.0
+                g_tot = sum(g_cnt.values())
+                b_tot = sum(b_cnt.values())
+                dim_models[k] = {
+                    "type": "categorical",
+                    "choices": choices,
+                    "p_l": {c: g_cnt[c] / g_tot for c in choices},
+                    "p_g": {c: b_cnt[c] / b_tot for c in choices},
+                    "k_c": k_c,
+                }
+            else:
+                l_vals = [self._to_unit(spec, t["params"][k]) for t in good_trials if k in t["params"]]
+                g_vals = [self._to_unit(spec, t["params"][k]) for t in bad_trials if k in t["params"]]
+                dim_models[k] = {
+                    "type": "numeric",
+                    "spec": spec,
+                    "l_vals": l_vals,
+                    "g_vals": g_vals,
+                    "bw_l": self._kde_bandwidth(l_vals),
+                    "bw_g": self._kde_bandwidth(g_vals),
+                }
+
+        best_cand: Optional[Dict[str, Any]] = None
+        best_ei = float("-inf")
+        n_draw = max(4, int(n_candidates))
+        for draw_idx in range(n_draw):
+            cand: Dict[str, Any] = {}
+            log_ei = 0.0
+            explore_prior = (draw_idx % 6 == 0)
+            for k, dm in dim_models.items():
+                if dm["type"] == "categorical":
+                    choices = dm["choices"]
+                    if explore_prior:
+                        val = self._rng.choice(choices)
+                    else:
+                        r = self._rng.random()
+                        acc = 0.0
+                        val = choices[-1]
+                        for c in choices:
+                            acc += dm["p_l"][c]
+                            if r <= acc:
+                                val = c
+                                break
+                    cand[k] = val
+                    log_ei += math.log(max(1e-12, dm["p_l"][val])) - math.log(max(1e-12, dm["p_g"][val]))
+                else:
+                    l_vals = dm["l_vals"]
+                    if explore_prior or not l_vals:
+                        u = self._rng.random()
+                    else:
+                        center = self._rng.choice(l_vals)
+                        u = min(1.0, max(0.0, self._rng.gauss(center, dm["bw_l"])))
+                    cand[k] = self._from_unit(dm["spec"], u)
+                    u_eval = self._to_unit(dm["spec"], cand[k])
+                    log_l = self._kde_log_density(u_eval, l_vals, dm["bw_l"])
+                    log_g = self._kde_log_density(u_eval, dm["g_vals"], dm["bw_g"])
+                    log_ei += log_l - log_g
+            if log_ei > best_ei:
+                best_ei = log_ei
+                best_cand = cand
+        return best_cand if best_cand is not None else self._sample_prior()
+
+    def best(self) -> Optional[Dict[str, Any]]:
+        if not self.trials:
+            return None
+        b = min(self.trials, key=lambda r: float(r["score"]) if self.direction == "minimize" else -float(r["score"]))
+        return {"params": dict(b["params"]), "score": b["score"]}
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "schema": "nnharness.tpe_surrogate/v1",
+            "space": {k: dict(v) for k, v in self.space.items()},
+            "direction": self.direction,
+            "gamma": self.gamma,
+            "n_startup": self.n_startup,
+            "seed": self.seed,
+            "trials": [{"params": dict(t["params"]), "score": t["score"]} for t in self.trials],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "TpeSurrogate":
+        if not isinstance(data, dict):
+            raise ValueError("TpeSurrogate.from_dict expects a dict")
+        obj = cls(
+            space=data.get("space") or {},
+            direction=str(data.get("direction") or "minimize"),
+            gamma=_safe_float(data.get("gamma"), 0.25),
+            n_startup=_safe_int(data.get("n_startup"), 6),
+            seed=_safe_int(data.get("seed"), 20261205),
+        )
+        for t in data.get("trials") or []:
+            if isinstance(t, dict) and isinstance(t.get("params"), dict) and _finite_float(t.get("score")) is not None:
+                obj.observe(t["params"], float(t["score"]))
+        return obj

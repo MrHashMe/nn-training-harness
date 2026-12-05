@@ -1,7 +1,8 @@
 # Release & PyPI Trusted Publishing workflow for nn-training-harness.
-# Builds sdist + wheel + standalone release bundle, smoke-tests the built wheel CLI,
-# publishes a GitHub Release on `v*` tags, and optionally publishes to PyPI via OIDC
-# Trusted Publishing when repository variable `ENABLE_PYPI_PUBLISH == 'true'`.
+# Builds hash-pinned sdist + wheel + reproducible release bundle + CycloneDX 1.5 SBOM,
+# runs full pre-release security/mutation/red-team/wheel-smoke gates, attests SLSA provenance
+# over all dist & bundle artifacts, publishes a GitHub Release on `v*` tags, and optionally
+# publishes to PyPI via OIDC Trusted Publishing when `ENABLE_PYPI_PUBLISH == 'true'`.
 name: release
 
 on:
@@ -20,9 +21,9 @@ permissions:
 
 jobs:
   build-and-verify:
-    name: Build wheel, sdist & release bundle
+    name: Build wheel, sdist, SBOM & release bundle
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     permissions:
       contents: read
       id-token: write
@@ -51,52 +52,133 @@ jobs:
           print(f"Release version verified: v{VERSION}")
           PY
 
-      - name: Run Python 3.8 AST & guard golden master pre-release gate
+      - name: Run full pre-release static, integrity, advisory, mutation & red-team gates
         run: |
           python3 -c "
           import ast, pathlib
-          roots = ['src', '.claude/hooks', '.claude/skills/nn-training/scripts', 'tools', 'recipes/harbor', 'recipes/gepa']
-          files = [pathlib.Path('install.py')]
+          roots = [
+              'src',
+              '.claude/hooks',
+              '.claude/skills/nn-training/scripts',
+              'tools',
+              'recipes/autokernel',
+              'recipes/autoresearch',
+              'recipes/cluster',
+              'recipes/flora-floodgates',
+              'recipes/gepa',
+              'recipes/harbor',
+              'recipes/pretrain',
+              'recipes/rlvr',
+              'recipes/tabular-ts',
+          ]
+          files = [pathlib.Path('install.py'), pathlib.Path('benchmarks/demo_cpu.py'), pathlib.Path('benchmarks/compare_protocol.py')]
           for r in roots:
-              files.extend(pathlib.Path(r).rglob('*.py'))
-          for f in sorted(set(p for p in files if p.is_file())):
+              rp = pathlib.Path(r)
+              if rp.is_dir():
+                  for p in rp.rglob('*.py'):
+                      if '_kit_data' in p.parts:
+                          continue
+                      files.append(p)
+          uniq = sorted(set(p for p in files if p.is_file()))
+          for f in uniq:
               ast.parse(f.read_text(encoding='utf-8'), filename=str(f), feature_version=(3, 8))
-          print(f'Py 3.8 AST OK: {len(files)} files')
+          print(f'Py 3.8 AST OK: {len(uniq)} files')
           "
+          python3 tools/sync_kit_data.py --check
+          python3 tools/update_advisories.py --check
           python3 tools/guard_golden.py --verify
+          python3 tools/mutation_gate.py --json
+          python3 tools/redteam_stress_suite.py --tier fast
 
-      - name: Build sdist and wheel
+      - name: Build sdist and wheel (hash-pinned toolchain)
         run: |
-          python3 -m pip install --disable-pip-version-check build==1.2.2.post1
-          python3 -m build --outdir dist
+          python3 -m pip install --disable-pip-version-check --require-hashes -r requirements-build.txt
+          python3 -m build --no-isolation --outdir dist
 
-      - name: Smoke-test built wheel CLI in isolated venv
+      - name: Smoke-test built wheel CLI in isolated venv (>= 10 commands)
         shell: bash
+        env:
+          WHEEL_SMOKE_DIR: ${{ runner.temp }}/wheel-smoke
         run: |
-          python3 -m venv /tmp/wheel-smoke
-          /tmp/wheel-smoke/bin/pip install --no-deps dist/*.whl
-          /tmp/wheel-smoke/bin/nn --version
-          if [ -x /tmp/wheel-smoke/bin/nnharness ]; then
-            /tmp/wheel-smoke/bin/nnharness --version
+          rm -rf "$WHEEL_SMOKE_DIR"
+          python3 -m venv "$WHEEL_SMOKE_DIR"
+          "$WHEEL_SMOKE_DIR/bin/pip" install --no-deps dist/*.whl
+          PROJ="$WHEEL_SMOKE_DIR/proj"
+          "$WHEEL_SMOKE_DIR/bin/nn" --version
+          "$WHEEL_SMOKE_DIR/bin/nn" --help
+          "$WHEEL_SMOKE_DIR/bin/nn" init --template ml --target "$PROJ"
+          "$WHEEL_SMOKE_DIR/bin/nn" install --target "$PROJ" --python-cmd "$WHEEL_SMOKE_DIR/bin/python"
+          "$WHEEL_SMOKE_DIR/bin/nn" status --root "$PROJ"
+          "$WHEEL_SMOKE_DIR/bin/nn" freeze --root "$PROJ" --note "release wheel smoke"
+          "$WHEEL_SMOKE_DIR/bin/nn" doctor --root "$PROJ"
+          "$WHEEL_SMOKE_DIR/bin/nn" alerts --root "$PROJ" --json
+          "$WHEEL_SMOKE_DIR/bin/nn" audit-stack --root "$PROJ" --tier dev-fast --json
+          "$WHEEL_SMOKE_DIR/bin/nn" mfu --params 7e9 --tok-s 200000 --gpu H100_SXM5 --json
+          "$WHEEL_SMOKE_DIR/bin/nn" closure --root "$PROJ" --tier dev-fast --json
+          "$WHEEL_SMOKE_DIR/bin/nn" ui --root "$PROJ" --export "$WHEEL_SMOKE_DIR/ui.html"
+          test -f "$WHEEL_SMOKE_DIR/ui.html"
+          "$WHEEL_SMOKE_DIR/bin/nn" demo --json > /dev/null
+          if [ -x "$WHEEL_SMOKE_DIR/bin/nnharness" ]; then
+            "$WHEEL_SMOKE_DIR/bin/nnharness" --version
           else
-            /tmp/wheel-smoke/bin/python -m nnharness.cli --version
+            "$WHEEL_SMOKE_DIR/bin/python" -m nnharness.cli --version
           fi
-          /tmp/wheel-smoke/bin/nn --help
-          /tmp/wheel-smoke/bin/nn alerts --json
 
-      - name: Build standalone release bundle tarball + SHA256SUMS
+      - name: Build standalone release bundle, CycloneDX 1.5 SBOM & SHA256SUMS
         run: |
           python3 tools/release_bundle.py --out-dir dist-bundle
+          python3 - <<'PY'
+          import hashlib, json, sys, time, uuid
+          from pathlib import Path
+          sys.path.insert(0, "src")
+          from nnharness.version import VERSION
+          dist_dir = Path("dist")
+          bundle_dir = Path("dist-bundle")
+          bundle_dir.mkdir(parents=True, exist_ok=True)
+          artifacts = sorted(list(dist_dir.glob("*")) + [p for p in bundle_dir.glob("*") if p.is_file() and not p.name.endswith(".sbom.cdx.json")])
+          components = []
+          for fp in artifacts:
+              if not fp.is_file():
+                  continue
+              sha = hashlib.sha256(fp.read_bytes()).hexdigest()
+              components.append({
+                  "type": "file",
+                  "name": fp.name,
+                  "version": VERSION,
+                  "hashes": [{"alg": "SHA-256", "content": sha}],
+              })
+          sbom = {
+              "bomFormat": "CycloneDX",
+              "specVersion": "1.5",
+              "serialNumber": f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, f'https://github.com/MrHashMe/nn-training-harness/releases/tag/v{VERSION}')}",
+              "version": 1,
+              "metadata": {
+                  "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                  "tools": [{"vendor": "nn-training-harness", "name": "stdlib-sbom-gen", "version": VERSION}],
+                  "component": {
+                      "type": "library",
+                      "name": "nnharness",
+                      "version": VERSION,
+                      "purl": f"pkg:pypi/nnharness@{VERSION}",
+                      "licenses": [{"license": {"id": "MIT"}}],
+                  },
+              },
+              "components": components,
+              "dependencies": [{"ref": f"pkg:pypi/nnharness@{VERSION}", "dependsOn": []}],
+          }
+          sbom_path = bundle_dir / f"nnharness-{VERSION}.sbom.cdx.json"
+          sbom_path.write_text(json.dumps(sbom, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          print(f"Generated CycloneDX 1.5 SBOM: {sbom_path} ({len(components)} artifact entries)")
+          PY
           (cd dist && sha256sum *.whl *.tar.gz > ../dist-bundle/SHA256SUMS.wheel)
 
-      - name: Attest build provenance (SLSA / Sigstore)
+      - name: Attest build provenance (SLSA / Sigstore over dist & bundle incl. SHA256SUMS & SBOM)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-path: |
             dist/*
-            dist-bundle/*.tar.gz
-            dist-bundle/*.zip
+            dist-bundle/*
 
       - name: Upload wheel/sdist artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
@@ -104,7 +186,7 @@ jobs:
           name: release-dist
           path: dist/
 
-      - name: Upload standalone bundle artifacts
+      - name: Upload standalone bundle & SBOM artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: release-bundle
@@ -127,7 +209,7 @@ jobs:
         with:
           name: release-bundle
           path: dist-bundle
-      - name: Create or update GitHub Release with wheel, sdist & bundle
+      - name: Create or update GitHub Release with wheel, sdist, bundle & SBOM
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ github.ref_name }}

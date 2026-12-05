@@ -1,6 +1,6 @@
 # CI workflow for nn-training-harness (Python 3.8+, stdlib only, no network/accounts/GPU required).
-# Includes concurrency cancellation, static 3.8 AST & doc gates, per-suite timeouts, guard golden master
-# & latency reporting, saved JSON results, and nightly Python 3.10/3.12 + mutation testing gate.
+# Includes concurrency cancellation, full 9-recipe Python 3.8 AST & red-team gates, parallel test
+# execution (-j 4), guard golden master & latency reporting, saved JSON results, and mutation gate.
 name: tests
 
 on:
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   static-gates:
-    name: Static gates (Py 3.8 AST, Guard Golden Master, Replay, Mutation)
+    name: Static gates (Py 3.8 AST, Guard Golden Master, Red-Team, Replay, Mutation)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -27,17 +27,43 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.11"
-      - name: Python 3.8 AST compatibility check (all core scripts & v3-v7 packs)
+      - name: Python 3.8 AST compatibility check (all core scripts & all 9 recipe packs)
         run: |
           python -c "
           import ast, pathlib
-          roots = ['src', '.claude/hooks', '.claude/skills/nn-training/scripts', 'tools', 'recipes/harbor', 'recipes/cluster']
-          files = [pathlib.Path('install.py'), pathlib.Path('benchmarks/run_v3_gpu_bench.py'), pathlib.Path('benchmarks/run_live_pilot.py'), pathlib.Path('benchmarks/demo_cpu.py'), pathlib.Path('recipes/gepa/export_traces.py')]
+          roots = [
+              'src',
+              '.claude/hooks',
+              '.claude/skills/nn-training/scripts',
+              'tools',
+              'recipes/autokernel',
+              'recipes/autoresearch',
+              'recipes/cluster',
+              'recipes/flora-floodgates',
+              'recipes/gepa',
+              'recipes/harbor',
+              'recipes/pretrain',
+              'recipes/rlvr',
+              'recipes/tabular-ts',
+          ]
+          files = [
+              pathlib.Path('install.py'),
+              pathlib.Path('benchmarks/run_v3_gpu_bench.py'),
+              pathlib.Path('benchmarks/run_live_pilot.py'),
+              pathlib.Path('benchmarks/demo_cpu.py'),
+              pathlib.Path('benchmarks/compare_protocol.py'),
+          ]
           for r in roots:
-              files.extend(pathlib.Path(r).rglob('*.py'))
-          for f in sorted(set(p for p in files if p.is_file())):
+              rp = pathlib.Path(r)
+              if rp.is_dir():
+                  for p in rp.rglob('*.py'):
+                      if '_kit_data' in p.parts:
+                          continue
+                      files.append(p)
+          uniq = sorted(set(p for p in files if p.is_file()))
+          for f in uniq:
               ast.parse(f.read_text(encoding='utf-8'), filename=str(f), feature_version=(3, 8))
-          print(f'Py 3.8 AST OK: {len(files)} files')
+          print(f'Py 3.8 AST OK: {len(uniq)} files')
           "
       - name: Verify vendored wheel _kit_data mirror is in sync
         run: python tools/sync_kit_data.py --check
@@ -79,25 +105,29 @@ jobs:
               assert (td_p / 'ui.html').is_file()
               print('Standalone wheel-layout cold-start smoke PASS')
           "
-      - name: Guard golden master & latency budget (275 cases)
+      - name: Guard golden master & latency budget (298 cases)
         run: python tools/guard_golden.py --verify
+      - name: Continuous red-team & security SLO suite (fast tier)
+        run: python tools/redteam_stress_suite.py --tier fast
       - name: Protection benchmark (15 scenarios)
         run: python benchmarks/protection_bench.py
       - name: ComputeWise pkg-halving offline CPU replay & SafeHalving Top-K verification
         run: python tools/replay_scheduler.py --verify-safe-halving
       - name: Reliability & stateful recovery drills
         run: python tools/reliability_drills.py
-      - name: Mutation testing gate (13 mutants)
+      - name: Mutation testing gate (24 mutants)
         run: python tools/mutation_gate.py
       - name: Prepare fixture for verify-ml-pr composite action self-test
         id: prep_verify
+        env:
+          ACTION_SELFTEST_DIR: ${{ runner.temp }}/nn-action-selftest
         run: |
           python -c "
           import json, os, pathlib, shutil, subprocess, sys
           sys.path.insert(0, 'src')
           from nnharness.integrity import freeze_state, verify_trajectory
           from nnharness.signing import DEFAULT_NAMESPACE, generate_keypair, sign_file
-          p = pathlib.Path('/tmp/nn-action-selftest')
+          p = pathlib.Path(os.environ['ACTION_SELFTEST_DIR'])
           if p.exists():
               shutil.rmtree(p)
           (p / '.claude').mkdir(parents=True, exist_ok=True)
@@ -137,10 +167,10 @@ jobs:
       - name: Self-test verify-ml-pr composite action
         uses: ./.github/actions/verify-ml-pr
         with:
-          root: /tmp/nn-action-selftest
+          root: ${{ runner.temp }}/nn-action-selftest
           allowed-signers-content: ${{ steps.prep_verify.outputs.allowed_signers }}
           signer-identity: ci@nnharness
-          signature-file: /tmp/nn-action-selftest/attestation.json.sig
+          signature-file: ${{ runner.temp }}/nn-action-selftest/attestation.json.sig
           fail-on-tamper: "true"
 
   tests:
@@ -165,15 +195,14 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - if: runner.os == 'macOS' && matrix.python != 'system'
-        name: tmux for macOS job
-        run: HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install tmux || true
       - if: runner.os == 'macOS'
         name: macOS Seatbelt (.sb) live sandbox-exec smoke test
         shell: bash
+        env:
+          MATRIX_PYTHON: ${{ matrix.python }}
         run: |
           py=python
-          if [ "${{ matrix.python }}" = system ]; then py=/usr/bin/python3; fi
+          if [ "$MATRIX_PYTHON" = "system" ]; then py=/usr/bin/python3; fi
           "$py" -c "
           import pathlib, subprocess, sys, tempfile
           sys.path.insert(0, 'src')
@@ -191,15 +220,17 @@ jobs:
               assert blocked.returncode != 0, 'Seatbelt failed to block sealed file read!'
               print('macOS Seatbelt live smoke PASS')
           "
-      - name: Run full test runner (27 suites incl. v3-v7 tier6-tier18)
+      - name: Run full test runner in parallel (-j 4)
         shell: bash
+        env:
+          MATRIX_PYTHON: ${{ matrix.python }}
         run: |
           py=python
-          if [ "${{ matrix.python }}" = system ]; then py=/usr/bin/python3; fi
+          if [ "$MATRIX_PYTHON" = "system" ]; then py=/usr/bin/python3; fi
           git config --global user.name test
           git config --global user.email test@localhost
           "$py" --version
-          "$py" tests/run.py --tier full --python "$py" --json-out test-results.json
+          "$py" tests/run.py --tier full -j 4 --python "$py" --json-out test-results.json
       - name: Upload test summary artifact
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2

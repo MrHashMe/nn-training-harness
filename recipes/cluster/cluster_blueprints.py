@@ -23,6 +23,7 @@ import math
 import os
 import posixpath
 import re
+import shlex
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,13 +35,21 @@ APPTAINER_VERSION = "1.6.0"
 MIN_NVIDIA_TOOLKIT_VERSION = "1.20.2"
 
 _NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_COHORT_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$")
+_GPU_TYPE_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$")
 _IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,255}$")
 _TOPOLOGY_KEY_RE = re.compile(r"^[A-Za-z0-9._/-]{1,128}$")
+_RUNLOG_DIR_RE = re.compile(r"^/[A-Za-z0-9._/-]{1,255}$")
+_CONTAINER_PATH_RE = re.compile(r"^/[A-Za-z0-9._/-]{1,255}$")
+_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 _SENSITIVE_MOUNT_PREFIXES = frozenset({
     "/etc", "/proc", "/sys", "/dev", "/root", "/var/run", "/run",
     "/private/etc", "/private/var/run", "/private/var/db",
 })
-_SENSITIVE_MOUNT_SEGMENTS = frozenset({".ssh", ".aws", ".gnupg", ".kube", "docker.sock", ".env"})
+_SENSITIVE_MOUNT_SEGMENTS = frozenset({
+    ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".git-credentials",
+    ".netrc", ".pypirc", ".npmrc", "docker.sock", ".env",
+})
 _FORBIDDEN_CAPS = frozenset({"ALL", "SYS_ADMIN", "NET_ADMIN", "SYS_PTRACE", "DAC_OVERRIDE", "SYS_MODULE"})
 _FORBIDDEN_IAC_ENGINES = frozenset({"terraform", "hashicorp-terraform", "tf"})
 
@@ -93,8 +102,10 @@ def _has_control_chars(val: Any) -> bool:
 
 
 def _parse_ver(raw: str) -> Tuple[int, ...]:
-    nums = re.findall(r"\d+", str(raw or ""))
-    return tuple(int(x) for x in nums[:3]) if nums else ()
+    s = str(raw or "").strip()
+    if not _SEMVER_RE.fullmatch(s):
+        return ()
+    return tuple(int(x) for x in s.split("."))
 
 
 def _check_sensitive_host_mount(host_path: str) -> Optional[str]:
@@ -113,6 +124,8 @@ def _check_sensitive_host_mount(host_path: str) -> Optional[str]:
         exp_posix = expanded.replace("\\", "/")
         if exp_posix.startswith("/"):
             candidates.append(posixpath.normpath(exp_posix))
+        candidates.append(str(Path(expanded).resolve()))
+        candidates.append(os.path.realpath(expanded))
     except OSError:
         pass
     for cand in candidates:
@@ -128,16 +141,28 @@ def _check_sensitive_host_mount(host_path: str) -> Optional[str]:
         ):
             return f"refusing sensitive host mount {raw!r}"
         parts = [seg.lower() for seg in norm.split("/") if seg]
-        for seg in parts:
-            if seg in _SENSITIVE_MOUNT_SEGMENTS or seg.startswith(".env.") or seg.endswith(".env"):
+        for idx, seg in enumerate(parts):
+            if (
+                seg in _SENSITIVE_MOUNT_SEGMENTS
+                or seg.startswith(".env.")
+                or seg.endswith(".env")
+                or "_ed25519" in seg
+                or "signing_key" in seg
+            ):
                 return f"refusing sensitive host mount {raw!r} (blocked segment {seg!r})"
+            if seg == ".config" and idx + 1 < len(parts) and parts[idx + 1] == "gh":
+                return f"refusing sensitive host mount {raw!r} (blocked segment '.config/gh')"
     return None
 
 
 def validate_cluster_spec(spec: ClusterBlueprintSpec) -> List[str]:
     """Validate a ClusterBlueprintSpec and return a list of errors (empty means safe & valid)."""
     errs: List[str] = []
-    for fld in ("name", "namespace", "queue_name", "cohort", "image", "gpu_type", "topology_key", "runlog_dir", "iac_engine"):
+    for fld in (
+        "name", "namespace", "queue_name", "cohort", "image", "gpu_type",
+        "topology_key", "runlog_dir", "iac_engine", "opentofu_version",
+        "nvidia_container_toolkit_version",
+    ):
         if _has_control_chars(getattr(spec, fld, "")):
             errs.append(f"field {fld!r} must not contain newlines or NUL bytes")
 
@@ -147,6 +172,10 @@ def validate_cluster_spec(spec: ClusterBlueprintSpec) -> List[str]:
         errs.append(f"invalid Kubernetes namespace {spec.namespace!r}")
     if not _NAME_RE.fullmatch(str(spec.queue_name or "")):
         errs.append(f"invalid Kueue queue_name {spec.queue_name!r}")
+    if not _COHORT_RE.fullmatch(str(spec.cohort or "")):
+        errs.append(f"invalid Kueue cohort {spec.cohort!r}")
+    if not _GPU_TYPE_RE.fullmatch(str(spec.gpu_type or "")):
+        errs.append(f"invalid gpu_type {spec.gpu_type!r}")
     if not _IMAGE_RE.fullmatch(str(spec.image or "")):
         errs.append(f"invalid container image {spec.image!r}")
     if not _TOPOLOGY_KEY_RE.fullmatch(str(spec.topology_key or "")):
@@ -158,27 +187,35 @@ def validate_cluster_spec(spec: ClusterBlueprintSpec) -> List[str]:
     elif engine_lo != "opentofu":
         errs.append(f"unsupported iac_engine {spec.iac_engine!r} (expected 'opentofu')")
 
-    if _parse_ver(spec.opentofu_version) < _parse_ver(OPENTOFU_VERSION):
-        errs.append(f"opentofu_version must be >= {OPENTOFU_VERSION} (got {spec.opentofu_version!r})")
+    tofu_ver = str(spec.opentofu_version or "")
+    if not _SEMVER_RE.fullmatch(tofu_ver) or _parse_ver(tofu_ver) < _parse_ver(OPENTOFU_VERSION):
+        errs.append(f"opentofu_version must be strict X.Y.Z >= {OPENTOFU_VERSION} (got {spec.opentofu_version!r})")
     if not spec.state_encryption:
         errs.append("OpenTofu native client-side state_encryption must be enabled (fail-closed)")
-    if _parse_ver(spec.nvidia_container_toolkit_version) < _parse_ver(MIN_NVIDIA_TOOLKIT_VERSION):
+    nv_ver = str(spec.nvidia_container_toolkit_version or "")
+    if not _SEMVER_RE.fullmatch(nv_ver) or _parse_ver(nv_ver) < _parse_ver(MIN_NVIDIA_TOOLKIT_VERSION):
         errs.append(
-            f"nvidia_container_toolkit_version must be >= {MIN_NVIDIA_TOOLKIT_VERSION} "
+            f"nvidia_container_toolkit_version must be strict X.Y.Z >= {MIN_NVIDIA_TOOLKIT_VERSION} "
             f"(got {spec.nvidia_container_toolkit_version!r})"
         )
 
-    if int(spec.nodes) < 1 or int(spec.gpus_per_node) < 1:
+    if isinstance(spec.nodes, bool) or isinstance(spec.gpus_per_node, bool) or int(spec.nodes) < 1 or int(spec.gpus_per_node) < 1:
         errs.append("nodes and gpus_per_node must be >= 1")
-    if int(spec.cpus_per_node) < 1 or int(spec.memory_gi_per_node) < 1:
+    if isinstance(spec.cpus_per_node, bool) or isinstance(spec.memory_gi_per_node, bool) or int(spec.cpus_per_node) < 1 or int(spec.memory_gi_per_node) < 1:
         errs.append("cpus_per_node and memory_gi_per_node must be >= 1")
     if not (isinstance(spec.spend_cap_usd, (int, float)) and not isinstance(spec.spend_cap_usd, bool)
             and math.isfinite(float(spec.spend_cap_usd)) and float(spec.spend_cap_usd) >= 0.0):
         errs.append(f"spend_cap_usd must be a non-negative finite number, got {spec.spend_cap_usd!r}")
 
     # Security hardening gates (fail-closed)
-    if spec.run_as_root or int(spec.run_as_user) == 0 or int(spec.run_as_group) == 0:
-        errs.append("refusing root container execution (run_as_root=True or uid/gid == 0)")
+    if (
+        spec.run_as_root
+        or isinstance(spec.run_as_user, bool)
+        or isinstance(spec.run_as_group, bool)
+        or int(spec.run_as_user) <= 0
+        or int(spec.run_as_group) <= 0
+    ):
+        errs.append("refusing root or non-positive uid/gid container execution (run_as_root=True or uid/gid <= 0)")
     if spec.privileged:
         errs.append("refusing privileged=True container configuration")
     if spec.allow_privilege_escalation:
@@ -194,16 +231,17 @@ def validate_cluster_spec(spec: ClusterBlueprintSpec) -> List[str]:
 
     if not spec.command or not all(isinstance(c, str) and c and not _has_control_chars(c) for c in spec.command):
         errs.append("command must be a non-empty list of safe single-line strings")
-    if not str(spec.runlog_dir or "").startswith("/") or ".." in Path(spec.runlog_dir).parts:
-        errs.append(f"runlog_dir must be a normalized absolute container path, got {spec.runlog_dir!r}")
+    runlog_s = str(spec.runlog_dir or "")
+    if not _RUNLOG_DIR_RE.fullmatch(runlog_s) or ".." in runlog_s.split("/"):
+        errs.append(f"runlog_dir must be a safe normalized absolute container path, got {spec.runlog_dir!r}")
 
     for m in spec.mounts:
         reason = _check_sensitive_host_mount(m.host_path)
         if reason:
             errs.append(reason)
         cp = str(m.container_path or "").strip()
-        if not cp.startswith("/") or ".." in Path(cp).parts or _has_control_chars(cp):
-            errs.append(f"mount container_path must be a normalized absolute path, got {cp!r}")
+        if not _CONTAINER_PATH_RE.fullmatch(cp) or cp == "/" or ".." in cp.split("/"):
+            errs.append(f"mount container_path must be a safe normalized absolute path, got {cp!r}")
     return errs
 
 
@@ -224,7 +262,7 @@ def render_kueue_blueprint(spec: ClusterBlueprintSpec) -> str:
     tas_ann = ""
     if spec.enable_tas:
         tas_ann = (
-            f'            kueue.x-k8s.io/podset-required-topology: "{spec.topology_key}"\n'
+            f"            kueue.x-k8s.io/podset-required-topology: {json.dumps(spec.topology_key)}\n"
             f'            kueue.x-k8s.io/tas-enabled: "true"\n'
         )
     preempt_within = "LowerPriority" if spec.enable_partial_preemption else "Never"
@@ -232,7 +270,7 @@ def render_kueue_blueprint(spec: ClusterBlueprintSpec) -> str:
 
     vol_mounts = [
         "                  - name: nn-runlog-vol",
-        f"                    mountPath: {spec.runlog_dir}",
+        f"                    mountPath: {json.dumps(spec.runlog_dir)}",
     ]
     vols = [
         "            - name: nn-runlog-vol",
@@ -242,13 +280,13 @@ def render_kueue_blueprint(spec: ClusterBlueprintSpec) -> str:
         vname = f"user-mount-{idx}"
         vol_mounts.extend([
             f"                  - name: {vname}",
-            f"                    mountPath: {m.container_path}",
+            f"                    mountPath: {json.dumps(m.container_path)}",
             f"                    readOnly: {'true' if m.read_only else 'false'}",
         ])
         vols.extend([
             f"            - name: {vname}",
             "              hostPath:",
-            f"                path: {m.host_path}",
+            f"                path: {json.dumps(m.host_path)}",
         ])
 
     return (
@@ -257,13 +295,13 @@ def render_kueue_blueprint(spec: ClusterBlueprintSpec) -> str:
         "apiVersion: kueue.x-k8s.io/v1beta1\n"
         "kind: ClusterQueue\n"
         "metadata:\n"
-        f"  name: {spec.queue_name}\n"
+        f"  name: {json.dumps(spec.queue_name)}\n"
         "  labels:\n"
         f'    kueue.x-k8s.io/version: "{KUEUE_VERSION}"\n'
         f'    nn-training-harness.io/spend-cap-usd: "{spec.spend_cap_usd:.2f}"\n'
         "spec:\n"
         "  namespaceSelector: {}\n"
-        f"  cohort: {spec.cohort}\n"
+        f"  cohort: {json.dumps(spec.cohort)}\n"
         "  preemption:\n"
         f"    reclaimWithinCohort: {reclaim_cohort}\n"
         f"    withinClusterQueue: {preempt_within}\n"
@@ -272,7 +310,7 @@ def render_kueue_blueprint(spec: ClusterBlueprintSpec) -> str:
         "  resourceGroups:\n"
         "    - coveredResources: [\"cpu\", \"memory\", \"nvidia.com/gpu\"]\n"
         "      flavors:\n"
-        f"        - name: {spec.gpu_type}-tas-flavor\n"
+        f"        - name: {json.dumps(f'{spec.gpu_type}-tas-flavor')}\n"
         "          resources:\n"
         "            - name: \"cpu\"\n"
         f'              nominalQuota: "{total_cpus}"\n'
@@ -284,27 +322,27 @@ def render_kueue_blueprint(spec: ClusterBlueprintSpec) -> str:
         "apiVersion: kueue.x-k8s.io/v1beta1\n"
         "kind: LocalQueue\n"
         "metadata:\n"
-        f"  name: {spec.queue_name}-local\n"
-        f"  namespace: {spec.namespace}\n"
+        f"  name: {json.dumps(f'{spec.queue_name}-local')}\n"
+        f"  namespace: {json.dumps(spec.namespace)}\n"
         "spec:\n"
-        f"  clusterQueue: {spec.queue_name}\n"
+        f"  clusterQueue: {json.dumps(spec.queue_name)}\n"
         "---\n"
         "apiVersion: trainer.kubeflow.org/v1alpha1\n"
         "kind: TrainJob\n"
         "metadata:\n"
-        f"  name: {spec.name}\n"
-        f"  namespace: {spec.namespace}\n"
+        f"  name: {json.dumps(spec.name)}\n"
+        f"  namespace: {json.dumps(spec.namespace)}\n"
         "  labels:\n"
-        f"    kueue.x-k8s.io/queue-name: {spec.queue_name}-local\n"
+        f"    kueue.x-k8s.io/queue-name: {json.dumps(f'{spec.queue_name}-local')}\n"
         "  annotations:\n"
-        f'    nvidia.com/container-toolkit-min-version: "{spec.nvidia_container_toolkit_version}"\n'
+        f"    nvidia.com/container-toolkit-min-version: {json.dumps(spec.nvidia_container_toolkit_version)}\n"
         f'    nn-training-harness.io/kueue-version: "{KUEUE_VERSION}"\n'
         f'    nn-training-harness.io/spend-cap-usd: "{spec.spend_cap_usd:.2f}"\n'
         "spec:\n"
         "  suspend: true\n"
         "  trainer:\n"
         f"    numNodes: {spec.nodes}\n"
-        f"    image: {spec.image}\n"
+        f"    image: {json.dumps(spec.image)}\n"
         f"    command: {cmd_yaml}\n"
         "    resourcesPerNode:\n"
         "      requests:\n"
@@ -343,9 +381,9 @@ def render_kueue_blueprint(spec: ClusterBlueprintSpec) -> str:
         "              - name: NN_SPEND_CAP_USD\n"
         f'                value: "{spec.spend_cap_usd:.2f}"\n'
         "              - name: EXP_RUN_DIR\n"
-        f'                value: "{spec.runlog_dir}/{spec.name}"\n'
+        f"                value: {json.dumps(f'{spec.runlog_dir}/{spec.name}')}\n"
         "              - name: NN_RUNLOG_DIR\n"
-        f'                value: "{spec.runlog_dir}"\n'
+        f"                value: {json.dumps(spec.runlog_dir)}\n"
         "              - name: PYTHONNOUSERSITE\n"
         '                value: "1"\n'
         "            volumeMounts:\n"
@@ -362,7 +400,7 @@ def render_opentofu_blueprint(spec: ClusterBlueprintSpec) -> str:
         f"# Generated by nn-training-harness recipes/cluster (OpenTofu {spec.opentofu_version}, MPL-2.0)\n"
         "# BUSL Terraform is explicitly refused; use MPL-2.0 OpenTofu with native client-side state encryption.\n\n"
         "terraform {\n"
-        f'  required_version = ">= {spec.opentofu_version}"\n\n'
+        f"  required_version = {json.dumps(f'>= {spec.opentofu_version}')}\n\n"
         "  encryption {\n"
         '    key_provider "pbkdf2" "state_key" {\n'
         "      passphrase = var.state_encryption_passphrase\n"
@@ -387,11 +425,11 @@ def render_opentofu_blueprint(spec: ClusterBlueprintSpec) -> str:
         "}\n\n"
         'variable "cluster_name" {\n'
         "  type    = string\n"
-        f'  default = "{spec.name}"\n'
+        f"  default = {json.dumps(spec.name)}\n"
         "}\n\n"
         'variable "gpu_type" {\n'
         "  type    = string\n"
-        f'  default = "{spec.gpu_type}"\n'
+        f"  default = {json.dumps(spec.gpu_type)}\n"
         "}\n\n"
         'variable "node_count" {\n'
         "  type    = number\n"
@@ -409,12 +447,12 @@ def render_opentofu_blueprint(spec: ClusterBlueprintSpec) -> str:
         "  nnharness_cluster_contract = {\n"
         '    iac_engine                       = "opentofu"\n'
         '    iac_license                      = "MPL-2.0"\n'
-        f'    opentofu_min_version             = "{spec.opentofu_version}"\n'
-        f'    kueue_version                    = "{KUEUE_VERSION}"\n'
-        f'    nvidia_container_toolkit_version = "{spec.nvidia_container_toolkit_version}"\n'
-        f'    topology_key                     = "{spec.topology_key}"\n'
+        f"    opentofu_min_version             = {json.dumps(spec.opentofu_version)}\n"
+        f"    kueue_version                    = {json.dumps(KUEUE_VERSION)}\n"
+        f"    nvidia_container_toolkit_version = {json.dumps(spec.nvidia_container_toolkit_version)}\n"
+        f"    topology_key                     = {json.dumps(spec.topology_key)}\n"
         f"    tas_enabled                      = {'true' if spec.enable_tas else 'false'}\n"
-        f'    nn_runlog_dir                    = "{spec.runlog_dir}"\n'
+        f"    nn_runlog_dir                    = {json.dumps(spec.runlog_dir)}\n"
         "    nn_spend_cap_usd                 = var.spend_cap_usd\n"
         "    state_encryption_enforced        = true\n"
         "    run_as_non_root                  = true\n"
@@ -430,13 +468,16 @@ def render_opentofu_blueprint(spec: ClusterBlueprintSpec) -> str:
 def render_apptainer_blueprint(spec: ClusterBlueprintSpec) -> str:
     """Emit validated Apptainer 1.6.0 (BSD-3) rootless HPC `.def` blueprint for air-gapped Slurm clusters."""
     _assert_valid(spec)
-    cmd_str = " ".join(json.dumps(c) if (" " in c or '"' in c) else c for c in spec.command)
+    cmd_str = " ".join(shlex.quote(c) for c in spec.command)
+    q_name = shlex.quote(spec.name)
+    q_runlog = shlex.quote(spec.runlog_dir)
+    q_exp_default = shlex.quote(f"{spec.runlog_dir}/{spec.name}")
     offline_env = "    export HF_HUB_OFFLINE=1\n    export TRANSFORMERS_OFFLINE=1\n" if spec.air_gapped else ""
     return (
         f"# Generated by nn-training-harness recipes/cluster (Apptainer {APPTAINER_VERSION}, BSD-3-Clause)\n"
         f"# Rootless air-gapped Slurm execution:\n"
-        f"#   apptainer build --fakeroot {spec.name}.sif {spec.name}.def\n"
-        f"#   apptainer exec --containall --no-home --cleanenv --nv {spec.name}.sif {cmd_str}\n"
+        f"#   apptainer build --fakeroot {q_name}.sif {q_name}.def\n"
+        f"#   apptainer exec --containall --no-home --cleanenv --nv {q_name}.sif {cmd_str}\n"
         "Bootstrap: docker\n"
         f"From: {spec.image}\n\n"
         "%labels\n"
@@ -451,13 +492,13 @@ def render_apptainer_blueprint(spec: ClusterBlueprintSpec) -> str:
         "    export PYTHONDONTWRITEBYTECODE=1\n"
         "    export PYTHONNOUSERSITE=1\n"
         f"    export NN_SPEND_CAP_USD={spec.spend_cap_usd:.2f}\n"
-        f"    export NN_RUNLOG_DIR={spec.runlog_dir}\n"
-        f'    export EXP_RUN_DIR="${{EXP_RUN_DIR:-{spec.runlog_dir}/{spec.name}}}"\n'
+        f"    export NN_RUNLOG_DIR={q_runlog}\n"
+        f"    export EXP_RUN_DIR=\"${{EXP_RUN_DIR:-{q_exp_default}}}\"\n"
         f"{offline_env}\n"
         "%post\n"
         "    set -eu\n"
-        f'    mkdir -p "{spec.runlog_dir}" /workspace\n'
-        f'    chmod 0755 "{spec.runlog_dir}" /workspace\n\n'
+        f"    mkdir -p {q_runlog} /workspace\n"
+        f"    chmod 0755 {q_runlog} /workspace\n\n"
         "%runscript\n"
         "    set -eu\n"
         '    mkdir -p "${EXP_RUN_DIR}"\n'
@@ -506,11 +547,14 @@ def generate_all_blueprints(spec: ClusterBlueprintSpec, out_dir: Optional[Path] 
 def _spec_from_args(a: argparse.Namespace) -> ClusterBlueprintSpec:
     mounts: List[ClusterMount] = []
     for mspec in getattr(a, "mount", None) or []:
-        parts = mspec.split(":")
-        if len(parts) < 2:
+        parts = mspec.rsplit(":", 2)
+        if len(parts) == 3 and parts[2].lower() in ("ro", "rw"):
+            mounts.append(ClusterMount(host_path=parts[0], container_path=parts[1], read_only=(parts[2].lower() == "ro")))
+        elif ":" in mspec:
+            host_p, cont_p = mspec.rsplit(":", 1)
+            mounts.append(ClusterMount(host_path=host_p, container_path=cont_p, read_only=True))
+        else:
             raise ValueError(f"invalid --mount {mspec!r} (expected HOST:CONTAINER[:ro|rw])")
-        ro = (parts[2].lower() != "rw") if len(parts) >= 3 else True
-        mounts.append(ClusterMount(host_path=parts[0], container_path=parts[1], read_only=ro))
     return ClusterBlueprintSpec(
         name=getattr(a, "name", "nn-gpu-job"),
         namespace=getattr(a, "namespace", "ml-training"),

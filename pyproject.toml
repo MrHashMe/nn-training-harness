@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "nnharness"
-version = "7.0.0"
+version = "8.0.0"
 description = "Integrity, experiment control, independent verification, and SOTA ML workflow harness for AI coding agents (pure Python 3.8+ stdlib)."
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.8"
 dependencies = []
 keywords = [
@@ -29,7 +30,6 @@ classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.8",
@@ -41,6 +41,14 @@ classifiers = [
     "Topic :: Scientific/Engineering",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Software Development :: Testing",
+]
+
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.6",
+    "mypy>=1.10",
+    "pytest>=8.0",
+    "coverage>=7.5",
 ]
 
 [project.urls]
@@ -65,16 +73,25 @@ exclude = ["nnharness._kit_data*"]
 
 [tool.setuptools.package-data]
 nnharness = [
-    "data/*.json",
+    "py.typed",
+    "data/*",
+    "data/**/*",
     "static/*",
+    "static/**/*",
     "_kit_data/*",
-    "_kit_data/benchmarks/*",
-    "_kit_data/tools/*",
+    "_kit_data/**/*",
     "_kit_data/.claude/*",
-    "_kit_data/.claude/hooks/*",
-    "_kit_data/.claude/agents/*",
-    "_kit_data/.claude/skills/nn-training/*",
-    "_kit_data/.claude/skills/nn-training/scripts/*",
-    "_kit_data/.claude/skills/nn-training/references/*",
-    "_kit_data/.claude/skills/nn-training/templates/*",
+    "_kit_data/.claude/**/*",
 ]
+
+[tool.ruff]
+target-version = "py38"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E9", "F", "I"]
+
+[tool.mypy]
+python_version = "3.8"
+warn_unused_ignores = true
+ignore_missing_imports = true

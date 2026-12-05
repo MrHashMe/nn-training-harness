@@ -1,0 +1,355 @@
+{
+  "schema": "nnharness.advisories/v1",
+  "snapshot_date": "2026-12-05",
+  "description": "Offline-first December 2026 ML training stack CVE, OSPO license cliff, split-license, and EOL advisory database for nn-training-harness.",
+  "cves": [
+    {
+      "id": "CVE-2026-53995",
+      "package": "mlflow",
+      "affected_ranges": [["<3.18.0"]],
+      "severity": "critical",
+      "title": "MLflow FileStore path traversal",
+      "summary": "MLflow versions prior to 3.18.0 are vulnerable to arbitrary file read/traversal via FileStore artifact paths.",
+      "fixed_in": "3.18.0",
+      "remediation": "Upgrade MLflow server and client to mlflow>=3.18.0 and restrict tracking server egress."
+    },
+    {
+      "id": "CVE-2026-142248",
+      "package": "mlflow",
+      "affected_ranges": [["<=3.18.0"]],
+      "requires_feature": "ai_gateway_enabled",
+      "severity": "critical",
+      "title": "MLflow AI Gateway / LiteLLM SSRF",
+      "summary": "MLflow <=3.18.0 with AI Gateway / LiteLLM proxy enabled is exposed to server-side request forgery (SSRF).",
+      "fixed_in": ">3.18.0 (or disable AI Gateway)",
+      "remediation": "Disable MLflow AI Gateway / LiteLLM routes or isolate behind an egress-filtered proxy."
+    },
+    {
+      "id": "CVE-2026-64849",
+      "package": "mlflow",
+      "affected_ranges": [["<=3.18.0"]],
+      "requires_feature": "webhooks_enabled",
+      "severity": "high",
+      "title": "MLflow webhooks SSRF",
+      "summary": "MLflow <=3.18.0 with webhooks enabled permits SSRF against internal/metadata addresses.",
+      "fixed_in": ">3.18.0 (or disable webhooks)",
+      "remediation": "Disable MLflow webhooks or enforce strict outbound allowlisting."
+    },
+    {
+      "id": "CVE-2026-2652",
+      "package": "mlflow",
+      "affected_ranges": [["<3.18.0"]],
+      "severity": "high",
+      "title": "MLflow authentication bypass",
+      "summary": "MLflow versions prior to 3.18.0 contain an authentication bypass vulnerability on tracking API endpoints.",
+      "fixed_in": "3.18.0",
+      "remediation": "Upgrade to mlflow>=3.18.0 and verify reverse-proxy authentication rules."
+    },
+    {
+      "id": "CVE-2026-57845",
+      "package": "datasets",
+      "affected_ranges": [["<=5.1.0"]],
+      "severity": "critical",
+      "title": "Hugging Face datasets pickle remote code execution",
+      "summary": "datasets <=5.1.0 allows arbitrary code execution via unsafe pickle deserialization when loading untrusted datasets.",
+      "fixed_in": ">5.1.0",
+      "remediation": "Upgrade to datasets>5.1.0 and enforce Parquet/Arrow-only loading with trust_remote_code=False."
+    },
+    {
+      "id": "ADV-LITELLM-1.107.0-STEALER",
+      "package": "litellm",
+      "affected_ranges": [["==1.107.0"]],
+      "severity": "critical",
+      "title": "Compromised litellm 1.107.0 credential stealer",
+      "summary": "litellm==1.107.0 was compromised in a supply-chain attack exfiltrating environment variables, API keys, and SSH credentials.",
+      "fixed_in": "!=1.107.0 (verified clean release)",
+      "remediation": "Immediately purge litellm==1.107.0, rotate all API keys/SSH keys/tokens, and pin a verified clean version with PEP 740 provenance."
+    },
+    {
+      "id": "GHSA-mwj6-rfh8-7qf4",
+      "package": "hydra-core",
+      "affected_ranges": [["<1.3.7"], [">=1.4.0.dev0", "<1.4.0.dev10"]],
+      "severity": "high",
+      "title": "Hydra instantiation blocklist bypass",
+      "summary": "hydra-core <1.3.7 (and 1.4.0.dev0..<1.4.0.dev10) allows bypassing _target_ instantiation blocklists via crafted configs.",
+      "fixed_in": "1.3.7 / 1.4.0.dev10",
+      "remediation": "Upgrade to hydra-core>=1.3.7 (or >=1.4.0.dev10) and validate config sources."
+    },
+    {
+      "id": "CVE-2026-24747",
+      "package": "torch",
+      "affected_ranges": [["<2.10.0"]],
+      "severity": "high",
+      "title": "PyTorch weights_only=True deserialization bypass",
+      "summary": "PyTorch <2.10.0 permits bypassing torch.load(..., weights_only=True) safety guards on crafted checkpoints.",
+      "fixed_in": "2.10.0",
+      "remediation": "Upgrade to torch>=2.10.0, prefer .safetensors, and run static `nn audit-ckpt` before loading checkpoints."
+    },
+    {
+      "id": "CVE-2025-32434",
+      "package": "torch",
+      "affected_ranges": [["<2.6.0"]],
+      "severity": "critical",
+      "title": "PyTorch torch.load remote code execution",
+      "summary": "PyTorch <2.6.0 suffers from critical RCE during checkpoint deserialization even under weights_only=True.",
+      "fixed_in": "2.6.0 (recommended >=2.10.0)",
+      "remediation": "Upgrade to torch>=2.10.0 and statically scan all legacy .pt/.pth/.ckpt files."
+    },
+    {
+      "id": "BUG-TORCH-2.14-DROPOUT",
+      "package": "torch",
+      "affected_ranges": [[">=2.14.0", "<=2.14.99"]],
+      "severity": "high",
+      "title": "PyTorch 2.14.x silent compiled dropout correctness bug",
+      "summary": "PyTorch 2.14.0..2.14.99 exhibits a silent dropout scaling/masking regression under torch.compile that invalidates training runs.",
+      "fixed_in": "<2.14.0 or >=2.15.0",
+      "remediation": "Pin torch<2.14.0 or upgrade to torch>=2.15.0 before trusting compiled training metrics."
+    },
+    {
+      "id": "ADV-AIOHTTP-2026",
+      "package": "aiohttp",
+      "affected_ranges": [["<3.14.5"]],
+      "severity": "high",
+      "title": "aiohttp request/header handling security advisory",
+      "summary": "aiohttp <3.14.5 has HTTP parser and header-handling vulnerabilities affecting async ML telemetry and hub clients.",
+      "fixed_in": "3.14.5",
+      "remediation": "Upgrade aiohttp to >=3.14.5."
+    }
+  ],
+  "license_rules": [
+    {
+      "id": "OSPO-AGPL-ALBUMENTATIONSX",
+      "subject": "albumentationsx",
+      "kind": "package",
+      "category": "agpl",
+      "license": "AGPL-3.0",
+      "affected_ranges": [[">=2.3.2"]],
+      "severity_commercial": "critical",
+      "severity_research": "info",
+      "recommendation": "kornia>=0.9.1 or nvidia-dali",
+      "summary": "albumentationsx >=2.3.2 moved to AGPL-3.0, creating a copyleft cliff for commercial/hosted ML pipelines."
+    },
+    {
+      "id": "OSPO-AGPL-DEEPCHECKS",
+      "subject": "deepchecks",
+      "kind": "package",
+      "category": "agpl",
+      "license": "AGPL-3.0",
+      "severity_commercial": "critical",
+      "severity_research": "info",
+      "recommendation": "pandera or evidently",
+      "summary": "deepchecks is licensed under AGPL-3.0; replace with Apache-2.0/MIT alternatives or obtain a commercial waiver."
+    },
+    {
+      "id": "OSPO-AGPL-GRAFANA",
+      "subject": "grafana",
+      "kind": "package",
+      "category": "agpl",
+      "license": "AGPL-3.0",
+      "severity_commercial": "high",
+      "severity_research": "info",
+      "recommendation": "Use unmodified Apache-2.0 observability or verify AGPL-3.0 SaaS compliance",
+      "summary": "Grafana is licensed under AGPL-3.0 with network-interaction copyleft triggers for modified SaaS deployments."
+    },
+    {
+      "id": "OSPO-BSL-LAKEFS",
+      "subject": "lakefs",
+      "kind": "package",
+      "category": "bsl",
+      "license": "BSL-1.1",
+      "affected_ranges": [[">=1.87.0"]],
+      "severity_commercial": "high",
+      "severity_research": "info",
+      "recommendation": "dvc, oxen, or hf-xet",
+      "summary": "lakeFS >=1.87.0 transitioned to BSL/BUSL source-available licensing restricting commercial hosted usage."
+    },
+    {
+      "id": "OSPO-BSL-TERRAFORM",
+      "subject": "terraform",
+      "kind": "package",
+      "category": "bsl",
+      "license": "BUSL-1.1",
+      "severity_commercial": "high",
+      "severity_research": "info",
+      "recommendation": "opentofu>=1.13.5",
+      "summary": "Terraform uses BUSL-1.1 source-available licensing; prefer MPL-2.0 OpenTofu >=1.13.5."
+    },
+    {
+      "id": "OSPO-DUAL-UNSLOTH",
+      "subject": "unsloth",
+      "kind": "package",
+      "category": "dual_license",
+      "license": "Dual-Apache-2.0-AGPL-3.0",
+      "severity_commercial": "high",
+      "severity_research": "info",
+      "recommendation": "Verify strictly Apache-2.0 modules only or obtain explicit signed OSPO waiver",
+      "summary": "unsloth has a Dual Apache-2.0 / AGPL-3.0 license boundary across core vs Pro/Zoo components."
+    },
+    {
+      "id": "OSPO-DUAL-NVITOP",
+      "subject": "nvitop",
+      "kind": "package",
+      "category": "dual_license",
+      "license": "Dual-Apache-2.0-GPL-3.0",
+      "severity_commercial": "high",
+      "severity_research": "info",
+      "recommendation": "nvitop-exporter (Apache-2.0)",
+      "summary": "nvitop carries a Dual Apache-2.0 / GPL-3.0 boundary (TUI components are GPL-3.0); prefer nvitop-exporter."
+    },
+    {
+      "id": "OSPO-SAMPLE-CUT-CROSS-ENTROPY",
+      "subject": "cut-cross-entropy",
+      "kind": "package",
+      "category": "restrictive_sample",
+      "license": "Apple-Sample-Code-License",
+      "severity_commercial": "high",
+      "severity_research": "info",
+      "recommendation": "liger-kernel or custom Triton cross-entropy kernel (Apache-2.0/BSD)",
+      "summary": "cut-cross-entropy uses the Apple Sample Code License with commercial redistribution restrictions."
+    },
+    {
+      "id": "OSPO-NC-TABPFN-2.5",
+      "subject": "tabpfn-2.5",
+      "kind": "model",
+      "category": "non_commercial",
+      "license": "Non-Commercial",
+      "severity_commercial": "critical",
+      "severity_research": "info",
+      "recommendation": "Use Apache-2.0/MIT tabular models (LightGBM/CatBoost/XGBoost) or obtain a Prior Labs commercial license",
+      "summary": "TabPFN 2.5 pretrained weights carry non-commercial terms separate from wrapper code."
+    },
+    {
+      "id": "OSPO-NC-TABPFN-3",
+      "subject": "tabpfn-3",
+      "kind": "model",
+      "category": "non_commercial",
+      "license": "Non-Commercial",
+      "severity_commercial": "critical",
+      "severity_research": "info",
+      "recommendation": "Use Apache-2.0/MIT tabular models or obtain a commercial weights license",
+      "summary": "TabPFN 3 pretrained weights are restricted to non-commercial use."
+    },
+    {
+      "id": "OSPO-NC-TABPFN-3.5",
+      "subject": "tabpfn-3.5",
+      "kind": "model",
+      "category": "non_commercial",
+      "license": "Non-Commercial",
+      "severity_commercial": "critical",
+      "severity_research": "info",
+      "recommendation": "Use Apache-2.0/MIT tabular models or obtain a commercial weights license",
+      "summary": "TabPFN 3.5 pretrained weights are restricted to non-commercial use."
+    },
+    {
+      "id": "OSPO-NC-AUTOGLUON",
+      "subject": "autogluon-noncommercial",
+      "kind": "model",
+      "category": "non_commercial",
+      "license": "Non-Commercial",
+      "severity_commercial": "critical",
+      "severity_research": "info",
+      "recommendation": "Restrict AutoGluon presets to commercially licensed backbones/weights",
+      "summary": "AutoGluon non-commercial model weights cannot be deployed in commercial pipelines without waiver/license."
+    },
+    {
+      "id": "OSPO-NC-CC-BY-NC",
+      "subject": "cc-by-nc",
+      "kind": "license",
+      "category": "non_commercial",
+      "license": "CC-BY-NC",
+      "severity_commercial": "critical",
+      "severity_research": "info",
+      "recommendation": "Replace with CC-BY-4.0 / CC0 / Apache-2.0 / MIT data or obtain commercial rights",
+      "summary": "CC-BY-NC prohibits commercial training and deployment."
+    },
+    {
+      "id": "OSPO-SPLIT-ODC-BY",
+      "subject": "odc-by",
+      "kind": "dataset",
+      "category": "split_dataset_terms",
+      "license": "ODC-By-1.0",
+      "severity_commercial": "medium",
+      "severity_research": "info",
+      "recommendation": "Record dataset attribution and verify ODC-By derivative-database terms separately from Apache-2.0 code",
+      "summary": "ODC-By dataset terms are distinct from Apache-2.0 code licenses and require explicit dataset provenance/attribution."
+    },
+    {
+      "id": "OSPO-SPLIT-NVIDIA-OPEN-MODEL",
+      "subject": "nvidia-open-model",
+      "kind": "model",
+      "category": "split_model_terms",
+      "license": "NVIDIA-Open-Model-License",
+      "severity_commercial": "medium",
+      "severity_research": "info",
+      "recommendation": "Verify NVIDIA Open Model License classifier/derivative terms separately from code license",
+      "summary": "NVIDIA Open Model License governs model weights and synthetic outputs separately from Apache-2.0 training code."
+    }
+  ],
+  "retired": [
+    {
+      "id": "EOL-TORCHTUNE",
+      "package": "torchtune",
+      "severity": "medium",
+      "status": "eol",
+      "replacement": "trl or torchtitan",
+      "summary": "torchtune is retired/EOL; migrate fine-tuning pipelines to TRL or TorchTitan."
+    },
+    {
+      "id": "EOL-LEVANTER",
+      "package": "levanter",
+      "severity": "medium",
+      "status": "eol",
+      "replacement": "marin or maxtext",
+      "summary": "levanter is retired/EOL; migrate JAX pretraining pipelines to Marin or MaxText."
+    },
+    {
+      "id": "EOL-HYPEROPT",
+      "package": "hyperopt",
+      "severity": "medium",
+      "status": "eol",
+      "replacement": "optuna",
+      "summary": "hyperopt is unmaintained/EOL; migrate HPO sweeps to Optuna."
+    },
+    {
+      "id": "EOL-NNI",
+      "package": "nni",
+      "severity": "medium",
+      "status": "eol",
+      "replacement": "optuna",
+      "summary": "Microsoft NNI is retired/EOL; migrate automated tuning to Optuna or nnloop."
+    },
+    {
+      "id": "EOL-HELM",
+      "package": "helm",
+      "severity": "medium",
+      "status": "eol",
+      "replacement": "inspect-ai or lm-evaluation-harness",
+      "summary": "Legacy HELM runner is retired/superseded; migrate evaluations to Inspect AI or lm-evaluation-harness."
+    },
+    {
+      "id": "EOL-SIMPLE-EVALS",
+      "package": "simple-evals",
+      "severity": "medium",
+      "status": "eol",
+      "replacement": "inspect-ai",
+      "summary": "simple-evals is retired/unmaintained; migrate to Inspect AI."
+    },
+    {
+      "id": "EOL-CML",
+      "package": "cml",
+      "severity": "medium",
+      "status": "eol",
+      "replacement": "GitHub Actions + nn finalize / verify-ml-pr",
+      "summary": "Iterative CML is retired/EOL; use native CI with verify-ml-pr."
+    },
+    {
+      "id": "EOL-ALBUMENTATIONS",
+      "package": "albumentations",
+      "affected_ranges": [["<=2.0.8"]],
+      "severity": "medium",
+      "status": "eol",
+      "replacement": "kornia>=0.9.1 or nvidia-dali",
+      "summary": "albumentations <=2.0.8 is EOL (successor albumentationsx >=2.3.2 moved to AGPL-3.0)."
+    }
+  ]
+}

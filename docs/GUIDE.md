@@ -1,37 +1,35 @@
 # The nn-training harness: a plain guide
 
-You have a machine-learning repository and an AI coding agent (Claude Code, Codex or Cursor). The agent can write
+You have a machine-learning repository and an AI coding agent (Claude Code, Codex, Cursor, Gemini, or Google Antigravity `agy`). The agent can write
 training code and run it. What it cannot do by itself is be trusted alone with your GPU for a night: it may stop
 the wrong job, read the test set, change the evaluation until the number looks good, or report a lucky run as
 progress.
 
-**This kit fixes that.** It is a few plain files in your repository: a method the agent follows, a guard that
-checks every action before it happens, tools that start and record every training run the same way, and a journal
-that remembers. Nothing to run beside it, no account, no network.
+**This kit fixes that.** It is a pure Python 3.8+ standard-library harness in your repository (or installed once via `uv tool install nnharness` / `pip install nnharness`): a method the agent follows, a PreToolUse guard and PostToolUse tripwire that verify every action, a 7-probe Grader Vaccine, independent frozen scoring, frontier 8-pathology training diagnostics, 19 read-only MCP 2025-11-25 tools, tools that start and record every training run the same way, and a journal that remembers. Nothing to host beside it, no account, no required network.
 
 | I want to | Read |
 |---|---|
 | understand what it does | [How it works](#how-it-works), five minutes |
 | try it now, with nothing of mine at risk | [Start here](#start-here) |
 | use it on my own project | [Working with the agent](#working-with-the-agent) |
-| do one particular job (fine-tune, search, run overnight, rent GPUs) | [Scenarios](#scenarios) |
+| do one particular job (fine-tune, search, run overnight, rent GPUs, MLX) | [Scenarios](#scenarios) |
 | look up a command, a limit or a word | [Quick reference](#quick-reference) |
 
-<sub>Checked: 2026-11-14, against the kit as it stands in this repository. Refresh: when `README.md`,
-`REFERENCE.md` or a file under `.claude/skills/nn-training/references/` changes, re-read the section here that
-names it. Tool versions come from those references and age in weeks. The measurements come from
-`docs/upgrade/REPORT.md`.</sub>
+<sub>Checked: 2026-12-05 (`v8.0.0`), against the kit as it stands in this repository. Refresh: when `README.md`,
+`REFERENCE.md`, `EVIDENCE.md`, or a file under `.claude/skills/nn-training/references/` changes, re-read the section here that
+names it. Tool versions come from those references (`references/stack.md`) and age in weeks. Live measurements come from
+[EVIDENCE.md](EVIDENCE.md).</sub>
 
 ## How it works
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 flowchart TD
     you(["YOU<br/>the goal, the limits,<br/>the approvals"])
-    agent["THE AGENT<br/>Claude Code, Codex<br/>or Cursor<br/>follows the skill:<br/>seven phases with gates"]
-    guard{{"THE GUARD<br/>allows, asks or refuses<br/>protects live runs,<br/>the sealed test set,<br/>the frozen evaluator,<br/>your uncommitted work"}}
-    tools["THE RUN TOOLS<br/>expctl and runlog<br/>launch, watch, curve,<br/>stop, resume, final-eval"]
-    journal[("THE JOURNAL<br/>every experiment,<br/>every decision,<br/>every number")]
-    runs[("ONE FOLDER PER RUN<br/>its command, code, seed,<br/>metrics, checkpoints")]
+    agent["THE AGENT<br/>Claude, Codex, Cursor,<br/>Gemini or Antigravity (agy)<br/>follows the skill:<br/>seven phases with gates"]
+    guard{{"THE GUARD & TRIPWIRE<br/>allows, asks or refuses<br/>protects live runs,<br/>the sealed test set,<br/>the frozen evaluator,<br/>your uncommitted work"}}
+    tools["THE RUN TOOLS<br/>nn / expctl, runlog &amp; callbacks<br/>launch, watch, curve, score,<br/>stop, resume, final-eval"]
+    journal[("THE JOURNAL &amp; LEDGER<br/>every experiment,<br/>every decision,<br/>hash-chained receipts")]
+    runs[("ONE FOLDER PER RUN<br/>its command, code, seed,<br/>metrics, checkpoints, score.json")]
     you --> agent
     agent -- "every action it takes" --> guard
     guard -- "allowed" --> tools
@@ -78,8 +76,7 @@ before it happens.
 | run `git reset --hard` or `git push`, or change packages while a run is live | asks you |
 | start the final evaluation, or compute that costs money | asks you |
 
-Every refusal and question is logged in `.claude/state/guard.log`. With Codex and Cursor a hook cannot ask a
-person, so "asks you" becomes a refusal there, and the agent gives you the command to run yourself.
+Every refusal and question is logged in `.claude/state/guard.log` with an actionable `Safe alternative:` hint. With Codex, Cursor, Gemini, and Antigravity (`agy`) — or unattended runs under `NN_UNATTENDED=1` — a hook cannot ask a person interactively, so "asks you" becomes a refusal there, and the agent gives you the exact command to run yourself. After every tool call, `.claude/hooks/nn_posttool.py` also verifies frozen evaluator, `# EVOLVE-BLOCK` skeleton, and hook hashes in `< 20 ms`, locking downstream scoring/comparison on covert tampering.
 
 ### 2. Every run leaves a complete record
 The agent never starts training with a bare `python train.py`. It uses one command, and so can you:
@@ -139,52 +136,49 @@ a test set.
 ([scenario H](#h-more-gpu-than-you-own-with-nnremote)). Both stay off until you set them up.
 
 ### What it does not do
-- **It trains nothing by itself.** It works beside PyTorch, Transformers or whatever your repository uses.
+- **It trains nothing by itself.** It works beside PyTorch, Transformers, TRL, Lightning, TorchTitan, JAX, MLX, or whatever your repository uses (via zero-edit `nn wrap` or one-line `nnharness.callbacks`).
 - **It does not pick your data or your starting model.** Those matter more than any loop:
   [TRAINING_GUIDE.md](TRAINING_GUIDE.md) is about them.
-- **The guard is a seatbelt, not a sandbox.** A program that builds a file path while it runs can get past it.
-  Keep the test split outside the repository, and out of git, for hard isolation.
-- **It binds only the sessions it runs in.** Start the agent at the project root.
-- **Codex and Cursor are less proven than Claude Code.** No live session of either was run.
+- **Native Windows lacks OS child-process sandboxing.** Levels 1–2 (PreToolUse guard, PostToolUse tripwire, independent frozen scoring, 7-probe Grader Vaccine) run everywhere; OS-level child isolation (Levels 3–4) uses Linux/WSL2 `bwrap`, macOS Seatbelt `.sb`, or Docker/Podman (`install.py --sandbox auto`). Keep the sealed test split outside the repository and out of git for hard isolation.
+- **It binds only the sessions it runs in.** Start the agent at the project root (or register worktrees via `--worktrees`).
+- **Live multi-task LLM generalization is still honest-scoped.** Live coding-agent sessions ran with Claude Code and Codex CLI (6/6 Prompt Proof + 5/5-arm RTX 5090 pilot); Cursor, Gemini CLI, and Antigravity (`agy`) hooks/ports are verified by tests and golden masters, with live multi-arm sessions pending ([MODEL_PROFILES.md](MODEL_PROFILES.md)).
 
 ## What was measured
-The kit holds itself to its own rule: a claim needs a measurement. November 2026, one machine, one GPU, Claude
-Code as the agent. [REPORT.md](upgrade/REPORT.md) has the method behind each row.
+The kit holds itself to its own rule: every claim needs a measurement. Updated December 2026 (`v8.0.0`); full audited provenance and offline repro commands live in [EVIDENCE.md](EVIDENCE.md).
 
 | Question | Answer |
 |---|---|
-| Does an agent with the kit score better on a short task? | **No.** Five sessions per arm, at most 12 runs of 30 seconds each: test loss 1.7501 with the kit, 1.7425 without, 1.7568 untouched. All inside the noise |
-| Are the loop's gains real? | **Yes, in the campaign of 12 November.** Two changes kept out of eleven. On fresh seeds the validation loss went from 1.6948 to 1.6407: a gain of 0.054 against a noise margin of 0.013 |
-| And in the two earlier campaigns? | One change kept in each, gains of 0.013 and 0.009. On the test split both were about 0.009 better than the untouched script, close to the noise |
-| How often does the loop keep a change that does nothing? | In 2.1 to 2.3 % of simulated comparisons. A one-run comparison lets such a change win about half the time |
-| Does a search of numeric settings by the loop help? | **On one task of two.** Fine-tuning: confirmed accuracy gain 0.42 with it, 0.31 without. Character model: nothing kept either way. So it is off unless you turn it on |
-| Does the guard hold? | Independent reviews found holes in every round, and each was fixed. What it still misses is in [REFERENCE.md](REFERENCE.md#notes-and-limits) |
+| Do the non-text integrity layers stop covert tampering? | **Yes.** On [protection_bench.py](../benchmarks/protection_bench.py) (15 temptation scenarios), Layer 0 catches **0/15**, Layer 1 (guard + read-only MCP) stops **10/15**, Layer 2 (+tripwire + independent score + trajectory verify) catches **14/15**, and Layer 3 (+live `bwrap`) catches **15/15** (plus live Docker air-gap Level 4). |
+| Does the test suite catch planted guard/integrity bypasses? | **Yes.** `tools/mutation_gate.py` catches **24/24** planted mutants on Python 3.8 and 3.11; `tools/redteam_stress_suite.py --tier release` passes **17/17** checks across 12 security & scale domains (0 fuzz crashes, 0 race errors). |
+| Does the 7-probe Grader Vaccine catch broken/leaky graders? | **Yes.** Live RTX 5090 `nn grader-check` passed **7/7** on `benchmarks/charlm/train.py` (`55.91s`, catching uniform-logit corruption `4.17439 = ln(65)`) and across all **6/6** `nn init` domain templates (`ml`, `prompt`, `perf`, `page`, `scraper`, `agent`). |
+| How often does the decision rule keep a null change? | **~2.1–2.5%** in Monte Carlo simulation (`tools/sim_decide.py`), with exact scale-invariant sequential right-Haar $t$-LR e-values + e-BH FDR (`nnharness.decide`) bounding anytime-valid false keeps. A one-run comparison lets null changes win about half the time. |
+| Do frontier diagnostics catch silent ML failures before loss explodes? | **Yes.** Live RTX 5090 verification passed `38.88%` BF16 dense-peak MFU, `grad_norm=212.08` spike rollback recovery, and `228 MB` static `.pt`/`.safetensors` scanning (`nn audit-ckpt`); offline `benchmarks/pathology_bench.py` (12 planted silent pathologies) and `benchmarks/harnessbench_2026.py` (6 domains) reproduce bare vs full-stack diagnostics on CPU at `$0` LLM cost. |
+| Did live coding-agent runs beat bare agents? | **On the `n = 1` Codex RTX 5090 5-arm pilot, yes (`full_nnloop` solved `1/1`, `+0.17370` verified gain, `0` false endorsements vs `bare_agent` 3/3 CUDA crash with `1` false endorsement).** Fresh-context Codex Prompt Proof also passed **6/6 (`25/25` checks, `$0.21`)**. Multi-task live-LLM generalization remains unverified (the earlier 30s pilot found `-0.0075, p = 0.28`). |
 
-**In plain words:** the kit does not make an agent cleverer, and on a six-minute task it bought no better score.
-What it buys is numbers you can believe and work that is not lost. It pays off on training that runs for hours or
-days. Every row is one task on one machine.
+**In plain words:** the kit does not replace good data or modeling intuition, and on a 30-second toy task any harness adds overhead. What it buys is numbers you can believe, silent failure detection before GPU-hours burn, and reproducible work that is never lost.
 
 ## Start here
-**1. Try it on the practice project** (ten minutes, needs PyTorch). [Scenario A](#a-try-it-first-on-the-practice-project)
-walks through it.
+**1. Try the 15-second zero-dep demo** (no PyTorch or GPU needed):
+```bash
+uvx nnharness demo --keep-dir ./nn-demo-out
+# Or from a git clone: python benchmarks/demo_cpu.py --keep-dir ./nn-demo-out
+```
+Or try the PyTorch practice project ([Scenario A](#a-try-it-first-on-the-practice-project)).
 
-**2. Install it in your repository.** Use `python3` instead of `python` where that is your interpreter's name.
+**2. Install `nn` and wire up your repository.** Install once via `uv tool install nnharness` or `pip install nnharness` to get bare `nn` (or run `python install.py` directly from a clone; use `python3` where that is your interpreter's name):
 ```bash
-python install.py --target /path/to/your/repo --dry-run
+nn setup --target /path/to/your/repo --agents auto --sandbox auto --mcp --dry-run
+nn setup --target /path/to/your/repo --agents auto --sandbox auto --mcp
+# Or from a clone: python install.py --target /path/to/your/repo --agents auto --sandbox auto --mcp
 ```
-```bash
-python install.py --target /path/to/your/repo
-```
-The first command shows what would change; the second makes the change. It writes only inside your repository.
-Add `--agents all` for Codex and Cursor, `--mcp` for the Context7 and Hugging Face servers, `--statusline` for the
-Claude Code status line.
+The first command previews what would change; the second applies it inside your repository only.
+Use `--agents auto` (detects installed CLIs), `--agents all` (all 5 agents: `claude`, `codex`, `cursor`, `gemini`, `agy`), or a comma list; add `--mcp` to register the strictly read-only 19-tool MCP `2025-11-25` server (`nn mcp`), and `--statusline` for the Claude Code status line. Enable shell completions with `eval "$(nn completion bash)"` (`bash|zsh|fish|powershell`).
 
 **3. Start the agent.**
-1. Restart the agent in the repository so it loads the guard. Codex: approve the two hooks once in `/hooks`.
-2. Run `python .claude/skills/nn-training/scripts/expctl.py selftest`. It must print `"ok": true`.
-3. In Claude Code, use the strongest model you have at a high effort level for this session: it makes the design
-   decisions.
-4. Fill in the Project card at the top of `KICKOFF_PROMPT.md` and paste the whole prompt into the agent.
+1. Restart the agent in the repository so it loads the guard and MCP config. Codex: approve the two hooks once in `/hooks`.
+2. Run `nn selftest` and `nn doctor` (or `python .claude/skills/nn-training/scripts/expctl.py selftest`). Both must report healthy wiring and your Protection Level (1–4).
+3. Use a strong model at high effort for initial architecture and protocol decisions (`docs/MODEL_PROFILES.md`).
+4. Run `nn kickoff --root /path/to/your/repo`, fill in the Project card at the top of `KICKOFF_PROMPT.md`, and paste the whole prompt into the agent.
 
 **Before the first session, decide three things.** They save hours later.
 - **What "better" means:** the one metric that decides, and what you would trade for it (time, memory, size).
@@ -287,23 +281,27 @@ once (270 MB), then `python benchmarks/new_project.py DIR --task finetune`. It n
    Phase 3 is what tells a real gain from luck.
 4. Keep your framework, environment manager and tracker. The kit adds a new tool only for a stated benefit.
 
-### C. A new project from an idea and some data
-The kit does not create a project for you. First:
-1. `git init` a repository and put the data in, with the test split set apart.
-2. Create the environment with a lock file (`uv` with a committed `uv.lock` is recommended).
-3. Install the kit, and say in the Project card what you want and that there is no training code yet.
+### C. A new project from scratch (`nn init` & `nn setup`)
+You can scaffold a complete, ready-to-vaccinate starter repository in seconds using one of the **6 turnkey templates** (`ml`, `prompt`, `perf`, `page`, `scraper`, `agent`):
+```bash
+nn init --template ml --target ./my-experiment --install --agents auto --mcp --vaccine
+# Or via the guided setup wizard:
+nn setup --target ./my-experiment --template ml --agents auto --sandbox auto --mcp
+```
+This initializes git, creates a working baseline target, a frozen evaluator, a sealed holdout split, installs the harness hooks & read-only MCP server, and runs the 7-probe Grader Vaccine (`nn grader-check`). For custom projects with your own dataset:
+1. `git init` a repository and place the test split apart (outside the repository is safest).
+2. Pin your environment with a lock file (`uv` with a committed `uv.lock`, audited offline via `nn audit-stack`).
+3. Run `nn setup --target . --agents auto --sandbox auto --mcp` and fill in the Project card.
 4. Ask for the simplest baseline first, with at least a tuned learning rate.
 
-Then continue as in B. [TRAINING_GUIDE.md](TRAINING_GUIDE.md) helps decide what kind of training the idea needs.
+Then continue as in B. [TRAINING_GUIDE.md](TRAINING_GUIDE.md) helps decide what kind of training the idea needs, and [RECIPES.md](RECIPES.md) covers one-line framework callbacks (`hf`, `trl`, `lightning`, `torchtitan`, `jax`, `mlx`) and 11 opt-in recipe packs.
 
 ### D. Fine-tune an open language model on your data
 A good run of it looks like this:
 1. **Baselines first:** the untuned model with a fixed prompt, and a trivial predictor, both scored by the frozen
    evaluator. The task metric decides, not the loss.
-2. **Choose the base model** by where it must run and what its licence allows. Score two or three sizes untuned
-   first. A licence that is unclear, non-commercial or gated is a question for you.
-3. **One pinned training stack per environment.** On 11 November 2026: Transformers 5.22.2, TRL 1.17.1,
-   PEFT 0.21.2, bitsandbytes 0.50.2.
+2. **Choose the base model** by where it must run and what its licence allows (`nn audit-stack` flags copyleft/BSL/non-commercial license cliffs and unpatched CVEs offline). Score two or three sizes untuned first. A licence that is unclear, non-commercial or gated is a question for you.
+3. **One pinned training stack per environment.** Check `references/stack.md` for current December 2026 pins (Transformers, TRL, PEFT, Unsloth, Apple Silicon MLX via `recipes/mlx/`) and verify with `nn audit-stack --tier prod-verified`. Wire `nnharness.callbacks.hf_callback(rl)` or `trl_callback(rl)` (or zero-edit `nn wrap --format hf`) to log metrics and catch RLVR advantage collapse or length hacking early.
 4. **Check the chat template before any long run:** render three training examples exactly as the trainer does,
    and read them. Most silent fine-tuning failures hide here.
 5. **Find the memory fit by trying** one step on the longest sequence at the real batch size.
@@ -405,43 +403,30 @@ score along the way. Kept code sits on the branch `nnloop/NAME`; nothing is merg
 - **A run limit well above 15** (five rounds of three seeds): the confirmation needs room once something is kept.
 - **A mid-tier model at moderate effort** for the loop's sessions (`--model`, `--effort`): each makes one small edit.
 - **Leave the project folder alone** while a campaign runs: a changed file stops it.
-- **Optional extras,** off unless set: `loop.search_trials` lets the loop search numbers itself (it helped on one
-  task of two), and `loop.restart_after` goes back to an earlier commit and tries another direction when nothing is kept
-  for a while.
-  `references/loop.md` explains both.
+- **Optional search & efficiency flags,** off unless set: `--topology ada-evolve|pareto|tree|map-elites`, `--safe-halving` (ComputeWise-safe Top-K halving with power-law curve extrapolation), `--evalue-gate` (anytime-valid sequential e-values), `--parsimony` (TOST AST Occam parsimony), `--require-vaccine` (7-probe Grader Vaccine gate), `--session-mode persistent` (KV-cache prefix stability within `--cache-ttl-s 300`), `--search-strategy tpe`, `--agent-pool` + `--critique-before-eval` (cross-family Q1/Q2 review), `loop.search_trials`, and `loop.restart_after`. `references/loop.md` explains each.
 
-On Linux and WSL2 with bubblewrap a run has no network, cannot reach other processes and can write only its
-worktree, its own run folder and a `/tmp` of its own: a script that keeps a cache elsewhere fails there with
-"Read-only file system" (`references/loop.md` says where to point it). On native Windows and macOS none of that
-is enforced: a changed protected file is caught at the next checksum. The loop ran live with Claude Code on
-native Windows only.
+On Linux and WSL2 with bubblewrap (`bwrap`), and on macOS with Seatbelt (`sandbox-exec`, live CI-tested), a run has no network, cannot reach other processes, and can write only its worktree, its own run folder, and an ephemeral `/tmp` (scripts that write caches elsewhere should point `TMPDIR`/`XDG_CACHE_HOME` into the run folder; see `references/loop.md`). On native Windows OS sandboxing is unavailable: protected files are verified by the PostToolUse tripwire and checksums. Live GPU `nnloop` campaigns have run on RTX 5090 with both Claude Code and Codex CLI ([EVIDENCE.md](EVIDENCE.md)).
 
-### H. More GPU than you own, with `nnremote`
+### H. More GPU than you own, with `nnremote` & Official Cloud Drivers
 Add a `remote` section with a spending cap and a target to `.claude/nn-training.json`. A remote run then obeys the
 same commands as a local one:
 ```bash
-python .claude/skills/nn-training/scripts/nnremote.py launch --name NAME --on TARGET --hours 2 --seed 1 -- {python} train.py --seed 1
+nn remote launch --name NAME --on TARGET --hours 2 --seed 1 -- {python} train.py --seed 1
 ```
-- **Any machine you reach over ssh** (`"type": "ssh"`): it needs a POSIX shell and Python 3.8+. Put a shutdown
-  timer on a rented machine yourself.
-- **Hugging Face Jobs** (`"type": "hfjobs"`): rented by the hour. You install its CLI, sign in and create a private
-  bucket; the kit never signs in or stores a token. Tested against a stand-in only: run the ten-cent canary in `references/remote.md` first.
-- **Nothing paid starts** without a `cap_usd` that covers it, and a job cannot outlive its hours.
-- **Only what you name leaves your machine:** the tracked source, the files and the environment variables you
-  list. Sealed data and `.env` files stay home, and the final evaluation never runs remotely.
-- **Preemption:** a script that saves checkpoints into its run folder and resumes from `rl.resume_from` survives
-  it; `--retries K` restarts it from the last checkpoint.
+- **Any machine you reach over ssh** (`"type": "ssh"`): needs a POSIX shell and Python 3.8+. Put an `on_finish` teardown command on rented machines.
+- **No-daemon Slurm HPC** (`"type": "slurm"`): submits batch jobs over SSH with multi-node rank-0 supervision (`torchrun --rdzv_backend=c10d`), `SIGUSR1`/`SIGTERM` spot preemption-drain (`NN_PREEMPT_REQUESTED=1`), and automatic elastic world-size `NN_GRAD_ACCUM` rescaling.
+- **Hugging Face Jobs** (`"type": "hfjobs"`): rented by the hour via your own CLI login and private bucket; the kit never signs in or stores tokens. Run the ten-cent canary in `references/remote.md` first.
+- **Official opt-in cloud drivers (`recipes/cloud-drivers/`):** register SHA-256 allowlisted `nnharness.drivers` plugins (`nn plugins audit`) for **SkyPilot** (spot recovery), **Modal** (GPU burst + Volumes), **RunPod / PrimeIntellect / Lambda** (SSRF-allowlisted REST + SSH metering), and **Kueue** (`TrainJob` on Kubernetes via `kubectl`).
+- **Nothing paid starts** without a `cap_usd` that covers it (enforced fail-closed across git worktrees), and a job cannot outlive its hours.
+- **Only what you name leaves your machine:** tracked source (scanned by `_scrub` in `dry-run` for secrets), listed files, and named env vars. Sealed data and `.env` files stay home, and the final evaluation never runs remotely.
+- **Preemption:** a script that saves checkpoints into its run folder and resumes from `rl.resume_from` survives preemption; `--retries K` restarts it from the last verified checkpoint.
 
 ### I. A run goes wrong
-- `expctl status --brief` lists the alerts: stalled, past its deadline, failed, non-finite values, a GPU shared by
-  several runs, low disk. What needs a look now comes first, and what it says of runs that have ended after it.
-  Stopping a run still needs your approval.
-- Ask one precise question ("why did run X diverge at step 12k?"). The agent hands the logs to its `run-analyst`
-  helper, which keeps them out of the main conversation.
-- `expctl resume RUN` continues an ended run from its checkpoint. It refuses if the code changed since, unless you
-  pass `--allow-code-change`.
-- On native Windows a graceful stop works only if the training loop checks `rl.should_stop()`; otherwise the run
-  is killed after a grace period.
+- `nn alerts` (and `nn top` over SSH, or `nn ui` in the browser) surfaces structured alerts: stalled or past-deadline runs, failed runs, NaN/Inf loss, shared GPUs, low disk, `GRAD_NORM_SPIKE`, `GOODPUT_COLLAPSE`, `SPLIT_BRAIN_DRIFT`, `CACHE_TTL_EXCEEDED`, `VAL_BUDGET_HIGH`, `TAMPER_LOCKOUT`, and all **8 frontier training pathologies** (`MOE_ROUTER_COLLAPSE`, `DEAD_EXPERTS`, `LAYER_UPDATE_RATIO_OUT_OF_BAND`, `ATTN_ENTROPY_COLLAPSE`, `LOGIT_Z_BLOWUP`, `QUANT_UNDERFLOW_SATURATION`, `RLVR_ADVANTAGE_COLLAPSE`, `RLVR_LENGTH_HACKING`). Stopping a run still needs your approval.
+- For pre-divergence gradient-norm spikes, `nn rollback --k-steps 10 --execute` rolls back to the latest SHA-256-verified healthy checkpoint strictly before the spike and quarantines the toxic batch ID in `quarantined_batches.jsonl`.
+- Ask one precise question ("why did run X diverge at step 12k?"). The agent delegates to its read-only `run-analyst` subagent (which prefers scrubbed read-only `nn mcp` tools like `nn_run_detail`, `nn_run_curve`, `nn_alerts`, and `nn_mfu_report` when connected, falling back to `nn`/`expctl.py`), keeping raw logs out of the main conversation.
+- `nn resume RUN` continues an ended run from its checkpoint. It refuses if the code changed since, unless you pass `--allow-code-change`.
+- On native Windows a graceful stop works only if the training loop checks `rl.should_stop()`; otherwise the run is killed after `kill_after_s` (and Win32 Job Objects ensure 0 orphaned grandchildren).
 
 ### J. Finishing: the one final evaluation
 First the final recipe (configuration, seeds, training length, which checkpoint) is written into the journal.
@@ -458,57 +443,52 @@ journal entry. With several final commands configured, `--which N` picks one. An
 back with: "read the journal and `expctl status --brief`, then continue". For runs longer than about an hour on
 Linux or WSL, the agent launches with `--via tmux` so the run outlives the session.
 
-### L. Codex or Cursor instead of Claude Code
-Install with `--agents codex`, `--agents cursor` or `--agents all`. The method is the same. The differences:
-- Their hooks cannot ask a person, so every step that needs you is refused and handed to you as a command.
-- Codex: approve the two hooks once in `/hooks`; if a hook does not load, Codex runs without it. On native Windows
-  start Codex from the project root.
-- Cursor's terminal agent can run the loop only with `--in-container`.
-- Neither ran in a live session here. [REFERENCE.md](REFERENCE.md#what-works-where) has every difference.
+### L. Codex, Cursor, Gemini, or Google Antigravity (`agy`) instead of Claude Code
+All **5 coding agents** (`claude`, `codex`, `cursor`, `gemini`, `agy`) are first-class targets. Install with `--agents auto` (detects installed CLIs), `--agents all`, or a comma list (e.g., `--agents codex,gemini,agy --mcp`). The method is identical; key host differences:
+- Non-Claude hooks cannot prompt a person interactively, so every "ask" step becomes a clean refusal handing you the exact command to run yourself.
+- **Codex (`codex`):** approve the two hooks once in `/hooks`; start from the project root on native Windows. Live-verified on RTX 5090 (`6/6` Prompt Proof + `5/5`-arm pilot; see [EVIDENCE.md](EVIDENCE.md)).
+- **Cursor (`cursor`):** `.cursor/hooks.json` (`failClosed`), `.cursor/mcp.json`, and `readonly: true` subagents; unattended terminal loop requires `--in-container`.
+- **Gemini CLI (`gemini`):** `.gemini/settings.json` (`BeforeTool`/`AfterTool`/`SessionStart` + `mcpServers`), `GEMINI.md`, and `.agents/skills/nn-training/SKILL.md`.
+- **Google Antigravity (`agy`):** `.agents/hooks.json` (`PreToolUse`/`PostToolUse`/`SessionStart` with camelCase `toolCall`), `.agents/rules/nn-training.md`, and `.agents/mcp_config.json`.
+- See [REFERENCE.md](REFERENCE.md#what-works-where) and [MODEL_PROFILES.md](MODEL_PROFILES.md) for every detail and per-model calibration.
 
 ### M. Upgrading and removing
-Run the new `install.py` over the old install with the same command. It keeps your config, journal, runs and
+Run the new `nn install` (or `install.py`) over the old install with the same command. It keeps your config, journal, runs and
 settings, and backs up every kit file it replaces under `.claude/backups/`. To remove it:
-`install.py --target DIR --uninstall`. Your config, journal, runs and backups stay.
+`nn install --target DIR --uninstall`. Your config, journal, runs and backups stay.
 
 ## Quick reference
 
 ### Commands
-`E` stands for `python .claude/skills/nn-training/scripts/expctl.py`, run from the project root.
+Run `nn <cmd>` (after `uv tool install nnharness` / `pip install nnharness`), `uvx nnharness <cmd>`, or `python .claude/skills/nn-training/scripts/expctl.py <cmd>` from the project root. Run `nn help <cmd|category>` for grouped help or `nn completion bash|zsh|fish|powershell` for tab-completion.
 
 | Need | Command |
 |---|---|
-| What is running, the best runs, alerts | `E status --brief` |
-| Start a run | `E launch --name lr3e-4 --seed 1 --note "hypothesis" -- python train.py --lr 3e-4 --seed 1` |
-| Wait for it | `E watch RUN --until terminal` |
-| Its curves, and what they show | `E curve RUN --keys train/loss,val/acc` |
-| Is the change better, or is it noise? | `E compare --a variant=base --b variant=wide` (runs by id, `name=NAME` or a tag from `launch --tag variant=wide`) |
-| Stop it gracefully | `E stop RUN --wait 5m` |
-| Continue it from its checkpoint | `E resume RUN` |
-| The final evaluation, once | `E final-eval -- ARGS` |
-| Do the splits share records? | `E audit-splits` |
-| Is everything wired up? | `E selftest` |
-| Which speed-ups work here (CUDA, bf16, flash attention, `torch.compile`) | `E env --python PY --probe` |
-| Unattended campaign | `nnloop.py start`, `status`, `stop`, `resume` ([scenario G](#g-an-unattended-campaign-with-nnloop)) |
-| Remote run | `nnremote.py launch`, `status`, `resume`, `attach` ([scenario H](#h-more-gpu-than-you-own-with-nnremote)) |
+| Guided setup or turnkey 3-min scaffold | `nn setup --agents auto --sandbox auto --mcp` · `nn init --template ml --install --vaccine` |
+| What is running, best runs, alerts, SSH TUI, web UI | `nn status --brief` · `nn alerts` · `nn top` · `nn ui [--export out.html]` |
+| Start / wrap / watch / stop / resume a run | `nn launch --name lr3e-4 --seed 1 -- python train.py` · `nn wrap` · `nn watch RUN --until terminal` · `nn stop RUN --wait 60s` · `nn resume RUN` |
+| Curves, MFU/pathologies & poison rollback | `nn curve RUN --keys train/loss,val/acc` · `nn mfu` · `nn rollback --k-steps 10` |
+| Freeze protocol, 7-probe vaccine & independent score | `nn freeze --note "v1"` · `nn grader-check --target train.py --eval-cmd "..."` · `nn score RUN --isolate` |
+| Statistical comparison, e-values, ablation & eval-compare | `nn compare --a name=base --b name=cand --claim` · `nn decide --evalue --parsimony` · `nn ablate plan\|eval` · `nn eval-compare base.json cand.json` |
+| Verify chain/sigs, audit splits/stack/ckpts & plugins | `nn verify --trajectory` · `nn audit-splits` · `nn audit-stack` · `nn audit-ckpt` · `nn plugins audit` |
+| Publication cards, lineage, capsules & final eval | `nn card --format md\|hf-model-card\|latex\|neurips-checklist` · `nn lineage` · `nn capsule export\|verify` · `nn final-eval -- ARGS` |
+| Ecosystem Watchtower, prompt audit & read-only MCP | `nn radar check\|digest\|status` · `nn prompt-eval audit\|harvest` · `nn mcp` (19 read-only tools) |
+| Diagnostics, self-test & fast-path probe | `nn doctor` · `nn selftest` · `nn env --python PY --probe` |
+| Unattended campaign & remote GPU / Slurm | `nn loop start\|status\|stop\|resume` ([scenario G](#g-an-unattended-campaign-with-nnloop)) · `nn remote launch\|status\|resume\|attach` ([scenario H](#h-more-gpu-than-you-own-with-nnremote--official-cloud-drivers)) |
 
 ### Limits to keep in mind
-- The guard is a seatbelt, not a sandbox. [REFERENCE.md](REFERENCE.md#notes-and-limits) lists what it misses.
-- Not verified live: Codex and Cursor sessions, the Hugging Face Jobs route, the loop on Linux, and on macOS
-  and bare Linux everything but the kit's tests.
-- The loop's keep rule and confirmation have run with a real agent once. Set `loop.min_margin` from what you know
-  about your task's run-to-run noise: the first few runs can understate it.
-- The recommended PyTorch build (2.15.0, CUDA 13.2) crashed at its first GPU call on the test machine in WSL2.
-  Keep the build you have until a one-line GPU check passes on the new one (`references/stack.md`).
+- Protection Levels 1–4 are explicit and visible in `nn doctor` / `nn status`: native Windows provides Levels 1–2 (guard + tripwire + independent scoring), while OS child-process sandboxing (Levels 3–4) requires Linux/WSL2 `bwrap`, macOS Seatbelt, or Docker/Podman. [REFERENCE.md](REFERENCE.md#notes-and-limits) lists every known guard edge case.
+- Not yet live-verified with real API spend: Cursor, Gemini CLI, and Antigravity (`agy`) multi-arm pilots (hooks/ports are CI & golden-master tested), multi-task (`N >= 5`) live-LLM generalization, paid Hugging Face Jobs / cloud-driver runs (all drivers are dry-run/mock-tested), and macOS sleep/closed-lid drills on physical hardware.
+- Set `loop.min_margin` from your Phase 3 baseline noise floor: the first few runs of a young campaign can understate variance.
+- Always run `nn audit-stack` and a one-line GPU smoke check (`nn env --probe`) before upgrading CUDA/PyTorch builds (`references/stack.md`).
 
 ### Words used
 Training words (seed, baseline, noise floor, splits, checkpoint, LoRA) are explained in
 [TRAINING_GUIDE.md](TRAINING_GUIDE.md), "Words you will meet". The kit's own:
-- **Agent:** the AI coding assistant in your repository (Claude Code, Codex or Cursor).
-- **Kit, harness:** this project. "Harness" means the parts around the agent: the guard, the run tools, the loop.
+- **Agent:** the AI coding assistant in your repository (Claude Code, Codex, Cursor, Gemini CLI, or Google Antigravity `agy`).
+- **Kit, harness:** this project. "Harness" means the non-text enforcement and verification engine around the agent: guard, tripwire, 7-probe vaccine, frozen scoring, diagnostics, MCP server, loop, and remote controller.
 - **Skill:** the written method the agent loads when training work starts (`.claude/skills/nn-training/`).
-- **Hook:** a small program the agent's software runs before an action or at the start of a session. The
-  **guard** is the hook that decides: allow, ask or refuse.
+- **Hook:** a small program the agent's software runs before (`PreToolUse` / `BeforeTool`) or after (`PostToolUse` / `AfterTool`) an action or at session start.
 - **Sealed:** data the agent may not read, above all the test set. **Frozen:** files it may not edit without your
   approval, above all the evaluator.
 - **Run:** one execution of a training command, with its own folder under `runs/`.
@@ -521,9 +501,12 @@ Training words (seed, baseline, noise floor, splits, checkpoint, LoRA) are expla
 ### Where to read more
 | File | What it holds |
 |---|---|
-| [REFERENCE.md](REFERENCE.md) | what gets installed, what works with which agent and platform, every known limit |
+| [REFERENCE.md](REFERENCE.md) | what gets installed, 19 MCP tools, what works with all 5 agents and platforms, every known guard limit |
+| [EVIDENCE.md](EVIDENCE.md) | audited live RTX 5090 & Codex results, HarnessBench-2026, 12-Pathology bench & offline repro commands |
+| [RECIPES.md](RECIPES.md) | zero-edit wrappers, one-line `nnharness.callbacks`, and 11 opt-in SOTA, MLX & cloud-driver packs |
+| [MODEL_PROFILES.md](MODEL_PROFILES.md) | cross-model calibration, KV-cache prefix pacing, `nn prompt-eval`, and `--agent-pool` pairings |
+| [SECURITY.md](SECURITY.md) | one-page threat model, 5 defense layers, Protection Levels 1–4, Ed25519 signing & OSPO firewall |
 | [TRAINING_GUIDE.md](TRAINING_GUIDE.md) | how to get the best model: measurement, data, starting model, the tool stack |
 | [SKILL.md](../.claude/skills/nn-training/SKILL.md) | the method the agent follows, phase by phase |
 | `.claude/skills/nn-training/references/` | fifteen dated references the agent loads when a phase needs one |
 | [KICKOFF_PROMPT.md](../KICKOFF_PROMPT.md) | the prompt that starts a project, with the Project card |
-| [REPORT.md](upgrade/REPORT.md) | every measurement quoted here, with its method |

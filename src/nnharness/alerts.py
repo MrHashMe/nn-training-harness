@@ -12,6 +12,9 @@ to emit structured JSON alerts without mutating any project state:
   - GOODPUT_COLLAPSE : run or campaign effective Goodput drops below 0.70
   - GREY_FAILURE_HANG: active GPU (>=80%) with collapsed tensor activity (<=15%), straggler rank (>2x), or stalled step
   - SPLIT_BRAIN_DRIFT: remote mirror state contradicts authoritative local `nn` ledger (`.claude/state/mirror-drift.json`)
+  - Frontier precursor pathologies: `MOE_ROUTER_COLLAPSE`, `DEAD_EXPERTS`,
+    `LAYER_UPDATE_RATIO_OUT_OF_BAND`, `ATTN_ENTROPY_COLLAPSE`, `LOGIT_Z_BLOWUP`,
+    `QUANT_UNDERFLOW_SATURATION`, `RLVR_ADVANTAGE_COLLAPSE`, `RLVR_LENGTH_HACKING`
 
 Python 3.8+, pure standard library only. Strictly read-only.
 """
@@ -19,14 +22,16 @@ from __future__ import annotations
 
 import argparse
 import collections
+import inspect
 import json
+import logging
 import math
 import re
 import statistics
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 from ._common import (
     is_finite_num as _is_finite_num,
@@ -39,7 +44,14 @@ from ._common import (
     unescape_git_path,  # noqa: F401
 )
 from .integrity import FREEZE_REL, INTEGRITY_REL, read_tamper, tripwire_check, verify_integrity
-from .telemetry import GRAD_NORM_KEY_RE, classify_bottleneck, detect_grad_norm_spike
+from .telemetry import (
+    GRAD_NORM_KEY_RE,
+    classify_bottleneck,
+    detect_grad_norm_spike,
+    detect_training_pathologies,
+)
+
+_LOG = logging.getLogger(__name__)
 
 MIRROR_DRIFT_REL = ".claude/state/mirror-drift.json"
 
@@ -65,7 +77,8 @@ def _is_non_finite(v: Any) -> bool:
 
 
 _GIT_COMMON_CACHE_LOCK = threading.Lock()
-_GIT_COMMON_CACHE: Dict[Tuple[str, bool, int], Optional[Path]] = {}
+_GIT_COMMON_CACHE: "collections.OrderedDict[Tuple[str, bool, int], Optional[Path]]" = collections.OrderedDict()
+_MAX_GIT_COMMON_CACHE = 256
 
 
 def _find_git_common_dir(root: Path) -> Optional[Path]:
@@ -77,12 +90,16 @@ def _find_git_common_dir(root: Path) -> Optional[Path]:
         return None
     with _GIT_COMMON_CACHE_LOCK:
         if sig in _GIT_COMMON_CACHE:
+            _GIT_COMMON_CACHE.move_to_end(sig)
             return _GIT_COMMON_CACHE[sig]
     rc, common, _ = safe_git(root, "rev-parse", "--git-common-dir")
     res = (root / common.strip()).resolve() if (rc == 0 and common.strip()) else None
     with _GIT_COMMON_CACHE_LOCK:
-        if len(_GIT_COMMON_CACHE) > 256:
-            _GIT_COMMON_CACHE.clear()
+        if sig in _GIT_COMMON_CACHE:
+            _GIT_COMMON_CACHE.move_to_end(sig)
+        else:
+            while len(_GIT_COMMON_CACHE) >= _MAX_GIT_COMMON_CACHE:
+                _GIT_COMMON_CACHE.popitem(last=False)
         _GIT_COMMON_CACHE[sig] = res
     return res
 
@@ -123,7 +140,8 @@ def verify_chain_readonly(
     root = Path(root).resolve()
     try:
         from . import integrity as _intmod  # type: ignore
-    except Exception:  # noqa: BLE001
+    except (ImportError, AttributeError) as exc:
+        _LOG.warning("integrity module unavailable during verify_chain_readonly: %s", exc)
         _intmod = None
 
     chain_tip = ""
@@ -164,7 +182,8 @@ def verify_chain_readonly(
                 break
             except TypeError:
                 continue
-            except Exception:  # noqa: BLE001
+            except (OSError, ValueError, RuntimeError, KeyError, AttributeError) as exc:
+                _LOG.warning("verify_trajectory failed; falling back: %s", exc)
                 res = None
                 break
         if isinstance(res, dict):
@@ -185,8 +204,8 @@ def verify_chain_readonly(
                 out.setdefault("tampered", tampered_marker)
                 out.setdefault("events", events_count)
                 return out
-        except Exception:  # noqa: BLE001
-            pass
+        except (OSError, ValueError, RuntimeError, KeyError, AttributeError) as exc:
+            _LOG.warning("verify_chain failed; falling back to verify_integrity: %s", exc)
 
     # Fallback: verify_integrity (always present)
     vi = verify_integrity(root, cfg)
@@ -334,7 +353,7 @@ def _read_metrics_jsonl(path: Path) -> Tuple[List[Dict[str, Any]], List[Dict[str
 
 
 _RUN_ALERT_CACHE_LOCK = threading.Lock()
-_RUN_ALERT_CACHE: Dict[Tuple[Any, ...], Tuple[Tuple[Any, ...], Dict[str, Any]]] = {}
+_RUN_ALERT_CACHE: "collections.OrderedDict[Tuple[Any, ...], Tuple[Tuple[Any, ...], Dict[str, Any]]]" = collections.OrderedDict()
 _MAX_RUN_ALERT_CACHE = 4096
 
 
@@ -555,7 +574,9 @@ def _analyze_single_run(
     grad_norm_z_thresh: float = 5.0,
     goodput_min_ratio: float = 0.70,
 ) -> Dict[str, Any]:
-    """Compute per-run alerts, median throughput, and score with `(ino, size, mtime_ns)` caching."""
+    """Compute per-run alerts, median throughput, and score with `(ino, size, mtime_ns)` LRU caching."""
+    pcfg = cfg.get("pathologies") if isinstance(cfg.get("pathologies"), dict) else {}
+    patho_sig = json.dumps(pcfg, sort_keys=True, default=str) if pcfg else ""
     cache_key = (
         str(rdir),
         m_name,
@@ -568,11 +589,13 @@ def _analyze_single_run(
         grad_norm_window,
         grad_norm_z_thresh,
         goodput_min_ratio,
+        patho_sig,
     )
     sig = _run_stat_sig(rdir)
     with _RUN_ALERT_CACHE_LOCK:
         hit = _RUN_ALERT_CACHE.get(cache_key)
         if hit is not None and hit[0] == sig:
+            _RUN_ALERT_CACHE.move_to_end(cache_key)
             return hit[1]
 
     rid = rdir.name
@@ -714,6 +737,25 @@ def _analyze_single_run(
             gmsg = f"Run {rid} grey-failure hang: step progress stalled with active GPU ({grey['gpu_util_pct']}%)"
         run_alerts.append(_make_alert("GREY_FAILURE_HANG", "critical", rid, gmsg, grey))
 
+    # Frontier precursor training pathologies (MoE, layer update ratios, attention entropy, logit/z-loss, FP8/FP4, RLVR)
+    patho_rows: List[Dict[str, Any]] = list(rows)
+    for snap_obj in (res_obj, hb_obj):
+        if isinstance(snap_obj, dict) and any(k in snap_obj for k in ("moe", "layers", "attn", "quant", "fp8", "fp4", "nvfp4", "rlvr", "rl")):
+            patho_rows.append(snap_obj)
+    if patho_rows:
+        pdet = detect_training_pathologies(patho_rows, cfg=cfg)
+        for pf in pdet.get("findings") or []:
+            p_details = dict(pf.get("details") or {})
+            if pf.get("remediation"):
+                p_details["remediation"] = pf["remediation"]
+            run_alerts.append(_make_alert(
+                str(pf["code"]),
+                str(pf.get("severity") or "warning"),
+                rid,
+                f"Run {rid}: {pf.get('message') or pf['code']}",
+                p_details,
+            ))
+
     score_val: Optional[float] = None
     if _is_finite_num(sc_obj.get("value")):
         score_val = float(sc_obj["value"])
@@ -728,8 +770,11 @@ def _analyze_single_run(
         "score": (rid, score_val) if score_val is not None else None,
     }
     with _RUN_ALERT_CACHE_LOCK:
-        if len(_RUN_ALERT_CACHE) >= _MAX_RUN_ALERT_CACHE:
-            _RUN_ALERT_CACHE.clear()
+        if cache_key in _RUN_ALERT_CACHE:
+            _RUN_ALERT_CACHE.move_to_end(cache_key)
+        else:
+            while len(_RUN_ALERT_CACHE) >= _MAX_RUN_ALERT_CACHE:
+                _RUN_ALERT_CACHE.popitem(last=False)
         _RUN_ALERT_CACHE[cache_key] = (sig, result)
     return result
 
@@ -936,8 +981,8 @@ def get_val_budget_report(root: Path, cfg: Optional[Dict[str, Any]] = None) -> D
             rep = _decide_mod.val_budget_report(root, cfg_eff)
             if isinstance(rep, dict):
                 return dict(rep)
-    except Exception:  # noqa: BLE001
-        pass
+    except (ImportError, AttributeError, OSError, ValueError, TypeError) as exc:
+        _LOG.warning("decide.val_budget_report unavailable; using built-in fallback: %s", exc)
 
     vb_cfg = cfg_eff.get("val_budget") if isinstance(cfg_eff.get("val_budget"), dict) else {}
     soft_limit = max(1, int(vb_cfg.get("soft_limit", 30)))
@@ -1033,6 +1078,39 @@ def _make_alert(
     }
 
 
+def _invoke_extra_rule(
+    rule: Callable[..., Any],
+    root: Path,
+    cfg: Dict[str, Any],
+    run_id: Optional[str],
+) -> Any:
+    """Invoke a plugin alert rule using signature-aware binding so internal TypeErrors are never masked."""
+    try:
+        sig = inspect.signature(rule)
+        params = list(sig.parameters.values())
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+        has_varpos = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+        pos_params = [
+            p for p in params
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        kw_names = {
+            p.name for p in params
+            if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+        }
+    except (TypeError, ValueError):
+        return rule(root, cfg, run_id=run_id)
+
+    kwargs: Dict[str, Any] = {}
+    if has_varkw or "run_id" in kw_names:
+        kwargs["run_id"] = run_id
+    if has_varpos or len(pos_params) >= 2:
+        return rule(root, cfg, **kwargs)
+    if len(pos_params) == 1:
+        return rule(root, **kwargs)
+    return rule(**kwargs)
+
+
 def scan_alerts(
     root: Path,
     cfg: Optional[Dict[str, Any]] = None,
@@ -1040,11 +1118,13 @@ def scan_alerts(
     run_id: Optional[str] = None,
     verify_checkpoints: bool = True,
     precomputed_integrity: Optional[Dict[str, Any]] = None,
+    extra_rules: Optional[Sequence[Callable[..., Any]]] = None,
 ) -> Dict[str, Any]:
-    """Scan a project (or a single run) for health, integrity, throughput, stagnation, and budget alerts."""
+    """Scan a project (or a single run) for health, integrity, throughput, stagnation, pathology, and budget alerts."""
     root = Path(root).resolve()
     cfg = cfg if isinstance(cfg, dict) else load_config(root)
     acfg = cfg.get("alerts") if isinstance(cfg.get("alerts"), dict) else {}
+    diagnostics: List[Dict[str, Any]] = []
 
     div_ratio = float(acfg.get("divergence_ratio", 2.5))
     rise_window = max(2, int(acfg.get("divergence_rise_window", 4)))
@@ -1339,8 +1419,12 @@ def scan_alerts(
     try:
         from .cache_pacing import analyze_campaign_cache
         cache_pacing = analyze_campaign_cache(root, cfg)
-    except Exception:  # noqa: BLE001
-        pass
+    except (ImportError, AttributeError, OSError, ValueError, TypeError) as exc:
+        _LOG.warning("cache_pacing.analyze_campaign_cache failed: %s", exc)
+        diagnostics.append({
+            "source": "cache_pacing",
+            "error": f"{type(exc).__name__}: {exc}",
+        })
 
     if run_id is None:
         ttl_breaches = int(cache_pacing.get("ttl_breaches") or 0)
@@ -1402,6 +1486,37 @@ def scan_alerts(
                 },
             ))
 
+    # 8. Optional Plugin Rules (`extra_rules` — crash-isolated with logged warning + diagnostics)
+    for idx, rule in enumerate(extra_rules or ()):
+        rname = getattr(rule, "__name__", f"rule_{idx}")
+        if not callable(rule):
+            msg = f"extra_rules[{idx}] is not callable ({type(rule).__name__})"
+            _LOG.warning("Skipping invalid alert rule: %s", msg)
+            diagnostics.append({"source": f"extra_rule:{rname}", "error": msg})
+            continue
+        try:
+            produced = _invoke_extra_rule(rule, root, cfg, run_id)
+        except Exception as exc:  # noqa: BLE001 - intentional crash-isolation boundary for user plugin rules
+            _LOG.warning("Plugin alert rule %r raised %s: %s", rname, type(exc).__name__, exc)
+            diagnostics.append({"source": f"extra_rule:{rname}", "error": f"{type(exc).__name__}: {exc}"})
+            continue
+        if produced is None:
+            continue
+        items = [produced] if isinstance(produced, dict) else (list(produced) if isinstance(produced, (list, tuple)) else [])
+        for item in items:
+            if not isinstance(item, dict) or not item.get("code"):
+                continue
+            item_rid = item.get("run_id")
+            if run_id is not None and item_rid is not None and str(item_rid) != str(run_id):
+                continue
+            alerts.append(_make_alert(
+                str(item["code"]),
+                str(item.get("severity") or "warning"),
+                str(item_rid) if item_rid is not None else None,
+                str(item.get("message") or item["code"]),
+                item.get("details") if isinstance(item.get("details"), dict) else {},
+            ))
+
     counts_sev = {s: 0 for s in SEVERITIES}
     counts_code: Dict[str, int] = {}
     for a in alerts:
@@ -1418,6 +1533,7 @@ def scan_alerts(
         "counts_by_severity": counts_sev,
         "counts_by_code": counts_code,
         "alerts": alerts,
+        "diagnostics": diagnostics,
         "scanned_runs": len(target_dirs),
         "remote_spend": spend,
         "val_budget": val_budget,

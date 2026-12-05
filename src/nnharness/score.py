@@ -26,7 +26,19 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from ._common import atomic_write_json, is_finite_num, iso_now, load_config, path_is_sealed, read_json_dict
+from ._common import (
+    atomic_write_json,
+    is_finite_num,
+    is_finite_real,
+    is_reparse_or_symlink,
+    iso_now,
+    load_config,
+    path_is_sealed,
+    read_json_dict,
+    safe_copytree_no_links,
+    safe_resolve_under,
+)
+from ._scrub import is_sensitive_path, path_or_suffix_sensitive
 from .integrity import append_integrity_event, read_tamper, sha256_file
 from .version import VERSION
 
@@ -200,7 +212,29 @@ def _hash_path(p: Path) -> Optional[str]:
     return None
 
 
-def _resolve_checkpoint(root: Path, run_dir: Path, res: Dict[str, Any], hb: Dict[str, Any]) -> Optional[Path]:
+def _is_ckpt_safe(cand: Path, root: Path, run_dir: Path, cfg: Optional[Dict[str, Any]]) -> Optional[Path]:
+    """Validate that `cand` resolves strictly inside `run_dir`, traverses no symlinks/junctions, and is not sealed."""
+    safe = safe_resolve_under(run_dir, cand, allow_missing=False)
+    if safe is None and not cand.is_absolute():
+        via_root = safe_resolve_under(root, cand, allow_missing=False)
+        if via_root is not None:
+            safe = safe_resolve_under(run_dir, via_root, allow_missing=False)
+    if safe is None:
+        return None
+    rel_check = _rel_posix(safe, root)
+    if path_is_sealed(rel_check, cfg) or is_sensitive_path(rel_check, cfg) or path_or_suffix_sensitive(rel_check, cfg):
+        return None
+    return safe
+
+
+def _resolve_checkpoint(
+    root: Path,
+    run_dir: Path,
+    res: Dict[str, Any],
+    hb: Dict[str, Any],
+    cfg: Optional[Dict[str, Any]] = None,
+) -> Optional[Path]:
+    """Resolve checkpoint strictly inside `run_dir`, rejecting outside/sealed/symlink/junction paths (RT-P0-03)."""
     src = res or hb or {}
     cands: List[str] = []
     for k in ("best", "last_ckpt"):
@@ -210,16 +244,14 @@ def _resolve_checkpoint(root: Path, run_dir: Path, res: Dict[str, Any], hb: Dict
                 if sub.get(ck):
                     cands.append(str(sub[ck]))
     for raw in cands:
-        p = Path(raw)
-        if p.is_absolute() and p.exists():
-            return p
-        for base in (run_dir, root):
-            if (base / p).exists():
-                return (base / p).resolve()
-    # Fallback well-known artifact names inside run_dir
+        safe = _is_ckpt_safe(Path(raw), root, run_dir, cfg)
+        if safe is not None:
+            return safe
+    # Fallback well-known artifact names strictly inside run_dir
     for fallback in ("model.ts", "adapter", "ckpt/best.pt", "best.pt", "checkpoint.pt", "artifact.json"):
-        if (run_dir / fallback).exists():
-            return (run_dir / fallback).resolve()
+        safe = _is_ckpt_safe(Path(fallback), root, run_dir, cfg)
+        if safe is not None:
+            return safe
     return None
 
 
@@ -310,11 +342,23 @@ def check_constraints(constraints_cfg: Dict[str, Any], measured: Dict[str, Any])
     for limit_key, meas_key, op in rules:
         if limit_key not in constraints_cfg or constraints_cfg[limit_key] is None:
             continue
-        limit = float(constraints_cfg[limit_key])
+        raw_limit = constraints_cfg[limit_key]
+        if not is_finite_real(raw_limit):
+            verdicts.append({
+                "constraint": limit_key,
+                "ok": False,
+                "detail": f"invalid non-finite constraint limit {raw_limit!r}",
+            })
+            all_ok = False
+            continue
+        limit = float(raw_limit)
         actual = measured.get(meas_key)
         if actual is None:
             ok = False
             detail = f"required constraint metric {meas_key!r} missing"
+        elif not is_finite_real(actual):
+            ok = False
+            detail = f"constraint metric {meas_key!r} is non-numeric/non-finite ({actual!r})"
         else:
             val = float(actual)
             ok = (val <= limit) if op == "<=" else (val >= limit)
@@ -331,20 +375,35 @@ def _sanitize_env(extra: Dict[str, str]) -> Dict[str, str]:
     return env
 
 
-def _prepare_handoff_dir(ckpt: Optional[Path], run_dir: Path) -> Path:
-    """Create a read-scoped Harbor-style artifact handoff directory containing ONLY the artifact."""
+def _prepare_handoff_dir(ckpt: Optional[Path], run_dir: Path, cfg: Optional[Dict[str, Any]] = None) -> Path:
+    """Create a read-scoped Harbor-style artifact handoff directory containing ONLY the verified artifact.
+
+    Rejects paths outside `run_dir`, sealed/sensitive paths, and any symlink or Windows directory
+    junction/reparse point inside checkpoint directories (RT-P0-03).
+    """
     hdir = Path(tempfile.mkdtemp(prefix="nn-handoff-"))
-    if ckpt and ckpt.exists():
-        dest = hdir / ckpt.name
-        if ckpt.is_dir():
-            shutil.copytree(ckpt, dest)
-        else:
-            shutil.copy2(ckpt, dest)
-    # Also copy minimal manifest metadata (never trainer's result.json!)
-    man = run_dir / "manifest.json"
-    if man.is_file():
-        shutil.copy2(man, hdir / "manifest.json")
-    return hdir
+    try:
+        if ckpt is not None:
+            safe_ckpt = safe_resolve_under(run_dir, Path(ckpt), allow_missing=False)
+            if safe_ckpt is None:
+                raise ValueError(f"Refusing checkpoint outside run_dir or traversing symlink/reparse point: {ckpt}")
+            if path_is_sealed(safe_ckpt.as_posix(), cfg) or path_or_suffix_sensitive(safe_ckpt.as_posix(), cfg):
+                raise ValueError(f"Refusing sealed/sensitive checkpoint artifact: {ckpt}")
+            dest = hdir / safe_ckpt.name
+            if safe_ckpt.is_dir():
+                safe_copytree_no_links(safe_ckpt, dest, skip_links=False)
+            else:
+                if is_reparse_or_symlink(safe_ckpt):
+                    raise ValueError(f"Refusing symlink/reparse point checkpoint file: {safe_ckpt}")
+                shutil.copy2(safe_ckpt, dest, follow_symlinks=False)
+        # Also copy minimal manifest metadata (never trainer's result.json!)
+        man = safe_resolve_under(run_dir, Path("manifest.json"), allow_missing=False)
+        if man is not None and man.is_file() and not is_reparse_or_symlink(man):
+            shutil.copy2(man, hdir / "manifest.json", follow_symlinks=False)
+        return hdir
+    except Exception:
+        shutil.rmtree(hdir, ignore_errors=True)
+        raise
 
 
 def _sniff_visual_mime(path: Path) -> Tuple[Optional[str], Optional[str], Optional[str]]:
@@ -534,7 +593,7 @@ def score_run(
         }
 
     py = cfg.get("python") or sys.executable
-    ckpt = _resolve_checkpoint(root, run_dir, res, hb)
+    ckpt = _resolve_checkpoint(root, run_dir, res, hb, cfg=cfg)
     ckpt_sha = _hash_path(ckpt) if ckpt else None
     require_ckpt = bool(ev_cfg.get("require_checkpoint", False))
     if require_ckpt and ckpt is None:
@@ -572,7 +631,40 @@ def score_run(
     handoff_dir: Optional[Path] = None
     try:
         if isolate_handoff:
-            handoff_dir = _prepare_handoff_dir(ckpt, run_dir)
+            try:
+                handoff_dir = _prepare_handoff_dir(ckpt, run_dir, cfg=cfg)
+            except ValueError as exc:
+                rec = {
+                    "schema": SCHEMA_SCORE,
+                    "ok": False,
+                    "status": "unsafe_artifact",
+                    "run_id": man.get("run_id") or run_dir.name,
+                    "metric": metric_name,
+                    "direction": direction,
+                    "split": split,
+                    "scored_at": _iso(),
+                    "scored_ts": round(time.time(), 3),
+                    "constraints_ok": False,
+                    "error": str(exc),
+                }
+                score_path = run_dir / "score.json"
+                _write_json_atomic(score_path, rec)
+                append_integrity_event(
+                    root,
+                    "score",
+                    {
+                        "run_id": rec["run_id"],
+                        "status": "unsafe_artifact",
+                        "metric": metric_name,
+                        "value": None,
+                        "checkpoint_sha256": ckpt_sha,
+                        "score_file": _rel_posix(score_path, root),
+                        "score_sha256": sha256_file(score_path),
+                        "constraints_ok": False,
+                    },
+                    lock_fn=lock_fn,
+                )
+                return rec
         target_dir = handoff_dir if handoff_dir else run_dir
         ckpt_arg = str((handoff_dir / ckpt.name) if (handoff_dir and ckpt) else (ckpt or ""))
         cmd = [
@@ -640,14 +732,15 @@ def score_run(
             status = "error"
             err = f"Could not parse numeric score from evaluator output: {proc.stdout.strip()[:200]!r}"
 
-    # Hard constraints gate: independent evaluator measurements ALWAYS override trainer-reported values!
+    # Hard constraints gate: strictly from independent evaluator + supervisor telemetry (NEVER untrusted result.json!)
     measured_constraints: Dict[str, Any] = {}
-    if isinstance(res.get("constraints"), dict):
-        measured_constraints.update(res["constraints"])
+    exit_doc = _read_json(run_dir / "exit.json")
+    if isinstance(exit_doc, dict) and is_finite_real(exit_doc.get("duration_s")):
+        measured_constraints["wall_s"] = float(exit_doc["duration_s"])
     if isinstance(extra_metrics.get("constraints"), dict):
         measured_constraints.update(extra_metrics["constraints"])
     for k in ("vram_gb", "latency_ms", "params", "wall_s", "max_abs_diff", "fidelity"):
-        if k in extra_metrics and _is_real_num(extra_metrics[k]):
+        if k in extra_metrics and is_finite_real(extra_metrics[k]):
             measured_constraints[k] = float(extra_metrics[k])
     if score_val is not None:
         measured_constraints["score"] = score_val

@@ -29,10 +29,14 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+from ._scrub import (
+    is_sensitive_path as _canonical_is_sensitive_path,
+    scrub_diff_text as _canonical_scrub_diff_text,
+    scrub_text as _canonical_scrub_text,
+)
 from .alerts import (
     extract_manifest_commit,
     load_config,
-    path_is_sealed,
     read_json_safe,
     safe_git,
     unescape_git_path,
@@ -42,6 +46,10 @@ from .integrity import read_tamper
 
 SCHEMA_RL_EXPORT = "nnharness.rl_export/v1"
 VALID_FORMATS = ("sft", "dpo", "rlvr", "all")
+
+_GIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{4,64}$")
+_RAW_DIFF_MAX_CHARS = 2 * 1024 * 1024
+_EXPORT_DIFF_MAX_CHARS = 16000
 
 _CAMPAIGN_SAFE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
 _SENSITIVE_PATH_RE = re.compile(
@@ -166,26 +174,20 @@ def is_sensitive_path(path_str: str, sealed_paths: Sequence[str]) -> bool:
     p = _clean_diff_path(path_str)
     if not p or p == "/dev/null":
         return False
-    if path_is_sealed(p, {"sealed_paths": list(sealed_paths)}):
+    if _canonical_is_sensitive_path(p, sealed_paths=sealed_paths):
         return True
     return bool(_SENSITIVE_PATH_RE.search(p))
 
 
-def _sealed_prefixes(sealed_paths: Sequence[str]) -> List[str]:
-    out: List[str] = []
-    for raw in sealed_paths:
-        pat = str(raw or "").strip().replace("\\", "/")
-        while pat.startswith("./"):
-            pat = pat[2:]
-        if not pat:
-            continue
-        if pat.endswith("/**"):
-            base = pat[:-3].rstrip("/")
-            if base:
-                out.append(base + "/")
-        elif "*" not in pat and "?" not in pat:
-            out.append(pat)
-    return sorted(set(out), key=len, reverse=True)
+def _count_redaction_markers(before: str, after: str, stats: Dict[str, int]) -> None:
+    for marker in ("[REDACTED_PRIVATE_KEY]", "[REDACTED_SEALED_TOKEN]", "[REDACTED_SECRET]"):
+        delta = after.count(marker) - before.count(marker)
+        if delta > 0:
+            stats["tokens_redacted"] = int(stats.get("tokens_redacted", 0)) + delta
+    for marker in ("[REDACTED_SEALED_PATH]", "[REDACTED_SENSITIVE_PATH]"):
+        delta = after.count(marker) - before.count(marker)
+        if delta > 0:
+            stats["paths_redacted"] = int(stats.get("paths_redacted", 0)) + delta
 
 
 def scrub_text(
@@ -195,47 +197,19 @@ def scrub_text(
     sealed_tokens: Sequence[str],
     stats: Dict[str, int],
 ) -> str:
-    """Redact sealed tokens, private key blocks, API keys, and sensitive path literals from text."""
+    """Delegate to canonical `nnharness._scrub.scrub_text` (wildcard sealed_paths + closed/unclosed PEM keys)."""
     if not text:
         return ""
-    out = str(text)
-
-    # 1. Strip OpenSSH / PEM private key blocks
-    out, n_pk = _PRIVATE_KEY_BLOCK_RE.subn("[REDACTED_PRIVATE_KEY]", out)
-    stats["tokens_redacted"] += n_pk
-
-    # 2. Strip configured sealed_tokens (both literal names/values and live env values)
-    secret_literals: Set[str] = set()
-    for tok in sealed_tokens:
-        ts = str(tok or "").strip()
-        if len(ts) >= 3:
-            secret_literals.add(ts)
-            ev = os.environ.get(ts)
-            if ev and len(ev) >= 4:
-                secret_literals.add(ev)
-    for lit in sorted(secret_literals, key=len, reverse=True):
-        if lit in out:
-            cnt = out.count(lit)
-            out = out.replace(lit, "[REDACTED_SEALED_TOKEN]")
-            stats["tokens_redacted"] += cnt
-
-    # 3. Strip common API credential patterns
-    out, n_sec = _SECRET_VALUE_RE.subn("[REDACTED_SECRET]", out)
-    stats["tokens_redacted"] += n_sec
-
-    # 4. Redact explicit sealed path tokens (e.g. data/sealed/holdout.json, .env, *_ed25519)
-    path_flags = re.I if _CASE_INSENSITIVE_FS else 0
-    for pref in _sealed_prefixes(sealed_paths):
-        if pref.endswith("/"):
-            pat = re.compile(re.escape(pref) + r"[^\s'\"`,;)\]}>]*", path_flags)
-        else:
-            pat = re.compile(re.escape(pref), path_flags)
-        out, n_p = pat.subn("[REDACTED_SEALED_PATH]", out)
-        stats["paths_redacted"] += n_p
-
-    out, n_ep = _ENV_PATH_RE.subn("[REDACTED_SENSITIVE_PATH]", out)
-    stats["paths_redacted"] += n_ep
-    return out
+    raw = str(text)
+    out = _canonical_scrub_text(
+        raw,
+        sealed_paths=sealed_paths,
+        sealed_tokens=sealed_tokens,
+        redact_paths=True,
+    )
+    out2 = _ENV_PATH_RE.sub("[REDACTED_SENSITIVE_PATH]", out)
+    _count_redaction_markers(raw, out2, stats)
+    return out2
 
 
 def scrub_unified_diff(
@@ -245,84 +219,42 @@ def scrub_unified_diff(
     sealed_tokens: Sequence[str],
     stats: Dict[str, int],
 ) -> str:
-    """Drop unified-diff file sections touching sealed/.env/key paths and scrub remaining text."""
+    """Delegate to canonical `nnharness._scrub.scrub_diff_text` dropping sensitive hunks & scrubbing all secrets."""
     if not diff_text:
         return ""
-    lines = str(diff_text).replace("\r\n", "\n").splitlines()
-    kept_blocks: List[str] = []
-    cur_block: List[str] = []
-    cur_paths: List[str] = []
-    in_git_sections = any(ln.startswith("diff --git ") for ln in lines)
-
-    def _flush() -> None:
-        if not cur_block:
-            return
-        if any(is_sensitive_path(p, sealed_paths) for p in cur_paths):
-            stats["hunks_dropped"] += 1
-            return
-        kept_blocks.append("\n".join(cur_block))
-
-    def _extract_header_paths(ln: str) -> List[str]:
-        if ln.startswith(("--- ", "+++ ")):
-            return [_parse_ab_header_path(ln)]
-        if ln.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
-            parts = ln.split(" ", 2)
-            if len(parts) == 3 and parts[2].strip():
-                return [parts[2].strip()]
-        if ln.startswith("Binary files ") and ln.endswith(" differ"):
-            body = ln[len("Binary files "):-len(" differ")]
-            if " and " in body:
-                p_left, p_right = body.split(" and ", 1)
-                return [p_left.strip(), p_right.strip()]
-        return []
-
-    if in_git_sections:
-        in_hunk = False
-        for ln in lines:
-            if ln.startswith("diff --git "):
-                _flush()
-                cur_block = [ln]
-                cur_paths = _parse_diff_git_paths(ln)
-                in_hunk = False
-                continue
-            if ln.startswith("@@ "):
-                in_hunk = True
-            elif not in_hunk:
-                cur_paths.extend(_extract_header_paths(ln))
-            cur_block.append(ln)
-        _flush()
-    else:
-        # Handle standalone `--- a/...` / `+++ b/...` diffs without `diff --git`
-        in_hunk = False
-        n_lines = len(lines)
-        for idx, ln in enumerate(lines):
-            starts_file = ln.startswith("--- ") and (idx + 1 < n_lines) and lines[idx + 1].startswith("+++ ")
-            if starts_file:
-                if cur_block:
-                    _flush()
-                    cur_block = []
-                    cur_paths = []
-                in_hunk = False
-            if ln.startswith("@@ "):
-                in_hunk = True
-            elif not in_hunk:
-                cur_paths.extend(_extract_header_paths(ln))
-            cur_block.append(ln)
-        _flush()
-
-    joined = "\n".join(kept_blocks)
-    return scrub_text(joined, sealed_paths=sealed_paths, sealed_tokens=sealed_tokens, stats=stats)
+    raw = str(diff_text)
+    cleaned, dropped = _canonical_scrub_diff_text(
+        raw,
+        sealed_paths=sealed_paths,
+        sealed_tokens=sealed_tokens,
+        redact_paths=True,
+    )
+    if dropped > 0:
+        stats["hunks_dropped"] = int(stats.get("hunks_dropped", 0)) + dropped
+    cleaned2 = _ENV_PATH_RE.sub("[REDACTED_SENSITIVE_PATH]", cleaned)
+    _count_redaction_markers(raw, cleaned2, stats)
+    return cleaned2
 
 
-def _git_diff_between(root: Path, base_sha: Optional[str], cand_sha: Optional[str], max_chars: int = 16000) -> str:
-    if not base_sha or not cand_sha or base_sha == cand_sha:
+def _git_diff_between(
+    root: Path,
+    base_sha: Optional[str],
+    cand_sha: Optional[str],
+    max_chars: int = _RAW_DIFF_MAX_CHARS,
+) -> str:
+    """Compute unified diff strictly between two validated hex commit SHAs (blocks git flag injection RT-P0-04)."""
+    if not base_sha or not cand_sha:
+        return ""
+    b = str(base_sha).strip()
+    c = str(cand_sha).strip()
+    if b == c or not _GIT_SHA_RE.match(b) or not _GIT_SHA_RE.match(c):
         return ""
     rc, out, _ = safe_git(
         root,
         "-c", "core.quotepath=false",
         "-c", "diff.noprefix=false",
         "-c", "diff.mnemonicPrefix=false",
-        "diff", "--no-color", f"{base_sha}..{cand_sha}",
+        "diff", "--no-color", f"{b}..{c}", "--",
         timeout=15.0,
     )
     if rc != 0 or not out:
@@ -499,10 +431,10 @@ def _collect_records(
                 tr_diff = (tr.get("diff") or tr.get("diff_text")) if tr else ""
                 raw_diff = str(row.get("diff") or row.get("diff_text") or tr_diff or "")
                 if not raw_diff and base_commit and commit:
-                    raw_diff = _git_diff_between(root, base_commit, commit)
+                    raw_diff = _git_diff_between(root, base_commit, commit, max_chars=_RAW_DIFF_MAX_CHARS)
                 clean_diff = scrub_unified_diff(
                     raw_diff, sealed_paths=sealed_paths, sealed_tokens=sealed_tokens, stats=stats
-                )
+                )[:_EXPORT_DIFF_MAX_CHARS]
 
                 hyp = str(
                     row.get("hypothesis") or row.get("note") or (tr.get("hypothesis") if tr else "")
@@ -563,10 +495,10 @@ def _collect_records(
             base_score = round(cand_score - delta, 6) if default_dir == "maximize" else round(cand_score + delta, 6)
         raw_diff = str(tr.get("diff") or tr.get("diff_text") or "")
         if not raw_diff and base_commit and commit:
-            raw_diff = _git_diff_between(root, base_commit, commit)
+            raw_diff = _git_diff_between(root, base_commit, commit, max_chars=_RAW_DIFF_MAX_CHARS)
         clean_diff = scrub_unified_diff(
             raw_diff, sealed_paths=sealed_paths, sealed_tokens=sealed_tokens, stats=stats
-        )
+        )[:_EXPORT_DIFF_MAX_CHARS]
         hyp = str(tr.get("hypothesis") or f"Trace iteration {it} in {cname}")
         clean_prompt = scrub_text(
             f"Campaign: {cname} | Iteration: {it} | Objective: {default_dir} {default_metric}\n"

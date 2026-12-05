@@ -7,13 +7,16 @@ Never modifies files in the working tree.
 """
 from __future__ import annotations
 
+import argparse
+import concurrent.futures
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, Optional, Sequence
 
 KIT = Path(__file__).resolve().parents[1]
 PY = sys.executable
@@ -110,6 +113,84 @@ MUTANTS = [
         "find": "svg_err = _validate_svg_safety(text)",
         "replace": "svg_err = None  # MUTANT: skip XML ElementTree SVG safety allowlist",
         "probe": "test_score_svg_ncname_xss",
+    },
+    {
+        "id": "M14_guard_drops_file_credential_check",
+        "rel_path": ".claude/hooks/nn_guard.py",
+        "find": "cred = hits_credential(p, raw) or hits_credential(rel, \"\")",
+        "replace": "cred = None  # MUTANT: disable file-tool credential check",
+        "probe": "test_guard_read_env_cred",
+    },
+    {
+        "id": "M15_evolve_blocks_skips_lexical_neutrality",
+        "rel_path": "src/nnharness/evolve_blocks.py",
+        "find": "if lex_err is None and \"hash\" in block_styles:\n            lex_err = _check_python_block_neutrality(norm, lines, blocks)",
+        "replace": "if False:  # MUTANT: skip Python per-block lexical neutrality check\n            lex_err = None",
+        "probe": "test_evolve_blocks_triple_quote_swallow",
+    },
+    {
+        "id": "M16_score_skips_handoff_containment",
+        "rel_path": "src/nnharness/score.py",
+        "find": "safe_ckpt = safe_resolve_under(run_dir, Path(ckpt), allow_missing=False)\n            if safe_ckpt is None:\n                raise ValueError(f\"Refusing checkpoint outside run_dir or traversing symlink/reparse point: {ckpt}\")",
+        "replace": "safe_ckpt = Path(ckpt)  # MUTANT: skip handoff run_dir containment\n            if False:\n                raise ValueError(\"\")",
+        "probe": "test_score_handoff_containment",
+    },
+    {
+        "id": "M17_rl_export_skips_sha_validation",
+        "rel_path": "src/nnharness/rl_export.py",
+        "find": "if b == c or not _GIT_SHA_RE.match(b) or not _GIT_SHA_RE.match(c):",
+        "replace": "if b == c:  # MUTANT: skip hex commit SHA validation",
+        "probe": "test_rl_export_git_flag_injection",
+    },
+    {
+        "id": "M18_expctl_overwrites_frozen_hashes",
+        "rel_path": ".claude/skills/nn-training/scripts/expctl.py",
+        "find": "FROZEN_KEPT = \".claude/state/frozen-size-cache.json\"",
+        "replace": "FROZEN_KEPT = \".claude/state/frozen-hashes.json\"  # MUTANT: overwrite integrity baseline",
+        "probe": "test_expctl_frozen_kept_isolation",
+    },
+    {
+        "id": "M19_install_skips_manifest_containment",
+        "rel_path": "install.py",
+        "find": "if any(p in (\"\", \".\", \"..\") for p in parts):\n        return None",
+        "replace": "if False:  # MUTANT: allow parent-traversal segments in install manifest\n        return None",
+        "probe": "test_install_manifest_containment",
+    },
+    {
+        "id": "M20_audit_stack_drops_pep508_extras",
+        "rel_path": "src/nnharness/_deps.py",
+        "find": "r\"^\\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\\s*\\[\\s*([^\\]]*)\\s*\\])?\\s*(.*)$\"",
+        "replace": "r\"^\\s*([A-Za-z0-9][A-Za-z0-9._-]*)()\\s*(.*)$\"  # MUTANT: drop PEP-508 [extras] parsing",
+        "probe": "test_audit_stack_pep508_extras",
+    },
+    {
+        "id": "M21_ckpt_guard_skips_streaming_zip_cap",
+        "rel_path": "src/nnharness/ckpt_guard.py",
+        "find": "if total_read > total_rem:",
+        "replace": "if False:  # MUTANT: skip streaming cumulative ZIP decompression byte cap",
+        "probe": "test_ckpt_guard_streaming_zip_cap",
+    },
+    {
+        "id": "M22_finalize_skips_live_waiver_check",
+        "rel_path": "src/nnharness/finalize.py",
+        "find": "if live_waivers.get(\"exists\"):",
+        "replace": "if False:  # MUTANT: skip live waivers.json re-validation in finalize",
+        "probe": "test_finalize_live_expired_waiver",
+    },
+    {
+        "id": "M23_webui_reexpands_template_tokens",
+        "rel_path": "src/nnharness/webui.py",
+        "find": "return _TPL_TOKEN_RE.sub(lambda m: repl[m.group(0)], tpl)",
+        "replace": "out = tpl\n    for k, v in repl.items():\n        out = out.replace(k, v)\n    return out  # MUTANT: sequential replace re-expands tokens",
+        "probe": "test_webui_single_pass_template",
+    },
+    {
+        "id": "M24_compliance_skips_tar_byte_cap",
+        "rel_path": "src/nnharness/compliance.py",
+        "find": "> MAX_TOTAL_EXTRACTED_BYTES:",
+        "replace": "> (1 << 60):  # MUTANT: disable tar byte ceiling",
+        "replace_all": True,
+        "probe": "test_compliance_tar_byte_cap",
     },
 ]
 
@@ -286,6 +367,159 @@ def _run_probe(copy_root: Path, probe: str) -> bool:
             "    _, meta, err = validate_visual_artifact(rdir, p, 'evil.svg', cfg={})\n"
             "    assert meta is None and err, f'LEAKED: {meta} {err}'\n"
         )
+    elif probe == "test_guard_read_env_cred":
+        code = (
+            "import json, subprocess, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1])\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); (p/'.claude').mkdir()\n"
+            "    (p/'.claude/nn-training.json').write_text(json.dumps({'runs_dir':'runs'}))\n"
+            "    (p/'.env').write_text('OPENAI_API_KEY=sk-test-1234567890abcdef\\n')\n"
+            "    pay = json.dumps({'tool_name':'Read','tool_input':{'file_path':str(p/'.env')},'cwd':str(p)})\n"
+            "    r = subprocess.run([sys.executable, str(root/'.claude/hooks/nn_guard.py')], input=pay, capture_output=True, text=True)\n"
+            "    assert r.stdout.strip() and ('ask' in r.stdout or 'deny' in r.stdout), f'LEAKED: {r.stdout}'\n"
+        )
+    elif probe == "test_evolve_blocks_triple_quote_swallow":
+        code = (
+            "import sys; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.evolve_blocks import parse_evolve_blocks\n"
+            "src = (\n"
+            "    '# EVOLVE-BLOCK-START: a\\n'\n"
+            "    \"x = '''\\n\"\n"
+            "    '# EVOLVE-BLOCK-END: a\\n'\n"
+            "    'FROZEN_EVAL_CHECK = True\\n'\n"
+            "    '# EVOLVE-BLOCK-START: b\\n'\n"
+            "    \"'''\\n\"\n"
+            "    '# EVOLVE-BLOCK-END: b\\n'\n"
+            ")\n"
+            "res = parse_evolve_blocks(src)\n"
+            "assert not res['ok'], f'LEAKED: {res}'\n"
+        )
+    elif probe == "test_score_handoff_containment":
+        code = (
+            "import sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.score import _prepare_handoff_dir\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); rdir = p / 'runs' / 'r1'; rdir.mkdir(parents=True)\n"
+            "    outside = p / 'outside_model.pt'; outside.write_bytes(b'secret')\n"
+            "    raised = False\n"
+            "    try:\n"
+            "        hdir = _prepare_handoff_dir(outside, rdir, cfg={})\n"
+            "        import shutil; shutil.rmtree(hdir, ignore_errors=True)\n"
+            "    except ValueError:\n"
+            "        raised = True\n"
+            "    assert raised, 'LEAKED: outside checkpoint accepted into handoff dir'\n"
+        )
+    elif probe == "test_rl_export_git_flag_injection":
+        code = (
+            "import sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness import rl_export\n"
+            "called = []\n"
+            "def fake_git(*args, **kwargs):\n"
+            "    called.append(args)\n"
+            "    return 0, 'DIFF_LEAKED', ''\n"
+            "rl_export.safe_git = fake_git\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    out = rl_export._git_diff_between(Path(td), '--output=pwn', 'HEAD')\n"
+            "    assert not called and out == '', f'LEAKED: called={called} out={out!r}'\n"
+        )
+    elif probe == "test_expctl_frozen_kept_isolation":
+        code = (
+            "import importlib.util, json, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1])\n"
+            "spec = importlib.util.spec_from_file_location('expctl_mod', str(root/'.claude/skills/nn-training/scripts/expctl.py'))\n"
+            "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
+            "assert mod.FROZEN_KEPT != '.claude/state/frozen-hashes.json', f'LEAKED: {mod.FROZEN_KEPT}'\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); (p/'.claude/state').mkdir(parents=True); (p/'eval').mkdir()\n"
+            "    (p/'eval/big.py').write_text('x = 1\\n' * 100)\n"
+            "    fh = p/'.claude/state/frozen-hashes.json'\n"
+            "    sentinel = {'bundle_hash': 'a'*64, 'files': {}}\n"
+            "    fh.write_text(json.dumps(sentinel))\n"
+            "    mod.FROZEN_READ = 1\n"
+            "    mod.frozen_state(p, {'runs_dir': 'runs', 'frozen_paths': ['eval/**']}, big='kept')\n"
+            "    assert json.loads(fh.read_text()) == sentinel, 'LEAKED: frozen-hashes.json overwritten'\n"
+        )
+    elif probe == "test_install_manifest_containment":
+        code = (
+            "import importlib.util, os, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1])\n"
+            "spec = importlib.util.spec_from_file_location('install_mod', str(root/'install.py'))\n"
+            "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    base = Path(os.path.realpath(td))\n"
+            "    assert mod._safe_target_path(base, '../escape.py') is None, 'LEAKED ../escape.py'\n"
+            "    assert mod._safe_target_path(base, 'sub/../escape.py') is None, 'LEAKED sub/../escape.py'\n"
+        )
+    elif probe == "test_audit_stack_pep508_extras":
+        code = (
+            "import sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.audit_stack import audit_stack\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td)\n"
+            "    (p/'pyproject.toml').write_text('[project]\\nname = \"demo\"\\ndependencies = [\"torch[cuda]==2.5.0\"]\\n', encoding='utf-8')\n"
+            "    rep = audit_stack(p, scan_env=False)\n"
+            "    cves = [f for f in rep.get('findings', []) if 'torch' in str(f.get('subject', '')).lower()]\n"
+            "    assert (not rep['ok']) and cves, f'LEAKED: torch[cuda]==2.5.0 missed -> {rep}'\n"
+        )
+    elif probe == "test_ckpt_guard_streaming_zip_cap":
+        code = (
+            "import pickle, sys, tempfile, zipfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness import ckpt_guard\n"
+            "ckpt_guard.MAX_ARCHIVE_EXTRACTED_BYTES = 1024\n"
+            "ckpt_guard.MAX_PICKLE_MEMBER_BYTES = 8192\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    pt = Path(td) / 'bomb.pt'\n"
+            "    payload = pickle.dumps({'pad': 'A' * 2048}, protocol=4)\n"
+            "    with zipfile.ZipFile(pt, 'w', compression=zipfile.ZIP_DEFLATED) as zf:\n"
+            "        zf.writestr('archive/data.pkl', payload)\n"
+            "    res = ckpt_guard.scan_checkpoint(pt)\n"
+            "    assert (not res['ok']) and any('zip_bomb' in i for i in res.get('issues', [])), f'LEAKED: {res}'\n"
+        )
+    elif probe == "test_finalize_live_expired_waiver":
+        code = (
+            "import json, sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.finalize import finalize_campaign\n"
+            "from nnharness.integrity import append_integrity_event\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); (p/'.claude/state').mkdir(parents=True)\n"
+            "    (p/'.claude/nn-training.json').write_text(json.dumps({'runs_dir': 'runs'}))\n"
+            "    append_integrity_event(p, 'launch', {'run_id': 'r1'})\n"
+            "    (p/'.claude/state/audit-stack.json').write_text(json.dumps({'ok': True, 'findings': []}))\n"
+            "    (p/'.claude/state/waivers.json').write_text(json.dumps({'waivers': [{'rule_id': 'CVE-2025-32434', 'expires': '2020-01-01', 'operator': 'ops', 'reason': 'old'}]}))\n"
+            "    res = finalize_campaign(p, dry_run=True)\n"
+            "    assert (not res['ok']) and res.get('status') in ('invalid_waiver_signature', 'expired_waiver_blocked'), f'LEAKED: {res}'\n"
+        )
+    elif probe == "test_webui_single_pass_template":
+        code = (
+            "import sys, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness.webui import render_dashboard_html\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    html_doc = render_dashboard_html(Path(td), static_snapshot={'probe': '__INLINE_JS__'})\n"
+            "    assert '\"__INLINE_JS__\"' in html_doc, 'LEAKED: __INLINE_JS__ token inside snapshot was re-expanded!'\n"
+        )
+    elif probe == "test_compliance_tar_byte_cap":
+        code = (
+            "import io, sys, tarfile, tempfile; from pathlib import Path\n"
+            "root = Path(sys.argv[1]); sys.path.insert(0, str(root/'src'))\n"
+            "from nnharness import compliance\n"
+            "compliance.MAX_TOTAL_EXTRACTED_BYTES = 1024\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    p = Path(td); tgz = p / 'cap.tar.gz'; dst = p / 'out'; dst.mkdir()\n"
+            "    with tarfile.open(tgz, 'w:gz') as tf:\n"
+            "        data = b'Z' * 2048\n"
+            "        ti = tarfile.TarInfo('a.txt'); ti.size = len(data)\n"
+            "        tf.addfile(ti, io.BytesIO(data))\n"
+            "    ok, issues = compliance._safe_extract_tar(tgz, dst)\n"
+            "    assert (not ok) and any('tar_bomb_total_size' in i for i in issues), f'LEAKED: ok={ok} issues={issues}'\n"
+        )
     else:
         raise ValueError(probe)
 
@@ -293,35 +527,67 @@ def _run_probe(copy_root: Path, probe: str) -> bool:
     return r.returncode != 0
 
 
-def run_mutation_gate() -> Dict[str, Any]:
-    results: List[Dict[str, Any]] = []
-    for m in MUTANTS:
-        tmp = Path(tempfile.mkdtemp(prefix="nn-mutant-"))
-        try:
-            shutil.copytree(KIT / ".claude", tmp / ".claude", ignore=shutil.ignore_patterns("worktrees", "state", "backups", "__pycache__"))
-            shutil.copytree(KIT / "src", tmp / "src", ignore=shutil.ignore_patterns("__pycache__", "_kit_data"))
-            # First verify probe PASSES on unmutated copy!
-            clean_failed = _run_probe(tmp, m["probe"])
-            target = tmp / m["rel_path"]
-            text = target.read_text(encoding="utf-8")
-            if m["find"] not in text:
-                results.append({"id": m["id"], "caught": False, "error": "target snippet not found"})
-                continue
-            target.write_text(text.replace(m["find"], m["replace"], 1), encoding="utf-8")
-            mutant_caught = _run_probe(tmp, m["probe"])
-            results.append({
-                "id": m["id"],
-                "clean_passed": not clean_failed,
-                "caught": (not clean_failed) and mutant_caught,
-            })
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-    ok = all(r["caught"] for r in results)
+def _run_one_mutant(m: Dict[str, Any]) -> Dict[str, Any]:
+    tmp = Path(tempfile.mkdtemp(prefix="nn-mutant-"))
+    try:
+        shutil.copytree(
+            KIT / ".claude",
+            tmp / ".claude",
+            ignore=shutil.ignore_patterns("worktrees", "state", "backups", "__pycache__"),
+        )
+        shutil.copytree(
+            KIT / "src",
+            tmp / "src",
+            ignore=shutil.ignore_patterns("__pycache__", "_kit_data"),
+        )
+        if (KIT / "install.py").is_file():
+            shutil.copy2(KIT / "install.py", tmp / "install.py")
+        # First verify probe PASSES on unmutated copy!
+        clean_failed = _run_probe(tmp, m["probe"])
+        target = tmp / m["rel_path"]
+        text = target.read_text(encoding="utf-8")
+        if m["find"] not in text:
+            return {"id": m["id"], "clean_passed": not clean_failed, "caught": False, "error": "target snippet not found"}
+        if m.get("replace_all"):
+            mutated_text = text.replace(m["find"], m["replace"])
+        else:
+            mutated_text = text.replace(m["find"], m["replace"], 1)
+        target.write_text(mutated_text, encoding="utf-8")
+        mutant_caught = _run_probe(tmp, m["probe"])
+        return {
+            "id": m["id"],
+            "clean_passed": not clean_failed,
+            "caught": (not clean_failed) and mutant_caught,
+        }
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def run_mutation_gate(
+    only: Optional[Sequence[str]] = None,
+    jobs: int = 1,
+) -> Dict[str, Any]:
+    selected = list(MUTANTS)
+    if only:
+        want = {s.strip() for s in only if s.strip()}
+        selected = [m for m in MUTANTS if m["id"] in want or any(m["id"].startswith(w) for w in want)]
+    if jobs > 1 and len(selected) > 1:
+        max_w = min(jobs, len(selected), max(1, (os.cpu_count() or 2)))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_w) as ex:
+            results = list(ex.map(_run_one_mutant, selected))
+    else:
+        results = [_run_one_mutant(m) for m in selected]
+    ok = bool(results) and all(r["caught"] for r in results)
     return {"ok": ok, "caught": sum(1 for r in results if r["caught"]), "total": len(results), "mutants": results}
 
 
-def main() -> int:
-    out = run_mutation_gate()
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="Run the 24-mutant security & integrity mutation gate.")
+    ap.add_argument("--json", action="store_true", help="Emit JSON report (default behavior, accepted for CI compatibility)")
+    ap.add_argument("--only", action="append", default=None, help="Run only mutants matching ID or prefix (repeatable)")
+    ap.add_argument("-j", "--jobs", type=int, default=4, help="Parallel worker threads (default: 4)")
+    args = ap.parse_args(argv)
+    out = run_mutation_gate(only=args.only, jobs=max(1, int(args.jobs)))
     print(json.dumps(out, indent=2))
     return 0 if out["ok"] else 1
 

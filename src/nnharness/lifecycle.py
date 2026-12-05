@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import csv
 import datetime
+import hashlib
 import html
+import importlib.util
 import json
 import math
 import os
@@ -16,11 +18,13 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .decide import mde_power
+from ._common import is_finite_real, is_reparse_or_symlink
+from .decide import mde_power, optimal_seed_panel
 from .integrity import append_integrity_event, sha256_file, verify_integrity
 from .protection import detect_protection_level, platform_capabilities, protection_banner
 from .score import check_constraints
@@ -29,10 +33,17 @@ from .version import MIN_PYTHON, VERIFIED_AGENTS, VERSION
 SCHEMA_PLAN = "expctl.plan/v1"
 SCHEMA_EXPORT = "expctl.export/v1"
 RUN_INDEX_REL = ".claude/state/run-index.json"
+DEFAULT_WRAP_MAX_STDOUT_BYTES = 8 * 1024 * 1024  # 8 MiB bounded stdout cap
 
 
 def _iso(ts: Optional[float] = None) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() if ts is None else ts))
+
+
+def _md_cell(val: Any) -> str:
+    """Escape Markdown table delimiters and newlines so untrusted strings cannot inject rows/columns."""
+    s = str(val if val is not None else "-")
+    return s.replace("\\", "\\\\").replace("|", "\\|").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
 
 
 # ------------------------------------------------------------------ Stage 1: Plan
@@ -44,8 +55,11 @@ def create_plan(
     metric: str,
     direction: str,
     budget: str = "5m",
-    seeds: List[int] = None,
+    seeds: Optional[List[int]] = None,
     baseline_sd: Optional[float] = None,
+    target_mde: Optional[float] = None,
+    seed_corr: float = 0.0,
+    paired: bool = False,
     objective_mode: str = "quality_at_budget",
     target_quality: Optional[float] = None,
     constraints: Optional[Dict[str, Any]] = None,
@@ -54,7 +68,32 @@ def create_plan(
     """Generate and persist Stage 1 4-Stage Plan (`experiments/PLAN.json` + `experiments/PLAN.md`)."""
     root = Path(root).resolve()
     seeds = list(seeds or [1, 2, 3])
-    mde = mde_power(baseline_sd, len(seeds), alpha=0.05, power=0.80) if baseline_sd and baseline_sd > 0 else None
+    mde = (
+        mde_power(float(baseline_sd), len(seeds), alpha=0.05, power=0.80, paired=paired)
+        if is_finite_real(baseline_sd) and float(baseline_sd) > 0.0
+        else None
+    )
+    seed_panel: Optional[Dict[str, Any]] = None
+    if is_finite_real(baseline_sd) and float(baseline_sd) > 0.0:
+        eff_target_mde = (
+            float(target_mde)
+            if is_finite_real(target_mde) and float(target_mde) > 0.0
+            else (float(mde["mde"]) if isinstance(mde, dict) and is_finite_real(mde.get("mde")) else None)
+        )
+        if eff_target_mde is not None and eff_target_mde > 0.0:
+            try:
+                eff_corr = float(seed_corr) if is_finite_real(seed_corr) else 0.0
+                eff_corr = max(-0.99, min(0.99, eff_corr))
+                seed_panel = optimal_seed_panel(
+                    float(baseline_sd) ** 2,
+                    eff_corr,
+                    eff_target_mde,
+                    alpha=0.05,
+                    power=0.80,
+                )
+            except (ValueError, ZeroDivisionError):
+                seed_panel = None
+
     plan = {
         "schema": SCHEMA_PLAN,
         "harness_version": VERSION,
@@ -68,6 +107,7 @@ def create_plan(
         "constraints": constraints or (cfg.get("constraints") or {}),
         "export_contract": export_contract or "reload in fresh process + numerical parity <= 1e-4",
         "power_analysis": mde,
+        "seed_panel_recommendation": seed_panel,
         "stages": {
             "1_plan": "Protocol frozen, constraints declared, MDE computed",
             "2_train": "Throughput profile first (`nn profile`), preflight weight-mutation check, tracked runs",
@@ -95,6 +135,11 @@ def create_plan(
         lines.append(
             f"- **Pre-campaign Power (80% @ alpha=0.05):** MDE = `{mde['mde']}` ({mde['mde_in_sd']} SDs on {len(seeds)} seeds)"
         )
+    if isinstance(seed_panel, dict) and seed_panel.get("recommended_n") is not None:
+        lines.append(
+            f"- **Optimal Seed Panel:** `n={seed_panel.get('recommended_n')}` "
+            f"(paired={seed_panel.get('paired')}, target_mde={seed_panel.get('target_mde')})"
+        )
     lines += ["", "## 4-Stage Lifecycle Gates"]
     for k, v in plan["stages"].items():
         lines.append(f"1. **{k}**: {v}")
@@ -104,15 +149,53 @@ def create_plan(
 
 
 # ------------------------------------------------------------------ Stage 2: Profile
-def run_profile(root: Path, cmd: List[str], *, steps: int = 100, timeout_s: float = 180.0) -> Dict[str, Any]:
-    """Throughput-first profiling wrapper (2026 SOTA Paper Lesson 1: optimize MFU before arch swaps)."""
+def _extract_timing_split(text: str, metrics_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Extract latest `timing_split` (and optional GPU/rank telemetry) from metrics.jsonl or stdout JSON lines."""
+    found: Dict[str, Any] = {}
+    sources: List[str] = []
+    if metrics_path is not None and Path(metrics_path).is_file():
+        try:
+            sources.extend(Path(metrics_path).read_text(encoding="utf-8", errors="replace").splitlines())
+        except OSError:
+            pass
+    sources.extend(str(text or "").splitlines())
+    for raw_ln in reversed(sources):
+        ln = raw_ln.strip()
+        if not ln or not (ln.startswith("{") and ln.endswith("}")):
+            continue
+        try:
+            obj = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        ts = obj.get("timing_split")
+        if isinstance(ts, dict) and ts:
+            found["timing_split"] = ts
+            for extra_k in ("gpu_util_pct", "tensor_active_pct", "per_rank_step_ms"):
+                if extra_k in obj and obj[extra_k] is not None:
+                    found[extra_k] = obj[extra_k]
+            break
+    return found
+
+
+def run_profile(
+    root: Path,
+    cmd: List[str],
+    *,
+    steps: int = 100,
+    timeout_s: float = 180.0,
+    metrics_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Throughput-first profiling wrapper (consumes real `timing_split` + `telemetry.classify_bottleneck` when available)."""
     root = Path(root).resolve()
     t0 = time.perf_counter()
     try:
         r = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, timeout=timeout_s)
         wall_s = round(time.perf_counter() - t0, 4)
         ok = r.returncode == 0
-        tail = (r.stdout + "\n" + r.stderr).strip()[-1000:]
+        combined = (r.stdout + "\n" + r.stderr).strip()
+        tail = combined[-1000:]
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"profile command timed out after {timeout_s:g}s"}
     except OSError as e:
@@ -126,7 +209,26 @@ def run_profile(root: Path, cmd: List[str], *, steps: int = 100, timeout_s: floa
         "3. Fuse QKV and Gate/Up projections and use Liger-Kernel fused chunked cross-entropy if VRAM-bound.",
         "4. Measure data-loader wait time (pin_memory, non_blocking, num_workers, prefetch_factor).",
     ]
-    return {
+
+    timing_info = _extract_timing_split(combined, metrics_path=metrics_path)
+    bottleneck: Optional[Dict[str, Any]] = None
+    if timing_info.get("timing_split"):
+        try:
+            from . import telemetry as _telemetry_mod
+
+            bottleneck = _telemetry_mod.classify_bottleneck(
+                timing_info["timing_split"],
+                gpu_util_pct=timing_info.get("gpu_util_pct"),
+                tensor_active_pct=timing_info.get("tensor_active_pct"),
+                per_rank_step_ms=timing_info.get("per_rank_step_ms"),
+            )
+            b_rec = bottleneck.get("recommendation") if isinstance(bottleneck, dict) else None
+            if isinstance(b_rec, str) and b_rec.strip():
+                recs = [f"0. [Bottleneck={bottleneck.get('bottleneck')}] {b_rec.strip()}"] + recs
+        except Exception:  # noqa: BLE001
+            bottleneck = None
+
+    out: Dict[str, Any] = {
         "ok": ok,
         "returncode": r.returncode,
         "cmd": cmd,
@@ -137,6 +239,11 @@ def run_profile(root: Path, cmd: List[str], *, steps: int = 100, timeout_s: floa
         "recommendations": recs,
         "output_tail": tail,
     }
+    if timing_info.get("timing_split"):
+        out["timing_split"] = timing_info["timing_split"]
+    if bottleneck is not None:
+        out["bottleneck"] = bottleneck
+    return out
 
 
 # ------------------------------------------------------------------ Stage 4: Export-Check
@@ -173,14 +280,34 @@ def export_check(
 
     if art is None or not art.exists():
         return {"ok": False, "status": "missing_artifact", "error": f"No exported artifact found in {run_dir}"}
+    if is_reparse_or_symlink(art):
+        return {"ok": False, "status": "unsafe_artifact_link", "error": f"Refusing symlink/reparse artifact: {art}"}
 
+    skipped_links: List[str] = []
     if art.is_file():
         size_mb = round(art.stat().st_size / (1024 * 1024), 4)
         art_sha = sha256_file(art)
     else:
-        files = [f for f in sorted(art.rglob("*")) if f.is_file()]
+        files: List[Path] = []
+        for walk_root, walk_dirs, walk_files in os.walk(art, followlinks=False):
+            wr_p = Path(walk_root)
+            kept_d: List[str] = []
+            for dname in sorted(walk_dirs):
+                dp = wr_p / dname
+                if is_reparse_or_symlink(dp):
+                    skipped_links.append(dp.relative_to(art).as_posix())
+                    continue
+                kept_d.append(dname)
+            walk_dirs[:] = kept_d
+            for fname in sorted(walk_files):
+                fp = wr_p / fname
+                if is_reparse_or_symlink(fp):
+                    skipped_links.append(fp.relative_to(art).as_posix())
+                    continue
+                if fp.is_file():
+                    files.append(fp)
+        files.sort()
         size_mb = round(sum(f.stat().st_size for f in files) / (1024 * 1024), 4)
-        import hashlib
         h = hashlib.sha256()
         for f in files:
             h.update(f"{f.relative_to(art).as_posix()}\0{sha256_file(f)}\n".encode("utf-8"))
@@ -232,7 +359,14 @@ def export_check(
     measured.setdefault("reload_ms", elapsed_ms)
 
     parity_measured = "max_abs_diff" in measured and measured["max_abs_diff"] is not None
-    parity_ok: Optional[bool] = (float(measured["max_abs_diff"]) <= float(tol)) if parity_measured else None
+    parity_ok: Optional[bool] = None
+    if parity_measured:
+        raw_diff = measured["max_abs_diff"]
+        if is_finite_real(raw_diff) and float(raw_diff) >= 0.0:
+            parity_ok = float(raw_diff) <= float(tol)
+        else:
+            parity_ok = False
+            err = err or f"invalid non-finite max_abs_diff: {raw_diff!r}"
 
     constraints_cfg = dict(cfg.get("constraints") or {})
     if parity_measured and "lossless_max_diff" not in constraints_cfg:
@@ -257,6 +391,7 @@ def export_check(
         "constraints_ok": constraints_ok,
         "constraints": verdicts,
         "measured": measured,
+        "skipped_links": skipped_links,
         "warning": warning,
         "error": err,
         "checked_at": _iso(),
@@ -355,8 +490,11 @@ def wrap_run(
     metric: Optional[str] = None,
     direction: Optional[str] = None,
     seed: Optional[int] = None,
+    timeout_s: Optional[float] = None,
+    max_stdout_bytes: int = DEFAULT_WRAP_MAX_STDOUT_BYTES,
+    heartbeat_interval_s: float = 5.0,
 ) -> Dict[str, Any]:
-    """Run an unmodified training script and ingest its HF / Lightning / stdout metrics into a RunLog dir."""
+    """Run an unmodified training script with timeout, bounded stdout cap, live heartbeat, and metric ingestion."""
     root = Path(root).resolve()
     runs_dir = root / (cfg.get("runs_dir") or "runs")
     rid = f"{time.strftime('%Y%m%d-%H%M%S')}-{re.sub(r'[^a-zA-Z0-9._-]+', '-', name)[:32]}-{os.urandom(2).hex()}"
@@ -365,16 +503,124 @@ def wrap_run(
     mname = metric or (cfg.get("metric") or {}).get("name")
     mdir = direction or (cfg.get("metric") or {}).get("direction") or "minimize"
 
+    cap_bytes = max(1024, int(max_stdout_bytes))
+    hb_interval = max(0.5, float(heartbeat_interval_s))
+    hb_path = rdir / "heartbeat.json"
+
+    def _write_heartbeat(state_str: str, lines_seen: int, bytes_seen: int) -> None:
+        try:
+            hb_path.write_text(
+                json.dumps({
+                    "run_id": rid,
+                    "state": state_str,
+                    "ts": round(time.time(), 3),
+                    "at": _iso(),
+                    "lines_seen": lines_seen,
+                    "bytes_seen": bytes_seen,
+                }) + "\n",
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
     t0 = time.time()
     env = dict(os.environ, EXP_RUN_DIR=str(rdir), EXP_RUN_ID=rid)
     if seed is not None:
         env["EXP_SEED"] = str(seed)
+
+    timed_out = False
+    stdout_truncated = False
+    chunks: List[str] = []
+    state_lock = threading.Lock()
+    stats = {"kept_bytes": 0, "total_bytes": 0, "lines_seen": 0, "truncated": False}
+
     try:
-        proc = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True)
-        rc = proc.returncode
-        combined = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(root),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        _write_heartbeat("running", 0, 0)
+        assert proc.stdout is not None
+
+        def _drain_stdout() -> None:
+            try:
+                for line in proc.stdout:  # type: ignore[union-attr]
+                    b_len = len(line.encode("utf-8", errors="replace"))
+                    with state_lock:
+                        stats["lines_seen"] += 1
+                        stats["total_bytes"] += b_len
+                        if stats["kept_bytes"] < cap_bytes:
+                            rem = cap_bytes - stats["kept_bytes"]
+                            if b_len <= rem:
+                                chunks.append(line)
+                                stats["kept_bytes"] += b_len
+                            else:
+                                chunks.append(line[:max(0, rem)] + "\n[...stdout truncated at cap...]\n")
+                                stats["kept_bytes"] = cap_bytes
+                                stats["truncated"] = True
+                        else:
+                            stats["truncated"] = True
+            except (OSError, ValueError):
+                pass
+
+        reader = threading.Thread(target=_drain_stdout, daemon=True)
+        reader.start()
+
+        deadline = (t0 + float(timeout_s)) if (timeout_s is not None and float(timeout_s) > 0) else None
+        last_hb = time.time()
+        rc = 0
+        while True:
+            now = time.time()
+            if (now - last_hb) >= hb_interval:
+                with state_lock:
+                    _write_heartbeat("running", stats["lines_seen"], stats["total_bytes"])
+                last_hb = now
+            wait_step = hb_interval
+            if deadline is not None:
+                rem_t = deadline - now
+                if rem_t <= 0:
+                    timed_out = True
+                    try:
+                        proc.terminate()
+                    except OSError:
+                        pass
+                    try:
+                        proc.wait(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            proc.kill()
+                            proc.wait(timeout=3.0)
+                        except (OSError, subprocess.SubprocessError):
+                            pass
+                    rc = 124
+                    break
+                wait_step = min(wait_step, max(0.05, rem_t))
+            try:
+                rc = proc.wait(timeout=wait_step)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+
+        reader.join(timeout=2.0)
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+        with state_lock:
+            lines_seen = stats["lines_seen"]
+            total_bytes = stats["total_bytes"]
+            stdout_truncated = bool(stats["truncated"])
+            combined = "".join(chunks)
     except OSError as e:
         rc = 127
+        lines_seen = 0
+        total_bytes = 0
         combined = f"could not start wrapped command: {e}\n"
     t1 = time.time()
     (rdir / "stdout.log").write_text(combined, encoding="utf-8")
@@ -404,7 +650,7 @@ def wrap_run(
             rec = dict(row, t=round(t1, 3))
             mf.write(json.dumps(rec) + "\n")
             for k, v in row.items():
-                if k not in ("step", "epoch", "t") and isinstance(v, (int, float)):
+                if k not in ("step", "epoch", "t") and is_finite_real(v):
                     latest[k] = float(v)
                     if mname and k == mname:
                         if best is None or (v > best["value"] if mdir == "maximize" else v < best["value"]):
@@ -424,24 +670,42 @@ def wrap_run(
     }, indent=2) + "\n", encoding="utf-8")
     (rdir / "exit.json").write_text(json.dumps({
         "returncode": rc, "ended_ts": round(t1, 3), "ended_at": _iso(t1), "duration_s": round(t1 - t0, 2),
+        "timed_out": timed_out,
     }, indent=2) + "\n", encoding="utf-8")
-    state = "completed" if rc == 0 else "failed"
+    state = "timeout" if timed_out else ("completed" if rc == 0 else "failed")
+    _write_heartbeat(state, lines_seen, total_bytes)
     (rdir / "result.json").write_text(json.dumps({
-        "state": state, "reason": None if rc == 0 else f"exit code {rc}",
+        "state": state,
+        "reason": (f"timed out after {timeout_s:g}s" if timed_out else (None if rc == 0 else f"exit code {rc}")),
         "ended_ts": round(t1, 3), "ended_at": _iso(t1), "duration_s": round(t1 - t0, 2),
         "final_step": rows[-1].get("step") if rows else None,
-        "metrics": latest, "best": best, "meta": {"seed": seed, "wrap_format": fmt},
+        "metrics": latest, "best": best,
+        "meta": {"seed": seed, "wrap_format": fmt, "stdout_truncated": stdout_truncated},
     }, indent=2) + "\n", encoding="utf-8")
     if (root / ".claude" / "state" / "integrity.jsonl").is_file() or freeze_p.is_file():
         append_integrity_event(root, "launch", {"run_id": rid, "name": name, "seed": seed, "via": f"wrap:{fmt}"})
+
+    live_alerts: List[Dict[str, Any]] = []
+    try:
+        from .alerts import scan_alerts
+
+        al = scan_alerts(root, run_id=rid)
+        if isinstance(al, dict) and isinstance(al.get("alerts"), list):
+            live_alerts = list(al["alerts"])
+    except Exception:  # noqa: BLE001
+        pass
+
     return {
-        "ok": rc == 0,
+        "ok": (rc == 0 and not timed_out),
         "run_id": rid,
         "run_dir": rdir.relative_to(root).as_posix(),
         "state": state,
+        "timed_out": timed_out,
+        "stdout_truncated": stdout_truncated,
         "rows_ingested": len(rows),
         "latest": latest,
         "best": best,
+        "alerts": live_alerts,
     }
 
 
@@ -478,19 +742,23 @@ def list_runs_filtered(
         rid = d.name
         res_f = d / "result.json"
         sc_f = d / "score.json"
-        # Cache key: mtime of result.json + score.json for terminal runs
-        sig = (
-            round(res_f.stat().st_mtime, 3) if res_f.is_file() else 0,
-            round(sc_f.stat().st_mtime, 3) if sc_f.is_file() else 0,
-        )
+        # Cache key: exact (mtime_ns, size) of result.json + score.json for terminal runs
+        def _stat_pair(p: Path) -> List[int]:
+            try:
+                st = p.stat()
+                return [int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))), int(st.st_size)]
+            except OSError:
+                return [0, 0]
+
+        sig = _stat_pair(res_f) + _stat_pair(sc_f)
         cached = entries.get(rid)
-        if cached and cached.get("_sig") == list(sig) and cached.get("state") in ("completed", "failed", "pruned", "timeout", "interrupted"):
+        if cached and cached.get("_sig") == sig and cached.get("state") in ("completed", "failed", "pruned", "timeout", "interrupted"):
             r = cached
         else:
             r = load_run_fn(root, d, cfg, t_now)
             if r.get("state") in ("completed", "failed", "pruned", "timeout", "interrupted"):
                 rec_c = {k: r.get(k) for k in ("run_id", "name", "state", "seed", "tags", "metric", "duration_s", "created_at", "_created", "source_hash")}
-                rec_c["_sig"] = list(sig)
+                rec_c["_sig"] = sig
                 entries[rid] = rec_c
                 dirty = True
         loaded.append(r)
@@ -553,8 +821,14 @@ def list_runs_filtered(
 
 
 # ------------------------------------------------------------------ Standalone Report (MD + HTML)
-def generate_report(root: Path, cfg: Dict[str, Any], status_obj: Dict[str, Any]) -> Dict[str, Any]:
-    """Generate standalone `experiments/REPORT.md` and self-contained `experiments/REPORT.html` (zero external assets)."""
+def generate_report(
+    root: Path,
+    cfg: Dict[str, Any],
+    status_obj: Dict[str, Any],
+    *,
+    rich: bool = False,
+) -> Dict[str, Any]:
+    """Generate standalone `experiments/REPORT.md` and self-contained `experiments/REPORT.html` (or rich WebUI snapshot via `rich=True`)."""
     root = Path(root).resolve()
     pinfo = detect_protection_level(root, cfg)
     vinfo = verify_integrity(root, cfg)
@@ -595,19 +869,34 @@ def generate_report(root: Path, cfg: Dict[str, Any], status_obj: Dict[str, Any])
     ]
     for r in runs[:30]:
         m = r.get("metric") or {}
-        val = f"{m['value']:.5g}" if isinstance(m.get("value"), (int, float)) else "-"
+        val = f"{m['value']:.5g}" if is_finite_real(m.get("value")) else "-"
         md_lines.append(
-            f"| `{r.get('run_id')}` | {r.get('name') or '-'} | `{r.get('state')}` | {r.get('seed') if r.get('seed') is not None else '-'} "
-            f"| {val} | `{m.get('source') or '-'}` | {r.get('duration_s') if r.get('duration_s') is not None else '-'} |"
+            f"| `{_md_cell(r.get('run_id'))}` | {_md_cell(r.get('name') or '-')} | `{_md_cell(r.get('state'))}` "
+            f"| {_md_cell(r.get('seed') if r.get('seed') is not None else '-')} "
+            f"| {_md_cell(val)} | `{_md_cell(m.get('source') or '-')}` "
+            f"| {_md_cell(r.get('duration_s') if r.get('duration_s') is not None else '-')} |"
         )
     if claims:
         md_lines += ["", "## Verified Comparisons & Claims", ""]
         for c in claims[-10:]:
             md_lines.append(
-                f"- **{c.get('claim_id')}**: better=`{c.get('better')}` | {c.get('verdict')} "
+                f"- **{_md_cell(c.get('claim_id'))}**: better=`{_md_cell(c.get('better'))}` | {_md_cell(c.get('verdict'))} "
                 f"(evaluator_only=`{(c.get('score_provenance') or {}).get('independently_scored')}`)"
             )
     md_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+
+    if rich:
+        from . import webui as _webui_mod
+
+        _webui_mod.export_static_html(root, html_path)
+        return {
+            "ok": True,
+            "rich": True,
+            "report_md": md_path.relative_to(root).as_posix(),
+            "report_html": html_path.relative_to(root).as_posix(),
+            "integrity_ok": vinfo["ok"],
+            "protection_level": pinfo["level"],
+        }
 
     # Accessible self-contained HTML (zero external scripts/fonts/stylesheets; text labels never rely on color alone)
     e = html.escape
@@ -676,8 +965,16 @@ def generate_report(root: Path, cfg: Dict[str, Any], status_obj: Dict[str, Any])
 
 # ------------------------------------------------------------------ Comprehensive Doctor (Multi-Silicon + Drift Canary)
 def detect_accelerators() -> Dict[str, Any]:
-    """Detect NVIDIA CUDA (with SM compute cap), AMD ROCm, Apple MPS, Intel XPU, and Google TPU."""
-    acc: Dict[str, Any] = {"nvidia_cuda": None, "amd_rocm": None, "apple_mps": False, "intel_xpu": False, "tpu": False}
+    """Detect NVIDIA CUDA, AMD ROCm (`amd-smi`/`rocm-smi`), Apple Silicon (`sysctl`/MLX/MPS), Intel XPU, and JAX/TPU."""
+    acc: Dict[str, Any] = {
+        "nvidia_cuda": None,
+        "amd_rocm": None,
+        "apple_mps": False,
+        "apple_silicon": None,
+        "intel_xpu": False,
+        "tpu": False,
+        "jax_devices": [],
+    }
     if shutil.which("nvidia-smi"):
         try:
             r = subprocess.run(
@@ -688,10 +985,89 @@ def detect_accelerators() -> Dict[str, Any]:
                 acc["nvidia_cuda"] = [ln.strip() for ln in r.stdout.strip().splitlines()]
         except (OSError, subprocess.SubprocessError):
             pass
-    if shutil.which("rocm-smi"):
-        acc["amd_rocm"] = "rocm-smi detected"
+
+    if shutil.which("amd-smi"):
+        try:
+            r = subprocess.run(["amd-smi", "list"], capture_output=True, text=True, timeout=8)
+            if r.returncode == 0 and r.stdout.strip():
+                acc["amd_rocm"] = [ln.strip() for ln in r.stdout.strip().splitlines() if ln.strip()][:16]
+            else:
+                acc["amd_rocm"] = "amd-smi detected"
+        except (OSError, subprocess.SubprocessError):
+            acc["amd_rocm"] = "amd-smi detected"
+    elif shutil.which("rocm-smi"):
+        try:
+            r = subprocess.run(["rocm-smi", "--showproductname"], capture_output=True, text=True, timeout=8)
+            if r.returncode == 0 and r.stdout.strip():
+                acc["amd_rocm"] = [ln.strip() for ln in r.stdout.strip().splitlines() if ln.strip()][:16]
+            else:
+                acc["amd_rocm"] = "rocm-smi detected"
+        except (OSError, subprocess.SubprocessError):
+            acc["amd_rocm"] = "rocm-smi detected"
+
     if platform.system() == "Darwin" and platform.machine().lower() in ("arm64", "aarch64"):
         acc["apple_mps"] = True
+        chip: Optional[str] = None
+        mem_gb: Optional[float] = None
+        try:
+            rc_c = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True, timeout=4)
+            if rc_c.returncode == 0 and rc_c.stdout.strip():
+                chip = rc_c.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+        try:
+            rc_m = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=4)
+            if rc_m.returncode == 0 and rc_m.stdout.strip().isdigit():
+                mem_gb = round(int(rc_m.stdout.strip()) / (1024.0 ** 3), 1)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        mlx_avail = importlib.util.find_spec("mlx") is not None
+        torch_mps_avail: Optional[bool] = None
+        if importlib.util.find_spec("torch") is not None:
+            try:
+                r_mps = subprocess.run(
+                    [sys.executable, "-c", "import torch; print(bool(getattr(torch.backends, 'mps', None) and torch.backends.mps.is_available()))"],
+                    capture_output=True, text=True, timeout=8,
+                )
+                if r_mps.returncode == 0:
+                    torch_mps_avail = r_mps.stdout.strip().lower() == "true"
+            except (OSError, subprocess.SubprocessError):
+                pass
+        acc["apple_silicon"] = {
+            "chip": chip,
+            "unified_ram_gb": mem_gb,
+            "mlx_available": mlx_avail,
+            "torch_mps_available": torch_mps_avail,
+        }
+
+    if shutil.which("xpu-smi"):
+        acc["intel_xpu"] = True
+    elif importlib.util.find_spec("torch") is not None:
+        try:
+            r_xpu = subprocess.run(
+                [sys.executable, "-c", "import torch; print(bool(getattr(torch, 'xpu', None) and torch.xpu.is_available()))"],
+                capture_output=True, text=True, timeout=8,
+            )
+            if r_xpu.returncode == 0 and r_xpu.stdout.strip().lower() == "true":
+                acc["intel_xpu"] = True
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    if importlib.util.find_spec("jax") is not None:
+        try:
+            r_jax = subprocess.run(
+                [sys.executable, "-c", "import jax, json; print(json.dumps([f'{d.platform}:{d.device_kind}' for d in jax.devices()]))"],
+                capture_output=True, text=True, timeout=10,
+            )
+            if r_jax.returncode == 0 and r_jax.stdout.strip():
+                jdevs = json.loads(r_jax.stdout.strip().splitlines()[-1])
+                if isinstance(jdevs, list):
+                    acc["jax_devices"] = [str(x) for x in jdevs]
+                    if any("tpu" in str(x).lower() for x in jdevs):
+                        acc["tpu"] = True
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+
     if os.environ.get("TPU_NAME") or os.environ.get("PJRT_DEVICE") == "TPU":
         acc["tpu"] = True
     return acc
@@ -892,6 +1268,29 @@ def run_doctor(root: Path, cfg: Dict[str, Any], lock_fn=None) -> Dict[str, Any]:
     else:
         add("mirror_drift", True, "no mirror drift recorded (run `nn sync --audit-drift` when mirroring)")
 
+    # 13. Allowlisted plugin security registry audit (`nnharness.plugins`)
+    plugin_info: Dict[str, Any] = {"ok": True, "allowed_count": 0, "verified_count": 0, "unverified_count": 0}
+    try:
+        from .plugins import audit_plugins as _audit_plugins
+
+        plugin_info = _audit_plugins(root)
+        p_ok = bool(plugin_info.get("ok"))
+        add(
+            "plugins",
+            p_ok,
+            (
+                f"allowed={plugin_info.get('allowed_count', 0)}, verified={plugin_info.get('verified_count', 0)}, "
+                f"unlisted_installed={plugin_info.get('unlisted_installed_count', 0)}"
+                if p_ok
+                else f"UNVERIFIED plugins ({plugin_info.get('unverified_count', 0)}): "
+                     + "; ".join((plugin_info.get("issues") or [])[:3])
+            ),
+            "Update SHA-256 digests in .claude/nn-training.json['allowed_plugins'] or remove untrusted plugin entries",
+        )
+    except Exception as e:  # noqa: BLE001
+        plugin_info = {"ok": False, "error": str(e)}
+        add("plugins", False, f"plugin audit error: {e}", "Inspect allowed_plugins in .claude/nn-training.json")
+
     acc = detect_accelerators()
     ok_all = all(c["ok"] for c in checks)
     return {
@@ -904,5 +1303,6 @@ def run_doctor(root: Path, cfg: Dict[str, Any], lock_fn=None) -> Dict[str, Any]:
         "advisory_db": adv_info,
         "audit_stack": audit_state_info,
         "mirror_drift": mirror_drift_info,
+        "plugins": plugin_info,
         "checks": checks,
     }

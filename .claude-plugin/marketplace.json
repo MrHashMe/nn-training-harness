@@ -6,13 +6,13 @@
   },
   "metadata": {
     "description": "Official plugin marketplace catalog for nn-training-harness — zero-dependency ML training integrity, independent verification, and autonomous experiment control.",
-    "version": "7.0.0"
+    "version": "8.0.0"
   },
   "plugins": [
     {
       "name": "nn-training-harness",
       "source": "./",
-      "version": "7.0.0",
+      "version": "8.0.0",
       "description": "Zero-dependency integrity, experiment control, independent verification, and autonomous ML workflow harness for AI coding agents.",
       "license": "MIT",
       "repository": "https://github.com/MrHashMe/nn-training-harness",

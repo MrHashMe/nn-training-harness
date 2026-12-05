@@ -69,14 +69,44 @@ def train_pure_python(model: BigramLM, tokens: list, steps: int, lr: float, seed
     return {"steps": steps, "train_s": round(train_s, 4), "backend": "stdlib-cpu", "device": "cpu", "vram_gb": 0.0}
 
 
-def train_torch(model: BigramLM, tokens: list, steps: int, lr: float, seed: int, warmup_steps: int) -> dict:
+def select_device(torch_mod=None, force_device=None):
+    """Select best available PyTorch accelerator: cuda -> mps -> xpu -> cpu."""
+    if torch_mod is None:
+        import torch as torch_mod  # type: ignore
+    if force_device:
+        return torch_mod.device(force_device)
+    cuda = getattr(torch_mod, "cuda", None)
+    if cuda is not None and getattr(cuda, "is_available", lambda: False)():
+        return torch_mod.device("cuda")
+    backends = getattr(torch_mod, "backends", None)
+    mps = getattr(backends, "mps", None) if backends is not None else None
+    if mps is not None and getattr(mps, "is_available", lambda: False)():
+        return torch_mod.device("mps")
+    xpu = getattr(torch_mod, "xpu", None)
+    if xpu is not None and getattr(xpu, "is_available", lambda: False)():
+        return torch_mod.device("xpu")
+    return torch_mod.device("cpu")
+
+
+def train_torch(model: BigramLM, tokens: list, steps: int, lr: float, seed: int, warmup_steps: int,
+                force_device=None) -> dict:
     import torch  # type: ignore
 
     torch.manual_seed(seed)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = select_device(torch, force_device=force_device)
     if device.type == "cuda":
         torch.cuda.manual_seed_all(seed)
         torch.cuda.reset_peak_memory_stats()
+    elif device.type == "mps":
+        mps_mod = getattr(torch, "mps", None)
+        if mps_mod is not None and hasattr(mps_mod, "manual_seed"):
+            mps_mod.manual_seed(seed)
+    elif device.type == "xpu":
+        xpu_mod = getattr(torch, "xpu", None)
+        if xpu_mod is not None and hasattr(xpu_mod, "manual_seed_all"):
+            xpu_mod.manual_seed_all(seed)
+        if xpu_mod is not None and hasattr(xpu_mod, "reset_peak_memory_stats"):
+            xpu_mod.reset_peak_memory_stats()
 
     w = torch.tensor(model.weights, dtype=torch.float32, device=device, requires_grad=True)
     b = torch.tensor(model.bias, dtype=torch.float32, device=device, requires_grad=True)
@@ -101,14 +131,34 @@ def train_torch(model: BigramLM, tokens: list, steps: int, lr: float, seed: int,
             b.grad.zero_()
         if device.type == "cuda":
             torch.cuda.synchronize()
+        elif device.type == "mps":
+            mps_mod = getattr(torch, "mps", None)
+            if mps_mod is not None and hasattr(mps_mod, "synchronize"):
+                mps_mod.synchronize()
+        elif device.type == "xpu":
+            xpu_mod = getattr(torch, "xpu", None)
+            if xpu_mod is not None and hasattr(xpu_mod, "synchronize"):
+                xpu_mod.synchronize()
         dt = time.perf_counter() - t_step
         if step > warmup_steps:
             train_s += dt
 
     model.weights = w.detach().cpu().tolist()
     model.bias = b.detach().cpu().tolist()
-    vram_gb = round(torch.cuda.max_memory_allocated() / 1e9, 4) if device.type == "cuda" else 0.0
-    dev_name = torch.cuda.get_device_name(0) if device.type == "cuda" else "cpu"
+    if device.type == "cuda":
+        vram_gb = round(torch.cuda.max_memory_allocated() / 1e9, 4)
+        dev_name = torch.cuda.get_device_name(0)
+    elif device.type == "mps":
+        mps_mod = getattr(torch, "mps", None)
+        vram_gb = round(float(mps_mod.current_allocated_memory()) / 1e9, 4) if (mps_mod and hasattr(mps_mod, "current_allocated_memory")) else 0.0
+        dev_name = "apple-mps"
+    elif device.type == "xpu":
+        xpu_mod = getattr(torch, "xpu", None)
+        vram_gb = round(float(xpu_mod.max_memory_allocated()) / 1e9, 4) if (xpu_mod and hasattr(xpu_mod, "max_memory_allocated")) else 0.0
+        dev_name = str(xpu_mod.get_device_name(0)) if (xpu_mod and hasattr(xpu_mod, "get_device_name")) else "intel-xpu"
+    else:
+        vram_gb = 0.0
+        dev_name = "cpu"
     return {"steps": steps, "train_s": round(train_s, 4), "backend": "torch", "device": dev_name, "vram_gb": vram_gb}
 
 
@@ -119,6 +169,7 @@ def main(argv=None) -> int:
     ap.add_argument("--lr", type=float, default=1.5)
     ap.add_argument("--warmup-steps", type=int, default=10, help="steps excluded from upstream train_s clock")
     ap.add_argument("--backend", choices=("auto", "stdlib", "torch"), default="stdlib")
+    ap.add_argument("--device", default=None, help="override PyTorch device (e.g. cuda, mps, xpu, or cpu)")
     ap.add_argument("--output-dir", help="run artifact directory (defaults to $EXP_RUN_DIR)")
     ap.add_argument("--train-file", help="optional external UTF-8 training text")
     ap.add_argument("--val-file", help="optional external UTF-8 validation text")
@@ -155,7 +206,7 @@ def main(argv=None) -> int:
         direction="minimize",
     ) as rl:
         stats = (
-            train_torch(model, train_ids, a.steps, a.lr, seed, a.warmup_steps)
+            train_torch(model, train_ids, a.steps, a.lr, seed, a.warmup_steps, force_device=a.device)
             if use_torch else
             train_pure_python(model, train_ids, a.steps, a.lr, seed, a.warmup_steps)
         )

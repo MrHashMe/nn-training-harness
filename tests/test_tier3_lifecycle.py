@@ -348,7 +348,7 @@ def test_lifecycle_cli_and_leak_audit(s: kitlib.Suite) -> None:
         )
 
     # 1-minute CPU-only zero-PyTorch end-to-end demo
-    dr = subprocess.run([PY, str(KIT / "benchmarks/demo_cpu.py")], capture_output=True, text=True, timeout=90)
+    dr = subprocess.run([PY, str(KIT / "benchmarks/demo_cpu.py"), "--json"], capture_output=True, text=True, timeout=90)
     do = json.loads(dr.stdout)
     s.check(dr.returncode == 0 and do["ok"] and do["sealed_read_decision"] == "deny" and do["verify_ok"],
             f"1-min CPU zero-PyTorch demo passes end-to-end ({do['protection_banner']})", "t3.demo.cpu")

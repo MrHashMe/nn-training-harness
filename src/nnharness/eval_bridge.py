@@ -25,6 +25,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import re
 import statistics
 import subprocess
@@ -39,6 +40,7 @@ from .integrity import append_integrity_event
 from .version import VERSION
 
 EVAL_ENVELOPE_SCHEMA = "nnharness.eval_result/v1"
+EVAL_COMPARE_SCHEMA = "nnharness.eval_compare/v1"
 RESCORE_SCHEMA = "nnharness.rescore/v1"
 
 ERROR_TAXONOMY: Tuple[str, ...] = (
@@ -68,17 +70,31 @@ _HARNESS_ERROR_RE = re.compile(
 )
 
 # `Dating the Model` (arXiv:2609.36931): detect unpinned dates injected into eval prompts
+_MONTH_NAMES_PAT = (
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+)
 _DATE_PATTERNS: Tuple[Any, ...] = (
+    # ISO YYYY-MM-DD / YYYY/MM/DD
     re.compile(r"\b(?:19|20)\d{2}[-/](?:0?[1-9]|1[0-2])[-/](?:0?[1-9]|[12]\d|3[01])\b"),
+    # US MM/DD/YYYY (e.g. 12/05/2026)
+    re.compile(r"\b(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])/(?:19|20)\d{2}\b"),
+    # Compact ISO YYYYMMDD (e.g. 20261205)
+    re.compile(r"(?<![A-Za-z0-9_])(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?![A-Za-z0-9_])"),
+    # Full calendar date with explicit day: "December 5, 2026" or "5 December 2026" (avoids "(June 2017)" citations)
     re.compile(
-        r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
-        r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
-        r"\s+(?:[0-3]?\d(?:st|nd|rd|th)?,?\s+)?(?:19|20)\d{2}\b",
+        rf"\b{_MONTH_NAMES_PAT}\s+(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?,?\s+(?:19|20)\d{{2}}\b",
         re.I,
     ),
     re.compile(
-        r"\b(?:today(?:'s\s+date)?\s+is|current\s+date\s*(?:is|:)|"
-        r"the\s+date\s+is|as\s+of\s+(?:19|20)\d{2}|date\s*:\s*(?:19|20)\d{2})\b",
+        rf"\b(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\s+{_MONTH_NAMES_PAT},?\s+(?:19|20)\d{{2}}\b",
+        re.I,
+    ),
+    # Explicit date injection phrases (including Month Year when preceded by today/current date/as of/date:)
+    re.compile(
+        rf"\b(?:today(?:'s\s+date)?\s+is|current\s+date\s*(?:is|:)|"
+        rf"the\s+date\s+is|as\s+of\s+(?:{_MONTH_NAMES_PAT}\s+)?(?:19|20)\d{{2}}|"
+        rf"date\s*:\s*(?:{_MONTH_NAMES_PAT}\s+)?(?:19|20)\d{{2}})\b",
         re.I,
     ),
     re.compile(r"\{\{\s*(?:today|current_date|now|date)\s*\}\}|\{(?:today|current_date|now)\}", re.I),
@@ -519,14 +535,32 @@ def import_inspect_ai(
 
 # ------------------------------------------------------------------ Importer 2: lm-evaluation-harness 0.4.13
 
-def _detect_trust_remote_code(config_blk: Dict[str, Any], raw: Dict[str, Any]) -> bool:
-    if config_blk.get("trust_remote_code") is True or raw.get("trust_remote_code") is True:
+def _is_truthy_flag(val: Any) -> bool:
+    if val is True:
+        return True
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return float(val) != 0.0
+    if isinstance(val, str):
+        return val.strip().lower() in ("true", "1", "yes", "y", "on")
+    return False
+
+
+def _detect_trust_remote_code(
+    config_blk: Dict[str, Any],
+    raw: Dict[str, Any],
+    configs_blk: Optional[Dict[str, Any]] = None,
+) -> bool:
+    if _is_truthy_flag(config_blk.get("trust_remote_code")) or _is_truthy_flag(raw.get("trust_remote_code")):
         return True
     margs = config_blk.get("model_args")
-    if isinstance(margs, dict) and margs.get("trust_remote_code") is True:
+    if isinstance(margs, dict) and _is_truthy_flag(margs.get("trust_remote_code")):
         return True
-    if isinstance(margs, str) and re.search(r"trust_remote_code\s*=\s*(?:true|1)\b", margs, re.I):
+    if isinstance(margs, str) and re.search(r"trust_remote_code\s*=\s*(?:true|1|yes)\b", margs, re.I):
         return True
+    if isinstance(configs_blk, dict):
+        for tcfg in configs_blk.values():
+            if isinstance(tcfg, dict) and _is_truthy_flag(tcfg.get("trust_remote_code")):
+                return True
     return False
 
 
@@ -537,8 +571,8 @@ def import_lm_eval(
 ) -> Dict[str, Any]:
     """Losslessly import an `lm-evaluation-harness` 0.4.13 JSON report into `nnharness.eval_result/v1`.
 
-    When `strict_report=True`, fails closed if `config.limit` is set (partial sample limit)
-    or if `trust_remote_code=True`.
+    When `strict_report=True`, fails closed if `config.limit` or any per-task `configs[*].limit` is set
+    (partial sample limit) or if `trust_remote_code` is truthy (`True`, `"true"`, `"1"`, `"yes"`).
     """
     p = Path(path)
     if not p.is_file():
@@ -561,18 +595,23 @@ def import_lm_eval(
     limit_val = config_blk.get("limit")
     if limit_val is None:
         limit_val = raw.get("limit")
-    has_limit = (limit_val is not None)
+    task_limits: Dict[str, Any] = {}
+    for tname, tcfg in configs_blk.items():
+        if isinstance(tcfg, dict) and tcfg.get("limit") is not None:
+            task_limits[str(tname)] = tcfg.get("limit")
+    has_limit = (limit_val is not None) or bool(task_limits)
+    eff_limit = limit_val if limit_val is not None else (task_limits if task_limits else None)
     constraints.append({
         "name": "lm_eval_full_dataset_no_limit",
         "passed": not has_limit,
-        "value": limit_val,
+        "value": eff_limit,
     })
     if strict_report and has_limit:
         issues.append(
-            f"strict_report rejected partial lm-eval run: config.limit={limit_val!r} (must be null/None for full benchmark)"
+            f"strict_report rejected partial lm-eval run: limit={eff_limit!r} (must be null/None for full benchmark)"
         )
 
-    trust_rc = _detect_trust_remote_code(config_blk, raw)
+    trust_rc = _detect_trust_remote_code(config_blk, raw, configs_blk)
     constraints.append({
         "name": "lm_eval_no_trust_remote_code",
         "passed": not trust_rc,
@@ -998,7 +1037,14 @@ def rescore_run(
             "error": f"Archived trace file not found (expected {tp})",
         }
 
-    orig_items, orig_trace_mean = _load_traces_items(tp)
+    try:
+        orig_items, orig_trace_mean = _load_traces_items(tp)
+    except (OSError, ValueError, TypeError) as exc:
+        return {
+            "ok": False,
+            "status": "corrupt_traces",
+            "error": f"Failed to parse archived trace file {tp.name}: {exc}",
+        }
     traces_sha = sha256_file(tp)
     verifier_sha = _hash_verifier_cmd(root, verifier_cmd)
 
@@ -1010,8 +1056,9 @@ def rescore_run(
     elif orig_trace_mean is not None:
         orig_score = orig_trace_mean
 
+    repl_map = {"{traces}": str(tp), "{run_dir}": str(rdir)}
     cmd = [
-        str(tok).replace("{traces}", str(tp)).replace("{run_dir}", str(rdir))
+        re.sub(r"\{(?:traces|run_dir)\}", lambda m: repl_map[m.group(0)], str(tok))
         for tok in verifier_cmd
     ]
     if not cmd:
@@ -1175,7 +1222,209 @@ def rescore_run(
     return rescore_doc
 
 
-# ------------------------------------------------------------------ CLIs (`nn eval-import`, `nn rescore`)
+# ------------------------------------------------------------------ Paired Eval Comparison (Opp #18)
+
+def _exact_mcnemar_p(b_cand_wins: int, c_base_wins: int) -> float:
+    """Exact two-sided binomial McNemar p-value (normal continuity-corrected for n > 500)."""
+    b = max(0, int(b_cand_wins))
+    c = max(0, int(c_base_wins))
+    n = b + c
+    if n == 0:
+        return 1.0
+    k_lo = min(b, c)
+    if n <= 500:
+        log_half_n = -float(n) * math.log(2.0)
+        lg_n1 = math.lgamma(float(n + 1))
+        tail = 0.0
+        for k in range(k_lo + 1):
+            log_pmf = lg_n1 - math.lgamma(float(k + 1)) - math.lgamma(float(n - k + 1)) + log_half_n
+            tail += math.exp(log_pmf)
+        return min(1.0, max(0.0, 2.0 * tail))
+    chi2 = (max(0.0, abs(float(b - c)) - 1.0) ** 2) / float(n)
+    return min(1.0, max(0.0, math.erfc(math.sqrt(chi2 / 2.0))))
+
+
+def _load_eval_report_arg(arg: Any) -> Dict[str, Any]:
+    if isinstance(arg, dict):
+        return arg
+    p = Path(arg)
+    obj = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(obj, dict):
+        raise ValueError(f"eval report must be a JSON object: {p}")
+    return obj
+
+
+def _extract_aligned_item_key(it: Dict[str, Any], idx: int) -> str:
+    pid = it.get("problem_id")
+    iid = it.get("id")
+    epoch = it.get("epoch")
+    if iid is not None and str(iid).strip():
+        base_k = str(iid).strip()
+        if epoch is not None and f":{epoch}" not in base_k and f"_e{epoch}" not in base_k:
+            return f"{base_k}#e{epoch}"
+        return base_k
+    if pid is not None and str(pid).strip():
+        return f"{pid}#e{epoch}" if epoch is not None else str(pid).strip()
+    return f"idx:{idx}"
+
+
+def compare_eval_imports(
+    base_report: Any,
+    cand_report: Any,
+    *,
+    cluster_key: Optional[str] = None,
+    n_bootstrap: int = 1000,
+    alpha: float = 0.05,
+    seed: int = 20261205,
+) -> Dict[str, Any]:
+    """Compare two `nnharness.eval_result/v1` reports on shared aligned items (Opp #18).
+
+    Computes exact two-sided McNemar p-value for binary items AND paired cluster-robust
+    bootstrap confidence intervals (grouping multi-question passages or multi-epoch repeats
+    by `cluster_key`, or per-item when `cluster_key=None`).
+    """
+    if not (0.0 < float(alpha) < 0.5):
+        raise ValueError("alpha must lie strictly in (0, 0.5)")
+    a_lvl = float(alpha)
+    base_doc = _load_eval_report_arg(base_report)
+    cand_doc = _load_eval_report_arg(cand_report)
+
+    base_items = base_doc.get("items") if isinstance(base_doc.get("items"), list) else []
+    cand_items = cand_doc.get("items") if isinstance(cand_doc.get("items"), list) else []
+
+    def _index_items(items: List[Any]) -> Dict[str, Tuple[float, Dict[str, Any]]]:
+        out: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        for idx, it in enumerate(items):
+            if not isinstance(it, dict):
+                continue
+            ec = str(it.get("error_class") or "").strip().lower()
+            if ec in ("infra_timeout", "verifier_violation", "harness_error"):
+                continue
+            sc = it.get("score")
+            if not is_finite_num(sc):
+                if isinstance(it.get("passed"), bool):
+                    sc = 1.0 if it["passed"] else 0.0
+                else:
+                    continue
+            k = _extract_aligned_item_key(it, idx)
+            out[k] = (float(sc), it)
+        return out
+
+    b_map = _index_items(base_items)
+    c_map = _index_items(cand_items)
+    shared_keys = sorted(set(b_map.keys()) & set(c_map.keys()))
+    if not shared_keys:
+        return {
+            "schema": EVAL_COMPARE_SCHEMA,
+            "harness_version": VERSION,
+            "ok": False,
+            "error": "no aligned valid items shared between base and candidate eval reports",
+            "n_aligned": 0,
+            "n_clusters": 0,
+        }
+
+    pairs: List[Tuple[str, float, float, str]] = []
+    for k in shared_keys:
+        bs, b_it = b_map[k]
+        cs, c_it = c_map[k]
+        if cluster_key:
+            cl = b_it.get(cluster_key)
+            if cl is None:
+                cl = c_it.get(cluster_key)
+            if cl is None and isinstance(b_it.get("metadata"), dict):
+                cl = b_it["metadata"].get(cluster_key)
+            cl_str = str(cl) if cl is not None else k
+        else:
+            cl_str = k
+        pairs.append((k, bs, cs, cl_str))
+
+    base_scores = [p[1] for p in pairs]
+    cand_scores = [p[2] for p in pairs]
+    base_mean = statistics.fmean(base_scores)
+    cand_mean = statistics.fmean(cand_scores)
+    obs_delta = cand_mean - base_mean
+
+    # Binary check + exact McNemar test
+    is_binary = all(v in (0.0, 1.0) for v in base_scores) and all(v in (0.0, 1.0) for v in cand_scores)
+    mcnemar: Optional[Dict[str, Any]] = None
+    if is_binary:
+        b_wins = sum(1 for bv, cv in zip(base_scores, cand_scores) if bv == 0.0 and cv == 1.0)
+        c_wins = sum(1 for bv, cv in zip(base_scores, cand_scores) if bv == 1.0 and cv == 0.0)
+        p_mc = _exact_mcnemar_p(b_wins, c_wins)
+        mcnemar = {
+            "b_cand_wins": b_wins,
+            "c_base_wins": c_wins,
+            "n_discordant": b_wins + c_wins,
+            "p_value": float(f"{p_mc:.6g}"),
+            "significant": bool(p_mc < a_lvl),
+        }
+
+    # Paired cluster-robust bootstrap CI
+    clusters_map: Dict[str, List[float]] = {}
+    for _, bv, cv, cl in pairs:
+        clusters_map.setdefault(cl, []).append(cv - bv)
+    cluster_list: List[Tuple[float, int]] = [
+        (sum(ds), len(ds)) for _, ds in sorted(clusters_map.items())
+    ]
+    n_cl = len(cluster_list)
+    nb = max(100, int(n_bootstrap))
+    rng = random.Random(int(seed))
+    boot_deltas: List[float] = []
+    for _ in range(nb):
+        tot_d = 0.0
+        tot_n = 0
+        for _c in range(n_cl):
+            sd_c, cnt_c = cluster_list[rng.randrange(n_cl)]
+            tot_d += sd_c
+            tot_n += cnt_c
+        boot_deltas.append(tot_d / float(max(1, tot_n)))
+    boot_deltas.sort()
+
+    def _q(q_val: float) -> float:
+        pos = max(0.0, min(float(nb - 1), q_val * float(nb - 1)))
+        lo_i = int(math.floor(pos))
+        hi_i = min(nb - 1, lo_i + 1)
+        frac = pos - float(lo_i)
+        return boot_deltas[lo_i] * (1.0 - frac) + boot_deltas[hi_i] * frac
+
+    ci_lo = _q(a_lvl / 2.0)
+    ci_hi = _q(1.0 - a_lvl / 2.0)
+    boot_se = statistics.stdev(boot_deltas) if nb > 1 else 0.0
+    p_le = sum(1 for d in boot_deltas if d <= 0.0) / float(nb)
+    p_ge = sum(1 for d in boot_deltas if d >= 0.0) / float(nb)
+    boot_p = min(1.0, 2.0 * min(p_le, p_ge))
+
+    ci_excludes_zero = (ci_lo > 0.0) or (ci_hi < 0.0)
+    significant = bool(ci_excludes_zero and (mcnemar["significant"] if (mcnemar and n_cl == len(pairs)) else True))
+    winner: Optional[str] = None
+    if significant:
+        winner = "cand" if obs_delta > 0.0 else "base"
+
+    return {
+        "schema": EVAL_COMPARE_SCHEMA,
+        "harness_version": VERSION,
+        "ok": True,
+        "n_aligned": len(pairs),
+        "n_clusters": n_cl,
+        "cluster_key": cluster_key,
+        "base_mean": round(base_mean, 6),
+        "cand_mean": round(cand_mean, 6),
+        "delta": round(obs_delta, 6),
+        "ci": [round(ci_lo, 6), round(ci_hi, 6)],
+        "alpha": a_lvl,
+        "n_bootstrap": nb,
+        "bootstrap_se": round(boot_se, 6),
+        "bootstrap_p": float(f"{boot_p:.6g}"),
+        "is_binary": is_binary,
+        "mcnemar": mcnemar,
+        "significant": significant,
+        "winner": winner,
+        "base_model": base_doc.get("model"),
+        "cand_model": cand_doc.get("model"),
+    }
+
+
+# ------------------------------------------------------------------ CLIs (`nn eval-import`, `nn eval-compare`, `nn rescore`)
 
 def main_import(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(
@@ -1200,12 +1449,40 @@ def main_import(argv: Optional[Sequence[str]] = None) -> int:
             res = import_lm_eval(p, strict_report=not a.non_strict)
         else:
             res = import_giskard_v3(p)
-    except (OSError, ValueError) as exc:
+        if a.out:
+            atomic_write_json(Path(a.out), res)
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
         sys.stderr.write(f"nn eval-import: {exc}\n")
         return 2
 
-    if a.out:
-        atomic_write_json(Path(a.out), res)
+    print(json.dumps(res, indent=2, sort_keys=True))
+    return 0 if res.get("ok") else 1
+
+
+def main_compare(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="nn eval-compare",
+        description="Paired item-level McNemar + cluster-robust bootstrap comparison of two nnharness.eval_result/v1 reports.",
+    )
+    ap.add_argument("base_report", help="Baseline eval_result JSON path")
+    ap.add_argument("cand_report", help="Candidate eval_result JSON path")
+    ap.add_argument("--cluster-key", default=None, help="Optional item metadata key for cluster-robust bootstrap")
+    ap.add_argument("--bootstrap", type=int, default=1000, help="Bootstrap resamples (default 1000)")
+    ap.add_argument("--alpha", type=float, default=0.05, help="Two-sided significance level (default 0.05)")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+
+    try:
+        res = compare_eval_imports(
+            Path(a.base_report),
+            Path(a.cand_report),
+            cluster_key=a.cluster_key,
+            n_bootstrap=a.bootstrap,
+            alpha=a.alpha,
+        )
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        sys.stderr.write(f"nn eval-compare: {exc}\n")
+        return 2
     print(json.dumps(res, indent=2, sort_keys=True))
     return 0 if res.get("ok") else 1
 
@@ -1224,22 +1501,37 @@ def main_rescore(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
 
-    root = Path(a.root).resolve()
-    rdir = Path(a.run_dir)
-    if not rdir.is_absolute():
-        rdir = root / rdir
-    tp = Path(a.traces) if a.traces else None
-    res = rescore_run(
-        root,
-        rdir,
-        a.verifier,
-        traces_path=tp,
-        anchor=not a.no_anchor,
-        timeout=a.timeout,
-    )
+    try:
+        root = Path(a.root).resolve()
+        rdir = Path(a.run_dir)
+        if not rdir.is_absolute():
+            rdir = root / rdir
+        tp = Path(a.traces) if a.traces else None
+        res = rescore_run(
+            root,
+            rdir,
+            a.verifier,
+            traces_path=tp,
+            anchor=not a.no_anchor,
+            timeout=a.timeout,
+        )
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        sys.stderr.write(f"nn rescore: {exc}\n")
+        return 2
     print(json.dumps(res, indent=2, sort_keys=True))
     return 0 if res.get("ok") else 1
 
 
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] == "compare":
+        return main_compare(raw[1:])
+    if raw and raw[0] == "rescore":
+        return main_rescore(raw[1:])
+    if raw and raw[0] == "import":
+        return main_import(raw[1:])
+    return main_import(raw)
+
+
 if __name__ == "__main__":
-    sys.exit(main_import())
+    sys.exit(main())

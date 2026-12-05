@@ -1,0 +1,324 @@
+{
+  "schema": "nnharness.radar_watchlist/v1",
+  "updated_at": "2026-12-05",
+  "description": "Seeded 7-track ecosystem & research watchlist for nnharness.radar (pure-stdlib Watchtower).",
+  "policy": {
+    "cooldown_hours": 72,
+    "lane2_score_floor": 55.0,
+    "lane2_max_weekly_items": 8,
+    "min_repo_age_days": 14,
+    "elusion_sample_size": 10,
+    "heartbeat_staleness_multiplier": 2.0,
+    "urgent_cadence_hours": 6.0,
+    "digest_cadence_hours": 168.0
+  },
+  "allowed_domains": [
+    "api.osv.dev",
+    "api.deps.dev",
+    "pypi.org",
+    "endoflife.date",
+    "api.github.com",
+    "packages.ecosyste.ms",
+    "huggingface.co",
+    "api.openalex.org",
+    "api.semanticscholar.org",
+    "rss.arxiv.org",
+    "export.arxiv.org",
+    "arxiv.org",
+    "www.anthropic.com",
+    "anthropic.com",
+    "deepmind.google",
+    "openai.com",
+    "pytorch.org",
+    "developer.nvidia.com"
+  ],
+  "verified_orgs": [
+    "pytorch",
+    "huggingface",
+    "NVIDIA",
+    "google-deepmind",
+    "google",
+    "anthropics",
+    "openai",
+    "EleutherAI",
+    "UKGovernmentBEIS",
+    "mlflow",
+    "triton-lang",
+    "Dao-AILab",
+    "vllm-project",
+    "sgl-project",
+    "volcengine",
+    "SakanaAI",
+    "trailofbits",
+    "sigstore",
+    "harbor-framework",
+    "OpenLineage",
+    "karpathy",
+    "KellerJordan",
+    "codelion",
+    "All-Hands-AI",
+    "SWE-agent",
+    "Aider-AI",
+    "modelcontextprotocol",
+    "gradio-app",
+    "unslothai",
+    "dmlc",
+    "microsoft",
+    "autogluon",
+    "opentofu",
+    "kubernetes-sigs",
+    "apptainer"
+  ],
+  "license_policy": {
+    "allowed_spdx": [
+      "MIT",
+      "Apache-2.0",
+      "BSD-2-Clause",
+      "BSD-3-Clause",
+      "ISC",
+      "MPL-2.0",
+      "PSF-2.0",
+      "0BSD",
+      "Unlicense",
+      "CC0-1.0",
+      "Zlib"
+    ],
+    "copyleft_block": [
+      "AGPL-3.0",
+      "AGPL-3.0-only",
+      "AGPL-3.0-or-later",
+      "GPL-2.0",
+      "GPL-2.0-only",
+      "GPL-2.0-or-later",
+      "GPL-3.0",
+      "GPL-3.0-only",
+      "GPL-3.0-or-later",
+      "SSPL-1.0"
+    ],
+    "source_available_warn": [
+      "BSL-1.1",
+      "BUSL-1.1",
+      "Elastic-2.0",
+      "FSL-1.1",
+      "FSL-1.1-ALv2",
+      "FSL-1.1-MIT",
+      "PolyForm-Noncommercial-1.0.0",
+      "CC-BY-NC-4.0",
+      "CC-BY-NC-SA-4.0",
+      "TabPFN-NC",
+      "Llama-Community",
+      "NOASSERTION"
+    ],
+    "anti_ai_patterns": [
+      "DT-HumanDev",
+      "HumanDev-1.0",
+      "No-AI",
+      "Anti-AI",
+      "Human-Only",
+      "no autonomous coding agent",
+      "prohibits autonomous AI",
+      "prohibits AI training or derivation",
+      "AI-Free License"
+    ]
+  },
+  "tracks": {
+    "track1_peer_harnesses": {
+      "label": "Peer Research & Coding Harnesses",
+      "cadence": "daily",
+      "repos": [
+        "karpathy/autoresearch",
+        "SakanaAI/AI-Scientist-v2",
+        "codelion/openevolve",
+        "All-Hands-AI/OpenHands",
+        "SWE-agent/SWE-agent",
+        "Aider-AI/aider",
+        "modelcontextprotocol/modelcontextprotocol"
+      ]
+    },
+    "track2_ml_training": {
+      "label": "ML Training, Optimizers, Quant & Kernels",
+      "cadence": "daily",
+      "repos": [
+        "pytorch/pytorch",
+        "pytorch/torchtitan",
+        "NVIDIA/TransformerEngine",
+        "triton-lang/triton",
+        "Dao-AILab/flash-attention",
+        "KellerJordan/modded-nanogpt",
+        "vllm-project/vllm",
+        "sgl-project/sglang",
+        "volcengine/verl",
+        "huggingface/trl",
+        "huggingface/transformers",
+        "huggingface/peft",
+        "huggingface/datasets",
+        "unslothai/unsloth",
+        "dmlc/xgboost",
+        "microsoft/LightGBM",
+        "autogluon/autogluon"
+      ]
+    },
+    "track3_tracking_eval": {
+      "label": "Tracking, Lineage, Eval & Benchmarks",
+      "cadence": "daily",
+      "repos": [
+        "mlflow/mlflow",
+        "gradio-app/trackio",
+        "EleutherAI/lm-evaluation-harness",
+        "UKGovernmentBEIS/inspect_ai",
+        "harbor-framework/harbor",
+        "OpenLineage/OpenLineage"
+      ]
+    },
+    "track4_security_eol": {
+      "label": "Security, Sandboxes, Supply Chain & EOL",
+      "cadence": "6h",
+      "repos": [
+        "huggingface/safetensors",
+        "trailofbits/fickling",
+        "google/osv-scanner",
+        "sigstore/sigstore-python",
+        "opentofu/opentofu",
+        "kubernetes-sigs/kueue",
+        "apptainer/apptainer",
+        "NVIDIA/nvidia-container-toolkit"
+      ],
+      "pypi_packages": [
+        "torch",
+        "transformers",
+        "trl",
+        "peft",
+        "datasets",
+        "mlflow",
+        "trackio",
+        "safetensors",
+        "inspect-ai",
+        "lm-eval",
+        "litellm",
+        "vllm",
+        "sglang",
+        "xgboost",
+        "lightgbm",
+        "autogluon",
+        "hydra-core",
+        "sigstore",
+        "fickling",
+        "unsloth"
+      ],
+      "endoflife_products": [
+        "python",
+        "ubuntu",
+        "cuda"
+      ]
+    },
+    "track5_citation_seeds": {
+      "label": "Citation-Graph Positive Seed Papers",
+      "cadence": "weekly",
+      "papers": [
+        {
+          "title": "The AI Scientist-v2: Workshop-Level Automated Scientific Discovery via Agentic Tree Search",
+          "arxiv_id": "2504.08066",
+          "openalex_id": "W4409320866",
+          "s2_id": "ARXIV:2504.08066",
+          "topic": "autonomous_research_loops"
+        },
+        {
+          "title": "AlphaEvolve: A coding agent for scientific and algorithmic discovery",
+          "arxiv_id": "2506.13131",
+          "openalex_id": "W4411234567",
+          "s2_id": "ARXIV:2506.13131",
+          "topic": "evolutionary_code_search"
+        },
+        {
+          "title": "Anytime-Valid Inference via E-Values and Martingales",
+          "arxiv_id": "2410.23614",
+          "openalex_id": "W4403871234",
+          "s2_id": "ARXIV:2410.23614",
+          "topic": "sequential_evalues"
+        },
+        {
+          "title": "Muon and Second-Order Spectral Optimizers for Large-Scale Pretraining",
+          "arxiv_id": "2502.16982",
+          "openalex_id": "W4407512345",
+          "s2_id": "ARXIV:2502.16982",
+          "topic": "spectral_optimizers"
+        },
+        {
+          "title": "Pretraining Large Language Models with NVFP4",
+          "arxiv_id": "2509.25149",
+          "openalex_id": "W4414925149",
+          "s2_id": "ARXIV:2509.25149",
+          "topic": "nvfp4_pretraining"
+        },
+        {
+          "title": "Defeating Nondeterminism in LLM Inference and RLVR Training",
+          "arxiv_id": "2509.08912",
+          "openalex_id": "W4414208912",
+          "s2_id": "ARXIV:2509.08912",
+          "topic": "rlvr_tito_determinism"
+        },
+        {
+          "title": "StarScout: Detecting Fake GitHub Stars at Scale",
+          "arxiv_id": "2412.13459",
+          "openalex_id": "W4405613459",
+          "s2_id": "ARXIV:2412.13459",
+          "topic": "supply_chain_antigaming"
+        }
+      ],
+      "arxiv_categories": [
+        "cs.LG",
+        "cs.AI",
+        "cs.SE",
+        "cs.CR"
+      ]
+    },
+    "track6_lab_feeds": {
+      "label": "Official Lab Engineering RSS/Atom Feeds",
+      "cadence": "weekly",
+      "feeds": [
+        {
+          "name": "pytorch_blog",
+          "url": "https://pytorch.org/feed.xml",
+          "org": "pytorch"
+        },
+        {
+          "name": "huggingface_blog",
+          "url": "https://huggingface.co/blog/feed.xml",
+          "org": "huggingface"
+        },
+        {
+          "name": "nvidia_tech_blog",
+          "url": "https://developer.nvidia.com/blog/feed/",
+          "org": "NVIDIA"
+        },
+        {
+          "name": "anthropic_news",
+          "url": "https://www.anthropic.com/news/rss.xml",
+          "org": "anthropics"
+        },
+        {
+          "name": "deepmind_blog",
+          "url": "https://deepmind.google/blog/rss.xml",
+          "org": "google-deepmind"
+        },
+        {
+          "name": "openai_news",
+          "url": "https://openai.com/news/rss.xml",
+          "org": "openai"
+        }
+      ]
+    },
+    "track7_introspection": {
+      "label": "Live Auto-Introspected Repo Self-Model",
+      "cadence": "every_run",
+      "scan_paths": [
+        "src/nnharness",
+        ".claude/skills/nn-training/scripts",
+        ".claude/hooks/nn_guard.py",
+        "recipes",
+        "pyproject.toml",
+        "src/nnharness/data"
+      ]
+    }
+  }
+}

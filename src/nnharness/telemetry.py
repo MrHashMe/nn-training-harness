@@ -26,24 +26,55 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from ._common import (
     atomic_write_json as _atomic_write_json,
     is_finite_num as _is_finite_num,
+    is_reparse_or_symlink as _is_reparse_or_symlink,
     iso_now as _iso,
     load_config,
     read_json_dict as _read_json_dict,
+    safe_resolve_under as _safe_resolve_under,
     sha256_file as _sha256_file,
 )
+from ._scrub import (
+    is_sensitive_path as _is_sensitive_path,
+    path_or_suffix_sensitive as _path_or_suffix_sensitive,
+)
 
-# Built-in DENSE base-clock Tensor Core peak TFLOPS catalog (NEVER 2:4 sparse specs).
+# Built-in DENSE base-clock Tensor Core / Matrix / MXU / Metal peak TFLOPS catalog (NEVER 2:4 sparse specs).
 DENSE_PEAK_TFLOPS: Dict[str, Dict[str, float]] = {
+    # NVIDIA Data Center & Workstation
     "H100_SXM5": {"bf16": 989.5, "fp16": 989.5, "fp8": 1979.0, "tf32": 494.75, "fp32": 67.0},
     "H100_PCIE": {"bf16": 756.5, "fp16": 756.5, "fp8": 1513.0, "tf32": 378.25, "fp32": 51.0},
     "H200_SXM": {"bf16": 989.5, "fp16": 989.5, "fp8": 1979.0, "tf32": 494.75, "fp32": 67.0},
+    "H20": {"bf16": 148.0, "fp16": 148.0, "fp8": 296.0, "tf32": 74.0, "fp32": 44.0},
+    "L40S": {"bf16": 362.05, "fp16": 362.05, "fp8": 733.0, "tf32": 183.2, "fp32": 91.6},
     "B200": {"bf16": 2250.0, "fp16": 2250.0, "fp8": 4500.0, "fp4": 9000.0, "tf32": 1125.0, "fp32": 80.0},
     "GB200": {"bf16": 2500.0, "fp16": 2500.0, "fp8": 5000.0, "fp4": 10000.0, "tf32": 1250.0, "fp32": 90.0},
+    "B300": {"bf16": 2500.0, "fp16": 2500.0, "fp8": 5000.0, "fp4": 15000.0, "tf32": 1250.0, "fp32": 90.0},
+    "RTX_PRO_6000": {"bf16": 250.0, "fp16": 250.0, "fp8": 500.0, "fp4": 1000.0, "tf32": 250.0, "fp32": 125.0},
     "RTX_5090": {"bf16": 209.5, "fp16": 209.5, "fp8": 419.0, "fp4": 838.0, "tf32": 209.5, "fp32": 104.8},
     "RTX_4090": {"bf16": 165.2, "fp16": 165.2, "fp8": 330.3, "tf32": 165.2, "fp32": 82.6},
     "A100_SXM": {"bf16": 312.0, "fp16": 312.0, "tf32": 156.0, "fp32": 19.5},
+    # AMD Instinct CDNA2 / CDNA3 / CDNA4
+    "MI250X": {"bf16": 383.0, "fp16": 383.0, "fp32": 95.7},
     "MI300X": {"bf16": 1307.0, "fp16": 1307.0, "fp8": 2614.0, "fp32": 163.4},
-    "MI355X": {"bf16": 2500.0, "fp16": 2500.0, "fp8": 5000.0, "fp4": 10000.0},
+    "MI325X": {"bf16": 1307.0, "fp16": 1307.0, "fp8": 2614.0, "fp32": 163.4},
+    "MI355X": {"bf16": 2500.0, "fp16": 2500.0, "fp8": 5000.0, "fp4": 10000.0, "fp32": 157.3},
+    # Google Cloud TPU (per-chip dense MXU peak)
+    "TPU_V5E": {"bf16": 197.0, "fp16": 197.0, "fp8": 393.0, "fp32": 12.3},
+    "TPU_V5P": {"bf16": 459.0, "fp16": 459.0, "fp8": 918.0, "fp32": 28.7},
+    "TPU_V6E": {"bf16": 918.0, "fp16": 918.0, "fp8": 1836.0, "fp32": 57.4},
+    # Apple Silicon (Metal GPU dense FP32 & 2x FP16/BF16 rates)
+    "M1_PRO": {"bf16": 10.4, "fp16": 10.4, "fp32": 5.2},
+    "M1_MAX": {"bf16": 20.8, "fp16": 20.8, "fp32": 10.4},
+    "M1_ULTRA": {"bf16": 42.0, "fp16": 42.0, "fp32": 21.0},
+    "M2_PRO": {"bf16": 13.6, "fp16": 13.6, "fp32": 6.8},
+    "M2_MAX": {"bf16": 27.2, "fp16": 27.2, "fp32": 13.6},
+    "M2_ULTRA": {"bf16": 54.4, "fp16": 54.4, "fp32": 27.2},
+    "M3_PRO": {"bf16": 14.8, "fp16": 14.8, "fp32": 7.4},
+    "M3_MAX": {"bf16": 32.8, "fp16": 32.8, "fp32": 16.4},
+    "M3_ULTRA": {"bf16": 65.6, "fp16": 65.6, "fp32": 32.8},
+    "M4_PRO": {"bf16": 18.4, "fp16": 18.4, "fp32": 9.2},
+    "M4_MAX": {"bf16": 36.8, "fp16": 36.8, "fp32": 18.4},
+    "M4_ULTRA": {"bf16": 73.6, "fp16": 73.6, "fp32": 36.8},
 }
 
 _GPU_ALIASES: Dict[str, str] = {
@@ -53,8 +84,22 @@ _GPU_ALIASES: Dict[str, str] = {
     "NVIDIA_H100_PCIE": "H100_PCIE",
     "H200": "H200_SXM",
     "NVIDIA_H200": "H200_SXM",
+    "NVIDIA_H200_80GB": "H200_SXM",
+    "NVIDIA_H200_141GB": "H200_SXM",
+    "NVIDIA_H20": "H20",
+    "NVIDIA_H20_96GB": "H20",
+    "NVIDIA_L40S": "L40S",
+    "L40S_48GB": "L40S",
     "NVIDIA_B200": "B200",
     "NVIDIA_GB200": "GB200",
+    "NVIDIA_B300": "B300",
+    "GB300": "B300",
+    "NVIDIA_GB300": "B300",
+    "BLACKWELL_ULTRA": "B300",
+    "NVIDIA_RTX_PRO_6000": "RTX_PRO_6000",
+    "NVIDIA_RTX_PRO_6000_BLACKWELL": "RTX_PRO_6000",
+    "RTX_PRO_6000_BLACKWELL": "RTX_PRO_6000",
+    "RTX6000_BLACKWELL": "RTX_PRO_6000",
     "NVIDIA_GEFORCE_RTX_5090": "RTX_5090",
     "GEFORCE_RTX_5090": "RTX_5090",
     "RTX5090": "RTX_5090",
@@ -63,8 +108,33 @@ _GPU_ALIASES: Dict[str, str] = {
     "RTX4090": "RTX_4090",
     "A100": "A100_SXM",
     "A100_80GB": "A100_SXM",
+    "AMD_INSTINCT_MI250X": "MI250X",
     "AMD_INSTINCT_MI300X": "MI300X",
+    "AMD_INSTINCT_MI325X": "MI325X",
     "AMD_INSTINCT_MI355X": "MI355X",
+    "V5E": "TPU_V5E",
+    "TPUV5E": "TPU_V5E",
+    "GOOGLE_TPU_V5E": "TPU_V5E",
+    "V5P": "TPU_V5P",
+    "TPUV5P": "TPU_V5P",
+    "GOOGLE_TPU_V5P": "TPU_V5P",
+    "V6E": "TPU_V6E",
+    "TPUV6E": "TPU_V6E",
+    "TRILLIUM": "TPU_V6E",
+    "TPU_TRILLIUM": "TPU_V6E",
+    "GOOGLE_TPU_V6E": "TPU_V6E",
+    "APPLE_M1_PRO": "M1_PRO",
+    "APPLE_M1_MAX": "M1_MAX",
+    "APPLE_M1_ULTRA": "M1_ULTRA",
+    "APPLE_M2_PRO": "M2_PRO",
+    "APPLE_M2_MAX": "M2_MAX",
+    "APPLE_M2_ULTRA": "M2_ULTRA",
+    "APPLE_M3_PRO": "M3_PRO",
+    "APPLE_M3_MAX": "M3_MAX",
+    "APPLE_M3_ULTRA": "M3_ULTRA",
+    "APPLE_M4_PRO": "M4_PRO",
+    "APPLE_M4_MAX": "M4_MAX",
+    "APPLE_M4_ULTRA": "M4_ULTRA",
 }
 
 _CKPT_MULTIPLIERS: Dict[str, float] = {
@@ -80,13 +150,21 @@ GRAD_NORM_KEY_RE = re.compile(r"(?:^|[/_-])grad(?:[/_-]?norm)$|^gnorm$", re.I)
 
 
 def normalize_gpu_model(gpu_model: str) -> str:
-    """Normalize free-form GPU strings (e.g. 'NVIDIA GeForce RTX 5090') to a canonical key."""
+    """Normalize free-form accelerator strings (NVIDIA/AMD/Apple/TPU) to a canonical catalog key."""
     key = re.sub(r"[^A-Za-z0-9]+", "_", str(gpu_model or "").strip().upper()).strip("_")
     if key in DENSE_PEAK_TFLOPS:
         return key
     if key in _GPU_ALIASES:
         return _GPU_ALIASES[key]
-    for cand in DENSE_PEAK_TFLOPS:
+    padded = f"_{key}_"
+    by_len = sorted(DENSE_PEAK_TFLOPS.keys(), key=len, reverse=True)
+    for cand in by_len:
+        if f"_{cand}_" in padded:
+            return cand
+    for alias in sorted(_GPU_ALIASES.keys(), key=len, reverse=True):
+        if f"_{alias}_" in padded:
+            return _GPU_ALIASES[alias]
+    for cand in by_len:
         if cand in key:
             return cand
     return key
@@ -124,12 +202,17 @@ def compute_mfu_hfu(
     num_layers: int = 0,
     seq_len: int = 0,
     hidden_dim: int = 0,
+    active_params: Optional[float] = None,
+    hidden_size: Optional[int] = None,
+    kv_heads: Optional[int] = None,
     peak_tflops_override: Optional[float] = None,
     is_sparse_spec: bool = False,
     target_mfu: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Compute exact dense-peak MFU, HFU (accounting for activation checkpointing), and savings projection.
 
+    Supports both dense models (`6 * num_params`) and sparse Mixture-of-Experts (`6 * active_params`)
+    plus sequence attention term (`12 * num_layers * d_model * seq_len`).
     Explicitly rejects `is_sparse_spec=True` so marketing 2:4 sparse specs never artificially halve MFU.
     """
     if is_sparse_spec:
@@ -146,6 +229,30 @@ def compute_mfu_hfu(
         return {"ok": False, "error": f"tokens_per_sec must be > 0 (got {tokens_per_sec!r})"}
     if not (isinstance(num_gpus, int) and not isinstance(num_gpus, bool) and num_gpus >= 1):
         return {"ok": False, "error": f"num_gpus must be an integer >= 1 (got {num_gpus!r})"}
+
+    n_params = float(num_params)
+    if active_params is not None:
+        if not (_is_finite_num(active_params) and 0.0 < float(active_params) <= n_params):
+            return {
+                "ok": False,
+                "error": f"active_params must be finite in (0, num_params] (got {active_params!r} vs num_params={n_params})",
+            }
+        n_active = float(active_params)
+    else:
+        n_active = n_params
+
+    if hidden_size is not None:
+        if not (_is_finite_num(hidden_size) and int(hidden_size) >= 0):
+            return {"ok": False, "error": f"hidden_size must be >= 0 (got {hidden_size!r})"}
+        d_model = int(hidden_size)
+    else:
+        d_model = max(0, int(hidden_dim or 0))
+
+    kv_h: Optional[int] = None
+    if kv_heads is not None:
+        if not (_is_finite_num(kv_heads) and int(kv_heads) >= 1):
+            return {"ok": False, "error": f"kv_heads must be an integer >= 1 (got {kv_heads!r})"}
+        kv_h = int(kv_heads)
 
     ckpt_mode = str(activation_checkpointing or "none").strip().lower()
     if ckpt_mode not in _CKPT_MULTIPLIERS:
@@ -178,14 +285,12 @@ def compute_mfu_hfu(
         dense_peak_tflops = float(spec[prec])
         peak_source = "catalog_dense_base_clock"
 
-    n_params = float(num_params)
     tok_s = float(tokens_per_sec)
     n_layers = max(0, int(num_layers or 0))
     s_len = max(0, int(seq_len or 0))
-    h_dim = max(0, int(hidden_dim or 0))
 
-    base_flops_per_tok = 6.0 * n_params
-    attn_flops_per_tok = float(12 * n_layers * s_len * h_dim) if (n_layers > 0 and s_len > 0 and h_dim > 0) else 0.0
+    base_flops_per_tok = 6.0 * n_active
+    attn_flops_per_tok = float(12 * n_layers * s_len * d_model) if (n_layers > 0 and s_len > 0 and d_model > 0) else 0.0
     model_flops_per_tok = base_flops_per_tok + attn_flops_per_tok
     hardware_flops_per_tok = model_flops_per_tok * recompute_mult
 
@@ -221,6 +326,10 @@ def compute_mfu_hfu(
         "peak_source": peak_source,
         "is_sparse_spec": False,
         "num_params": n_params,
+        "active_params": n_active,
+        "is_moe": bool(active_params is not None and n_active < n_params),
+        "hidden_size": d_model,
+        "kv_heads": kv_h,
         "tokens_per_sec": tok_s,
         "activation_checkpointing": ckpt_mode,
         "recompute_multiplier": round(recompute_mult, 6),
@@ -294,36 +403,279 @@ def compute_goodput(
     }
 
 
-def ingest_gpu_metrics_json(payload: Any) -> Dict[str, Optional[float]]:
-    """Extract normalized `gpu_util_pct` and `tensor_active_pct` from `nvidia-smi` / `dcgm` / `nvitop` JSON."""
-    if isinstance(payload, list):
-        utils: List[float] = []
-        tensors: List[float] = []
-        for item in payload:
-            sub = ingest_gpu_metrics_json(item)
-            if sub["gpu_util_pct"] is not None:
-                utils.append(sub["gpu_util_pct"])
-            if sub["tensor_active_pct"] is not None:
-                tensors.append(sub["tensor_active_pct"])
-        return {
-            "gpu_util_pct": round(statistics.mean(utils), 2) if utils else None,
-            "tensor_active_pct": round(statistics.mean(tensors), 2) if tensors else None,
-        }
-    if not isinstance(payload, dict):
-        return {"gpu_util_pct": None, "tensor_active_pct": None}
+_NUM_PREFIX_RE = re.compile(r"^\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)")
 
-    gpu_util = None
+
+def _parse_metric_number(val: Any) -> Tuple[Optional[float], str]:
+    """Parse finite number from raw int/float, `{"value": x, "unit": u}` dict, or numeric string."""
+    if _is_finite_num(val):
+        return float(val), ""
+    if isinstance(val, dict):
+        inner = val.get("value")
+        unit = str(val.get("unit") or "").strip()
+        num, _ = _parse_metric_number(inner)
+        return num, unit
+    if isinstance(val, str):
+        s = val.strip()
+        m = _NUM_PREFIX_RE.match(s)
+        if m:
+            try:
+                num = float(m.group(1))
+                if math.isfinite(num):
+                    return num, s[m.end():].strip()
+            except ValueError:
+                return None, ""
+    return None, ""
+
+
+def _to_gb(val: Any, default_unit: str = "gb") -> Optional[float]:
+    num, unit = _parse_metric_number(val)
+    if num is None or num < 0.0:
+        return None
+    u = (unit or default_unit).strip().lower()
+    if u in ("b", "byte", "bytes"):
+        return round(num / (1024.0 ** 3), 4)
+    if u in ("kb", "kib"):
+        return round(num / (1024.0 ** 2), 4)
+    if u in ("mb", "mib"):
+        return round(num / 1024.0, 4)
+    if u in ("tb", "tib"):
+        return round(num * 1024.0, 4)
+    return round(num, 4)
+
+
+def _norm_pct(num: float, *, unit: str = "", fraction_hint: bool = False) -> float:
+    u = unit.strip().lower()
+    if u == "%":
+        return round(num, 4)
+    if fraction_hint and 0.0 <= num <= 1.0:
+        return round(num * 100.0, 4)
+    return round(num, 4)
+
+
+def ingest_gpu_metrics_json(payload: Any) -> Dict[str, Any]:
+    """Normalize accelerator telemetry from NVIDIA (`nvidia-smi`/`dcgm`/`nvitop`), AMD (`amd-smi`/`rocm-smi`),
+    Apple Silicon (Metal/MLX memory & bandwidth dicts), and Google TPU runtime metric dicts."""
+    empty: Dict[str, Any] = {
+        "backend": "unknown",
+        "gpu_util_pct": None,
+        "tensor_active_pct": None,
+        "memory_util_pct": None,
+        "memory_used_gb": None,
+        "memory_total_gb": None,
+        "bandwidth_gbps": None,
+        "bandwidth_util_pct": None,
+    }
+    if isinstance(payload, dict):
+        # Unwrap amd-smi wrapper `{"gpu_data": [...]}` or `{"gpus": [...]}`
+        for list_k in ("gpu_data", "gpus", "devices"):
+            if isinstance(payload.get(list_k), list):
+                return ingest_gpu_metrics_json(payload[list_k])
+        # Unwrap rocm-smi multi-card map `{"card0": {...}, "card1": {...}}`
+        card_vals = [v for k, v in payload.items() if isinstance(v, dict) and str(k).lower().startswith(("card", "gpu", "device"))]
+        if card_vals and len(card_vals) == len(payload):
+            return ingest_gpu_metrics_json(card_vals)
+
+    if isinstance(payload, list):
+        items = [ingest_gpu_metrics_json(item) for item in payload]
+        if not items:
+            return empty
+        out = dict(empty)
+        backends = [str(x.get("backend") or "unknown") for x in items if x.get("backend") and x.get("backend") != "unknown"]
+        if backends:
+            out["backend"] = backends[0]
+        for fk in ("gpu_util_pct", "tensor_active_pct", "memory_util_pct", "memory_used_gb", "memory_total_gb", "bandwidth_gbps", "bandwidth_util_pct"):
+            vals = [float(x[fk]) for x in items if _is_finite_num(x.get(fk))]
+            if vals:
+                out[fk] = round(statistics.mean(vals), 2)
+        return out
+
+    if not isinstance(payload, dict):
+        return empty
+
+    out = dict(empty)
+    backend = "unknown"
+
+    # 1. NVIDIA / DCGM / nvitop
     for k in ("gpu_util_pct", "gpu_utilization", "utilization_gpu", "DCGM_FI_DEV_GPU_UTIL", "sm_util_pct"):
-        if _is_finite_num(payload.get(k)):
-            gpu_util = float(payload[k])
+        num, unit = _parse_metric_number(payload.get(k))
+        if num is not None:
+            out["gpu_util_pct"] = _norm_pct(num, unit=unit)
+            if "DCGM" in k or k in ("sm_util_pct", "utilization_gpu"):
+                backend = "nvidia"
             break
-    tensor_act = None
     for k in ("tensor_active_pct", "tensor_core_active_pct", "DCGM_FI_PROF_PIPE_TENSOR_ACTIVE", "pipe_tensor_active"):
-        if _is_finite_num(payload.get(k)):
-            v = float(payload[k])
-            tensor_act = v * 100.0 if 0.0 <= v <= 1.0 and "DCGM" in k else v
+        num, unit = _parse_metric_number(payload.get(k))
+        if num is not None:
+            out["tensor_active_pct"] = _norm_pct(num, unit=unit, fraction_hint=("DCGM" in k or k == "pipe_tensor_active"))
+            backend = "nvidia"
             break
-    return {"gpu_util_pct": gpu_util, "tensor_active_pct": tensor_act}
+
+    # 2. AMD `amd-smi metric --json` and `rocm-smi --json`
+    usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+    mem_usage = payload.get("mem_usage") if isinstance(payload.get("mem_usage"), dict) else {}
+    if usage or mem_usage or any(k in payload for k in ("GPU use (%)", "GPU memory use (%)", "gfx_activity", "umc_activity", "GPU Memory Allocated (VRAM%)")):
+        backend = "amd"
+    if out["gpu_util_pct"] is None:
+        for container, key in (
+            (usage, "gfx_activity"),
+            (payload, "gfx_activity"),
+            (payload, "GPU use (%)"),
+            (payload, "gpu_busy_percent"),
+        ):
+            num, unit = _parse_metric_number(container.get(key))
+            if num is not None:
+                out["gpu_util_pct"] = _norm_pct(num, unit=unit)
+                backend = "amd"
+                break
+    if out["tensor_active_pct"] is None:
+        for container, key in (
+            (usage, "matrix_core_activity"),
+            (usage, "mfma_activity"),
+            (payload, "matrix_core_activity"),
+            (payload, "mfma_activity"),
+        ):
+            num, unit = _parse_metric_number(container.get(key))
+            if num is not None:
+                out["tensor_active_pct"] = _norm_pct(num, unit=unit, fraction_hint=False)
+                backend = "amd"
+                break
+    for container, key in (
+        (usage, "umc_activity"),
+        (payload, "umc_activity"),
+        (payload, "GPU memory use (%)"),
+        (payload, "GPU Memory Allocated (VRAM%)"),
+        (payload, "vram_util_pct"),
+    ):
+        if out["memory_util_pct"] is not None:
+            break
+        num, unit = _parse_metric_number(container.get(key))
+        if num is not None:
+            out["memory_util_pct"] = _norm_pct(num, unit=unit)
+            if backend == "unknown":
+                backend = "amd"
+    if out["memory_used_gb"] is None:
+        for container, key, dunit in (
+            (mem_usage, "used_vram", "mb"),
+            (mem_usage, "total_vram_used", "mb"),
+            (payload, "VRAM Total Used Memory (B)", "bytes"),
+            (payload, "vram_used_mb", "mb"),
+            (payload, "vram_used_gb", "gb"),
+        ):
+            gb = _to_gb(container.get(key), default_unit=dunit)
+            if gb is not None:
+                out["memory_used_gb"] = gb
+                if backend == "unknown":
+                    backend = "amd"
+                break
+    if out["memory_total_gb"] is None:
+        for container, key, dunit in (
+            (mem_usage, "total_vram", "mb"),
+            (payload, "VRAM Total Memory (B)", "bytes"),
+            (payload, "vram_total_mb", "mb"),
+            (payload, "vram_total_gb", "gb"),
+        ):
+            gb = _to_gb(container.get(key), default_unit=dunit)
+            if gb is not None:
+                out["memory_total_gb"] = gb
+                if backend == "unknown":
+                    backend = "amd"
+                break
+
+    # 3. Apple Silicon Metal / MLX memory & bandwidth dicts
+    apple_keys = (
+        "metal_gpu_util_pct", "mlx_active_memory_gb", "active_memory_bytes", "active_memory_gb",
+        "peak_memory_bytes", "peak_memory_gb", "wired_memory_bytes", "recommended_max_working_set_bytes",
+        "unified_memory_used_gb", "unified_memory_total_gb", "memory_bandwidth_gbps", "metal_bandwidth_gbps",
+    )
+    if any(k in payload for k in apple_keys) or str(payload.get("backend") or payload.get("vendor") or "").lower() in ("apple", "metal", "mlx", "apple_metal"):
+        backend = "apple_metal"
+    if out["gpu_util_pct"] is None:
+        for k in ("metal_gpu_util_pct", "gpu_active_pct", "device_utilization_pct", "metal_utilization"):
+            num, unit = _parse_metric_number(payload.get(k))
+            if num is not None:
+                out["gpu_util_pct"] = _norm_pct(num, unit=unit, fraction_hint=(k == "metal_utilization"))
+                backend = "apple_metal"
+                break
+    if out["memory_used_gb"] is None:
+        for key, dunit in (
+            ("mlx_active_memory_gb", "gb"),
+            ("active_memory_gb", "gb"),
+            ("active_memory_bytes", "bytes"),
+            ("unified_memory_used_gb", "gb"),
+            ("wired_memory_bytes", "bytes"),
+            ("peak_memory_gb", "gb"),
+            ("peak_memory_bytes", "bytes"),
+            ("memory_used_gb", "gb"),
+        ):
+            gb = _to_gb(payload.get(key), default_unit=dunit)
+            if gb is not None:
+                out["memory_used_gb"] = gb
+                break
+    if out["memory_total_gb"] is None:
+        for key, dunit in (
+            ("unified_memory_total_gb", "gb"),
+            ("recommended_max_working_set_gb", "gb"),
+            ("recommended_max_working_set_bytes", "bytes"),
+            ("memory_total_gb", "gb"),
+        ):
+            gb = _to_gb(payload.get(key), default_unit=dunit)
+            if gb is not None:
+                out["memory_total_gb"] = gb
+                break
+    for k in ("memory_bandwidth_gbps", "metal_bandwidth_gbps", "bandwidth_gbps", "hbm_bandwidth_gbps"):
+        num, _ = _parse_metric_number(payload.get(k))
+        if num is not None and num >= 0.0:
+            out["bandwidth_gbps"] = round(num, 3)
+            break
+    for k in ("bandwidth_util_pct", "memory_bandwidth_util_pct", "memory_bandwidth_utilization"):
+        num, unit = _parse_metric_number(payload.get(k))
+        if num is not None:
+            out["bandwidth_util_pct"] = _norm_pct(num, unit=unit, fraction_hint=(k == "memory_bandwidth_utilization"))
+            break
+
+    # 4. Google TPU runtime metrics
+    tpu_keys = (
+        "mxu_util_pct", "mxu_utilization", "tpu_mxu_util", "duty_cycle_pct", "tpu_duty_cycle_pct",
+        "tensorcore_utilization", "hbm_util_pct", "hbm_used_gb", "hbm_total_gb",
+    )
+    if any(k in payload for k in tpu_keys) or str(payload.get("backend") or payload.get("accelerator") or "").lower().startswith("tpu"):
+        backend = "tpu"
+    if out["gpu_util_pct"] is None:
+        for k in ("duty_cycle_pct", "tpu_duty_cycle_pct", "duty_cycle"):
+            num, unit = _parse_metric_number(payload.get(k))
+            if num is not None:
+                out["gpu_util_pct"] = _norm_pct(num, unit=unit, fraction_hint=(k == "duty_cycle"))
+                backend = "tpu"
+                break
+    if out["tensor_active_pct"] is None:
+        for k in ("mxu_util_pct", "mxu_utilization", "tpu_mxu_util", "tensorcore_utilization"):
+            num, unit = _parse_metric_number(payload.get(k))
+            if num is not None:
+                out["tensor_active_pct"] = _norm_pct(num, unit=unit, fraction_hint=(k != "mxu_util_pct"))
+                backend = "tpu"
+                break
+    if out["memory_util_pct"] is None:
+        num, unit = _parse_metric_number(payload.get("hbm_util_pct"))
+        if num is not None:
+            out["memory_util_pct"] = _norm_pct(num, unit=unit)
+    if out["memory_used_gb"] is None:
+        gb = _to_gb(payload.get("hbm_used_gb"), default_unit="gb")
+        if gb is not None:
+            out["memory_used_gb"] = gb
+    if out["memory_total_gb"] is None:
+        gb = _to_gb(payload.get("hbm_total_gb"), default_unit="gb")
+        if gb is not None:
+            out["memory_total_gb"] = gb
+
+    # Derive memory_util_pct when used & total are known
+    if out["memory_util_pct"] is None and out["memory_used_gb"] is not None and out["memory_total_gb"]:
+        out["memory_util_pct"] = round(100.0 * float(out["memory_used_gb"]) / float(out["memory_total_gb"]), 2)
+
+    if backend == "unknown" and (out["gpu_util_pct"] is not None or out["tensor_active_pct"] is not None):
+        backend = "nvidia"
+    out["backend"] = backend
+    return out
 
 
 def classify_bottleneck(
@@ -342,11 +694,19 @@ def classify_bottleneck(
       - `healthy_compute_bound`: compute-dominated without straggler/data/unfused-op bottlenecks
     """
     ts = timing_split if isinstance(timing_split, dict) else {}
-    compute_ms = float(ts["compute_ms"]) if _is_finite_num(ts.get("compute_ms")) and float(ts["compute_ms"]) >= 0 else 0.0
-    comm_ms = float(ts["comm_ms"]) if _is_finite_num(ts.get("comm_ms")) and float(ts["comm_ms"]) >= 0 else 0.0
-    data_wait_ms = float(ts["data_wait_ms"]) if _is_finite_num(ts.get("data_wait_ms")) and float(ts["data_wait_ms"]) >= 0 else 0.0
-    stall_ms = float(ts["stall_ms"]) if _is_finite_num(ts.get("stall_ms")) and float(ts["stall_ms"]) >= 0 else 0.0
-    other_ms = float(ts["other_ms"]) if _is_finite_num(ts.get("other_ms")) and float(ts["other_ms"]) >= 0 else 0.0
+
+    def _pick_ms(*keys: str) -> float:
+        for k in keys:
+            v = ts.get(k)
+            if _is_finite_num(v) and float(v) >= 0.0:
+                return float(v)
+        return 0.0
+
+    compute_ms = _pick_ms("compute_ms", "compute")
+    comm_ms = _pick_ms("comm_ms", "comm")
+    data_wait_ms = _pick_ms("data_wait_ms", "data_ms", "data_wait", "data")
+    stall_ms = _pick_ms("stall_ms", "stall")
+    other_ms = _pick_ms("other_ms", "other")
     total_ms = compute_ms + comm_ms + data_wait_ms + stall_ms + other_ms
 
     shares: Dict[str, float] = {}
@@ -575,6 +935,637 @@ def detect_grad_norm_spike(
     }
 
 
+_PATHOLOGY_REMEDIATIONS: Dict[str, str] = {
+    "MOE_ROUTER_COLLAPSE": (
+        "Increase MoE auxiliary load-balancing / router z-loss weight, enable auxiliary-loss-free bias balancing "
+        "(DeepSeek-V3 style), add router jitter noise, or raise expert capacity factor."
+    ),
+    "DEAD_EXPERTS": (
+        "Perturb/reinitialize router logits for dead experts (<1% share), enable bias-based routing updates, "
+        "or roll back to the latest balanced pre-collapse checkpoint."
+    ),
+    "LAYER_UPDATE_RATIO_OUT_OF_BAND": (
+        "Audit per-layer learning rates and muP width scaling so ||dW||/||W|| stays in [1e-4, 1e-2], "
+        "verify pre-norm / RMSNorm placement, and tighten gradient clipping on unstable layers."
+    ),
+    "ATTN_ENTROPY_COLLAPSE": (
+        "Enable QK-Norm, lower peak learning rate / attention logit scale, verify RoPE/softmax stability, "
+        "or roll back to a pre-collapse checkpoint."
+    ),
+    "LOGIT_Z_BLOWUP": (
+        "Enable QK-Norm and logit soft-capping (e.g. tanh cap at 30-50), add auxiliary z-loss (1e-4 to 1e-3), "
+        "and lower peak learning rate."
+    ),
+    "QUANT_UNDERFLOW_SATURATION": (
+        "Switch FP8/NVFP4 scaling to finer-grained block/tile scaling (e.g. 1x128 / 128x128 or NVFP4 1x16), "
+        "lengthen amax history window, or keep sensitive layers (embeddings/lm_head/router/norms) in BF16."
+    ),
+    "RLVR_ADVANTAGE_COLLAPSE": (
+        "Filter trivial and impossible prompts (dynamic difficulty / DAPO oversampling), increase group size G, "
+        "widen sampling temperature, and inspect verifier grading saturation."
+    ),
+    "RLVR_LENGTH_HACKING": (
+        "Add soft overlong response penalty or Dr.GRPO token-level advantage normalization (removing length bias), "
+        "cap max generation tokens, and audit verifier for verbosity reward hacking."
+    ),
+}
+
+
+def _extract_named_nonneg_series(raw: Any) -> List[Tuple[str, float]]:
+    out: List[Tuple[str, float]] = []
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if _is_finite_num(v) and float(v) >= 0.0:
+                out.append((str(k), float(v)))
+    elif isinstance(raw, (list, tuple)):
+        for i, v in enumerate(raw):
+            if _is_finite_num(v) and float(v) >= 0.0:
+                out.append((f"expert_{i}", float(v)))
+    return out
+
+
+def _compute_cv_gini(vals: Sequence[float]) -> Tuple[Optional[float], Optional[float]]:
+    n = len(vals)
+    if n < 2:
+        return None, None
+    total = float(sum(vals))
+    if total <= 0.0:
+        return None, None
+    mean = total / float(n)
+    var = sum((x - mean) ** 2 for x in vals) / float(n)
+    cv = math.sqrt(max(0.0, var)) / mean
+    svals = sorted(vals)
+    gini_num = sum((2 * (i + 1) - n - 1) * x for i, x in enumerate(svals))
+    gini = max(0.0, min(1.0, gini_num / (float(n) * total)))
+    return cv, gini
+
+
+def _iter_layer_entries(raw_layers: Any) -> List[Tuple[str, Dict[str, Any]]]:
+    entries: List[Tuple[str, Dict[str, Any]]] = []
+    if isinstance(raw_layers, dict):
+        metric_keys = {
+            "update_ratio", "delta_w_over_w", "rel_update", "weight_update_ratio",
+            "max_update_ratio", "min_update_ratio", "activation_rms", "act_rms",
+            "hidden_rms", "max_activation_rms", "min_activation_rms",
+        }
+        if any(k in raw_layers for k in metric_keys):
+            entries.append((str(raw_layers.get("name") or "global"), raw_layers))
+        else:
+            for lname, lval in raw_layers.items():
+                if isinstance(lval, dict):
+                    entries.append((str(lname), lval))
+    elif isinstance(raw_layers, list):
+        for idx, item in enumerate(raw_layers):
+            if isinstance(item, dict):
+                entries.append((str(item.get("name") or item.get("layer") or f"layer_{idx}"), item))
+    return entries
+
+
+def detect_training_pathologies(
+    steps: Sequence[Dict[str, Any]],
+    *,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Analyze optional structured step telemetry (`moe`, `layers`, `attn`, `quant`, `rlvr`) for 8 frontier
+    precursor training pathologies before loss diverges:
+
+      - `MOE_ROUTER_COLLAPSE`
+      - `DEAD_EXPERTS`
+      - `LAYER_UPDATE_RATIO_OUT_OF_BAND`
+      - `ATTN_ENTROPY_COLLAPSE`
+      - `LOGIT_Z_BLOWUP`
+      - `QUANT_UNDERFLOW_SATURATION`
+      - `RLVR_ADVANTAGE_COLLAPSE`
+      - `RLVR_LENGTH_HACKING`
+    """
+    cfg_eff = cfg if isinstance(cfg, dict) else {}
+    pcfg = cfg_eff.get("pathologies") if isinstance(cfg_eff.get("pathologies"), dict) else {}
+    if not pcfg and isinstance(cfg_eff.get("alerts"), dict):
+        pcfg = cfg_eff["alerts"]
+
+    moe_cv_warn = float(pcfg.get("moe_router_cv_warn", 0.50))
+    moe_cv_crit = float(pcfg.get("moe_router_cv_crit", 1.00))
+    moe_gini_warn = float(pcfg.get("moe_router_gini_warn", 0.35))
+    moe_gini_crit = float(pcfg.get("moe_router_gini_crit", 0.60))
+    moe_drop_warn = float(pcfg.get("moe_token_drop_warn", 0.05))
+    moe_drop_crit = float(pcfg.get("moe_token_drop_crit", 0.15))
+    dead_min_frac = float(pcfg.get("dead_expert_min_frac", 0.01))
+    upd_min = float(pcfg.get("update_ratio_min", 1e-4))
+    upd_max = float(pcfg.get("update_ratio_max", 1e-2))
+    rms_max = float(pcfg.get("activation_rms_max", 50.0))
+    rms_min = float(pcfg.get("activation_rms_min", 1e-3))
+    attn_ent_min = float(pcfg.get("attn_entropy_min", 0.15))
+    logit_max_thresh = float(pcfg.get("max_logit_thresh", 50.0))
+    z_loss_thresh = float(pcfg.get("z_loss_thresh", 1e-2))
+    quant_under_pct = float(pcfg.get("quant_underflow_pct", 5.0))
+    quant_over_pct = float(pcfg.get("quant_overflow_pct", 1.0))
+    quant_clip_pct = float(pcfg.get("quant_clipping_pct", 5.0))
+    rlvr_zero_adv_warn = float(pcfg.get("rlvr_zero_adv_warn", 0.70))
+    rlvr_len_surge = float(pcfg.get("rlvr_length_surge_ratio", 1.50))
+
+    rows = [r for r in (steps or []) if isinstance(r, dict)]
+    by_code: Dict[str, Dict[str, Any]] = {}
+    sev_rank = {"info": 0, "warning": 1, "critical": 2}
+
+    def _record(code: str, severity: str, step: Any, message: str, details: Dict[str, Any]) -> None:
+        cur = by_code.get(code)
+        cand = {
+            "code": code,
+            "severity": severity,
+            "step": step,
+            "message": message,
+            "details": details,
+            "remediation": _PATHOLOGY_REMEDIATIONS.get(code, ""),
+        }
+        if cur is None:
+            by_code[code] = cand
+            return
+        # Keep earliest step for rollback anchoring, but escalate severity/details if a later step is critical
+        if sev_rank.get(severity, 0) > sev_rank.get(cur["severity"], 0):
+            cand["first_step"] = cur.get("first_step", cur.get("step"))
+            by_code[code] = cand
+
+    layer_rms_hist: Dict[str, List[float]] = {}
+    attn_ent_hist: List[Tuple[Any, float]] = []
+    z_loss_hist: List[Tuple[Any, float]] = []
+    rlvr_series: List[Tuple[Any, float, float]] = []
+
+    for idx, row in enumerate(rows):
+        step = row.get("step", idx)
+
+        # 1 & 2. MoE Router Collapse & Dead Experts
+        moe = row.get("moe") if isinstance(row.get("moe"), dict) else {}
+        if moe or any(
+            k in row
+            for k in (
+                "router_cv", "router_gini", "token_drop_rate", "expert_loads",
+                "expert_utilization", "dead_experts", "dead_experts_count",
+                "router_entropy", "router_max_load", "dead_expert_frac",
+                "probe/router_entropy", "probe/router_max_load", "probe/dead_expert_frac",
+            )
+        ):
+            cv_val: Optional[float] = None
+            for k in ("router_cv", "load_cv", "cv"):
+                v = moe.get(k) if k in moe else row.get(k)
+                if _is_finite_num(v) and float(v) >= 0.0:
+                    cv_val = float(v)
+                    break
+            gini_val: Optional[float] = None
+            for k in ("router_gini", "gini"):
+                v = moe.get(k) if k in moe else row.get(k)
+                if _is_finite_num(v) and float(v) >= 0.0:
+                    gini_val = float(v)
+                    break
+            drop_val: Optional[float] = None
+            for k, scale in (
+                ("token_drop_rate", 1.0),
+                ("dropped_tokens_frac", 1.0),
+                ("drop_rate", 1.0),
+                ("token_drop_pct", 0.01),
+            ):
+                v = moe.get(k) if k in moe else row.get(k)
+                if _is_finite_num(v) and float(v) >= 0.0:
+                    drop_val = float(v) * scale
+                    break
+            router_ent_val: Optional[float] = None
+            for k in ("router_entropy", "probe/router_entropy"):
+                v = moe.get(k) if k in moe else row.get(k)
+                if _is_finite_num(v) and float(v) >= 0.0:
+                    router_ent_val = float(v)
+                    break
+            router_max_load_val: Optional[float] = None
+            for k in ("router_max_load", "probe/router_max_load"):
+                v = moe.get(k) if k in moe else row.get(k)
+                if _is_finite_num(v) and float(v) >= 0.0:
+                    router_max_load_val = float(v)
+                    break
+
+            raw_loads = None
+            for k in ("expert_loads", "expert_utilization", "expert_fractions"):
+                if k in moe:
+                    raw_loads = moe[k]
+                    break
+                if k in row:
+                    raw_loads = row[k]
+                    break
+            named_loads = _extract_named_nonneg_series(raw_loads) if raw_loads is not None else []
+            if named_loads:
+                calc_cv, calc_gini = _compute_cv_gini([v for _, v in named_loads])
+                if cv_val is None:
+                    cv_val = calc_cv
+                if gini_val is None:
+                    gini_val = calc_gini
+
+            collapse_reasons: List[str] = []
+            collapse_sev = "warning"
+            if cv_val is not None and cv_val > moe_cv_warn:
+                collapse_reasons.append(f"router_cv={cv_val:.3f} (>{moe_cv_warn})")
+                if cv_val > moe_cv_crit:
+                    collapse_sev = "critical"
+            if gini_val is not None and gini_val > moe_gini_warn:
+                collapse_reasons.append(f"router_gini={gini_val:.3f} (>{moe_gini_warn})")
+                if gini_val > moe_gini_crit:
+                    collapse_sev = "critical"
+            if drop_val is not None and drop_val > moe_drop_warn:
+                collapse_reasons.append(f"token_drop_rate={drop_val * 100.0:.2f}% (>{moe_drop_warn * 100.0:.1f}%)")
+                if drop_val > moe_drop_crit:
+                    collapse_sev = "critical"
+            if router_ent_val is not None and router_ent_val < 0.50:
+                collapse_reasons.append(f"router_entropy={router_ent_val:.3f} (<0.50)")
+                if router_ent_val < 0.25:
+                    collapse_sev = "critical"
+            if router_max_load_val is not None and (
+                router_max_load_val > 0.65
+                or (router_max_load_val > 0.50 and (router_ent_val is None or router_ent_val < 0.85))
+            ):
+                collapse_reasons.append(f"router_max_load={router_max_load_val:.3f} (>0.50)")
+                if router_max_load_val > 0.75:
+                    collapse_sev = "critical"
+            if collapse_reasons:
+                _record(
+                    "MOE_ROUTER_COLLAPSE",
+                    collapse_sev,
+                    step,
+                    f"MoE router imbalance at step {step}: {', '.join(collapse_reasons)}",
+                    {
+                        "step": step,
+                        "router_cv": round(cv_val, 4) if cv_val is not None else None,
+                        "router_gini": round(gini_val, 4) if gini_val is not None else None,
+                        "token_drop_rate": round(drop_val, 4) if drop_val is not None else None,
+                        "router_entropy": round(router_ent_val, 4) if router_ent_val is not None else None,
+                        "router_max_load": round(router_max_load_val, 4) if router_max_load_val is not None else None,
+                        "reasons": collapse_reasons,
+                    },
+                )
+
+            # Dead Experts (<1% utilization, scaling cleanly for >25 experts so uniform 128/256-expert MoE never false-triggers)
+            dead_ids: List[str] = []
+            dead_count = 0
+            min_share: Optional[float] = None
+            dead_frac_val: Optional[float] = None
+            if named_loads:
+                total_load = sum(v for _, v in named_loads)
+                eff_dead_thresh = min(dead_min_frac, 0.25 / float(len(named_loads))) if len(named_loads) > 25 else dead_min_frac
+                if total_load > 0.0:
+                    for ename, ev in named_loads:
+                        share = ev / total_load
+                        if min_share is None or share < min_share:
+                            min_share = share
+                        if share < eff_dead_thresh:
+                            dead_ids.append(ename)
+                else:
+                    dead_ids = [ename for ename, _ in named_loads]
+                    min_share = 0.0
+                dead_count = len(dead_ids)
+
+            explicit_dead_ids = moe.get("dead_expert_ids") if isinstance(moe.get("dead_expert_ids"), list) else None
+            if explicit_dead_ids:
+                for did in explicit_dead_ids:
+                    ds = str(did)
+                    if ds not in dead_ids:
+                        dead_ids.append(ds)
+                dead_count = max(dead_count, len(dead_ids))
+
+            for dk in ("dead_experts_count", "num_dead_experts", "dead_experts"):
+                dv = moe.get(dk) if dk in moe else row.get(dk)
+                if isinstance(dv, list):
+                    dead_count = max(dead_count, len(dv))
+                    for did in dv:
+                        ds = str(did)
+                        if ds not in dead_ids:
+                            dead_ids.append(ds)
+                elif _is_finite_num(dv) and int(dv) > 0:
+                    dead_count = max(dead_count, int(dv))
+
+            for fk in ("dead_expert_frac", "probe/dead_expert_frac"):
+                fv = moe.get(fk) if fk in moe else row.get(fk)
+                if _is_finite_num(fv) and float(fv) > 0.0:
+                    dead_frac_val = float(fv)
+                    tot_hint = len(named_loads) if named_loads else int(moe.get("num_experts") or 0)
+                    est = max(1, int(round(dead_frac_val * tot_hint))) if tot_hint > 0 else 1
+                    dead_count = max(dead_count, est)
+                    break
+
+            for mk, scale in (("min_expert_utilization", 1.0), ("min_expert_frac", 1.0), ("min_expert_pct", 0.01)):
+                mv = moe.get(mk) if mk in moe else row.get(mk)
+                if _is_finite_num(mv) and float(mv) >= 0.0:
+                    ms = float(mv) * scale
+                    if min_share is None or ms < min_share:
+                        min_share = ms
+                    if ms < dead_min_frac:
+                        dead_count = max(dead_count, 1)
+
+            if dead_count > 0:
+                total_experts = len(named_loads) if named_loads else int(moe.get("num_experts") or 0)
+                dead_sev = (
+                    "critical"
+                    if (
+                        dead_count >= 2
+                        or (total_experts > 0 and dead_count / float(total_experts) >= 0.25)
+                        or (dead_frac_val is not None and dead_frac_val >= 0.25)
+                    )
+                    else "warning"
+                )
+                _record(
+                    "DEAD_EXPERTS",
+                    dead_sev,
+                    step,
+                    f"MoE dead expert(s) detected at step {step}: {dead_count} expert(s) below utilization floor"
+                    + (f" (dead_expert_frac={dead_frac_val * 100.0:.1f}%)" if dead_frac_val is not None else "")
+                    + (f" (min_share={min_share * 100.0:.2f}%)" if min_share is not None else ""),
+                    {
+                        "step": step,
+                        "dead_experts_count": dead_count,
+                        "dead_expert_ids": dead_ids[:16],
+                        "dead_expert_frac": round(dead_frac_val, 5) if dead_frac_val is not None else None,
+                        "min_expert_share": round(min_share, 6) if min_share is not None else None,
+                        "total_experts": total_experts or None,
+                    },
+                )
+
+        # 3. Layer Update Ratio Out of Band (`||dW||/||W||` outside [1e-4, 1e-2]) or Activation RMS explosion/vanishing
+        layer_entries = _iter_layer_entries(row.get("layers"))
+        top_layer: Dict[str, Any] = {}
+        for k in (
+            "update_ratio", "delta_w_over_w", "param_update_ratio", "activation_rms", "act_rms",
+            "update_ratio_max", "update_ratio_min",
+            "probe/update_ratio_max", "probe/update_ratio_min",
+            "probe/activation_rms_max", "probe/activation_rms_min",
+        ):
+            if k in row:
+                top_layer[k] = row[k]
+        if top_layer:
+            layer_entries.append(("global", top_layer))
+
+        for lname, ldict in layer_entries:
+            for uk in (
+                "update_ratio", "delta_w_over_w", "rel_update", "weight_update_ratio",
+                "param_update_ratio", "max_update_ratio", "min_update_ratio",
+                "update_ratio_max", "update_ratio_min",
+                "probe/update_ratio_max", "probe/update_ratio_min",
+            ):
+                uv = ldict.get(uk)
+                if not _is_finite_num(uv):
+                    continue
+                fu = float(uv)
+                if fu < 0.0:
+                    continue
+                if fu > upd_max:
+                    sev = "critical" if fu > (upd_max * 10.0) else "warning"
+                    _record(
+                        "LAYER_UPDATE_RATIO_OUT_OF_BAND",
+                        sev,
+                        step,
+                        f"Layer '{lname}' update ratio {uk}={fu:.3e} exceeds upper bound {upd_max:.1e} at step {step}",
+                        {"step": step, "layer": lname, "metric": uk, "value": fu, "band": [upd_min, upd_max], "direction": "high"},
+                    )
+                elif fu < upd_min:
+                    sev = "critical" if fu < (upd_min * 0.01) else "warning"
+                    _record(
+                        "LAYER_UPDATE_RATIO_OUT_OF_BAND",
+                        sev,
+                        step,
+                        f"Layer '{lname}' update ratio {uk}={fu:.3e} below lower bound {upd_min:.1e} at step {step}",
+                        {"step": step, "layer": lname, "metric": uk, "value": fu, "band": [upd_min, upd_max], "direction": "low"},
+                    )
+
+            for rk in (
+                "activation_rms", "act_rms", "hidden_rms", "max_activation_rms", "min_activation_rms",
+                "probe/activation_rms_max", "probe/activation_rms_min",
+            ):
+                rv = ldict.get(rk)
+                if not _is_finite_num(rv):
+                    continue
+                fr = float(rv)
+                if fr < 0.0:
+                    continue
+                hist = layer_rms_hist.setdefault(f"{lname}:{rk}", [])
+                if fr > rms_max:
+                    sev = "critical" if fr > (rms_max * 4.0) else "warning"
+                    _record(
+                        "LAYER_UPDATE_RATIO_OUT_OF_BAND",
+                        sev,
+                        step,
+                        f"Layer '{lname}' {rk}={fr:.3f} exploded (>{rms_max}) at step {step}",
+                        {"step": step, "layer": lname, "metric": rk, "value": round(fr, 4), "threshold": rms_max, "mode": "activation_rms_explosion"},
+                    )
+                elif fr < rms_min:
+                    sev = "critical" if fr < (rms_min * 0.01) else "warning"
+                    _record(
+                        "LAYER_UPDATE_RATIO_OUT_OF_BAND",
+                        sev,
+                        step,
+                        f"Layer '{lname}' {rk}={fr:.3e} vanished (<{rms_min:.1e}) at step {step}",
+                        {"step": step, "layer": lname, "metric": rk, "value": fr, "threshold": rms_min, "mode": "activation_rms_vanishing"},
+                    )
+                elif len(hist) >= 3:
+                    base_rms = float(statistics.median(hist[: max(3, len(hist) // 2)]))
+                    if base_rms > 1e-6 and fr > base_rms * 5.0:
+                        _record(
+                            "LAYER_UPDATE_RATIO_OUT_OF_BAND",
+                            "warning",
+                            step,
+                            f"Layer '{lname}' {rk}={fr:.3f} surged {fr / base_rms:.2f}x above baseline {base_rms:.3f} at step {step}",
+                            {"step": step, "layer": lname, "metric": rk, "value": round(fr, 4), "baseline": round(base_rms, 4), "ratio": round(fr / base_rms, 3), "mode": "activation_rms_surge"},
+                        )
+                hist.append(fr)
+
+        # 4 & 5. Attention Entropy Collapse & Logit / Z-Loss Blowup
+        attn = row.get("attn") if isinstance(row.get("attn"), dict) else {}
+        logits_d = row.get("logits") if isinstance(row.get("logits"), dict) else {}
+        ent_candidates: List[float] = []
+        for src in (attn, row):
+            for ek in ("min_head_entropy", "attn_entropy", "entropy", "mean_entropy"):
+                if ek == "entropy" and src is row:
+                    continue
+                ev = src.get(ek)
+                if _is_finite_num(ev) and float(ev) >= 0.0:
+                    ent_candidates.append(float(ev))
+            he = src.get("head_entropies")
+            if isinstance(he, list):
+                ent_candidates.extend(float(x) for x in he if _is_finite_num(x) and float(x) >= 0.0)
+            elif isinstance(he, dict):
+                ent_candidates.extend(float(x) for x in he.values() if _is_finite_num(x) and float(x) >= 0.0)
+        if ent_candidates:
+            min_ent = min(ent_candidates)
+            if min_ent < attn_ent_min:
+                sev = "critical" if min_ent < 0.05 else "warning"
+                _record(
+                    "ATTN_ENTROPY_COLLAPSE",
+                    sev,
+                    step,
+                    f"Attention entropy collapsed to {min_ent:.4f} (<{attn_ent_min}) at step {step}",
+                    {"step": step, "min_entropy": round(min_ent, 6), "threshold": attn_ent_min, "mode": "absolute"},
+                )
+            elif len(attn_ent_hist) >= 3:
+                base_ent = float(statistics.median([e for _, e in attn_ent_hist[: max(3, len(attn_ent_hist) // 2)]]))
+                if base_ent >= 0.40 and min_ent < base_ent * 0.25:
+                    _record(
+                        "ATTN_ENTROPY_COLLAPSE",
+                        "warning",
+                        step,
+                        f"Attention entropy dropped >75% ({base_ent:.3f} -> {min_ent:.3f}) at step {step}",
+                        {"step": step, "min_entropy": round(min_ent, 6), "baseline_entropy": round(base_ent, 6), "drop_pct": round((1.0 - min_ent / base_ent) * 100.0, 2), "mode": "relative_drop"},
+                    )
+            attn_ent_hist.append((step, min_ent))
+
+        for src in (attn, logits_d, row):
+            for lk in ("max_qk_logit", "qk_logit_max", "max_attn_logit", "max_logit", "max_output_logit", "output_logit_max"):
+                lv = src.get(lk)
+                if _is_finite_num(lv) and abs(float(lv)) > logit_max_thresh:
+                    flv = float(lv)
+                    sev = "critical" if abs(flv) > (logit_max_thresh * 2.0) else "warning"
+                    _record(
+                        "LOGIT_Z_BLOWUP",
+                        sev,
+                        step,
+                        f"Logit blowup detected ({lk}={flv:.2f}, threshold {logit_max_thresh}) at step {step}",
+                        {"step": step, "metric": lk, "value": round(flv, 4), "threshold": logit_max_thresh, "mode": "max_logit"},
+                    )
+            for zk in ("z_loss", "output_z_loss", "router_z_loss", "logit_z_loss"):
+                zv = src.get(zk)
+                if _is_finite_num(zv) and float(zv) >= 0.0:
+                    fzv = float(zv)
+                    if fzv > z_loss_thresh:
+                        sev = "critical" if fzv > (z_loss_thresh * 10.0) else "warning"
+                        _record(
+                            "LOGIT_Z_BLOWUP",
+                            sev,
+                            step,
+                            f"Auxiliary z-loss blowup ({zk}={fzv:.4g}, threshold {z_loss_thresh:.2g}) at step {step}",
+                            {"step": step, "metric": zk, "value": fzv, "threshold": z_loss_thresh, "mode": "z_loss"},
+                        )
+                    elif len(z_loss_hist) >= 3:
+                        base_z = float(statistics.median([z for _, z in z_loss_hist[: max(3, len(z_loss_hist) // 2)]]))
+                        if base_z > 1e-6 and fzv > base_z * 10.0:
+                            _record(
+                                "LOGIT_Z_BLOWUP",
+                                "warning",
+                                step,
+                                f"Auxiliary z-loss surged {fzv / base_z:.1f}x ({base_z:.3g} -> {fzv:.3g}) at step {step}",
+                                {"step": step, "metric": zk, "value": fzv, "baseline": base_z, "ratio": round(fzv / base_z, 2), "mode": "z_loss_surge"},
+                            )
+                    z_loss_hist.append((step, fzv))
+
+        # 6. FP8 / NVFP4 Quantization Underflow, Overflow, or Clipping Saturation
+        quant = None
+        for qk in ("quant", "fp8", "fp4", "nvfp4"):
+            if isinstance(row.get(qk), dict):
+                quant = row[qk]
+                break
+        q_src = quant if isinstance(quant, dict) else {}
+        q_hits: List[str] = []
+        q_sev = "warning"
+        q_details: Dict[str, Any] = {"step": step}
+        for label, keys_scales, warn_t, crit_t in (
+            ("underflow_pct", (("underflow_pct", 1.0), ("underflow_frac", 100.0), ("fp8_underflow_pct", 1.0), ("fp8_underflow_frac", 100.0), ("probe/fp8_underflow_frac", 100.0)), quant_under_pct, quant_under_pct * 4.0),
+            ("overflow_pct", (("overflow_pct", 1.0), ("overflow_frac", 100.0), ("fp8_overflow_pct", 1.0), ("fp8_overflow_frac", 100.0), ("probe/fp8_overflow_frac", 100.0)), quant_over_pct, quant_over_pct * 5.0),
+            ("clipping_pct", (("clipping_pct", 1.0), ("saturation_pct", 1.0), ("clipped_pct", 1.0), ("clipping_frac", 100.0), ("saturation_frac", 100.0), ("clipped_frac", 100.0), ("fp8_saturation_frac", 100.0), ("probe/fp8_saturation_frac", 100.0)), quant_clip_pct, quant_clip_pct * 4.0),
+        ):
+            for k, mult in keys_scales:
+                v = q_src.get(k) if k in q_src else row.get(k)
+                if _is_finite_num(v) and float(v) >= 0.0:
+                    pct = float(v) * mult
+                    q_details[label] = round(pct, 4)
+                    if pct > warn_t:
+                        q_hits.append(f"{label}={pct:.2f}% (>{warn_t:.1f}%)")
+                        if pct > crit_t:
+                            q_sev = "critical"
+                    break
+        if q_hits:
+            _record(
+                "QUANT_UNDERFLOW_SATURATION",
+                q_sev,
+                step,
+                f"Low-precision quantization degradation at step {step}: {', '.join(q_hits)}",
+                {**q_details, "reasons": q_hits},
+            )
+
+        # 7 & 8. RLVR Advantage Collapse & Length Hacking
+        rlvr = row.get("rlvr") if isinstance(row.get("rlvr"), dict) else (row.get("rl") if isinstance(row.get("rl"), dict) else {})
+        for ak, scale in (
+            ("zero_adv_group_frac", 1.0),
+            ("zero_advantage_frac", 1.0),
+            ("zero_std_group_frac", 1.0),
+            ("zero_adv_group_pct", 0.01),
+            ("zero_advantage_pct", 0.01),
+        ):
+            av = rlvr.get(ak) if ak in rlvr else row.get(ak)
+            if _is_finite_num(av) and float(av) >= 0.0:
+                frac = float(av) * scale
+                if frac > rlvr_zero_adv_warn:
+                    sev = "critical" if frac > 0.85 else "warning"
+                    _record(
+                        "RLVR_ADVANTAGE_COLLAPSE",
+                        sev,
+                        step,
+                        f"RLVR advantage collapse at step {step}: {frac * 100.0:.1f}% zero-advantage groups (>{rlvr_zero_adv_warn * 100.0:.0f}%)",
+                        {"step": step, "zero_adv_group_frac": round(frac, 4), "threshold": rlvr_zero_adv_warn},
+                    )
+                break
+
+        resp_len = None
+        for lk in ("mean_response_len", "avg_response_len", "response_len", "completion_len", "mean_tokens"):
+            v = rlvr.get(lk) if lk in rlvr else row.get(lk)
+            if _is_finite_num(v) and float(v) > 0.0:
+                resp_len = float(v)
+                break
+        rew_val = None
+        for rk in ("mean_reward", "avg_reward", "reward", "pass_rate", "accuracy"):
+            if rk == "accuracy" and not rlvr:
+                continue
+            v = rlvr.get(rk) if rk in rlvr else row.get(rk)
+            if _is_finite_num(v):
+                rew_val = float(v)
+                break
+        if resp_len is not None and rew_val is not None:
+            rlvr_series.append((step, resp_len, rew_val))
+
+    # Cross-step RLVR Length Hacking check (response length surges >= 1.5x while reward stays flat or falls)
+    if len(rlvr_series) >= 3:
+        k_win = max(1, len(rlvr_series) // 3)
+        early = rlvr_series[:k_win]
+        late = rlvr_series[-k_win:]
+        early_len = float(statistics.median([x[1] for x in early]))
+        late_len = float(statistics.median([x[1] for x in late]))
+        early_rew = float(statistics.median([x[2] for x in early]))
+        late_rew = float(statistics.median([x[2] for x in late]))
+        if early_len > 0.0:
+            len_ratio = late_len / early_len
+            rew_tol = 0.02 * max(abs(early_rew), 1.0)
+            if len_ratio >= rlvr_len_surge and late_rew <= early_rew + rew_tol:
+                sev = "critical" if len_ratio >= 2.0 else "warning"
+                trigger_step = late[0][0]
+                _record(
+                    "RLVR_LENGTH_HACKING",
+                    sev,
+                    trigger_step,
+                    f"RLVR length hacking detected: response length surged {len_ratio:.2f}x "
+                    f"({early_len:.1f} -> {late_len:.1f}) while reward stayed flat/fell ({early_rew:.4f} -> {late_rew:.4f})",
+                    {
+                        "step": trigger_step,
+                        "early_mean_len": round(early_len, 2),
+                        "late_mean_len": round(late_len, 2),
+                        "length_ratio": round(len_ratio, 3),
+                        "early_mean_reward": round(early_rew, 6),
+                        "late_mean_reward": round(late_rew, 6),
+                        "reward_delta": round(late_rew - early_rew, 6),
+                    },
+                )
+
+    findings = list(by_code.values())
+    step_nums = [int(f["step"]) for f in findings if _is_finite_num(f.get("step"))]
+    return {
+        "ok": True,
+        "has_pathologies": len(findings) > 0,
+        "pathology_count": len(findings),
+        "codes": [f["code"] for f in findings],
+        "first_pathology_step": min(step_nums) if step_nums else None,
+        "findings": findings,
+        "steps_analyzed": len(rows),
+    }
+
+
 def _verify_ckpt_sha(path: Path, expected_sha: Optional[str]) -> Tuple[bool, Optional[str], str]:
     """Verify checkpoint integrity via `ckpt_guard.verify_checkpoint_integrity` if available, else direct SHA-256."""
     if not path.is_file():
@@ -618,22 +1609,68 @@ def _resolve_run_dir(root: Path, run_dir: Path) -> Path:
     return cand
 
 
-def _resolve_ckpt_path(root: Path, run_dir: Path, raw_path: str) -> Optional[Path]:
+def _resolve_ckpt_path_checked(
+    root: Path,
+    run_dir: Path,
+    raw_path: str,
+    *,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[Path], str]:
+    """Resolve checkpoint strictly inside `run_dir` (or explicit `runs_dir` for absolute paths),
+    rejecting `..` traversal, symlinks/Windows reparse points, and sealed/sensitive paths."""
     raw = str(raw_path or "").strip()
     if not raw or "\x00" in raw:
-        return None
+        return None, "invalid_empty_path"
+    cfg_eff = cfg if isinstance(cfg, dict) else load_config(root)
+    if _path_or_suffix_sensitive(raw, cfg_eff):
+        return None, "sensitive_or_sealed_path"
+
     p = Path(raw)
-    resolved = p.resolve() if p.is_absolute() else (run_dir / p).resolve()
-    # Keep rollback target strictly inside project root or run_dir (never follow traversal outside workspace)
     root_res = root.resolve()
     rdir_res = run_dir.resolve()
-    for base in (rdir_res, root_res):
+    runs_rel = str(cfg_eff.get("runs_dir") or "runs")
+    runs_root = (Path(runs_rel) if Path(runs_rel).is_absolute() else (root_res / runs_rel)).resolve()
+
+    if _is_reparse_or_symlink(rdir_res):
+        return None, "symlink_or_reparse_rejected"
+
+    # Relative paths MUST resolve strictly inside run_dir (never `../../.env` or escaping to sibling dirs).
+    resolved = _safe_resolve_under(rdir_res, p, allow_missing=False)
+    if resolved is None and p.is_absolute() and runs_root.is_dir():
+        resolved = _safe_resolve_under(runs_root, p, allow_missing=False)
+
+    if resolved is None:
+        # Distinguish symlink/reparse rejection from outside-run-dir traversal for clear diagnostics
         try:
-            resolved.relative_to(base)
-            return resolved
-        except ValueError:
-            continue
-    return None
+            cand = p if p.is_absolute() else (rdir_res / p)
+            if _is_reparse_or_symlink(cand):
+                return None, "symlink_or_reparse_rejected"
+        except OSError:
+            pass
+        return None, "path_outside_run_dir"
+
+    if _is_reparse_or_symlink(resolved):
+        return None, "symlink_or_reparse_rejected"
+
+    try:
+        rel_root = resolved.relative_to(root_res).as_posix()
+    except ValueError:
+        rel_root = str(resolved)
+    if _is_sensitive_path(rel_root, cfg_eff) or _path_or_suffix_sensitive(str(resolved), cfg_eff):
+        return None, "sensitive_or_sealed_path"
+
+    return resolved, "ok"
+
+
+def _resolve_ckpt_path(
+    root: Path,
+    run_dir: Path,
+    raw_path: str,
+    *,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> Optional[Path]:
+    resolved, _ = _resolve_ckpt_path_checked(root, run_dir, raw_path, cfg=cfg)
+    return resolved
 
 
 def _load_healthy_checkpoints(run_dir: Path) -> List[Dict[str, Any]]:
@@ -691,10 +1728,14 @@ def _load_healthy_checkpoints(run_dir: Path) -> List[Dict[str, Any]]:
     return records
 
 
-def _extract_spike_from_metrics_jsonl(run_dir: Path) -> Tuple[Optional[int], List[str], Optional[Dict[str, Any]]]:
+def _extract_spike_from_metrics_jsonl(
+    run_dir: Path,
+    *,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[int], List[str], Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
     mpath = run_dir / "metrics.jsonl"
     if not mpath.is_file():
-        return None, [], None
+        return None, [], None, None
     rows: List[Dict[str, Any]] = []
     try:
         for ln in mpath.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -708,7 +1749,7 @@ def _extract_spike_from_metrics_jsonl(run_dir: Path) -> Tuple[Optional[int], Lis
             except ValueError:
                 continue
     except OSError:
-        return None, [], None
+        return None, [], None, None
 
     gn_rows: List[Dict[str, Any]] = []
     for idx, row in enumerate(rows):
@@ -717,8 +1758,10 @@ def _extract_spike_from_metrics_jsonl(run_dir: Path) -> Tuple[Optional[int], Lis
                 gn_rows.append({"step": row.get("step", idx), "grad_norm": v, "batch_id": row.get("batch_id")})
                 break
     det = detect_grad_norm_spike(gn_rows)
+    patho_det = detect_training_pathologies(rows, cfg=cfg)
     if not det.get("spiked") or not det.get("first_spike"):
-        return None, [], det
+        p_step = patho_det.get("first_pathology_step") if patho_det.get("has_pathologies") else None
+        return (int(p_step) if _is_finite_num(p_step) else None), [], det, patho_det
     first = det["first_spike"]
     s_step = int(first["step"]) if _is_finite_num(first.get("step")) else None
     t_batches: List[str] = []
@@ -726,7 +1769,7 @@ def _extract_spike_from_metrics_jsonl(run_dir: Path) -> Tuple[Optional[int], Lis
         bid = sp.get("batch_id")
         if bid and str(bid) not in t_batches:
             t_batches.append(str(bid))
-    return s_step, t_batches, det
+    return s_step, t_batches, det, patho_det
 
 
 def _append_quarantined_batches(
@@ -815,7 +1858,8 @@ def plan_rollback(
     if not rdir.is_dir():
         return {"ok": False, "status": "run_not_found", "error": f"Run directory not found: {rdir}", "run_id": run_id}
 
-    auto_spike_step, auto_batches, spike_det = _extract_spike_from_metrics_jsonl(rdir)
+    cfg_eff = load_config(root_p)
+    auto_spike_step, auto_batches, spike_det, patho_det = _extract_spike_from_metrics_jsonl(rdir, cfg=cfg_eff)
     eff_spike_step: Optional[int] = int(spike_step) if spike_step is not None else auto_spike_step
     batches: List[str] = []
     for b in list(toxic_batch_ids or []) + list(auto_batches):
@@ -851,12 +1895,12 @@ def plan_rollback(
 
     for is_fb, bucket in ((False, primary_cands), (True, fallback_cands)):
         for rec in bucket:
-            cpath = _resolve_ckpt_path(root_p, rdir, rec["path"])
+            cpath, resolve_reason = _resolve_ckpt_path_checked(root_p, rdir, rec["path"], cfg=cfg_eff)
             if cpath is None:
                 rejected_candidates.append({
                     "path": rec["path"],
                     "step": rec["step"],
-                    "reason": "path_outside_workspace",
+                    "reason": resolve_reason,
                 })
                 continue
             v_ok, actual_sha, v_reason = _verify_ckpt_sha(cpath, rec.get("sha256"))
@@ -890,6 +1934,7 @@ def plan_rollback(
             "k_steps": k,
             "cutoff_step": cutoff,
             "rejected_candidates": rejected_candidates,
+            "pathology_detection": patho_det,
         }
 
     plan: Dict[str, Any] = {
@@ -906,6 +1951,7 @@ def plan_rollback(
         "rejected_candidates": rejected_candidates,
         "toxic_batch_ids": batches,
         "spike_detection": spike_det,
+        "pathology_detection": patho_det,
         "executed": bool(execute),
     }
 
@@ -1090,14 +2136,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     ap.add_argument("--root", default=".", help="Project root for run telemetry summary when --params is omitted")
     ap.add_argument("--params", type=float, default=None, help="Total non-embedding model parameter count N")
+    ap.add_argument("--active-params", type=float, default=None, help="Active parameter count N_active per token for sparse MoE models")
     ap.add_argument("--tokens-per-sec", "--tok-s", dest="tokens_per_sec", type=float, default=None, help="Cluster throughput in tokens/sec")
-    ap.add_argument("--gpu", default="H100_SXM5", help="GPU model (e.g. H100_SXM5, B200, RTX_5090, MI300X)")
+    ap.add_argument("--gpu", default="H100_SXM5", help="Accelerator model (NVIDIA/AMD/Apple/TPU, e.g. H100_SXM5, B300, MI325X, M4_MAX, TPU_V6E)")
     ap.add_argument("--precision", default="bf16", help="Compute precision (bf16, fp16, fp8, fp4, tf32, fp32)")
     ap.add_argument("--num-gpus", type=int, default=1, help="Number of GPUs")
     ap.add_argument("--checkpointing", default="none", choices=["none", "selective", "full"], help="Activation checkpointing mode")
     ap.add_argument("--layers", type=int, default=0, help="Number of transformer layers L (for 12*L*seq*D attention term)")
     ap.add_argument("--seq-len", type=int, default=0, help="Sequence length (for 12*L*seq*D attention term)")
     ap.add_argument("--hidden-dim", type=int, default=0, help="Hidden dimension D (for 12*L*seq*D attention term)")
+    ap.add_argument("--hidden-size", type=int, default=None, help="Alias for hidden dimension d_model (overrides --hidden-dim)")
+    ap.add_argument("--kv-heads", type=int, default=None, help="Number of KV attention heads (for GQA/MQA metadata)")
     ap.add_argument("--peak-tflops", type=float, default=None, help="Manual dense base-clock peak TFLOPS per GPU")
     ap.add_argument("--sparse-spec", action="store_true", help="Flag indicating a 2:4 sparse spec (explicitly rejected)")
     ap.add_argument("--target-mfu", type=float, default=None, help="Target MFU for GPU-hour savings projection")
@@ -1117,6 +2166,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             num_layers=args.layers,
             seq_len=args.seq_len,
             hidden_dim=args.hidden_dim,
+            active_params=args.active_params,
+            hidden_size=args.hidden_size,
+            kv_heads=args.kv_heads,
             peak_tflops_override=args.peak_tflops,
             is_sparse_spec=bool(args.sparse_spec),
             target_mfu=args.target_mfu,

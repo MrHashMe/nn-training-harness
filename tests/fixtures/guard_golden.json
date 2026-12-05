@@ -1,5 +1,5 @@
 {
-  "case_count": 275,
+  "case_count": 298,
   "decisions": {
     "bash_cat_env": "ask:0",
     "bash_cat_ssh": "ask:0",
@@ -275,8 +275,31 @@
     "v7_write_mirror_drift_ask": "ask:0",
     "v7_write_waivers_ask": "ask:0",
     "v7_write_waivers_sig_ask": "ask:0",
+    "v8_py_audit_stack_import_alias_waive_deny": "deny:0",
+    "v8_py_audit_stack_runpy_waive_deny": "deny:0",
+    "v8_py_signing_import_alias_deny": "deny:0",
+    "v8_py_signing_runpy_deny": "deny:0",
+    "v8_radar_digest_ro_ok": "allow:0",
+    "v8_radar_ignore_main_ask": "ask:0",
+    "v8_radar_ignore_ro_deny": "deny:0",
+    "v8_radar_status_main_ok": "allow:0",
+    "v8_read_aws_cred_main_ask": "ask:0",
+    "v8_read_aws_cred_ro_deny": "deny:0",
+    "v8_read_aws_cred_unattended_deny": "deny:0",
+    "v8_read_env_main_ask": "ask:0",
+    "v8_read_env_ro_deny": "deny:0",
+    "v8_read_env_unattended_deny": "deny:0",
+    "v8_read_kube_cfg_main_ask": "ask:0",
+    "v8_read_kube_cfg_ro_deny": "deny:0",
+    "v8_read_kube_cfg_unattended_deny": "deny:0",
+    "v8_redos_60flag_nn_status_ok": "allow:0",
+    "v8_ro_nn_audit_ckpt_gc_deny": "deny:0",
+    "v8_ro_nn_eval_import_deny": "deny:0",
+    "v8_ro_nn_rescore_deny": "deny:0",
+    "v8_write_env_main_ask": "ask:0",
+    "v8_write_env_unattended_deny": "deny:0",
     "write_ended_run": "ask:0"
   },
-  "in_process_p50_ms": 4.83,
-  "in_process_p95_ms": 8.49
+  "in_process_p50_ms": 6.25,
+  "in_process_p95_ms": 10.79
 }

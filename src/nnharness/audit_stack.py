@@ -2,7 +2,7 @@
 
 Pure Python 3.8+ standard library only (zero external deps, zero network calls).
 Supports:
-  - Offline CVE / bug / EOL scanning against bundled `data/advisories_2026_12.json`
+  - Offline CVE / bug / EOL scanning against bundled `data/advisories.json` (with legacy `data/advisories_2026_12.json` fallback)
   - Lockfile & manifest discovery (`uv.lock`, PEP 751 `pylock.toml` + PEP 740 provenance,
     `pixi.lock`, `pyproject.toml`, `requirements*.txt`, `experiments/data_manifest.json`)
   - 4-rule OSPO license firewall (AGPL/BSL cliffs, dual-license boundaries, separate
@@ -14,9 +14,9 @@ Supports:
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime
 import hashlib
-import ipaddress
 import json
 import os
 import re
@@ -24,10 +24,18 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
-from urllib.parse import urlparse
 
 from nnharness import integrity, signing
-from nnharness._common import atomic_write_json, iso_now, read_json_dict, sha256_file
+from nnharness._common import atomic_write_json, iso_now, read_json_dict, safe_json_loads, sha256_file
+from nnharness._deps import (
+    normalize_pkg_name,
+    parse_pep508_spec,
+    parse_pyproject_dependencies,
+    parse_pyproject_file,
+    parse_requirements_file,
+    parse_uv_lock_packages,
+)
+from nnharness._net import validate_remote_uri_ssrf as _net_validate_remote_uri_ssrf
 
 WAIVER_NAMESPACE = "nnharness.waiver/v1"
 ADVISORY_SCHEMA = "nnharness.advisories/v1"
@@ -37,13 +45,18 @@ WAIVERS_REL = ".claude/state/waivers.json"
 AUDIT_STATE_REL = ".claude/state/audit-stack.json"
 ALLOWED_SIGNERS_REL = ".claude/state/allowed_signers"
 
-_BUNDLED_ADVISORIES = Path(__file__).resolve().parent / "data" / "advisories_2026_12.json"
+_BUNDLED_ADVISORIES_CANONICAL = Path(__file__).resolve().parent / "data" / "advisories.json"
+_BUNDLED_ADVISORIES_LEGACY = Path(__file__).resolve().parent / "data" / "advisories_2026_12.json"
+_BUNDLED_ADVISORIES = (
+    _BUNDLED_ADVISORIES_CANONICAL
+    if _BUNDLED_ADVISORIES_CANONICAL.is_file()
+    else _BUNDLED_ADVISORIES_LEGACY
+)
 
 _VALID_POLICIES = ("commercial", "research", "internal")
 _VALID_TIERS = ("dev-fast", "prod-verified")
 _BLOCKING_SEVERITIES = frozenset({"critical", "high"})
 
-_NORM_PKG_RE = re.compile(r"[-_.]+")
 _PEP440_RE = re.compile(
     r"^\s*(?:(?P<epoch>\d+)!)?"
     r"(?P<release>\d+(?:\.\d+)*)"
@@ -54,22 +67,7 @@ _PEP440_RE = re.compile(
     re.I,
 )
 _SPEC_RE = re.compile(r"^\s*(===|==|~=|!=|<=|>=|<|>)\s*([^\s,;]+)\s*$")
-_REQ_LINE_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*(.*)$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-_METADATA_HOSTS = frozenset({
-    "metadata.google.internal",
-    "metadata.goog",
-    "metadata",
-    "instance-data",
-    "instance-data.ec2.internal",
-})
-_METADATA_IPS = frozenset({
-    "169.254.169.254",
-    "169.254.170.2",
-    "fd00:ec2::254",
-    "100.100.100.200",
-})
 
 _UNKNOWN_LICENSE_TOKENS = frozenset({
     "",
@@ -82,11 +80,6 @@ _UNKNOWN_LICENSE_TOKENS = frozenset({
 })
 
 _DEV_FAST_CACHE: Dict[str, Tuple[str, Dict[str, Any]]] = {}
-
-
-def normalize_pkg_name(name: str) -> str:
-    """PEP 503 package/subject normalization (lowercase, collapse `[-_.]+` to `-`)."""
-    return _NORM_PKG_RE.sub("-", str(name or "").strip().lower()).strip("-")
 
 
 def _today_utc() -> datetime.date:
@@ -218,12 +211,125 @@ def version_in_ranges(version_str: Optional[str], affected_ranges: Optional[Sequ
     return False
 
 
+def _compatible_upper_bound(target_s: str) -> Optional[Tuple[Any, ...]]:
+    t_parts = target_s.split("+", 1)[0].split(".")
+    if len(t_parts) < 2:
+        return None
+    prefix = [int(p) for p in t_parts[:-1] if p.isdigit()]
+    if not prefix:
+        return None
+    upper_parts = prefix[:-1] + [prefix[-1] + 1]
+    return parse_version(".".join(str(x) for x in upper_parts))
+
+
+def _specifiers_interval_overlap(
+    decl_specs: Sequence[Tuple[str, str]],
+    conj_specs: Sequence[str],
+) -> bool:
+    """Return True if PEP-440 interval intersection of `decl_specs` and `conj_specs` is non-empty."""
+    low: Optional[Tuple[Any, ...]] = None
+    low_inc = False
+    high: Optional[Tuple[Any, ...]] = None
+    high_inc = False
+    excluded: Set[Tuple[Any, ...]] = set()
+    exact_strs: Set[str] = set()
+
+    def _apply(op: str, target_s: str) -> bool:
+        nonlocal low, low_inc, high, high_inc
+        if op == "===":
+            exact_strs.add(target_s.strip())
+            v_eq = parse_version(target_s)
+            if v_eq is not None:
+                op = "=="
+            else:
+                return True
+        v = parse_version(target_s)
+        if v is None:
+            return False
+        if op == "==":
+            if low is None or v > low or (v == low and not low_inc):
+                low, low_inc = v, True
+            if high is None or v < high or (v == high and not high_inc):
+                high, high_inc = v, True
+        elif op == "!=":
+            excluded.add(v)
+        elif op == ">":
+            if low is None or v > low or (v == low and low_inc):
+                low, low_inc = v, False
+        elif op == ">=":
+            if low is None or v > low:
+                low, low_inc = v, True
+        elif op == "<":
+            if high is None or v < high or (v == high and high_inc):
+                high, high_inc = v, False
+        elif op == "<=":
+            if high is None or v < high:
+                high, high_inc = v, True
+        elif op == "~=":
+            if low is None or v > low:
+                low, low_inc = v, True
+            ub = _compatible_upper_bound(target_s)
+            if ub is not None and (high is None or ub < high or (ub == high and high_inc)):
+                high, high_inc = ub, False
+        return True
+
+    for op, vs in decl_specs:
+        if not _apply(op, vs):
+            return False
+    for raw_sp in conj_specs:
+        m = _SPEC_RE.match(str(raw_sp or ""))
+        if not m or not _apply(m.group(1), m.group(2)):
+            return False
+    if len(exact_strs) > 1:
+        return False
+    if low is not None and high is not None:
+        if low > high:
+            return False
+        if low == high:
+            return low_inc and high_inc and (low not in excluded)
+    return True
+
+
+def _package_matches_ranges(
+    version_str: Optional[str],
+    specifiers: Optional[Sequence[Tuple[str, str]]],
+    affected_ranges: Optional[Sequence[Sequence[str]]],
+) -> bool:
+    """Match a package version OR `<` upper-bounded PEP-440 specifier range against `affected_ranges`."""
+    if not affected_ranges:
+        return True
+    if version_str and version_in_ranges(version_str, affected_ranges):
+        return True
+    if specifiers and any(op == "<" for op, _ in specifiers):
+        for conj in affected_ranges:
+            if conj and _specifiers_interval_overlap(specifiers, conj):
+                return True
+    return False
+
+
+def _format_pkg_subject(
+    pkg: str,
+    ver: Optional[str],
+    specifiers: Optional[Sequence[Tuple[str, str]]] = None,
+) -> str:
+    if ver:
+        return f"{pkg}=={ver}"
+    if specifiers:
+        return pkg + ",".join(f"{op}{vs}" for op, vs in specifiers)
+    return pkg
+
+
 def load_advisory_db(path: Optional[Path] = None) -> Dict[str, Any]:
-    """Load the offline advisory JSON database (defaults to bundled `data/advisories_2026_12.json`)."""
-    db_path = Path(path) if path is not None else _BUNDLED_ADVISORIES
+    """Load the offline advisory JSON database (defaults to bundled `data/advisories.json`, fallback `advisories_2026_12.json`)."""
+    if path is not None:
+        db_path = Path(path)
+    elif _BUNDLED_ADVISORIES_CANONICAL.is_file():
+        db_path = _BUNDLED_ADVISORIES_CANONICAL
+    else:
+        db_path = _BUNDLED_ADVISORIES_LEGACY
     if not db_path.is_file():
         raise FileNotFoundError(f"Advisory DB not found: {db_path}")
-    data = json.loads(db_path.read_text(encoding="utf-8"))
+    data = safe_json_loads(db_path.read_bytes())
     if not isinstance(data, dict) or data.get("schema") != ADVISORY_SCHEMA:
         raise ValueError(
             f"Invalid advisory DB schema in {db_path}: expected {ADVISORY_SCHEMA!r}, got {data.get('schema') if isinstance(data, dict) else type(data).__name__!r}"
@@ -231,138 +337,9 @@ def load_advisory_db(path: Optional[Path] = None) -> Dict[str, Any]:
     return data
 
 
-def _try_parse_obfuscated_ip(host: str) -> Optional[Any]:
-    """Parse standard, hex (`0x7f000001`), decimal (`2852039166`), or octal (`0177.0.0.1`) IP literals."""
-    try:
-        return ipaddress.ip_address(host)
-    except ValueError:
-        pass
-    # Single integer IPv4 (decimal or hex)
-    if re.match(r"^(?:0x[0-9a-f]+|\d+)$", host, re.I):
-        try:
-            val = int(host, 0)
-            if 0 <= val <= 0xFFFFFFFF:
-                return ipaddress.IPv4Address(val)
-        except ValueError:
-            pass
-    # Dotted 2/3/4-part decimal/octal/hex IPv4 forms (POSIX inet_aton: 127.1, 169.254.43518, 0177.0.0.1)
-    parts = host.split(".")
-    if 2 <= len(parts) <= 4 and all(re.match(r"^(?:0x[0-9a-f]+|0[0-7]*|[1-9]\d*)$", p, re.I) for p in parts):
-        try:
-            nums: List[int] = []
-            for p in parts:
-                if p.lower().startswith("0x"):
-                    nums.append(int(p, 16))
-                elif len(p) > 1 and p.startswith("0"):
-                    nums.append(int(p, 8))
-                else:
-                    nums.append(int(p, 10))
-            if len(nums) == 4 and all(0 <= n <= 255 for n in nums):
-                return ipaddress.IPv4Address(
-                    (nums[0] << 24) | (nums[1] << 16) | (nums[2] << 8) | nums[3]
-                )
-            if len(nums) == 3 and 0 <= nums[0] <= 255 and 0 <= nums[1] <= 255 and 0 <= nums[2] <= 0xFFFF:
-                return ipaddress.IPv4Address((nums[0] << 24) | (nums[1] << 16) | nums[2])
-            if len(nums) == 2 and 0 <= nums[0] <= 255 and 0 <= nums[1] <= 0xFFFFFF:
-                return ipaddress.IPv4Address((nums[0] << 24) | nums[1])
-        except ValueError:
-            pass
-    return None
-
-
 def validate_remote_uri_ssrf(uri: str, *, allow_loopback: bool = False) -> Tuple[bool, str]:
-    """Validate a remote tracking/API URI against SSRF targets using stdlib `ipaddress` + `urlparse`.
-
-    Rejects non-http/https schemes, cloud metadata endpoints (`169.254.169.254`, `metadata.google.internal`),
-    and private/link-local/reserved/multicast/unspecified IPs (including IPv4-mapped IPv6 and obfuscated
-    integer/octal IP literals). Loopback (`127.0.0.1`, `localhost`, `::1`) is blocked unless `allow_loopback=True`.
-    """
-    raw = str(uri or "").strip()
-    if not raw:
-        return False, "empty URI"
-    if any(ch in raw for ch in ("\r", "\n", "\x00")):
-        return False, "URI contains forbidden control characters"
-    parsed = urlparse(raw)
-    scheme = (parsed.scheme or "").lower()
-    if scheme not in ("http", "https"):
-        return False, f"disallowed URI scheme {scheme!r} (only http/https permitted)"
-    host = (parsed.hostname or "").strip().lower().rstrip(".")
-    if not host:
-        return False, "URI missing hostname"
-
-    # Strip IPv6 zone index (e.g. fe80::1%eth0)
-    if "%" in host:
-        host = host.split("%", 1)[0]
-
-    if host in _METADATA_HOSTS or host in _METADATA_IPS or host.endswith(".internal"):
-        return False, f"blocked cloud metadata or internal host {host!r}"
-
-    if host == "localhost" or host.endswith(".localhost"):
-        if allow_loopback:
-            return True, "ok (loopback explicitly allowed)"
-        return False, f"loopback host {host!r} blocked (pass allow_loopback=True for local tracking servers)"
-
-    ip = _try_parse_obfuscated_ip(host)
-    if ip is not None:
-        # Unwrap IPv4-mapped (::ffff:a.b.c.d), 6to4, Teredo, and NAT64 (64:ff9b::/96) FIRST
-        # so [::ffff:127.0.0.1] resolves cleanly to loopback when allow_loopback=True!
-        nat64_net = ipaddress.IPv6Network("64:ff9b::/96")
-        check_ips: List[Any] = []
-        queue: List[Any] = [ip]
-        seen_ips: Set[str] = set()
-        while queue:
-            cur = queue.pop(0)
-            cs = str(cur)
-            if cs in seen_ips:
-                continue
-            seen_ips.add(cs)
-            if isinstance(cur, ipaddress.IPv6Address):
-                if cur.ipv4_mapped is not None:
-                    # Pure IPv4-mapped IPv6: evaluate the unwrapped IPv4 directly
-                    queue.append(cur.ipv4_mapped)
-                    continue
-                if cur.sixtofour is not None:
-                    queue.append(cur.sixtofour)
-                if cur.teredo is not None:
-                    queue.extend(cur.teredo)
-                if cur in nat64_net:
-                    queue.append(ipaddress.IPv4Address(int(cur) & 0xFFFFFFFF))
-            check_ips.append(cur)
-
-        all_loopback = bool(check_ips) and all(c.is_loopback for c in check_ips)
-        if all_loopback:
-            if allow_loopback:
-                return True, "ok (loopback explicitly allowed)"
-            return False, f"loopback IP {str(check_ips[0])!r} blocked (pass allow_loopback=True for local tracking servers)"
-
-        for cur in check_ips:
-            cur_s = str(cur)
-            if cur_s in _METADATA_IPS:
-                return False, f"blocked cloud metadata IP {cur_s!r}"
-            if cur.is_loopback:
-                if allow_loopback:
-                    continue
-                return False, f"loopback IP {cur_s!r} blocked (pass allow_loopback=True for local tracking servers)"
-            if cur.is_link_local:
-                return False, f"link-local IP {cur_s!r} blocked (SSRF risk)"
-            if cur.is_private:
-                return False, f"private/RFC1918 IP {cur_s!r} blocked (SSRF risk)"
-            if cur.is_unspecified:
-                return False, f"unspecified IP {cur_s!r} blocked"
-            if cur.is_multicast:
-                return False, f"multicast IP {cur_s!r} blocked"
-            if cur.is_reserved:
-                return False, f"reserved IP {cur_s!r} blocked"
-            if not cur.is_global:
-                return False, f"non-global/shared IP {cur_s!r} blocked (SSRF risk, e.g. RFC 6598 CGNAT)"
-        return True, "ok"
-
-    # Reject local mDNS/link-local hostnames
-    if host.endswith(".local"):
-        return False, f"local network host {host!r} blocked (SSRF risk)"
-    if "." not in host:
-        return False, f"unqualified internal hostname {host!r} blocked (SSRF risk)"
-    return True, "ok"
+    """Validate a remote tracking/API URI against SSRF targets via canonical `nnharness._net.validate_remote_uri_ssrf`."""
+    return _net_validate_remote_uri_ssrf(uri, allow_loopback=allow_loopback, allow_http=True)
 
 
 def audit_mlflow_target(
@@ -438,113 +415,20 @@ def audit_mlflow_target(
 # ---------------------------------------------------------------------------
 
 def _parse_req_spec_str(raw: str) -> Tuple[Optional[str], Optional[str]]:
-    """Extract `(normalized_name, version_or_none)` from a PEP 508 requirement string."""
-    s = str(raw or "").strip()
-    if not s or s.startswith("#") or s.startswith("-"):
+    """Extract `(normalized_name, version_or_none)` from a PEP 508 requirement string via `_deps`."""
+    parsed = parse_pep508_spec(raw)
+    if not parsed:
         return None, None
-    # Drop inline comment and environment marker `;`
-    s = s.split(" #", 1)[0].split(";", 1)[0].strip()
-    if "@" in s and "==" not in s:
-        name_part = s.split("@", 1)[0].strip()
-        m = _REQ_LINE_RE.match(name_part)
-        return (normalize_pkg_name(m.group(1)), None) if m else (None, None)
-    m = _REQ_LINE_RE.match(s)
-    if not m:
-        return None, None
-    pkg = normalize_pkg_name(m.group(1))
-    rest = m.group(2).strip()
-    ver: Optional[str] = None
-    if rest:
-        # Prefer exact `==` pin; else extract version from `<=` / `>=` / `~=` if unambiguous
-        for part in rest.split(","):
-            part = part.strip()
-            sm = _SPEC_RE.match(part)
-            if sm and sm.group(1) in ("==", "==="):
-                ver = sm.group(2).strip()
-                break
-        if ver is None:
-            for part in rest.split(","):
-                part = part.strip()
-                sm = _SPEC_RE.match(part)
-                if sm and sm.group(1) in ("<=", ">=", "~="):
-                    ver = sm.group(2).strip()
-                    break
-    return pkg, ver
+    return parsed["name"], parsed["version"]
 
 
 def _parse_uv_or_pylock_toml(path: Path) -> Tuple[Dict[str, Optional[str]], Dict[str, Any]]:
-    """Parse `uv.lock` (`[[package]]`) or PEP 751 `pylock.toml` (`[[packages]]`) in pure stdlib."""
-    pkgs: Dict[str, Optional[str]] = {}
-    has_pep740 = False
-    has_hashes = False
-    pkg_count = 0
+    """Parse `uv.lock` (`[[package]]`) or PEP 751 `pylock.toml` (`[[packages]]`) via `nnharness._deps`."""
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return pkgs, {"packages": 0, "has_pep740_attestations": False, "has_hashes": False}
-
-    cur_name: Optional[str] = None
-    cur_ver: Optional[str] = None
-    in_pkg = False
-
-    def _flush() -> None:
-        nonlocal cur_name, cur_ver, pkg_count
-        if cur_name:
-            norm = normalize_pkg_name(cur_name)
-            if norm:
-                pkgs[norm] = cur_ver
-                pkg_count += 1
-        cur_name = None
-        cur_ver = None
-
-    for raw_ln in text.splitlines():
-        ln = raw_ln.strip()
-        if not ln or ln.startswith("#"):
-            continue
-        if ln.startswith("[[") and ln.endswith("]]"):
-            hdr = ln[2:-2].strip()
-            if hdr in ("package", "packages"):
-                _flush()
-                in_pkg = True
-            else:
-                if in_pkg and hdr.startswith(("package.", "packages.")):
-                    pass  # sub-table of current package (e.g. [[packages.wheels]])
-                else:
-                    _flush()
-                    in_pkg = False
-            continue
-        if ln.startswith("[") and ln.endswith("]"):
-            hdr = ln[1:-1].strip()
-            if in_pkg and hdr.startswith(("package.", "packages.")):
-                if "attestation" in hdr or "provenance" in hdr:
-                    has_pep740 = True
-            else:
-                _flush()
-                in_pkg = False
-            continue
-
-        low = ln.lower()
-        if "attestation" in low or "provenance" in low:
-            has_pep740 = True
-        if "sha256" in low:
-            has_hashes = True
-        if not in_pkg:
-            continue
-        m_name = re.match(r'^name\s*=\s*["\']([^"\']+)["\']', ln)
-        if m_name and cur_name is None:
-            cur_name = m_name.group(1)
-            continue
-        m_ver = re.match(r'^version\s*=\s*["\']([^"\']+)["\']', ln)
-        if m_ver and cur_ver is None:
-            cur_ver = m_ver.group(1)
-            continue
-    _flush()
-    return pkgs, {
-        "file": path.name,
-        "packages": pkg_count,
-        "has_pep740_attestations": has_pep740,
-        "has_hashes": has_hashes,
-    }
+        return {}, {"file": path.name, "packages": 0, "has_pep740_attestations": False, "has_hashes": False}
+    return parse_uv_lock_packages(text, filename=path.name)
 
 
 def _parse_pixi_lock(path: Path) -> Dict[str, Optional[str]]:
@@ -586,57 +470,16 @@ def _parse_pixi_lock(path: Path) -> Dict[str, Optional[str]]:
 
 
 def _parse_pyproject_toml(path: Path) -> Tuple[Dict[str, Optional[str]], Optional[str]]:
-    """Extract dependencies & declared project license from `pyproject.toml` in pure stdlib."""
-    pkgs: Dict[str, Optional[str]] = {}
-    proj_license: Optional[str] = None
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return pkgs, None
-
-    section = ""
-    in_deps_list = False
-    for raw_ln in text.splitlines():
-        ln = raw_ln.strip()
-        if not ln or ln.startswith("#"):
-            continue
-        if ln.startswith("[") and ln.endswith("]"):
-            section = ln.strip("[]").strip()
-            in_deps_list = False
-            continue
-        if section == "project":
-            m_lic_str = re.match(r'^license\s*=\s*["\']([^"\']+)["\']', ln)
-            if m_lic_str:
-                proj_license = m_lic_str.group(1).strip()
-            m_lic_tbl = re.match(r'^license\s*=\s*\{[^}]*text\s*=\s*["\']([^"\']+)["\']', ln)
-            if m_lic_tbl:
-                proj_license = m_lic_tbl.group(1).strip()
-        if section in ("project", "project.optional-dependencies"):
-            if re.match(r"^(?:dependencies|[A-Za-z0-9_-]+)\s*=\s*\[", ln) and (
-                section == "project.optional-dependencies" or ln.startswith("dependencies")
-            ):
-                in_deps_list = True
-            if in_deps_list:
-                for q in re.findall(r'["\']([^"\']+)["\']', ln):
-                    pkg, ver = _parse_req_spec_str(q)
-                    if pkg and (pkg not in pkgs or (pkgs[pkg] is None and ver is not None)):
-                        pkgs[pkg] = ver
-                if "]" in ln:
-                    in_deps_list = False
-    return pkgs, proj_license
+    """Extract dependencies & declared project license from `pyproject.toml` via `nnharness._deps`."""
+    deps_map, proj_license = parse_pyproject_file(path)
+    return {k: v.get("version") for k, v in deps_map.items()}, proj_license
 
 
-def _parse_requirements_txt(path: Path) -> Dict[str, Optional[str]]:
-    pkgs: Dict[str, Optional[str]] = {}
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return pkgs
-    for raw_ln in text.splitlines():
-        pkg, ver = _parse_req_spec_str(raw_ln)
-        if pkg:
-            pkgs[pkg] = ver
-    return pkgs
+def _parse_requirements_txt(path: Path, root: Optional[Path] = None) -> Dict[str, Optional[str]]:
+    """Extract dependencies from `requirements*.txt` (including safe `-r`/`-c` includes) via `nnharness._deps`."""
+    base_root = Path(root) if root is not None else Path(path).resolve().parent
+    deps_map = parse_requirements_file(path, base_root)
+    return {k: v.get("version") for k, v in deps_map.items()}
 
 
 def _parse_data_manifest(path: Path) -> Dict[str, Any]:
@@ -684,6 +527,9 @@ def _collect_input_stat_fingerprint(
     ]
     for req in sorted(root.glob("requirements*.txt")):
         cand_paths.append(req)
+    for txt in sorted(root.glob("*.txt")):
+        if txt not in cand_paths:
+            cand_paths.append(txt)
 
     stat_rows: List[Tuple[str, int, int]] = []
     existing: List[Path] = []
@@ -1003,7 +849,10 @@ def audit_stack(
     root_p = Path(root).resolve()
     db = advisory_db if advisory_db is not None else load_advisory_db()
 
-    # Fast cache path for `--tier dev-fast`
+    # Fast cache path for `--tier dev-fast` (includes canonical advisory_db SHA-256 and returns deep copies)
+    db_sha256 = hashlib.sha256(
+        json.dumps(db, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    ).hexdigest()
     cache_key_obj = {
         "packages": packages,
         "licenses": licenses,
@@ -1017,6 +866,7 @@ def audit_stack(
         "identity": identity,
         "scan_env": scan_env,
         "snapshot_date": db.get("snapshot_date"),
+        "advisory_db_sha256": db_sha256,
         "utc_date": _today_utc().isoformat(),
     }
     fp_hex, _ = _collect_input_stat_fingerprint(
@@ -1026,7 +876,7 @@ def audit_stack(
     if ver_tier == "dev-fast":
         cached = _DEV_FAST_CACHE.get(cache_slot)
         if cached is not None and cached[0] == fp_hex:
-            res_cached = dict(cached[1])
+            res_cached = copy.deepcopy(cached[1])
             res_cached["cache_hit"] = True
             res_cached["verification_tier"] = "dev-fast"
             res_cached["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -1034,11 +884,22 @@ def audit_stack(
 
     # 1. Discover packages, lockfile PEP 740 provenance, licenses, models, datasets (100% offline!)
     pkg_versions: Dict[str, Optional[str]] = {}
+    pkg_specifiers: Dict[str, List[Tuple[str, str]]] = {}
+    lock_pinned: Set[str] = set()
     sources: List[str] = []
     lockfile_meta: List[Dict[str, Any]] = []
     manifest_licenses: Dict[str, str] = {}
     manifest_models: List[str] = []
     manifest_datasets: List[str] = []
+
+    def _record_parsed_dep(name: str, ver: Optional[str], specs: Optional[Sequence[Tuple[str, str]]] = None) -> None:
+        if name not in pkg_versions or (pkg_versions[name] is None and ver is not None):
+            pkg_versions[name] = ver
+        if specs and name not in lock_pinned:
+            cur_s = pkg_specifiers.setdefault(name, [])
+            for sp in specs:
+                if sp not in cur_s:
+                    cur_s.append(sp)
 
     if packages is not None:
         sources.append("explicit:packages")
@@ -1049,9 +910,9 @@ def audit_stack(
                     pkg_versions[norm] = str(v).strip() if v is not None else None
         elif isinstance(packages, (list, tuple, set)):
             for item in packages:
-                pk, pv = _parse_req_spec_str(str(item))
-                if pk:
-                    pkg_versions[pk] = pv
+                parsed = parse_pep508_spec(str(item))
+                if parsed:
+                    _record_parsed_dep(parsed["name"], parsed["version"], parsed.get("specifiers"))
     else:
         for lf_name in ("pylock.toml", "uv.lock"):
             lfp = root_p / lf_name
@@ -1060,6 +921,8 @@ def audit_stack(
                 for k, v in found_p.items():
                     if k not in pkg_versions or (pkg_versions[k] is None and v is not None):
                         pkg_versions[k] = v
+                    if v is not None:
+                        lock_pinned.add(k)
                 sources.append(lf_name)
                 lockfile_meta.append(meta_p)
         pixi_p = root_p / "pixi.lock"
@@ -1067,18 +930,23 @@ def audit_stack(
             for k, v in _parse_pixi_lock(pixi_p).items():
                 if k not in pkg_versions or (pkg_versions[k] is None and v is not None):
                     pkg_versions[k] = v
+                if v is not None:
+                    lock_pinned.add(k)
             sources.append("pixi.lock")
         for req_p in sorted(root_p.glob("requirements*.txt")):
-            for k, v in _parse_requirements_txt(req_p).items():
-                if k not in pkg_versions or (pkg_versions[k] is None and v is not None):
-                    pkg_versions[k] = v
+            req_deps = parse_requirements_file(req_p, root_p)
+            for k, entry in req_deps.items():
+                _record_parsed_dep(k, entry.get("version"), entry.get("specifiers"))
             sources.append(req_p.name)
         pyp_p = root_p / "pyproject.toml"
         if pyp_p.is_file():
-            found_pyp, proj_lic = _parse_pyproject_toml(pyp_p)
-            for k, v in found_pyp.items():
-                if k not in pkg_versions or (pkg_versions[k] is None and v is not None):
-                    pkg_versions[k] = v
+            try:
+                pyp_text = pyp_p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                pyp_text = ""
+            pyp_deps, proj_lic = parse_pyproject_dependencies(pyp_text)
+            for k, entry in pyp_deps.items():
+                _record_parsed_dep(k, entry.get("version"), entry.get("specifiers"))
             if proj_lic:
                 manifest_licenses["project"] = proj_lic
             sources.append("pyproject.toml")
@@ -1147,12 +1015,13 @@ def audit_stack(
         if req_feat and not features.get(req_feat, False):
             continue
         ver = pkg_versions[pkg]
-        if ver and version_in_ranges(ver, cve.get("affected_ranges")):
+        specs = pkg_specifiers.get(pkg)
+        if _package_matches_ranges(ver, specs, cve.get("affected_ranges")):
             _add_finding({
                 "rule_id": str(cve["id"]),
                 "category": "cve",
                 "severity": str(cve.get("severity", "high")),
-                "subject": f"{pkg}=={ver}",
+                "subject": _format_pkg_subject(pkg, ver, specs),
                 "title": str(cve.get("title", "")),
                 "summary": str(cve.get("summary", "")),
                 "fixed_in": str(cve.get("fixed_in", "")),
@@ -1211,9 +1080,10 @@ def audit_stack(
         matched_subject: Optional[str] = None
         if kind == "package" and subj_norm in pkg_versions:
             ver = pkg_versions[subj_norm]
+            specs = pkg_specifiers.get(subj_norm)
             ranges = rule.get("affected_ranges")
-            if not ranges or (ver and version_in_ranges(ver, ranges)):
-                matched_subject = f"{subj_norm}=={ver}" if ver else subj_norm
+            if not ranges or _package_matches_ranges(ver, specs, ranges):
+                matched_subject = _format_pkg_subject(subj_norm, ver, specs)
         elif kind == "model":
             for nm, orig in norm_models.items():
                 if nm == subj_norm or subj_norm in nm:
@@ -1276,13 +1146,14 @@ def audit_stack(
         if pkg not in pkg_versions:
             continue
         ver = pkg_versions[pkg]
+        specs = pkg_specifiers.get(pkg)
         ranges = ret.get("affected_ranges")
-        if not ranges or (ver and version_in_ranges(ver, ranges)):
+        if not ranges or _package_matches_ranges(ver, specs, ranges):
             _add_finding({
                 "rule_id": str(ret["id"]),
                 "category": "eol",
                 "severity": str(ret.get("severity", "medium")),
-                "subject": f"{pkg}=={ver}" if ver else pkg,
+                "subject": _format_pkg_subject(pkg, ver, specs),
                 "summary": str(ret.get("summary", "")),
                 "remediation": f"Migrate to {ret.get('replacement', 'an actively maintained replacement')}.",
                 "waived": False,
@@ -1411,7 +1282,7 @@ def audit_stack(
             pass
 
     if ver_tier == "dev-fast":
-        _DEV_FAST_CACHE[cache_slot] = (fp_hex, dict(report))
+        _DEV_FAST_CACHE[cache_slot] = (fp_hex, copy.deepcopy(report))
 
     return report
 
@@ -1489,7 +1360,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--json", action="store_true", dest="as_json")
     args = ap.parse_args(raw_argv)
 
-    db = load_advisory_db(Path(args.advisory_db)) if args.advisory_db else load_advisory_db()
+    try:
+        db = load_advisory_db(Path(args.advisory_db)) if args.advisory_db else load_advisory_db()
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError) as exc:
+        err_msg = f"failed to load advisory DB: {exc}"
+        if args.as_json:
+            print(json.dumps({"ok": False, "error": err_msg}, indent=2, sort_keys=True))
+        else:
+            print(f"ERROR: {err_msg}", file=sys.stderr)
+        return 2
     rep = audit_stack(
         Path(args.root),
         policy=args.policy,

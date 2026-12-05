@@ -20,31 +20,70 @@ import sys
 from typing import Any, Dict, List, Optional, Sequence
 
 
+def _is_finite_num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+
+
+def _is_strict_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
 def gspo_sequence_ratio(logp_new: Sequence[float], logp_old: Sequence[float]) -> float:
     """GSPO sequence-level length-normalized importance ratio (arXiv:2507.18071)."""
     if not logp_new or len(logp_new) != len(logp_old):
         raise ValueError("logp_new and logp_old must be non-empty equal-length sequences")
-    mean_diff = sum(a - b for a, b in zip(logp_new, logp_old)) / float(len(logp_new))
+    if not all(_is_finite_num(a) and _is_finite_num(b) for a, b in zip(logp_new, logp_old)):
+        raise ValueError("logp_new and logp_old must contain only finite non-boolean numbers")
+    mean_diff = sum(float(a) - float(b) for a, b in zip(logp_new, logp_old)) / float(len(logp_new))
     return math.exp(mean_diff)
 
 
 def cispo_clipped_weight(rho: float, eps_low: float = 0.2, eps_high: float = 0.28) -> float:
     """CISPO clips the detached IS weight while keeping log pi_theta differentiable everywhere."""
-    return min(max(float(rho), 1.0 - eps_low), 1.0 + eps_high)
+    if not (_is_finite_num(rho) and _is_finite_num(eps_low) and _is_finite_num(eps_high)):
+        raise ValueError("rho, eps_low, and eps_high must be finite non-boolean numbers")
+    return min(max(float(rho), 1.0 - float(eps_low)), 1.0 + float(eps_high))
 
 
 def check_tito_parity(gen_token_ids: List[int], trainer_token_ids: List[int],
                       gen_logprobs: List[float], trainer_logprobs: List[float], tol: float = 1e-4) -> dict:
-    ids_exact = list(gen_token_ids) == list(trainer_token_ids)
-    max_lp_diff = max((abs(a - b) for a, b in zip(gen_logprobs, trainer_logprobs)), default=0.0)
-    ok = ids_exact and (len(gen_logprobs) == len(trainer_logprobs)) and (max_lp_diff <= tol)
-    return {"ok": ok, "ids_exact": ids_exact, "max_logprob_diff": round(max_lp_diff, 8), "tol": tol}
+    if not _is_finite_num(tol) or float(tol) < 0.0:
+        return {"ok": False, "ids_exact": False, "max_logprob_diff": None, "tol": tol, "error": "invalid tol"}
+    tol_f = float(tol)
+    ids_valid = (
+        len(gen_token_ids) > 0
+        and len(gen_token_ids) == len(trainer_token_ids)
+        and all(_is_strict_int(a) and _is_strict_int(b) for a, b in zip(gen_token_ids, trainer_token_ids))
+    )
+    ids_exact = ids_valid and list(gen_token_ids) == list(trainer_token_ids)
+    lps_len_ok = len(gen_logprobs) > 0 and len(gen_logprobs) == len(trainer_logprobs)
+    lps_finite = lps_len_ok and all(_is_finite_num(a) and _is_finite_num(b) for a, b in zip(gen_logprobs, trainer_logprobs))
+    if not lps_finite:
+        return {
+            "ok": False,
+            "ids_exact": ids_exact,
+            "max_logprob_diff": None,
+            "tol": tol_f,
+            "error": "logprobs must be non-empty equal-length finite non-boolean sequences",
+        }
+    diffs = [abs(float(a) - float(b)) for a, b in zip(gen_logprobs, trainer_logprobs)]
+    max_lp_diff = max(diffs)
+    ok = ids_exact and math.isfinite(max_lp_diff) and (max_lp_diff <= tol_f)
+    return {"ok": ok, "ids_exact": ids_exact, "max_logprob_diff": round(max_lp_diff, 8), "tol": tol_f}
 
 
 def mad_confidence(improvement: float, baseline_runs: Sequence[float]) -> float:
-    med = statistics.median(baseline_runs)
-    mad = statistics.median(abs(x - med) for x in baseline_runs)
-    return abs(improvement) / mad if mad > 0 else float("inf")
+    if not _is_finite_num(improvement):
+        raise ValueError("improvement must be a finite non-boolean number")
+    if not baseline_runs or not all(_is_finite_num(x) for x in baseline_runs):
+        raise ValueError("baseline_runs must be a non-empty sequence of finite non-boolean numbers")
+    imp = float(improvement)
+    if imp == 0.0:
+        return 0.0
+    runs = [float(x) for x in baseline_runs]
+    med = statistics.median(runs)
+    mad = statistics.median(abs(x - med) for x in runs)
+    return abs(imp) / mad if mad > 0 else float("inf")
 
 
 def schulman_k3_kl(logp_policy: Sequence[float], logp_ref: Sequence[float]) -> List[float]:
@@ -166,9 +205,16 @@ def check_batch_invariance(
     tol: float = 0.0,
 ) -> Dict[str, Any]:
     """Detent / FlashInfer batch-invariance Trial check (`bs=1` vs `bs=N` zero-drift verification)."""
-    a = [float(x) for x in logprobs_bs1]
-    b = [float(x) for x in logprobs_bsn]
-    if not a or len(a) != len(b):
+    if not _is_finite_num(tol) or float(tol) < 0.0:
+        return {
+            "ok": False,
+            "trial_tool": "detent/flashinfer",
+            "max_abs_diff": None,
+            "tol": tol,
+            "first_drift_idx": 0,
+            "error": "invalid tol",
+        }
+    if not logprobs_bs1 or len(logprobs_bs1) != len(logprobs_bsn):
         return {
             "ok": False,
             "trial_tool": "detent/flashinfer",
@@ -177,15 +223,17 @@ def check_batch_invariance(
             "first_drift_idx": 0,
             "error": "logprobs_bs1 and logprobs_bsn must be non-empty equal-length sequences",
         }
-    if any((not math.isfinite(x)) or (not math.isfinite(y)) for x, y in zip(a, b)):
+    if any((not _is_finite_num(x)) or (not _is_finite_num(y)) for x, y in zip(logprobs_bs1, logprobs_bsn)):
         return {
             "ok": False,
             "trial_tool": "detent/flashinfer",
             "max_abs_diff": None,
             "tol": float(tol),
             "first_drift_idx": 0,
-            "error": "non-finite logprob encountered",
+            "error": "non-finite or boolean logprob encountered",
         }
+    a = [float(x) for x in logprobs_bs1]
+    b = [float(x) for x in logprobs_bsn]
     diffs = [abs(x - y) for x, y in zip(a, b)]
     max_diff = max(diffs)
     first_drift = next((i for i, d in enumerate(diffs) if d > float(tol)), None)

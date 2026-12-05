@@ -21,13 +21,22 @@ import stat
 import struct
 import sys
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from nnharness._common import read_json_dict, sha256_file
+from nnharness._common import (
+    is_reparse_or_symlink,
+    read_json_dict,
+    safe_json_loads,
+    safe_resolve_under,
+    sha256_file,
+)
 
 MAX_SAFETENSORS_HEADER_BYTES = 100 * 1024 * 1024  # 100 MiB DoS cap
 MAX_PICKLE_MEMBER_BYTES = 100 * 1024 * 1024  # 100 MiB zip-bomb cap per .pkl member
+MAX_ARCHIVE_EXTRACTED_BYTES = 200 * 1024 * 1024  # 200 MiB cumulative zip-bomb ceiling
+_ZIP_READ_CHUNK_BYTES = 65536  # 64 KiB bounded streaming read chunks
 
 # Strict safe ML tensor/container allowlist for static pickle inspection
 SAFE_PICKLE_GLOBALS: Dict[str, Set[str]] = {
@@ -110,6 +119,40 @@ def _check_zip_member_safe(info: zipfile.ZipInfo) -> Optional[str]:
 def _looks_like_pickle_stream(raw: bytes) -> bool:
     """Return True if raw bytes begin with a Python pickle protocol 2-5 header (`0x80 <proto>`)."""
     return len(raw) >= 2 and raw[0] == 0x80 and raw[1] in (2, 3, 4, 5)
+
+
+def _read_zip_member_bounded(
+    zf: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    *,
+    member_cap: int,
+    remaining_total_cap: int,
+) -> Tuple[Optional[bytes], int, Optional[str]]:
+    """Stream-read a ZIP member in 64 KiB chunks enforcing per-member and cumulative archive ceilings."""
+    cap = max(0, int(member_cap))
+    total_rem = max(0, int(remaining_total_cap))
+    chunks: List[bytes] = []
+    total_read = 0
+    with zf.open(info, "r") as stream:
+        while True:
+            chunk = stream.read(_ZIP_READ_CHUNK_BYTES)
+            if not chunk:
+                break
+            total_read += len(chunk)
+            if total_read > cap:
+                return (
+                    None,
+                    total_read,
+                    f"zip_bomb_actual_size ({info.filename}): decompressed bytes exceeded per-member cap {cap}",
+                )
+            if total_read > total_rem:
+                return (
+                    None,
+                    total_read,
+                    f"zip_bomb_total_size ({info.filename}): cumulative decompressed archive bytes exceeded {MAX_ARCHIVE_EXTRACTED_BYTES}",
+                )
+            chunks.append(chunk)
+    return b"".join(chunks), total_read, None
 
 
 def _scan_pickle_bytes(data: bytes, *, source_label: str = "pickle") -> Dict[str, Any]:
@@ -348,8 +391,12 @@ def verify_safetensors_header(path: Path) -> Dict[str, Any]:
         return {"ok": False, "safe": False, "format": "safetensors", "issues": [f"read_error: {exc}"]}
 
     try:
-        header = json.loads(header_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
+        header = safe_json_loads(
+            header_bytes,
+            reject_duplicate_keys=True,
+            max_bytes=MAX_SAFETENSORS_HEADER_BYTES,
+        )
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         return {
             "ok": False,
             "safe": False,
@@ -403,9 +450,25 @@ def verify_safetensors_header(path: Path) -> Dict[str, Any]:
             continue
         elem_bytes = _SAFETENSORS_DTYPE_BYTES[dtype]
         if elem_bytes is not None:
-            n_elems = 1
-            for d in shape:
-                n_elems *= d
+            if 0 in shape:
+                n_elems = 0
+                overflowed = False
+            else:
+                n_elems = 1
+                overflowed = False
+                for d in shape:
+                    if d > data_region_size and data_region_size >= 0:
+                        overflowed = True
+                        break
+                    n_elems *= d
+                    if n_elems * elem_bytes > data_region_size:
+                        overflowed = True
+                        break
+            if overflowed:
+                issues.append(
+                    f"safetensors_size_mismatch ({key}): span={end - start} != shape*dtype (exceeds data_region_size={data_region_size})"
+                )
+                continue
             expected_nbytes = n_elems * elem_bytes
             if (end - start) != expected_nbytes:
                 issues.append(
@@ -449,7 +512,7 @@ def scan_checkpoint(path: Path) -> Dict[str, Any]:
 
     if ext == ".json":
         try:
-            json.loads(p.read_text(encoding="utf-8"))
+            safe_json_loads(p.read_bytes(), reject_duplicate_keys=True)
             return {
                 "ok": True,
                 "safe": True,
@@ -460,7 +523,7 @@ def scan_checkpoint(path: Path) -> Dict[str, Any]:
                 "issues": [],
                 "sha256": sha256_file(p),
             }
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             return {
                 "ok": False,
                 "safe": False,
@@ -552,17 +615,27 @@ def scan_checkpoint(path: Path) -> Dict[str, Any]:
                         "issues": issues,
                         "sha256": sha256_file(p),
                     }
-                # SECOND pass: scan EVERY *.pkl / *.pickle member via zf.read(info) (ZipInfo, NEVER str!)
+                # SECOND pass: scan EVERY *.pkl / *.pickle member via bounded streaming reads (never zf.read()!)
                 pkl_infos = [i for i in infos if i.filename.lower().endswith((".pkl", ".pickle"))]
                 if not pkl_infos:
                     issues.append("pytorch_zip_missing_pkl: ZIP archive contains zero .pkl/.pickle members")
+                cumulative_bytes = 0
                 for info in pkl_infos:
                     if info.file_size > MAX_PICKLE_MEMBER_BYTES:
                         issues.append(
                             f"zip_bomb_pickle ({info.filename}): uncompressed size {info.file_size} > {MAX_PICKLE_MEMBER_BYTES}"
                         )
                         continue
-                    raw = zf.read(info)
+                    raw, n_read, b_err = _read_zip_member_bounded(
+                        zf,
+                        info,
+                        member_cap=MAX_PICKLE_MEMBER_BYTES,
+                        remaining_total_cap=MAX_ARCHIVE_EXTRACTED_BYTES - cumulative_bytes,
+                    )
+                    cumulative_bytes += n_read
+                    if b_err or raw is None:
+                        issues.append(b_err or f"zip_bomb_actual_size ({info.filename})")
+                        continue
                     scanned_members.append(info.filename)
                     pres = _scan_pickle_bytes(raw, source_label=info.filename)
                     for g in pres["globals_found"]:
@@ -573,6 +646,7 @@ def scan_checkpoint(path: Path) -> Dict[str, Any]:
                             blocked_globals.append(bg)
                     issues.extend(pres["issues"])
                 # Also scan any small non-storage member outside `*/data/*` that begins with a pickle header
+                non_storage_cap = 4 * 1024 * 1024
                 for info in infos:
                     if info in pkl_infos or info.is_dir():
                         continue
@@ -580,10 +654,19 @@ def scan_checkpoint(path: Path) -> Dict[str, Any]:
                     parts_l = [seg.lower() for seg in norm_p.split("/") if seg]
                     if "data" in parts_l[:-1]:
                         continue  # Raw binary tensor storage blobs (e.g. archive/data/0)
-                    if info.file_size <= 0 or info.file_size > 4 * 1024 * 1024:
+                    if info.file_size > non_storage_cap:
                         continue
-                    raw_other = zf.read(info)
-                    if _looks_like_pickle_stream(raw_other):
+                    raw_other, n_read, b_err = _read_zip_member_bounded(
+                        zf,
+                        info,
+                        member_cap=non_storage_cap,
+                        remaining_total_cap=MAX_ARCHIVE_EXTRACTED_BYTES - cumulative_bytes,
+                    )
+                    cumulative_bytes += n_read
+                    if b_err:
+                        issues.append(b_err)
+                        continue
+                    if raw_other and _looks_like_pickle_stream(raw_other):
                         scanned_members.append(info.filename)
                         pres = _scan_pickle_bytes(raw_other, source_label=info.filename)
                         for g in pres["globals_found"]:
@@ -593,8 +676,8 @@ def scan_checkpoint(path: Path) -> Dict[str, Any]:
                             if bg not in blocked_globals:
                                 blocked_globals.append(bg)
                         issues.extend(pres["issues"])
-        except (OSError, zipfile.BadZipFile) as exc:
-            issues.append(f"corrupt_zip: {exc}")
+        except (OSError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError) as exc:
+            issues.append(f"corrupt_zip: {type(exc).__name__}: {exc}")
 
         safe = len(issues) == 0
         return {
@@ -835,15 +918,31 @@ def gc_checkpoints(
     deleted: List[str] = []
     bytes_freed = 0
 
-    if runs_dir.is_dir():
+    skipped_unsafe: List[str] = []
+    if runs_dir.is_dir() and not is_reparse_or_symlink(runs_dir):
         for run_dir in sorted(runs_dir.iterdir()):
+            if is_reparse_or_symlink(run_dir):
+                skipped_unsafe.append(run_dir.name)
+                continue
             if not run_dir.is_dir() or run_dir.name.startswith((".", "_")):
                 continue
-            ckpt_dirs = [d for d in (run_dir / "ckpt", run_dir / "checkpoints") if d.is_dir()]
+            ckpt_dirs: List[Path] = []
+            for cd in (run_dir / "ckpt", run_dir / "checkpoints"):
+                if is_reparse_or_symlink(cd):
+                    skipped_unsafe.append(f"{run_dir.name}/{cd.name}")
+                    continue
+                if cd.is_dir():
+                    ckpt_dirs.append(cd)
             files: List[Path] = []
             for cd in ckpt_dirs:
                 for item in cd.iterdir():
+                    if is_reparse_or_symlink(item):
+                        skipped_unsafe.append(f"{run_dir.name}/{cd.name}/{item.name}")
+                        continue
                     if item.is_file() and not item.name.endswith(".tmp"):
+                        if safe_resolve_under(runs_dir, item, allow_missing=False) is None:
+                            skipped_unsafe.append(f"{run_dir.name}/{cd.name}/{item.name}")
+                            continue
                         files.append(item)
             if not files:
                 continue
@@ -855,7 +954,10 @@ def gc_checkpoints(
             )
             for idx, fp in enumerate(files):
                 rel = fp.relative_to(root_p).as_posix()
-                resolved = fp.resolve()
+                resolved = safe_resolve_under(runs_dir, fp, allow_missing=False)
+                if resolved is None or is_reparse_or_symlink(fp):
+                    skipped_unsafe.append(rel)
+                    continue
                 is_pinned = resolved in pinned_paths
                 if not is_pinned and pinned_shas:
                     try:
@@ -871,6 +973,9 @@ def gc_checkpoints(
                 else:
                     candidates.append(rel)
                     if not dry_run:
+                        if is_reparse_or_symlink(fp) or safe_resolve_under(runs_dir, fp, allow_missing=False) is None:
+                            skipped_unsafe.append(rel)
+                            continue
                         try:
                             sz = fp.stat().st_size
                             fp.unlink()
@@ -888,13 +993,14 @@ def gc_checkpoints(
         "kept": kept,
         "candidates": candidates,
         "deleted": deleted,
+        "skipped_unsafe": skipped_unsafe,
         "bytes_freed": bytes_freed,
     }
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(
-        prog="nn ckpt-audit",
+        prog="nn audit-ckpt",
         description="Zero-execution static checkpoint security scanner and ledger-safe checkpoint GC.",
     )
     sub = ap.add_subparsers(dest="cmd")
@@ -910,7 +1016,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     pg.add_argument("--json", action="store_true", dest="as_json")
 
     raw = list(sys.argv[1:] if argv is None else argv)
-    # Allow direct `nn ckpt-audit <path>...` shorthand without repeating `audit`
+    # Allow direct `nn audit-ckpt <path>...` shorthand without repeating `audit`
     if raw and raw[0] not in ("audit", "gc", "-h", "--help"):
         raw = ["audit"] + raw
     args = ap.parse_args(raw)

@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from ._scrub import scrub_obj as _scrub_obj
+
 SCHEMA_HITL_PAYLOAD = "nnharness.hitl/v1"
 SCHEMA_HITL_DECISION = "nnharness.hitl_decision/v1"
 
@@ -45,22 +47,59 @@ def _action_label(action: str) -> str:
     return key.replace("_", " ").replace("-", " ").title() or "Action"
 
 
+def _escape_telegram_md(text: Any) -> str:
+    """Escape Telegram legacy Markdown special characters (`\\`, `_`, `*`, `` ` ``, `[`)."""
+    s = str(text if text is not None else "")
+    for ch in ("\\", "_", "*", "`", "["):
+        s = s.replace(ch, "\\" + ch)
+    return s
+
+
+def _escape_telegram_code(text: Any) -> str:
+    """Sanitize text embedded inside a Telegram Markdown backtick code span."""
+    return str(text if text is not None else "").replace("\\", "\\\\").replace("`", "'")
+
+
 def send_notification(cfg: Dict[str, Any], event: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Run user-configured `notify.command` with event metadata on env + stdin (never raises)."""
+    """Run user-configured `notify.command` with scrubbed event metadata on env + stdin (never raises)."""
     ncfg = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
     cmd_raw = ncfg.get("command")
     events = ncfg.get("events") or ["completed", "failed", "alert", "campaign_stop"]
-    if not cmd_raw or (events and event not in events and "*" not in events):
+    if cmd_raw is None or cmd_raw == "" or (events and event not in events and "*" not in events):
         return {"sent": False, "reason": "not configured for event"}
     if isinstance(cmd_raw, str):
-        parts = shlex.split(cmd_raw, posix=(os.name != "nt"))
+        try:
+            parts = shlex.split(cmd_raw, posix=(os.name != "nt"))
+        except ValueError as e:
+            return {"sent": False, "reason": "invalid command", "error": f"{type(e).__name__}: {e}"}
         cmd = [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in ("'", '"') else p for p in parts]
-    else:
+    elif isinstance(cmd_raw, (list, tuple)):
         cmd = [str(x) for x in cmd_raw]
-    env = dict(os.environ, NN_EVENT=str(event), NN_PAYLOAD=json.dumps(payload, default=str)[:4000])
+    else:
+        return {"sent": False, "reason": "invalid command"}
+    if not cmd or not str(cmd[0]).strip():
+        return {"sent": False, "reason": "empty command"}
+
+    raw_payload = payload if isinstance(payload, dict) else {"value": payload}
+    safe_payload = _scrub_obj(raw_payload, cfg, redact_paths=True)
+    if not isinstance(safe_payload, dict):
+        safe_payload = {"value": safe_payload}
+    env = dict(os.environ, NN_EVENT=str(event), NN_PAYLOAD=json.dumps(safe_payload, default=str)[:4000])
     try:
-        r = subprocess.run(cmd, input=json.dumps({"event": event, **payload}, default=str),
-                           capture_output=True, text=True, timeout=float(ncfg.get("timeout_s") or 15), env=env)
+        timeout_s = float(ncfg.get("timeout_s") or 15)
+        if not (timeout_s > 0):
+            timeout_s = 15.0
+    except (TypeError, ValueError):
+        timeout_s = 15.0
+    try:
+        r = subprocess.run(
+            cmd,
+            input=json.dumps({"event": event, **safe_payload}, default=str),
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            env=env,
+        )
         return {"sent": r.returncode == 0, "returncode": r.returncode, "stderr": r.stderr[:200]}
     except (OSError, subprocess.SubprocessError) as e:
         return {"sent": False, "error": f"{type(e).__name__}: {e}"}
@@ -174,9 +213,16 @@ def build_hitl_payload(
             payload_out["components"] = [{"type": 1, "components": buttons}]
         return payload_out
 
-    # Telegram Bot API (`sendMessage` with inline_keyboard)
-    metric_lines = [f"- `{k}`: `{v}`" for k, v in list(met.items())[:12]]
-    text_lines = [f"*nn-training* `{ev}` — `{camp}`", "", summ]
+    # Telegram Bot API (`sendMessage` with inline_keyboard; escape Markdown metacharacters)
+    metric_lines = [
+        f"- {_escape_telegram_md(k)}: `{_escape_telegram_code(v)}`"
+        for k, v in list(met.items())[:12]
+    ]
+    text_lines = [
+        f"*nn-training* {_escape_telegram_md(ev)} — {_escape_telegram_md(camp)}",
+        "",
+        _escape_telegram_md(summ),
+    ]
     if metric_lines:
         text_lines += ["", *metric_lines]
     keyboard_row = [

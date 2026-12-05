@@ -1,12 +1,14 @@
 """Canonical audited diff & text scrubber for `nnharness` (Python 3.8+, pure stdlib).
 
-Single source of truth used across `traces.py`, `mcp_server.py`, `webui.py`, and exporters
-so security fixes never drift across copies. Mechanically scrubs:
+Single source of truth used across `traces.py`, `mcp_server.py`, `webui.py`, `rl_export.py`,
+and exporters so security fixes never drift across copies. Mechanically scrubs in strict linear time:
 - Configured `sealed_paths` (including non-ASCII C-quoted git paths and space-in-filename paths),
 - `.env` / `.env.*` / `*.env` secret files,
-- Signing/private key files (`*_ed25519*`, `id_rsa`, `*.pem`, `*.key`, `allowed_signers`) & PEM/OpenSSH blocks,
+- Signing/private key files (`*_ed25519*`, `id_rsa`, `*.pem`, `*.key`, `allowed_signers`) &
+  both closed AND truncated/unclosed PEM/OpenSSH private key blocks,
 - Inline credentials, `Authorization: Bearer ...`, and bare API keys (`sk-*`, `ghp_*`, `AKIA*`, `AIza*`, `hf_*`, `xox*`),
 - Configured `sealed_tokens` (both literal strings AND live `os.environ.get(tok)` values),
+- Environment dictionaries (`SECRET_ENV_RE` & `scrub_env_dict`),
 - Both `diff --git` diffs AND standalone `--- `/`+++ ` unified diffs + `rename`/`copy`/`Binary files` headers.
 """
 from __future__ import annotations
@@ -15,14 +17,20 @@ import hashlib
 import json
 import os
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ._common import path_is_sealed, strip_rel_prefix, unescape_git_path
 
+MAX_PEM_BLOCK_BYTES = 16384  # Bounds PEM key block matching strictly O(N)
+
+_PEM_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
+_PEM_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
+_DIFF_NEXT_RE = re.compile(r"(?:\r?\n)diff --git ")
 _PRIVATE_KEY_BLOCK_RE = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]{0,16384}?-----END [A-Z0-9 ]*PRIVATE KEY-----",
     re.M,
 )
+
 _INLINE_SECRET_RE = re.compile(
     r"\b((?:OPENAI|ANTHROPIC|GEMINI|GOOGLE|HF|HUGGINGFACE|GITHUB|AWS|AZURE|GCP|SLURM|NN)?_?"
     r"(?:API_?KEY|ACCESS_?KEY|SECRET_?KEY|SECRET|AUTH_?TOKEN|ACCESS_?TOKEN|PRIVATE_?KEY|PASSWORD|PASSWD)"
@@ -50,12 +58,89 @@ _SIGNING_KEY_BASENAME_RE = re.compile(
     re.I,
 )
 _QUOTED_PATH_RE = re.compile(r"""(['"])([^'"\r\n]{1,260}[/\\][^'"\r\n]{1,260})\1""")
-_PATH_TOKEN_RE = re.compile(
-    r"""(?:[A-Za-z]:)?(?:[^\s'"`<>()\[\]{},;:]*/[^\s'"`<>()\[\]{},;:]+|"""
-    r"""[^\s'"`<>()\[\]{},;:]*\\[^\s'"`<>()\[\]{},;:]+|"""
-    r"""(?<![A-Za-z0-9_])\.env(?:\.[A-Za-z0-9._-]+)?)"""
-)
+# Strict O(N) linear delimiter tokenizer (eliminates quadratic ReDoS on unbroken non-path strings)
+_DELIM_TOKEN_RE = re.compile(r"""(?:[A-Za-z]:)?[^\s'"`<>()\[\]{},;:]+""")
 _BINARY_FILES_RE = re.compile(r"^Binary files (.+) and (.+) differ$")
+
+# Canonical secret environment variable name matcher (used by vaccine.py, nnremote.py, score.py, etc.)
+SECRET_ENV_RE = re.compile(
+    r"(?:"
+    r"API_?KEY|ACCESS_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_?KEY|CREDENTIAL|"
+    r"AUTH_?HEADER|AUTH_?KEY|COOKIE|SESSION_?ID|SIGNING_?KEY|SSH_AUTH_SOCK|"
+    r"^OPENAI_|^ANTHROPIC_|^GEMINI_|^GOOGLE_API|^GOOGLE_APPLICATION_CREDENTIALS$|"
+    r"^HF_TOKEN$|^HUGGING_?FACE_?HUB_?TOKEN$|^GH_TOKEN$|^GITHUB_TOKEN$|"
+    r"^AWS_(?:ACCESS|SECRET|SESSION|SECURITY|WEB_IDENTITY)|"
+    r"^AZURE_(?:CLIENT_SECRET|STORAGE_KEY|SUBSCRIPTION|TENANT|API)|"
+    r"^GCP_|^SLURM_JWT$|^WANDB_API_KEY$|^COMET_API_KEY$|^NEPTUNE_API_TOKEN$|"
+    r"^MLFLOW_TRACKING_(?:TOKEN|PASSWORD|USERNAME)$|"
+    r"^NPM_TOKEN$|^PYPI_TOKEN$|^TWINE_PASSWORD$|^DOCKER_PASSWORD$|^KUBECONFIG$|"
+    r"_DSN$|DATABASE_URL$|REDIS_URL$"
+    r")",
+    re.I,
+)
+
+
+def scrub_env_dict(
+    env: Mapping[str, str],
+    *,
+    extra_sealed_tokens: Optional[Sequence[str]] = None,
+    keep_keys: Optional[Sequence[str]] = None,
+) -> Dict[str, str]:
+    """Return a sanitized copy of `env` stripping secret env vars, sealed tokens, and bare credential values."""
+    keep_set = {str(k) for k in (keep_keys or ())}
+    sealed_set = {str(t).strip() for t in (extra_sealed_tokens or ()) if str(t or "").strip()}
+    out: Dict[str, str] = {}
+    for raw_k, raw_v in env.items():
+        k = str(raw_k)
+        v = str(raw_v)
+        if k in keep_set:
+            out[k] = v
+            continue
+        if k in sealed_set or SECRET_ENV_RE.search(k):
+            continue
+        if "PRIVATE KEY-----" in v or _BARE_SECRET_RE.search(v):
+            continue
+        out[k] = v
+    return out
+
+
+def _scrub_private_keys_linear(text: str) -> str:
+    """Strict linear O(N) redaction of both closed and unclosed/truncated PEM/OpenSSH private key blocks."""
+    if "PRIVATE KEY-----" not in text:
+        return text
+    has_diff_hdr = "diff --git " in text
+    out: List[str] = []
+    pos = 0
+    n = len(text)
+    m_beg = _PEM_BEGIN_RE.search(text, pos)
+    while m_beg is not None:
+        out.append(text[pos:m_beg.start()])
+        body_start = m_beg.end()
+        m_next_beg = _PEM_BEGIN_RE.search(text, body_start)
+        # Bound every inner search to at most `m_next_beg.start()` so every byte is scanned O(1) times!
+        limit_for_next = m_next_beg.start() if m_next_beg is not None else n
+        end_window = min(limit_for_next, body_start + MAX_PEM_BLOCK_BYTES)
+        m_end = _PEM_END_RE.search(text, body_start, end_window)
+        m_next_diff = _DIFF_NEXT_RE.search(text, body_start, limit_for_next) if has_diff_hdr else None
+
+        if m_end is not None and (m_next_diff is None or m_end.start() < m_next_diff.start()):
+            out.append("[REDACTED_PRIVATE_KEY]")
+            pos = m_end.end()
+            m_beg = m_next_beg if (m_next_beg is not None and m_next_beg.start() >= pos) else _PEM_BEGIN_RE.search(text, pos)
+            continue
+
+        # Unclosed / truncated private key block (e.g., 16 KB diff truncation cut off -----END ...-----):
+        # redact conservatively up to the next `diff --git `, next `-----BEGIN `, or EOF.
+        out.append("[REDACTED_PRIVATE_KEY]")
+        if m_next_diff is not None and m_next_diff.start() < limit_for_next:
+            pos = m_next_diff.start()
+            m_beg = m_next_beg if (m_next_beg is not None and m_next_beg.start() >= pos) else _PEM_BEGIN_RE.search(text, pos)
+        else:
+            pos = limit_for_next
+            m_beg = m_next_beg
+    if pos < n:
+        out.append(text[pos:])
+    return "".join(out)
 
 
 def is_sensitive_path(
@@ -174,6 +259,8 @@ def _scrub_sealed_paths_in_text(
 
     def _repl_tok(m: Any) -> str:
         tok = m.group(0)
+        if "/" not in tok and "\\" not in tok and ".env" not in tok.lower():
+            return tok
         core = tok
         trail = ""
         if not core.lower().startswith(".env") and core.endswith("."):
@@ -183,8 +270,8 @@ def _scrub_sealed_paths_in_text(
             return "[REDACTED_SEALED_PATH]" + trail
         return tok
 
-    out = _QUOTED_PATH_RE.sub(_repl_quoted, text)
-    return _PATH_TOKEN_RE.sub(_repl_tok, out)
+    out = _QUOTED_PATH_RE.sub(_repl_quoted, text) if ("'" in text or '"' in text) and ("/" in text or "\\" in text) else text
+    return _DELIM_TOKEN_RE.sub(_repl_tok, out)
 
 
 def scrub_config_fingerprint(cfg: Optional[Dict[str, Any]] = None) -> str:
@@ -205,11 +292,11 @@ def scrub_text(
     sealed_tokens: Optional[Sequence[str]] = None,
     redact_paths: bool = True,
 ) -> str:
-    """Scrub private keys, inline/bare credentials, sealed tokens (literal + env), and optionally literal paths."""
+    """Scrub private keys (closed & unclosed), inline/bare credentials, sealed tokens, and optionally literal paths."""
     out = str(text or "")
     if not out:
         return ""
-    out = _PRIVATE_KEY_BLOCK_RE.sub("[REDACTED_PRIVATE_KEY]", out)
+    out = _scrub_private_keys_linear(out)
     out = _BEARER_SECRET_RE.sub(r"\1[REDACTED_SECRET]", out)
     out = _INLINE_SECRET_RE.sub(r"\1[REDACTED_SECRET]", out)
     out = _BARE_SECRET_RE.sub("[REDACTED_SECRET]", out)
@@ -328,8 +415,12 @@ def scrub_obj(
     sealed_paths: Optional[Sequence[str]] = None,
     sealed_tokens: Optional[Sequence[str]] = None,
     redact_paths: bool = False,
+    _depth: int = 0,
+    max_depth: int = 64,
 ) -> Any:
-    """Recursively scrub secrets and sealed tokens from all string values in nested JSON-like objects."""
+    """Recursively scrub secrets and sealed tokens from BOTH keys and values in nested JSON-like objects."""
+    if _depth > max_depth:
+        return "[REDACTED_MAX_DEPTH]"
     if isinstance(obj, str):
         return scrub_text(
             obj,
@@ -340,17 +431,48 @@ def scrub_obj(
         )
     if isinstance(obj, list):
         return [
-            scrub_obj(x, cfg, sealed_paths=sealed_paths, sealed_tokens=sealed_tokens, redact_paths=redact_paths)
+            scrub_obj(
+                x,
+                cfg,
+                sealed_paths=sealed_paths,
+                sealed_tokens=sealed_tokens,
+                redact_paths=redact_paths,
+                _depth=_depth + 1,
+                max_depth=max_depth,
+            )
             for x in obj
         ]
     if isinstance(obj, tuple):
         return [
-            scrub_obj(x, cfg, sealed_paths=sealed_paths, sealed_tokens=sealed_tokens, redact_paths=redact_paths)
+            scrub_obj(
+                x,
+                cfg,
+                sealed_paths=sealed_paths,
+                sealed_tokens=sealed_tokens,
+                redact_paths=redact_paths,
+                _depth=_depth + 1,
+                max_depth=max_depth,
+            )
             for x in obj
         ]
     if isinstance(obj, dict):
-        return {
-            str(k): scrub_obj(v, cfg, sealed_paths=sealed_paths, sealed_tokens=sealed_tokens, redact_paths=redact_paths)
-            for k, v in obj.items()
-        }
+        out: Dict[str, Any] = {}
+        for k, v in obj.items():
+            clean_k = scrub_text(
+                str(k),
+                cfg,
+                sealed_paths=sealed_paths,
+                sealed_tokens=sealed_tokens,
+                redact_paths=redact_paths,
+            )
+            out[clean_k] = scrub_obj(
+                v,
+                cfg,
+                sealed_paths=sealed_paths,
+                sealed_tokens=sealed_tokens,
+                redact_paths=redact_paths,
+                _depth=_depth + 1,
+                max_depth=max_depth,
+            )
+        return out
     return obj

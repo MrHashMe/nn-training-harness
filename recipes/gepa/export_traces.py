@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import random
 import sys
 from pathlib import Path
@@ -201,6 +202,41 @@ def extract_traces_from_pilot(
     return traces, skipped_unexecuted
 
 
+def _extract_ledger_score(row: Dict[str, Any]) -> Optional[float]:
+    for key in ("score", "mean"):
+        v = row.get(key)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+            return float(v)
+    scores = row.get("scores")
+    vals: List[float] = []
+    if isinstance(scores, dict):
+        for v in scores.values():
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+                vals.append(float(v))
+    elif isinstance(scores, list):
+        for v in scores:
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+                vals.append(float(v))
+    if vals:
+        return round(sum(vals) / float(len(vals)), 6)
+    return None
+
+
+def _extract_ledger_run_ids(row: Dict[str, Any]) -> List[str]:
+    if isinstance(row.get("run_ids"), list):
+        return [str(r) for r in row["run_ids"] if r]
+    runs = row.get("runs")
+    if isinstance(runs, list):
+        return [str(r) for r in runs if r]
+    if isinstance(runs, dict):
+        return [str(v) for _, v in sorted(runs.items(), key=lambda kv: str(kv[0])) if v]
+    if row.get("run_id"):
+        return [str(row["run_id"])]
+    if row.get("run"):
+        return [str(row["run"])]
+    return []
+
+
 def extract_traces_from_ledger(ledger_path: Path) -> List[Dict[str, Any]]:
     """Extract normalized GEPA trace records from an `nnloop` campaign `ledger.jsonl`."""
     lp = Path(ledger_path).resolve()
@@ -219,17 +255,22 @@ def extract_traces_from_ledger(ledger_path: Path) -> List[Dict[str, Any]]:
             continue
         if not isinstance(row, dict):
             continue
+        # Skip non-iteration meta rows (baseline, selftest, scout, confirm, stop, etc.) when `type` is present
+        if "type" in row and str(row.get("type") or "").strip().lower() != "iteration":
+            continue
         it = row.get("iter") if row.get("iter") is not None else idx
         status = str(row.get("status") or row.get("decision") or "unknown").lower()
-        hypothesis = str(row.get("hypothesis") or row.get("note") or row.get("description") or f"iteration {it}")
-        commit = str(row.get("commit") or row.get("sha") or "none")
-        score = row.get("score") if row.get("score") is not None else row.get("mean")
-        base_score = row.get("baseline") if row.get("baseline") is not None else row.get("base_mean")
-        run_ids = row.get("run_ids") if isinstance(row.get("run_ids"), list) else (
-            [row["run_id"]] if row.get("run_id") else []
+        hypothesis = str(
+            row.get("hypothesis") or row.get("title") or row.get("note") or row.get("description") or f"iteration {it}"
         )
+        commit = str(row.get("commit") or row.get("sha") or row.get("base") or "none")
+        score = _extract_ledger_score(row)
+        base_score = row.get("baseline") if row.get("baseline") is not None else row.get("base_mean")
+        delta = row.get("delta")
+        reason_text = str(row.get("why") or row.get("reason") or row.get("error") or "").strip()
+        run_ids = _extract_ledger_run_ids(row)
 
-        if status in ("keep", "kept", "promoted", "approve"):
+        if status in ("keep", "keep_simpler", "kept", "promoted", "approve"):
             verdict = "APPROVE"
             passed = True
             next_act = f"Advance campaign {camp_name} baseline to commit {commit[:12]} (score={score})."
@@ -240,7 +281,7 @@ def extract_traces_from_ledger(ledger_path: Path) -> List[Dict[str, Any]]:
         else:
             verdict = "REJECT"
             passed = False
-            reason = str(row.get("reason") or row.get("error") or status)
+            reason = reason_text or status
             next_act = f"Revert {camp_name} iter {it} ({reason}); record in DEAD_ENDS.md and explore distinct hypothesis."
 
         cited = [f"ledger:{camp_name}/ledger.jsonl#L{idx}"]
@@ -249,6 +290,7 @@ def extract_traces_from_ledger(ledger_path: Path) -> List[Dict[str, Any]]:
         for rid in run_ids[:5]:
             cited.append(f"runs/{rid}/score.json")
 
+        delta_part = f" delta={delta}" if delta is not None else ""
         tid_raw = f"ledger:{lp.name}:{camp_name}:{it}:{commit}:{status}"
         traces.append({
             "trace_id": f"ldg-{_sha256_text(tid_raw)[:16]}",
@@ -257,8 +299,8 @@ def extract_traces_from_ledger(ledger_path: Path) -> List[Dict[str, Any]]:
             "project_state": f"campaign={camp_name} iter={it} baseline={base_score} commit={commit[:12]}",
             "user_request": hypothesis,
             "tool_trace_summary": (
-                f"status={status} score={score} p={row.get('p') or row.get('p_value')} "
-                f"runs={len(run_ids)} reason={row.get('reason') or 'none'}"
+                f"status={status} score={score}{delta_part} p={row.get('p') or row.get('p_value')} "
+                f"runs={len(run_ids)} reason={reason_text or 'none'}"
             ),
             "verdict": verdict,
             "answer": verdict,

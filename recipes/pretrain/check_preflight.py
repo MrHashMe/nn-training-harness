@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -34,6 +35,10 @@ def partition_params_by_geometry(param_shapes: Dict[str, List[int]]) -> Dict[str
     return {"muon_or_normuon": muon_2d, "adamw": adamw_other}
 
 
+def _is_finite_num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+
+
 def validate_nvfp4_four_pillars(cfg: Dict[str, object]) -> Dict[str, object]:
     """Assert all 4 required pillars for stable NVFP4 pretraining (arXiv:2509.25149)."""
     missing = []
@@ -43,7 +48,8 @@ def validate_nvfp4_four_pillars(cfg: Dict[str, object]) -> Dict[str, object]:
         missing.append("weight_2d_16x16_block (square 2D weight block scaling)")
     if cfg.get("stochastic_rounding") != "gradients_only":
         missing.append("stochastic_rounding='gradients_only' (never SR on forward activations)")
-    if float(cfg.get("high_precision_linear_pct", 0.0)) < 12.0:
+    hp_pct = cfg.get("high_precision_linear_pct", 0.0)
+    if not _is_finite_num(hp_pct) or float(hp_pct) < 12.0:
         missing.append("high_precision_linear_pct >= 12% (~15% sensitive layers in MXFP8/BF16)")
     return {"ok": len(missing) == 0, "missing_pillars": missing}
 
@@ -263,24 +269,25 @@ def evaluate_run_artifact(run_dir: Path) -> Dict[str, object]:
     nvfp4 = validate_nvfp4_four_pillars(data.get("nvfp4_config") or {})
     preflight = data.get("preflight") or {}
     val_bpb = data.get("val_bpb")
+    val_bpb_ok = _is_finite_num(val_bpb) and float(val_bpb) > 0.0
+    raw_vram = data.get("vram_gb", 0.0)
     ok = bool(
         nvfp4["ok"]
         and preflight.get("ok") is True
         and len(part.get("muon_or_normuon") or []) >= 1
         and len(part.get("adamw") or []) >= 1
-        and isinstance(val_bpb, (int, float))
-        and val_bpb > 0
+        and val_bpb_ok
     )
     return {
         "ok": ok,
-        "val_bpb": round(float(val_bpb), 6) if isinstance(val_bpb, (int, float)) else None,
+        "val_bpb": round(float(val_bpb), 6) if _is_finite_num(val_bpb) else None,
         "preflight_ok": bool(preflight.get("ok")),
         "mutated_tensors": preflight.get("mutated_tensors"),
         "checked_tensors": preflight.get("checked_tensors"),
         "nvfp4_ok": bool(nvfp4["ok"]),
         "muon_2d_count": len(part.get("muon_or_normuon") or []),
         "adamw_other_count": len(part.get("adamw") or []),
-        "vram_gb": float(data.get("vram_gb") or 0.0),
+        "vram_gb": float(raw_vram) if _is_finite_num(raw_vram) else 0.0,
     }
 
 

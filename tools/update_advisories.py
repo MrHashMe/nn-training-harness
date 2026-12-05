@@ -22,7 +22,9 @@ if str(SRC) not in sys.path:
 from nnharness import audit_stack  # noqa: E402
 from nnharness._common import atomic_write_json  # noqa: E402
 
-DEFAULT_DB_PATH = SRC / "nnharness" / "data" / "advisories_2026_12.json"
+_CANONICAL_DB_PATH = SRC / "nnharness" / "data" / "advisories.json"
+_LEGACY_DB_PATH = SRC / "nnharness" / "data" / "advisories_2026_12.json"
+DEFAULT_DB_PATH = _CANONICAL_DB_PATH if _CANONICAL_DB_PATH.is_file() else _LEGACY_DB_PATH
 VALID_SEVERITIES = frozenset({"critical", "high", "medium", "low", "info"})
 VALID_LICENSE_KINDS = frozenset({"package", "model", "dataset", "license"})
 

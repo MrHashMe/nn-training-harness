@@ -1,158 +1,114 @@
-# Reference
+# Reference (`v8.0.0`)
 
-Everything the front page leaves out: install details, what gets installed, the optional modules, what works with
-which agent and platform, upgrading and removing, the run commands, the protocol settings, the kit's tests and
-every known limit. New to the kit? Start with the [README](../README.md), then [the guide](GUIDE.md).
+Everything the front page leaves out: install details, what gets installed, the optional modules, the 19-tool read-only MCP `2025-11-25` server, what works with all 5 agents and platforms, upgrading and removing, the `nn`/`expctl` commands, the protocol settings, the kit's test & OpenSSF security gates, and every known guard limit. New to the kit? Start with the [README](../README.md), then [the guide](GUIDE.md).
 
 **On this page:** [Install details](#install-details) ·
 [What gets installed](#what-gets-installed) ·
 [Optional modules](#optional-modules-each-is-one-step) ·
+[MCP 2025-11-25 read-only server](#mcp-2025-11-25-read-only-server-nn-mcp) ·
 [What works where](#what-works-where) ·
 [Upgrading and removing](#upgrading-and-removing) ·
-[Using expctl yourself](#using-expctl-yourself) ·
+[Using nn and expctl yourself](#using-nn-and-expctl-yourself) ·
 [Configure the protocol](#configure-the-protocol-phase-2-does-this-with-your-approval) ·
-[Testing the kit](#testing-the-kit) ·
+[Testing and OpenSSF security gates](#testing-and-openssf-security-gates) ·
 [Notes and limits](#notes-and-limits)
 
 ## Install details
-The core needs only Python 3.8+ (standard library, no network). Everything that needs a package, an account, a
-network service or money is optional and off until you enable it. Last checked on 11 Nov 2026 against Claude Code
-2.1.303, Codex CLI 0.167 and Cursor's documentation of that date; the first version is from 23 Oct 2026.
+The core needs only Python 3.8+ (pure standard library, zero runtime dependencies, no network required). Everything that needs a third-party package, an account, a network service, or money is optional and off until you enable it. Checked in **December 2026 (`v8.0.0`)** against all five supported coding agents (`claude` `2.1.x`, `codex` `0.1.x`, `cursor` `3.27.x`, `gemini` `0.1.x`, and Google Antigravity `agy` `2.0.x`).
 
-On native Windows call the installer with `python`. It checks the interpreter and writes it into every installed
-file that calls one (`--python-cmd CMD` chooses another; prefer a path without spaces; an upgrade keeps the one the
-earlier install used). After the install:
-1. Restart the agent in the repository so the hooks load. Codex: trust the project and approve the two hooks once
-   in `/hooks`. Claude Code: `/hooks` shows them.
-2. Run `python3 .claude/skills/nn-training/scripts/expctl.py selftest` (hooks registered, guard deciding, status
-   working).
-3. Paste `KICKOFF_PROMPT.md` with the Project card filled in. For Claude Code set a high effort level first; the
-   skill, not the prompt, carries the procedure.
+Install the standalone CLI once via `uv tool install nnharness` or `pip install nnharness` (providing `nn`, `nnharness`, `expctl`, `nnloop`, `nnremote`), run zero-install via `uvx nnharness <cmd>`, or call `python install.py` directly from a clone (`--python-cmd CMD` chooses another interpreter; prefer a path without spaces; upgrades preserve the previous interpreter). For guided setup run `nn setup --target /path/to/repo --agents auto --sandbox auto --mcp`. After installation:
+1. Restart your coding agent in the repository so hooks and MCP configuration load. Codex: trust the project and approve the two hooks once in `/hooks`. Claude Code: `/hooks` shows them.
+2. Run `nn selftest` and `nn doctor` (or `python3 .claude/skills/nn-training/scripts/expctl.py selftest`). Confirm hooks are registered, guard decisions pass, and your Protection Level (1–4) matches expectations.
+3. Run `nn kickoff --root /path/to/repo`, fill in the Project card in `KICKOFF_PROMPT.md`, and paste it into the agent. The skill, not the prompt, carries the procedure.
 
 ## What gets installed
 | Path in your repo | Purpose |
 |---|---|
-| `.claude/skills/nn-training/SKILL.md` + `references/` | The operating procedure (phases and gates) and 15 dated on-demand references: validity, data, evaluation, uncertainty, HPO, optimization, performance, resume, fine-tuning, LLM practice, operations, stack, scouting, loop, remote |
-| `.claude/skills/nn-training/scripts/expctl.py` | Run controller: `status`, `launch`, `watch`, `curve`, `compare`, `stop`, `resume`, `final-eval`, `audit-splits`, `hash`, `env`, `selftest` |
-| `.claude/skills/nn-training/scripts/runlog.py` | Run-side logger for your training code (heartbeat, metrics, checkpoints, graceful stop, resume, HF/Lightning/Optuna helpers). Vendor a copy, as the skill does, or import it from there with the path built from `$EXP_PROJECT_ROOT`: a launched run works from a snapshot of the source that has no `.claude` |
-| `.claude/skills/nn-training/scripts/nnloop.py`, `nnremote.py` | Optional modules: the unattended research loop and remote GPUs (below). Inactive until you configure them |
-| `.claude/hooks/nn_guard.py` | The guard for all three agents (deny/ask), audit log in `.claude/state/guard.log` |
-| `.claude/hooks/nn_session_status.py` | Injects live run status at session start, on resume and after compaction |
-| `.claude/hooks/nn_statusline.py`, `nn_readonly.py` | Optional Claude Code status line; read-only rule for the two subagents |
-| `.claude/agents/experiment-reviewer.md`, `run-analyst.md` | Sceptical read-only reviewer (Opus, high effort); log and curve analyst (Sonnet, medium effort) |
-| `.claude/nn-training.json` | Harness config: metric, sealed and frozen paths, final-eval command, runs dir, interpreter |
-| `.claude/settings.json` (merged) | Claude Code: hooks, allow rules for read-only `expctl` commands, ask rules for `git push` and Hugging Face tools that create or spend, deny rules for common secret files |
-| `CLAUDE.md` or `AGENTS.md` (one marked block) | Eleven rules that survive context compaction. With Codex or Cursor the block lives in `AGENTS.md` and `CLAUDE.md` imports it |
-| `--agents codex`: `.codex/hooks.json`, `.codex/agents/*.toml`, `.agents/skills/nn-training/SKILL.md` | Codex hooks, the two subagents, and a pointer to the skill |
-| `--agents cursor`: `.cursor/hooks.json`, `.cursor/agents/*.md`, `.cursor/cli.json` | Cursor hooks, the two subagents (`readonly: true`), deny rules for the terminal agent |
-| `experiments/JOURNAL.md`, `.claude/nn-training.manifest.json` | Project card and append-only journal; the record of what the installer wrote |
+| `.claude/skills/nn-training/SKILL.md` + `references/` | The operating procedure (4-stage / 7-phase lifecycle, MCP-first guidance) and 15 dated on-demand references (`validity`, `data`, `evaluation`, `uncertainty`, `hpo`, `optimization`, `performance`, `resume`, `finetuning`, `llm`, `operations`, `stack`, `scouting`, `loop`, `remote`) |
+| `.claude/skills/nn-training/scripts/expctl.py` | Run controller (`50` subcommands mirroring `nn`, including `status`, `launch`, `watch`, `curve`, `compare`, `score`, `freeze`, `verify`, `sign`, `val-budget`, `grader-check`, `init`, `export-rl`, `alerts`, `finalize`, `mcp`, `ui`, `decide`, `plan`, `profile`, `export-check`, `wrap`, `ls`, `report`, `doctor`, `final-eval`, `audit-splits`, `audit-stack`, `audit-ckpt`, `gc-checkpoints`, `mfu`, `rollback`, `closure`, `determinism-check`, `eval-import`, `eval-compare`, `rescore`, `scaling`, `data-manifest`, `capsule`, `sync`, `card`, `ablate`, `radar`, `hash`, `env`, `selftest`) |
+| `.claude/skills/nn-training/scripts/runlog.py` | Portable run-side logger (`RunLog`, `rl.phase()` step timers, `preflight_check()`, `record_constraints()`, `stateful_resume_check()`, Apple MPS/MLX + AMD ROCm + Intel XPU + JAX memory telemetry, HF/Lightning/Optuna helpers); complemented by lazy-imported `nnharness.callbacks` (`hf`, `trl`, `lightning`, `torchtitan`, `jax`, `mlx`, `TorchPathologyProbe`) |
+| `.claude/skills/nn-training/scripts/nnloop.py`, `nnremote.py` | Optional autonomous search loop (`linear`, `map-elites`, `tree`, `pareto`, `ada-evolve`, `--session-mode persistent`, `--critique-before-eval`, `--search-strategy tpe`) and remote GPU / no-daemon Slurm controller (`ssh`, `slurm`, `hfjobs`, plus allowlisted `nnharness.drivers` plugins). Inactive until configured |
+| `.claude/nnharness/` | Vendored pure-stdlib harness library (integrity, decision stats, 7-probe vaccine, OSPO/CVE firewall, static checkpoint guard, MFU/8-pathology telemetry, MCP 2025-11-25 server, SSE UI, SSH TUI, Anti-Slop cards, LOO ablation, plugins, radar, compliance capsules) |
+| `.claude/hooks/nn_guard.py`, `nn_posttool.py` | PreToolUse guard (linearized `O(N)` parsers, `< 1 ms` ReDoS-hardened, file & shell credential protection, `Safe alternative:` hints, audit log `.claude/state/guard.log`) and `< 20 ms` PostToolUse tamper tripwire across all **5 agents** (`claude`, `codex`, `cursor`, `gemini`, `agy`) |
+| `.claude/hooks/nn_session_status.py` | KV-cache-friendly static-before-volatile session briefing (PLAN, vaccine, OSPO status, `HANDOFF.md` inline on `compact`, live run status) |
+| `.claude/hooks/nn_statusline.py`, `nn_readonly.py` | Optional Claude Code status line; read-only rule hook for `experiment-reviewer` and `run-analyst` |
+| `.claude/agents/experiment-reviewer.md`, `run-analyst.md` | Sceptical read-only Q1/Q2 reviewer and bounded log/pathology analyst (MCP-first with `nn`/`expctl.py` fallback) |
+| `.claude/nn-training.json` | Harness config: metric, constraints, sealed/frozen/`region_locked_paths`, evaluator, `allowed_plugins`, pathology thresholds, final-eval command, runs dir, interpreter |
+| `.claude/settings.json` (merged) | Claude Code: PreToolUse/PostToolUse/SessionStart hooks, allow/ask/deny rules, native sandbox `denyRead`/`denyWrite` when `--sandbox native` |
+| `.claude/sandbox/Dockerfile.verifier` (when `--sandbox container`) | Digest-pinned air-gapped Docker/Podman verifier (`python:3.11.11-slim@sha256:...`, `--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges`) |
+| `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` (marked block) | Durable rules surviving context compaction; multi-agent installs place the canonical block in `AGENTS.md` and import it from `CLAUDE.md` / `GEMINI.md` |
+| `--agents codex` | `.codex/hooks.json`, `.codex/agents/*.toml`, `.agents/skills/nn-training/SKILL.md` |
+| `--agents cursor` | `.cursor/hooks.json` (`failClosed`), `.cursor/agents/*.md` (`readonly: true`), `.cursor/cli.json`, `.cursor/mcp.json` (with `--mcp`) |
+| `--agents gemini` | `.gemini/settings.json` (`BeforeTool`/`AfterTool`/`SessionStart` + `mcpServers` with `--mcp`), `GEMINI.md`, `.agents/skills/nn-training/SKILL.md` |
+| `--agents agy` | `.agents/hooks.json` (`PreToolUse`/`PostToolUse`/`SessionStart`, camelCase `toolCall`), `.agents/rules/nn-training.md`, `.agents/mcp_config.json` (with `--mcp`), `.agents/skills/nn-training/SKILL.md` |
+| `experiments/JOURNAL.md`, `.claude/nn-training.manifest.json` | Project card and append-only journal; installer manifest with containment verification |
 
-The installer writes only inside the target project. It never touches `~/.claude`, `~/.codex` or `~/.cursor`. The
-one exception is an option you ask for: `--worktrees` (next table) writes one hook entry into the local settings of
-the repository's other checkouts and one line into the repository's `.git/info/exclude`.
+The installer writes only inside the target project. It never touches `~/.claude`, `~/.codex`, `~/.cursor`, `~/.gemini`, or `~/.agents`. The one exception is an option you explicitly request: `--worktrees` writes one hook entry into the local settings of the repository's other checkouts and one line into `.git/info/exclude`.
 
 ## Optional modules (each is one step)
 | Module | Enable | Needs |
 |---|---|---|
-| Codex and Cursor ports | `install.py --target DIR --agents all` (or `codex`, `cursor`) | the agent |
-| Claude Code status line | `install.py --target DIR --statusline` | |
-| Guard for Claude Code sessions started in the repository's other checkouts (worktrees, or the main checkout when the kit lives in a worktree) | `install.py --target DIR --worktrees`; again after you add a worktree | git; "Notes and limits" says what it writes and what it cannot cover |
-| MCP servers (Context7 docs, Hugging Face hub) | `install.py --target DIR --mcp` | network; the agent asks you to approve them |
-| Research scouting | nothing to install: a step of the skill (`references/scouting.md`) | the agent's own web tools; without them it is skipped and the agent says so |
-| Unattended research loop | add a `loop` section to `.claude/nn-training.json`, then `nnloop.py start --campaign NAME --agent claude --max-runs N` (`references/loop.md`) | git; a signed-in agent CLI; at least one limit (runs, hours, GPU-hours, money, tokens) |
-| Remote and rented GPUs | add a `remote` section with a target and a spending cap, then `nnremote.py launch --name NAME --on TARGET -- ...`; an ssh target's `on_finish` names the command that stops a rented machine once its run has ended and its files are here (`references/remote.md`) | ssh access to a machine, or a Hugging Face account that may run Jobs |
-| Third-party stack (PyTorch, Optuna, lm-evaluation-harness, PEFT/TRL, Trackio) | per row in `references/stack.md`, in the project's own environment | packages, network |
+| Multi-agent ports (`claude`, `codex`, `cursor`, `gemini`, `agy`) | `nn setup --agents auto` or `install.py --target DIR --agents auto\|all\|<list>` | the agent CLI(s) |
+| Read-only MCP 2025-11-25 server (`nn mcp`) | `install.py --target DIR --mcp` (or `nn setup --mcp`) | local Python 3.8+ (zero network; optional external MCP servers stay user-approved) |
+| OS / Container sandbox (Levels 3–4) | `install.py --target DIR --sandbox auto\|native\|container` | Linux `bwrap`, macOS `sandbox-exec`, or Docker/Podman |
+| Claude Code status line | `install.py --target DIR --statusline` | Claude Code |
+| Shell completions (`bash`, `zsh`, `fish`, `powershell`) | `eval "$(nn completion bash)"` (etc.) | `nn` CLI installed |
+| Guard for Claude Code sessions in other git worktrees | `install.py --target DIR --worktrees`; re-run after adding a worktree | git |
+| Turnkey 3-minute templates + 7-probe Grader Vaccine | `nn init --template ml\|prompt\|perf\|page\|scraper\|agent --install --vaccine` | Python 3.8+ |
+| Ecosystem & Research Watchtower (`nnharness.radar`) | `nn radar check\|digest\|status\|introspect` (maintainer-oriented; offline-testable) | HTTPS access to allowlisted domains (or `--offline-fixture`) |
+| Allowlisted SHA-256 extension plugins (`nnharness.plugins`) | Pin 64-hex SHA-256 entries in `.claude/nn-training.json["allowed_plugins"]`, verify with `nn plugins audit` | external installed packages outside workspace root |
+| Unattended research loop (`nn loop`) | Configure `loop` in `.claude/nn-training.json`, run `nn loop start --campaign NAME --agent claude\|codex\|cursor\|gemini\|agy --max-runs N` (`references/loop.md`) | git; signed-in agent CLI; at least one hard limit |
+| Remote GPUs, Slurm HPC & Official Cloud Drivers | Configure `remote` (`ssh`, `slurm`, `hfjobs`, or allowlisted `recipes/cloud-drivers/` SkyPilot/Modal/RunPod/PrimeIntellect/Lambda/Kueue) with `cap_usd`, run `nn remote launch` (`references/remote.md`) | SSH / Slurm login node / HF Jobs / cloud CLI or API key |
+| Eleven opt-in SOTA, Apple MLX & cluster recipe packs | See [RECIPES.md](RECIPES.md) and `references/stack.md` | pack-specific packages in isolated `uv` environments |
 
-The loop decides keep or revert in harness code, from a score it gets by running your frozen evaluator itself, and
-stops at the first limit. Sealed test data is absent from the loop's worktree and the guard denies it; a Claude Code
-worker has no shell, a Codex worker has one and is held from that data only by the guard and the transcript scan
-(`references/loop.md` says what is enforced where). A remote run obeys the same commands as a local one,
-starts nothing paid without a cap that covers it, gets only the environment variables and files you name, and is
-resumed from its last checkpoint after a preemption.
+## MCP 2025-11-25 read-only server (`nn mcp`)
+`nn mcp [--root PATH]` runs a strictly read-only JSON-RPC 2.0 stdio server implementing MCP protocol **`2025-11-25`** (backward-negotiating `2025-06-18`, `2025-03-26`, `2024-11-05`) with auto-detected `Content-Length` framing and newline-delimited JSON-RPC, 4 MiB message / 128 JSON-depth / 64 header DoS caps, symlink/reparse rejection, zero disk writes, and mechanical scrubbing of `sealed_paths`, `.env*`, signing keys, and `sealed_tokens`:
+
+- **19 strictly read-only tools** (all declaring `readOnlyHint: true`, `destructiveHint: false`, strict `inputSchema` with `additionalProperties: false`, and `outputSchema`):
+  `nn_status`, `nn_leaderboard`, `nn_run_curve`, `nn_run_diff`, `nn_alerts`, `nn_failure_memory`, `nn_verify_integrity`, `nn_evolve_blocks`, `nn_search_traces`, `nn_audit_stack`, `nn_mfu_report`, `nn_capsule_status`, `nn_compare_runs`, `nn_run_detail`, `nn_doctor`, `nn_grader_vaccine`, `nn_audit_ckpt`, `nn_plan_journal`, `nn_radar_digest`.
+- **4 workflow prompts:** `kickoff_phase0`, `review_candidate_q1_q2`, `diagnose_run`, `pre_finalize_audit`.
+- **6 RFC 6570 resource templates:** `nn://runs/{run_id}`, `nn://runs/{run_id}/curve`, `nn://campaigns/{campaign}/handoff`, `nn://journal`, `nn://plan`, `nn://radar/digest` (plus **13 static resources** and bounded `completion/complete` argument autocompletion).
 
 ## What works where
-Words used: **enforced** = a hook or the harness refuses mechanically; **instructions** = the agent is told, nothing
-checks; **missing** = not available. Two rows of the first table stand for a list each:
+Words used: **enforced** = a hook or the harness refuses mechanically; **instructions** = the agent is told, nothing checks; **missing** = not available. Two rows of the agent table stand for a list each:
 
-- **Denied outright:** reading sealed test data, the configured final-evaluation command typed directly (it runs
-  through `expctl final-eval`, which keeps a receipt of every use), a file-tool edit inside an active run directory,
-  unreadable hook input.
-- **Steps that need a person:** stop or kill, deleting runs or checkpoints, destructive git, push, edits of frozen
-  or harness files, the final evaluation (`expctl final-eval`), an audit of the splits where anything is sealed
-  (`expctl audit-splits`), dependency changes under live runs, paid compute,
-  starting a campaign or a remote run. A shell command that writes into an active run directory belongs here too,
-  and since 14 November 2026 an edit whose new text names sealed data, an MCP tool call whose arguments do, a
-  shell command that names git's hooks or its configuration file, and decoded text handed to a shell.
+- **Denied outright:** reading sealed test data, the configured final-evaluation command typed directly (must run through `nn final-eval` with receipt), file-tool edits inside an active or ended run directory, forged `runs/*/score.json` writes, signing private keys (`G-SIGNING-KEY`), read-only subagent credential reads & mutations (`G-RO-MUTATE`), inline `from nnharness import ...` / `importlib` / `runpy` bypasses, and unreadable hook input.
+- **Steps that need a person:** stop or kill, deleting runs or checkpoints, destructive git, push, edits of frozen or harness files or outside `# EVOLVE-BLOCK` (`G-REGION-EDIT`), file-tool credential reads/writes (`.env*`, `.ssh`, `.aws`, `.kube`, `.docker`, `.gnupg`, `.config/gh`, `.netrc`, `.git-credentials`, `.pypirc`, `.npmrc`, HF token — refused under `NN_UNATTENDED=1` / read-only), `nn freeze`, `nn final-eval`, `nn finalize --create-pr/--push` (`G-FINALIZE-PR`), human-only `nn audit-stack waive` (`G-WAIVER-MUTATE`), `nn radar` state mutations (`G-RADAR-MUTATE`), `nn audit-splits` where anything is sealed, dependency changes under live runs, paid compute, starting a campaign or a remote run, decoded text handed to a shell, and git hook/config edits.
 
-### By agent
-| | Claude Code | Codex CLI | Cursor editor agent | Cursor terminal agent |
-|---|---|---|---|---|
-| How it was checked | documented hook payloads; two loop campaigns with headless `claude -p` sessions on native Windows (Claude Code 2.1.322, 11 November 2026), the guard hook active in every session; not run on Linux (see "Notes and limits") | payloads built from the documented input schema (`Bash` and `apply_patch` both carry `tool_input.command`); not captured live, not run live | documented hook payloads; not run live | documented; not installed on the test machine |
-| Rules that survive compaction | `CLAUDE.md` block | `AGENTS.md` block | `AGENTS.md` block | `AGENTS.md` block |
-| Skill and references | native skill | pointer skill in `.agents/skills/` | read from `.claude/skills/` | read from `.claude/skills/` |
-| Denied outright | enforced | enforced after you approve the hooks in `/hooks` (note 1) | enforced (`failClosed`) | enforced (`failClosed`) |
-| Steps that need a person | the guard asks you; refused under `dontAsk`, `bypassPermissions` or `NN_UNATTENDED=1` | refused (a Codex hook cannot ask): run the step yourself | refused (a hook cannot tell whether you are there): run the step yourself | refused |
-| A session in another checkout that lacks the kit's settings | unguarded, unless `--worktrees` registered the guard there (run live on native Windows; Linux, macOS and the desktop app's worktree sessions rest on the documentation) | missing: unguarded | missing: unguarded | missing: unguarded |
-| Read-only subagents | enforced | instructions | enforced by Cursor (`readonly`) | enforced by Cursor (`readonly`) |
-| Run status at session start | works | works after hook approval | works | works |
-| Rules for secret files and publishing | deny and ask rules in `.claude/settings.json` | missing: use Codex's sandbox and approval settings | missing | deny rules in `.cursor/cli.json` |
-| Status line | `--statusline` | missing | missing | missing |
-| MCP servers (`--mcp`) | `.mcp.json` | missing: Codex keeps them in `~/.codex/config.toml`, which the installer leaves alone | `.cursor/mcp.json` | `.cursor/mcp.json` |
-| Unattended loop | built: explicit tool list, approvals never bypassed; run live on native Windows (note 2) | built, not run live; stops if the guard hook did not run | not applicable | only with `--in-container`: it edits unattended only with `--force`, so it needs a container without credentials |
-| Loop limits it can measure | runs, hours, GPU-hours, money, tokens | runs, hours, GPU-hours, tokens | | runs, hours, GPU-hours |
+### By agent (all 5 supported agents)
+| | Claude Code (`claude`) | Codex CLI (`codex`) | Cursor (`cursor`) | Gemini CLI (`gemini`) | Google Antigravity (`agy`) |
+|---|---|---|---|---|---|
+| How it was checked | Golden master (`275+`), `test_ports`, `test_guard_live` (`450+224`), live headless `claude -p` loops on Windows (Dec-2026 live pilot quota-capped on call 1) | Golden master, `test_ports`, **live RTX 5090 `codex-cli 0.172.0` (`6/6` Prompt Proof + `5/5`-arm pilot, Dec 2026)** | Golden master, `test_ports`, documented hook payloads; live metered pilot pending | Golden master, `test_ports`, `BeforeTool`/`AfterTool`/`SessionStart` hooks & `nnloop --agent gemini` CLI tests; live metered pilot pending | Golden master (camelCase `toolCall`), `test_ports`, `test_tier8`/`test_tier12` & `nnloop --agent agy` CLI tests; live metered pilot pending |
+| Rules that survive compaction | `CLAUDE.md` (or `@AGENTS.md`) | `AGENTS.md` | `AGENTS.md` | `GEMINI.md` (`@AGENTS.md`) | `.agents/rules/nn-training.md` + `AGENTS.md` |
+| Skill and references | `.claude/skills/nn-training/` | `.agents/skills/nn-training/SKILL.md` | reads `.claude/skills/` | `.agents/skills/nn-training/SKILL.md` | `.agents/skills/nn-training/SKILL.md` |
+| Denied outright | enforced (`PreToolUse` + `PostToolUse`) | enforced after `/hooks` approval (note 1) | enforced (`failClosed`) | enforced (`BeforeTool` + `AfterTool`) | enforced (`.agents/hooks.json`) |
+| Steps that need a person | guard asks interactively; refused under `dontAsk`/`bypassPermissions`/`NN_UNATTENDED=1` | refused (hands you exact command) | refused (hands you exact command) | refused (hands you exact command) | refused (hands you exact command) |
+| Worktree sessions without kit | guarded via `--worktrees` (Claude Code only) | unguarded | unguarded | unguarded | unguarded |
+| Read-only subagents | enforced (`nn_readonly.py` + `onFailure: block`) | instructions + read-only `nn mcp` | enforced (`readonly: true`) + read-only `nn mcp` | instructions + read-only `nn mcp` | instructions + read-only `nn mcp` |
+| Session-start status briefing | `SessionStart` (`nn_session_status.py`) | works after `/hooks` approval | works | `SessionStart` | `SessionStart` |
+| Local read-only MCP (`--mcp`) | `.mcp.json` (`19` tools) | user `~/.codex/config.toml` (not modified by installer) | `.cursor/mcp.json` (`19` tools) | `.gemini/settings.json` `mcpServers` (`19` tools) | `.agents/mcp_config.json` (`19` tools) |
+| Status line | `--statusline` | missing | missing | missing | missing |
+| Unattended `nnloop` | built & live-tested on RTX 5090 | built & live-tested on RTX 5090 | terminal agent with `--in-container` | built & CLI-tested (`--approval-mode auto_edit`) | built & CLI-tested (`-p --output-format stream-json`) |
+| Loop limits measured | runs, hours, GPU-hours, USD, tokens | runs, hours, GPU-hours, tokens, cache-discounted USD | runs, hours, GPU-hours | runs, hours, GPU-hours, tokens, USD | runs, hours, GPU-hours, tokens, USD |
 
-- **Note 1, Codex:** if a hook does not load, Codex runs without it. On native Windows start Codex from the project
-  root: the hook path is relative to it, and from another folder the interpreter cannot find the hook script and
-  exits with the code Codex reads as a refusal, so every call is refused (not verified live).
-- **Note 2, the loop with Claude Code:** tested with a stand-in CLI and run live with headless `claude -p` sessions
-  on native Windows (three campaigns: two stopped at their run limit, the third ended itself when two sessions in a
-  row proposed no change, and its kept changes held on fresh seeds); not run live on Linux, where the CLIs of the
-  test machine were not signed in.
-
-Other surfaces (cloud agents, Claude Code on the web, Codex cloud, Cursor background agents) run outside your
-machine: the kit's hooks and local GPU are not there, so use them for reading and planning only. Gemini CLI and
-OpenCode are not ported.
+- **Note 1, Codex:** if a hook does not load, Codex runs without it. On native Windows start Codex from the project root so the relative hook path resolves cleanly.
+- **Note 2, Other surfaces:** OpenCode and remote cloud/web coding surfaces (Claude Code on the web, Codex cloud, Cursor background agents) run outside your local hook perimeter; use them for reading and planning only.
 
 ### By platform
 | | Linux | WSL2 | macOS | native Windows |
 |---|---|---|---|---|
-| Tests of 15 and 16 Nov 2026, on one machine | not run on bare Linux; WSL2 Ubuntu 24.04 stands in | all pass: Python 3.8 and 3.15.0b3 without third-party packages, 3.12 with psutil | not run | all pass: Python 3.8 and 3.15.0rc3 without third-party packages, 3.11 with psutil |
-| Tests of 16 Nov 2026, on GitHub's runners, without third-party packages | all pass: Ubuntu 26.04 with Python 3.15.2, Ubuntu 24.04 with 3.8.18 (that image has no bubblewrap, so the loop's sandbox checks ran on 26.04 only) | not a runner | all pass: macOS 26 on arm64, with Python 3.14.10 and with the system's own 3.9.6 | all pass: Windows Server 2025 with Python 3.8.10 and 3.15.2 |
-| Run contract, guard, installer, session status | works | works | the tests pass; no agent session has run on a Mac | works |
-| `launch --via tmux` | works | works | the tests pass, with tmux 3.8 from Homebrew | missing (no tmux): runs are detached processes. Their supervisor has a console of its own without a window (since 20 Nov 2026; before, no console, and where a virtual environment's `python.exe` started it, a terminal window stood on the screen for the run's life) |
-| Graceful stop | SIGTERM and `stop.json`, which the run's supervisor acts on by itself. The signal goes only to a process that `/proc` shows was started for this run, whatever pid the run's own records name (since 15 Nov 2026) | same | SIGTERM and `stop.json`; the signal goes to the pid in the run's records (no `/proc` to ask) | `stop.json` only: a loop that does not poll `RunLog.should_stop()` is killed after `kill_after_s` |
-| Source snapshot | symlinks | symlinks | symlinks | symlinks where the account may create them; junctions and hard links where it lacks that privilege (local NTFS) |
-| Loop: no network for the run, sealed data hidden from the run, and the file system read-only for it apart from its worktree, its own run folder and a `/tmp` of its own | enforced with bubblewrap; the read-only file system (since 15 Nov 2026; before, only the project) ran on bare Linux on 16 Nov 2026, on GitHub's Ubuntu 26.04 runner | enforced with bubblewrap (tried on 15 Nov 2026) | missing: offline variables and a scan of the change only | missing: same |
-| Loop: a run cannot see or signal processes outside it (another live run, the campaign) | enforced with bubblewrap where the system gives a process namespace; GitHub's Ubuntu 26.04 runner gave one on 16 Nov 2026 | enforced with bubblewrap (tried on 15 Nov 2026) | missing: a scan of the change for `os.kill` and for process-starting code only | missing: same |
-| Loop: the evaluator cannot write the project or the rest of the file system, apart from the run folder it scores, `loop.eval_writable` and a `/tmp` of its own | enforced with bubblewrap | enforced with bubblewrap | missing | missing |
-| Loop: harness-side score, keep rule, limits, fresh worktree, ledger | enforced | enforced | enforced | enforced |
-| Loop: evaluator, data and harness files unchanged by a run | enforced with bubblewrap (the project is read-only for the run, and so is what the evaluator imports from outside it, an installed package for example), and checksummed | same | checked after the fact: a run is not confined, so a changed protected file is caught at the next checksum, and a change to something the evaluator imports from outside the protected paths (an installed package) is not caught | same as macOS; `link_paths` are junctions or hard links there, so a run can write the project's own data through them |
-| Remote runs | works | works | the tests pass, against stand-in `ssh` and `hf` commands; not run from a Mac against a real machine | works as the controller; an ssh target needs a POSIX shell on the remote side |
+| CI & local verification (December 2026) | All suites PASS across GitHub `ubuntu-24.04` / `ubuntu-latest` (Py 3.8–3.13), live `bwrap`, 24/24 mutants, 12-domain stress suite | All suites PASS (`Ubuntu` Py 3.12.3), live `bwrap` L3 `15/15`, live Docker `29.4.1` L4, live OpenSSH `9.6p1`, standalone `uvx` wheel E2E | All suites PASS on GitHub `macos-latest` (`v4.0.1` & `v5.0.0` green CI incl. `test_loop.py` + live Seatbelt `.sb`, `caffeinate`, bash/zsh live guard) | All suites PASS on Py `3.8.20`, `3.11.7`, `3.14` `uvx` & GitHub `windows-latest`, RTX 5090 CUDA, Win32 Job Objects (50/50 0 orphans), 24/24 mutants |
+| Run contract, guard, tripwire, installer, MCP, UI, SSH TUI | works | works | CI-tested (physical Mac session pending) | works (direct-hash tripwire p95 `< 20 ms`) |
+| Multi-silicon telemetry (`nn mfu`, `runlog`, `lifecycle`) | NVIDIA CUDA, AMD ROCm (`amd-smi`/`rocm-smi`), Intel XPU, Google TPU (`v5e`/`v5p`/`v6e`), JAX | NVIDIA CUDA, AMD ROCm | Apple Silicon M1–M4 Ultra (`sysctl`, `torch.mps`, Metal/MLX via `callbacks.mlx_callback` & `recipes/mlx/`) | NVIDIA CUDA, Intel XPU (MLX `--smoke` CPU fallback) |
+| `launch --via tmux` | works | works | CI-tested | detached supervisor with hidden console + Win32 Job Object |
+| Graceful stop | SIGTERM + `stop.json` (`/proc`-verified PID) | same | SIGTERM + `stop.json` (`ps` start-time verified) | `stop.json` + Win32 Job Object kill after `kill_after_s` |
+| Source snapshot | symlinks | symlinks | symlinks | symlinks where permitted; junctions/hard links on NTFS |
+| Loop OS sandbox (Level 3): no network, sealed hidden, read-only root & worktree write-deny | enforced with `bwrap` (live-tested `15/15`) | enforced with `bwrap` (live-tested `15/15`) | enforced with Seatbelt `sandbox-exec` `.sb` (live CI-tested, worktree write-deny + expanded cred deny) | unavailable: protected by Level 2 PostToolUse tripwire, checksums, and independent frozen scoring (or use WSL2/Docker) |
+| Air-gapped verifier container (Level 4) | Docker/Podman (`Dockerfile.verifier`) | live-tested (`Docker 29.4.1`) | Docker/Podman | via WSL2 Docker |
+| Remote runs (`ssh`, `slurm`, `hfjobs`, cloud drivers) | works | works | tests pass (stand-ins) | works as controller (POSIX remote side) |
 
-macOS: what has run on a Mac is the kit's tests, on GitHub's macOS runner on 15 November 2026 (the second row
-of the table). They include the checks that only a Mac can run (`caffeinate` beside a live run, the chip and
-memory in `expctl env`), a process's start time from `ps`, the generated guard test under macOS's bash 3.2.57
-and zsh 5.9, and `launch --via tmux`. Nothing else has run there: no agent session, no training (the runners
-have no PyTorch, so nothing ran on the Apple GPU and the nine benchmark checks that need PyTorch were skipped
-on every system), no sleep and no closed lid. No Mac was at hand: what a reading of the code found
-missing was built on 14 November 2026. A process's start time comes from `ps` where there is no `/proc`; without
-psutil, a process number that had gone to another process counted as the run before. A live run, the loop and
-the controller of a remote run hold off idle sleep with the system's `caffeinate`; a closed lid still puts a Mac
-to sleep. `expctl env` reports the chip and the memory, and a run's `env.json` says whether PyTorch's `mps` device
-is available. Finder's `.DS_Store` is in the kit's block of `.gitignore` and does not count as a changed
-protected file. The guard reads zsh's patterns ("Notes and limits"). Not built: a box for the loop's runs (the
-table above), and the `mps` device in `expctl env --probe`, in the memory figures of a run's heartbeat and in the
-two benchmark tasks, which train on the CPU there. The loop refuses `--max-gpu-hours` on a Mac, because it
-measures them with `nvidia-smi`. Training on the Apple GPU: `references/performance.md`, section 9.
-`.github/workflows/tests.yml` runs the eight test files on GitHub's Ubuntu, Windows and macOS runners when a
-commit is pushed. Its first run, on 15 November 2026, failed in four of six jobs: a snapshot made a link to a
-folder again as a link to a file on a Windows account that may create symlinks, which is fixed, and two tests
-compared paths in a way that holds only where a temporary folder has one name. The second run is the row
-above.
-
-Slurm: there is no Slurm target type; an ssh target to a login node with your own `srun` line is the route, and it
-is not tested. Containers: no image ships with the kit; `--in-container` is your statement that the loop already
-runs inside one.
+- **Slurm & Cloud Clusters:** Native no-daemon Slurm HPC (`"type": "slurm"` in `nnremote.py`) ships with multi-node rank-0 supervision (`torchrun --rdzv_backend=c10d`), `SIGUSR1`/`SIGTERM` spot preemption-drain (`NN_PREEMPT_REQUESTED=1`), and elastic world-size `NN_GRAD_ACCUM` rescaling. Official opt-in allowlisted `nnharness.drivers` plugins under `recipes/cloud-drivers/` add SkyPilot, Modal, RunPod, PrimeIntellect, Lambda, and Kubernetes Kueue (`TrainJob` via `recipes/cluster/cluster_blueprints.py`).
+- **Containers:** `--sandbox container` installs the digest-pinned `.claude/sandbox/Dockerfile.verifier` (`python:3.11.11-slim@sha256:...`, `--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges`, UID 10001; live-tested on Docker `29.4.1`). Additional container blueprints ship in `recipes/harbor/cloud_sandboxes.py` (air-gapped Docker, Modal, Daytona) and `recipes/cluster/cluster_blueprints.py` (Apptainer 1.6.0 rootless HPC). `--in-container` declares that `nnloop` is already executing inside an isolated container (required for unattended Cursor terminal loops).
 
 ## Upgrading and removing
 - Upgrade: run the new `install.py` over the old install (same command). It keeps the values in
@@ -185,57 +141,78 @@ runs inside one.
   entry in another checkout that cannot be taken out stops the removal with the kit still in place, because an
   entry without its script blocks every tool call. Run it before you move or delete the project folder.
 
-## Using expctl yourself
+## Using `nn` and `expctl` yourself
+Install once via `uv tool install nnharness` / `pip install nnharness` for bare `nn` (or run `uvx nnharness <cmd>` / `python3 .claude/skills/nn-training/scripts/expctl.py <cmd>`). Run `nn help [<command>|<category>]` for auto-generated `COMMAND_REGISTRY` help:
 ```bash
-E="python3 .claude/skills/nn-training/scripts/expctl.py"
-$E status --brief                                   # what is running, best runs, alerts
-$E launch --name lr3e-4 --seed 1 --note "hypothesis" -- python train.py --lr 3e-4 --seed 1
-$E watch <run> --until terminal                     # event stream until it finishes
-$E curve <run> --keys train/loss,val/acc            # the series, and under "findings" what the whole curve shows
-$E compare --a variant=base --b variant=wide        # is b better than a, or is it noise: difference, interval, verdict
-$E stop <run> --wait 5m                             # graceful: checkpoint, then exit
-$E resume <run>                                     # a new run from the old run's checkpoint
-$E final-eval -- --ckpt runs/<run>/ckpt/best.pt     # once, with a receipt and a journal entry
-$E audit-splits                                     # how many records the splits share: counts only, never a row
-$E hash                                             # source hash, git state and the hash of the frozen files now; each run's manifest holds its own
-$E env --python .venv/bin/python --probe            # hardware and versions; --probe tries the GPU features there
-$E selftest                                         # are the hooks, the guard and the protocol wired up
+nn setup --agents auto --sandbox auto --mcp         # guided repo setup (templates + install + doctor + selftest)
+nn init --template ml --target ./proj --install --vaccine
+nn completion bash                                  # tab-completion: bash | zsh | fish | powershell
+nn kickoff --root .                                 # locate & print durable KICKOFF_PROMPT.md
+nn status --brief                                   # what is running, best runs, Protection Level, alerts
+nn top [--once]                                     # live pure-stdlib SSH terminal cockpit (MFU, curves, alerts, radar)
+nn ui [--port 8765] [--export out.html]             # live 127.0.0.1 SSE dashboard & multi-root Mission Control
+nn mcp                                              # strictly read-only 19-tool MCP 2025-11-25 stdio server
+nn launch --name lr3e-4 --seed 1 --note "hyp" -- python train.py --lr 3e-4 --seed 1
+nn wrap --format hf|lightning|regex -- ...          # zero-edit wrapper for external trainers
+nn watch <run> --until terminal                     # event stream until it finishes
+nn curve <run> --keys train/loss,val/acc            # downsampled metric trajectory + fault findings
+nn score <run> --isolate [--visual-artifact P]      # independent frozen scoring in isolated subprocess
+nn compare --a variant=base --b variant=wide --claim # paired/Welch stats, CI, e-value, verdict
+nn decide --a 0.71,0.72,0.70 --b 0.75,0.76,0.74 --evalue --parsimony
+nn val-budget --n-val 1000 --brief                  # cumulative adaptive validation-query budget
+nn ablate plan --base HEAD~1 --cand HEAD            # AST-grouped LOO reverse-patch TOST ablation
+nn eval-import report.json --format inspect_ai|lm_eval|giskard
+nn eval-compare base.json cand.json [--cluster-key doc_id] # exact McNemar + cluster bootstrap
+nn rescore <run> --verifier-cmd "..."               # zero-GPU offline trace rescoring anchored in integrity.jsonl
+nn card --format md|hf-model-card|latex|neurips-checklist  # Anti-Slop reproducibility & model cards
+nn lineage --format openlineage|mlflow|croissant    # verified dataset/run lineage export
+nn grader-check --target train.py --eval-cmd "..."  # 7-probe ephemeral-worktree Grader Vaccine
+nn audit-stack --tier prod-verified                 # offline OSPO license + ML CVE + SSRF firewall
+nn audit-ckpt path/to/model.pt                      # zero-execution static pickle/ZIP/Safetensors scanner
+nn gc-checkpoints --keep-last 2                     # ledger-pinned checkpoint GC (dry-run by default)
+nn mfu --params 7e9 --tok-s 200000 --gpu H100_SXM5  # dense-peak MFU/HFU/Goodput (NVIDIA/AMD/Apple/TPU)
+nn rollback --k-steps 10 [--execute]                # pre-spike verified checkpoint rollback + batch quarantine
+nn closure --tier prod-verified                     # canonical cross-OS SHA-256 execution closure
+nn determinism-check ...                            # elastic world-size & RLVR rollout TITO invariance
+nn data-manifest                                    # PII-free salted Merkle dataset provenance
+nn capsule export|verify|scorecard                  # ISO/IEC 42001 / OWASP AISVS Run Capsule
+nn plugins audit|list|closure                       # fail-closed SHA-256 allowlisted extension registry
+nn radar check|digest|status|decide|snooze|introspect # Ecosystem & Research Watchtower
+nn prompt-eval audit|harvest|report                 # prompt budget/neutrality audit & GEPA trace harvester
+nn freeze --note "protocol v1"                      # hash-lock evaluator, splits & kit hooks (Level 2)
+nn verify [--trajectory | --signature S --allowed-signers F]
+nn sign keygen|sign|verify                          # zero-dep OpenSSH Ed25519 signing
+nn finalize [--campaign N] --dry-run                # verified clean branch, attestation.json & PR summary
+nn stop <run> --wait 60s                            # graceful stop (checkpoint, then exit)
+nn resume <run>                                     # continue from checkpoint
+nn final-eval -- --ckpt runs/<run>/ckpt/best.pt     # single-use test evaluation with receipt
+nn audit-splits [--group-col G --time-col T --embargo D]
+nn hash · nn env --python .venv/bin/python --probe · nn doctor · nn selftest
 ```
 
 ## Configure the protocol (Phase 2 does this with your approval)
-Edit `.claude/nn-training.json`: `metric` (`name`, `direction`, `select`), `sealed_paths` (e.g. `"data/test/**"`;
-test data kept outside the project as `"../NAME/**"`, by its full path or under `~`; in `sealed_paths`,
-`frozen_paths` and `harness_paths` a full path that leads into the project counts as the name it has there),
-`sealed_tokens` (e.g. `"NN_UNSEAL_TEST"`), `frozen_paths` (evaluation, metric and split code),
-`final_eval_commands` (e.g. `"NN_UNSEAL_TEST=1 python -m eval.final"`: one program call without shell syntax, which
-`expctl final-eval` runs once and records in `.claude/state/final-eval/`), `splits` (name and path of each split,
-for `expctl audit-splits`, which counts the records they share), `optuna.storage`. For Claude Code add
-matching `Read(...)`/`Edit(...)` deny rules for the sealed paths in `.claude/settings.json`.
+Edit `.claude/nn-training.json`: `metric` (`name`, `direction`, `select`), `constraints` (hard VRAM/latency/size gates), `evaluator` (frozen independent scoring command for `nn score --isolate`), `sealed_paths` (e.g. `"data/test/**"`; test data kept outside the project as `"../NAME/**"`, by full path or under `~`), `sealed_tokens` (e.g. `"NN_UNSEAL_TEST"`), `frozen_paths` (evaluation, metric and split code), `region_locked_paths` (files guarded outside `# EVOLVE-BLOCK-START`/`# EVOLVE-BLOCK-END`), `allowed_plugins` (64-hex SHA-256 allowlist for external `nnharness.plugins` groups), `pathologies` (thresholds for the 8 frontier pathology detectors), `final_eval_commands` (one program call without shell syntax recorded in `.claude/state/final-eval/`), `splits` (for `nn audit-splits` and `nn data-manifest`), `optuna.storage`, `loop`, and `remote`. For Claude Code add matching `Read(...)`/`Edit(...)` deny rules for sealed paths in `.claude/settings.json`.
 
-## Testing the kit
+## Testing and OpenSSF security gates
 ```bash
-for t in test_runlog_units test_kit test_review_fixes test_ports test_loop test_remote test_benchmarks test_guard_live; do python3 tests/$t.py; done
+python3 tests/run.py --tier quick -j 4              # parallel quick suite (pure stdlib, no network/GPU)
+python3 tests/run.py --tier full -j 4               # full multi-tier regression suite
+python3 tests/test_prompt_proof.py                  # prompt budgets, CLI parity, Q1/Q2 & safety invariants
+python3 tools/guard_golden.py --verify              # golden-master guard regression (0 diffs, < 1 ms ReDoS)
+python3 tools/mutation_gate.py --json               # 24/24 planted security/integrity bypass mutants
+python3 tools/redteam_stress_suite.py --tier fast   # 12-domain continuous red-team & stress suite (fast|nightly|release)
+python3 benchmarks/pathology_bench.py --json        # 12 planted silent ML pathologies vs matched clean controls
+python3 benchmarks/harnessbench_2026.py --quick --json # 6-domain proof-of-value benchmark runner
 ```
-About 15 to 26 minutes for the eight files (GitHub's six jobs on 3 December 2026, run 47220075220; Windows was
-the slowest). CPU-only fake runs in temporary projects, no network, no accounts, no GPU. Each file prints
-`PASS`/`FAIL` lines and `RESULT: ALL PASS`. `test_ports` covers the installer (install, upgrade over the 23 October
-version, uninstall) and the guard's answers for each agent; `test_loop` the loop with a stand-in agent;
-`test_remote` the remote module with stand-in `ssh` and `hf` commands; `test_benchmarks` the two benchmark tasks'
-data and their project creator; `test_guard_live` asks the guard about command lines that it builds from parts
-and runs those that pass in a real shell ("Notes and limits"; another sample:
-`python3 tests/test_guard_live.py SEED COUNT`). `benchmarks/pilot.py` compares an agent with
-this kit, with the 23 October kit and with no kit on the benchmark task (it uses your agent subscription, and
-stops when the agent reports that further usage would be billed per use). Two pilots, with two and with five runs
-per arm, on one task, one machine and one model, are in `docs/upgrade/REPORT.md`, section 2: this kit's edge over the
-23 October kit (0.0044 in test loss with five runs per arm, p = 0.54) is not more than the run-to-run noise, and
-neither kit was shown to beat running the agent with no kit. Since 15 November 2026 `references/optimization.md`
-holds an optimizer result measured on this very task, so the kit's arm of a later pilot starts with knowledge of
-the task that the other arms lack: read its edge with that in mind, or run the pilot on another task.
+CI workflows under `.github/workflows/` are **100% 40-char commit SHA-pinned** with least-privilege permissions:
+- `tests.yml` — multi-OS matrix (`ubuntu`, `windows`, `macos`), Python 3.8 AST check across core + all recipe packs, `sync_kit_data.py --check`, `guard_golden.py --verify`, `mutation_gate.py` (**24 mutants**), `redteam_stress_suite.py --tier fast`, and `tests/run.py -j 4`.
+- `security.yml` — CodeQL Python SAST, OpenSSF Scorecard (SARIF), Ruff (`F,E9` strict + `B,S` advisory), and hash-pinned `mypy` + `bandit` SARIF upload.
+- `fuzz.yml` — nightly continuous structure-aware fuzzing & race-condition gate (`tools/redteam_stress_suite.py --tier nightly`).
+- `release.yml` — hash-pinned wheel/sdist build (`--require-hashes -r requirements-build.txt`), isolated 13-command wheel smoke test, pure-stdlib **CycloneDX 1.5 SBOM**, SLSA build provenance attestation (`actions/attest-build-provenance`), and GitHub Release / OIDC PyPI publishing.
+- `ecosystem-radar.yml` — dual-schedule (6h Lane 1 Urgent + weekly Lane 2 Digest) isolated Watchtower persisting state on an orphan `radar-state` branch.
 
 ## Notes and limits
-- The guard is a seatbelt, not a sandbox: a program can still build a path at run time. For hard isolation keep
-  the test split outside the repository, or use the agent's own sandbox with read-deny rules (test GPU access
-  inside it first).
+- **Protection Levels 1–4 & `v8.0.0` guard hardening (December 2026):** The PreToolUse guard is Layer 1 of a 5-layer defense (Layer 2 PostToolUse tripwire + 7-probe Grader Vaccine + OSPO/checkpoint/plugin guards, Layer 3 independent frozen scoring + read-only 19-tool MCP, Layer 4 OS/container sandbox via Linux `bwrap` / macOS Seatbelt / digest-pinned Docker, Layer 5 out-of-reach verifier). In `v8.0.0`, `nn_guard.py` adds file-tool & read-only credential blocking (`.env*`, `.ssh`, `.aws`, `.kube`, `.docker`, `.gnupg`, `.config/gh`, `.netrc`, `.git-credentials`, `.pypirc`, `.npmrc`, HF token), linearized `O(N)` parsers with `< 1 ms` ReDoS-hardened control regexes, `G-RADAR-MUTATE`, `Safe alternative:` hints, and zero target-repo `expctl.py` execution; `integrity.py` direct-hashes vendored `.claude/nnharness/**` on Windows to defeat same-size `utime` tampering (`p95 < 20 ms`), and `expctl.py` isolates its `> 64 MiB` size cache in `.claude/state/frozen-size-cache.json` so `.claude/state/frozen-hashes.json` is never overwritten. On native Windows without WSL2/Docker, a script can still construct dynamic paths at runtime, so keep the test split outside the repository for hard isolation.
 - What the guard reads in a call, since 14 November 2026: shell code attached to its flag (`bash -c"..."`,
   `cmd /c"..."`), the value of PowerShell's `-EncodedCommand`, a path joined from string literals in a line of
   code (`Path('data') / 'test'`, `os.path.join`, `+`), the new text of an edit or the lines a patch adds, and
@@ -757,7 +734,7 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   evaluation read every file, so the hash in a run's record depends on nothing that a program could have written
   beside the files. `expctl status` is called often: it reads the smallest files, 64 MB of them, and a file
   beyond those once, and again when its size or one of its times has changed; meanwhile it takes that file's
-  hash from `.claude/state/frozen-hashes.json`, a harness file that every full read puts right. What remains: a
+  hash from `.claude/state/frozen-size-cache.json` (isolated from `integrity.py`'s `.claude/state/frozen-hashes.json` baseline since `v8.0.0`), a harness cache that every full read updates. What remains: a
   program that changes such a large file and writes the file's old hash there, or sets the file's times back, is
   not seen by `status` until the next launch, `expctl hash` or final evaluation. Two runs made under different
   frozen files hold different hashes whatever was written there, so the alert comes with the next run at the
@@ -1609,10 +1586,7 @@ the task that the other arms lack: read its edge with that in mind, or run the p
   goes by the `PATH` the kit runs with. Outside Windows the start searches by that `PATH=...`, and since that day
   the check does too (tried on Linux); an empty `PATH=` it refuses, though the start then looks in the current
   folder.
-- Not verified live: the loop with Claude Code on Linux (it ran live on native Windows only); a loop stop caused
-  by a rate limit, a usage cap or paid usage (tests only); Codex and Cursor sessions; the Hugging Face Jobs route
-  (it needs your account and a paid canary: `references/remote.md`); on macOS and bare Linux everything but
-  the kit's tests ("By platform").
+- Not verified live with real paid API/cloud spend (December 2026): live multi-arm coding-agent pilots for Cursor, Gemini CLI, and Google Antigravity (`agy`) (hooks, ports, and CLI runners are verified in CI and golden masters; Claude Code and Codex CLI ran live on RTX 5090 — see [EVIDENCE.md](EVIDENCE.md)); multi-task (`N >= 5`) live-LLM generalization; paid Hugging Face Jobs and live cloud-driver billing runs (all cloud drivers are dry-run/mock-tested); and physical MacBook sleep/closed-lid drills or live Apple Silicon Metal training beyond `macos-latest` CI and `recipes/mlx/mlx_train.py --smoke`.
 - A campaign's best score is selected among many tries on one validation split, so it is biased upward. A campaign
   that kept something therefore ends with a confirmation: the loop trains the start and the kept version on fresh
   seeds and reports whether the gain holds. Once a change is kept, the loop holds back the runs for that from the

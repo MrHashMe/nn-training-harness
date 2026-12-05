@@ -1,10 +1,10 @@
 {
   "counts": {
-    "canonical_stories": 3326,
+    "canonical_stories": 3316,
     "digest": 8,
-    "raw_items": 3442,
+    "raw_items": 3397,
     "suppressed": 2686,
-    "urgent": 632
+    "urgent": 622
   },
   "decisions_count": 0,
   "degraded_sources": [
@@ -38,5 +38,5 @@
   "negative_paper_ids_count": 0,
   "regret_count": 0,
   "schema": "nnharness.radar_state/v1",
-  "updated_at": "2026-12-05T09:48:56Z"
+  "updated_at": "2026-12-05T10:05:37Z"
 }

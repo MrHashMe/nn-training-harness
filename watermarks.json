@@ -168,7 +168,7 @@
   },
   "sources": {
     "anthropic_news": {
-      "consecutive_errors": 1,
+      "consecutive_errors": 2,
       "etag": null,
       "last_error": "HTTP 404",
       "last_ok_at": null,
@@ -178,18 +178,18 @@
       "consecutive_errors": 0,
       "etag": null,
       "last_error": null,
-      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_ok_at": "2026-12-05T10:05:37Z",
       "last_status": 200
     },
     "deepmind_blog": {
       "consecutive_errors": 0,
       "etag": null,
       "last_error": null,
-      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_ok_at": "2026-12-05T10:05:37Z",
       "last_status": 200
     },
     "deps_dev": {
-      "consecutive_errors": 1,
+      "consecutive_errors": 2,
       "etag": null,
       "last_error": "pkg:pypi/torch: HTTP 404; pkg:pypi/transformers: HTTP 404; pkg:pypi/trl: HTTP 404; pkg:pypi/peft: HTTP 404; pkg:pypi/datasets: HTTP 404; pkg:pypi/mlflow: HTTP 404; pkg:pypi/trackio: HTTP 404; pkg:pypi/safetensors: HTTP 404; pkg:pypi/inspect-ai: HTTP 404; pkg:pypi/lm-eval: HTTP 404; pkg:pypi/litellm: HTTP 404; pkg:pypi/vllm: HTTP 404; pkg:pypi/sglang: HTTP 404; pkg:pypi/xgboost: HTTP 404; pkg:pypi/lightgbm: HTTP 404; pkg:pypi/autogluon: HTTP 404; pkg:pypi/hydra-core: HTTP 404; pkg:pypi/sigstore: HTTP 404; pkg:pypi/fickling: HTTP 404; pkg:pypi/unsloth: HTTP 404",
       "last_ok_at": null,
@@ -199,11 +199,11 @@
       "consecutive_errors": 0,
       "etag": null,
       "last_error": null,
-      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_ok_at": "2026-12-05T10:05:37Z",
       "last_status": 200
     },
     "endoflife": {
-      "consecutive_errors": 1,
+      "consecutive_errors": 2,
       "etag": null,
       "last_error": "cuda: HTTP 404",
       "last_ok_at": null,
@@ -213,60 +213,60 @@
       "consecutive_errors": 0,
       "etag": null,
       "last_error": null,
-      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_ok_at": "2026-12-05T10:05:37Z",
       "last_status": 200
     },
     "hf_daily_papers": {
       "consecutive_errors": 0,
       "etag": null,
       "last_error": null,
-      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_ok_at": "2026-12-05T10:05:37Z",
       "last_status": 200
     },
     "huggingface_blog": {
       "consecutive_errors": 0,
       "etag": null,
       "last_error": null,
-      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_ok_at": "2026-12-05T10:05:37Z",
       "last_status": 200
     },
     "nvidia_tech_blog": {
       "consecutive_errors": 0,
       "etag": null,
       "last_error": null,
-      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_ok_at": "2026-12-05T10:05:37Z",
       "last_status": 200
     },
     "openai_news": {
       "consecutive_errors": 0,
       "etag": null,
       "last_error": null,
-      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_ok_at": "2026-12-05T10:05:37Z",
       "last_status": 200
     },
     "openalex": {
       "consecutive_errors": 0,
       "etag": null,
       "last_error": null,
-      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_ok_at": "2026-12-05T10:05:37Z",
       "last_status": 200
     },
     "osv": {
       "consecutive_errors": 0,
       "etag": null,
       "last_error": null,
-      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_ok_at": "2026-12-05T10:05:37Z",
       "last_status": 200
     },
     "pypi_simple": {
       "consecutive_errors": 0,
       "etag": null,
       "last_error": null,
-      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_ok_at": "2026-12-05T10:05:37Z",
       "last_status": 200
     },
     "pytorch_blog": {
-      "consecutive_errors": 1,
+      "consecutive_errors": 2,
       "etag": null,
       "last_error": "HTTP 404",
       "last_ok_at": null,
@@ -276,9 +276,9 @@
       "consecutive_errors": 0,
       "etag": null,
       "last_error": null,
-      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_ok_at": "2026-12-05T10:05:37Z",
       "last_status": 200
     }
   },
-  "updated_at": "2026-12-05T09:48:56Z"
+  "updated_at": "2026-12-05T10:05:37Z"
 }

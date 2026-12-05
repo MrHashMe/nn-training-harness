@@ -6601,7 +6601,7 @@
         "copyleft_block": false,
         "cur_sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -8291,7 +8291,7 @@
         "copyleft_block": false,
         "cur_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -11838,7 +11838,7 @@
         "copyleft_block": false,
         "cur_sha": "0382b0057770ca05e9c350a50aa3b1c1fea84da0bc81d723bf00b9aa841be58a",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "0382b0057770ca05e9c350a50aa3b1c1fea84da0bc81d723bf00b9aa841be58a",
         "reasons": [
           "source_available_warn:NOASSERTION"
         ],
@@ -13585,7 +13585,7 @@
         "src/nnharness/protection.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
         ".claude/skills/nn-training/scripts/runlog.py",
-        "src/nnharness/webui.py"
+        "src/nnharness/alerts.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -15897,8 +15897,8 @@
       "affected_modules": [
         ".claude/skills/nn-training/scripts/nnloop.py",
         ".claude/skills/nn-training/scripts/expctl.py",
-        "src/nnharness/search.py",
         ".claude/hooks/nn_guard.py",
+        "src/nnharness/search.py",
         ".claude/skills/nn-training/scripts/nnremote.py"
       ],
       "affected_ranges": [],
@@ -18583,9 +18583,9 @@
       "affected_modules": [
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/search.py",
+        "src/nnharness/score.py",
         ".claude/skills/nn-training/scripts/nnremote.py",
-        "src/nnharness/radar/sources.py",
-        "src/nnharness/score.py"
+        "src/nnharness/radar/sources.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -19588,7 +19588,7 @@
       "canonical_key": "pkg:litellm@1.114.0.dev1",
       "citations": 0,
       "commits": 0,
-      "cooldown_remaining_h": 40.64,
+      "cooldown_remaining_h": 40.36,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
@@ -21628,7 +21628,7 @@
         "copyleft_block": false,
         "cur_sha": "9c82e554a54dfcf2550b452801475a36f9cb909ede00b03e492089e4836a7462",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "9c82e554a54dfcf2550b452801475a36f9cb909ede00b03e492089e4836a7462",
         "reasons": [
           "source_available_warn:NOASSERTION"
         ],
@@ -25924,7 +25924,7 @@
       "tag": "",
       "title": "TMin: Efficiently Post-Training Terminal Agents Enables Studying Reward Hacking with Academic Compute",
       "track": "track5_citation_seeds",
-      "upvotes": 7,
+      "upvotes": 8,
       "url": "https://huggingface.co/papers/2612.04874",
       "version": "",
       "yank_reason": "",
@@ -28568,9 +28568,9 @@
       "affected_modules": [
         "src/nnharness/search.py",
         ".claude/skills/nn-training/scripts/expctl.py",
-        ".claude/skills/nn-training/scripts/nnremote.py",
         "recipes/pretrain",
-        "recipes/pretrain/smoke_pretrain.py"
+        "recipes/pretrain/smoke_pretrain.py",
+        "src/nnharness/scaling.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -31767,7 +31767,7 @@
         "copyleft_block": false,
         "cur_sha": "8c8d17398ecce3dd3fcb1bb77b5d268a427f8250f364ac655c9b38df5b693f6b",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "8c8d17398ecce3dd3fcb1bb77b5d268a427f8250f364ac655c9b38df5b693f6b",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -40813,8 +40813,8 @@
         "src/nnharness/search.py",
         "src/nnharness/leak_audit.py",
         ".claude/skills/nn-training/scripts/expctl.py",
-        ".claude/skills/nn-training/scripts/nnremote.py",
-        ".claude/skills/nn-training/scripts/nnloop.py"
+        ".claude/skills/nn-training/scripts/nnloop.py",
+        ".claude/skills/nn-training/scripts/nnremote.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -46738,8 +46738,8 @@
     "story-2e4ea4a368de": {
       "affected_modules": [
         ".claude/skills/nn-training/scripts/expctl.py",
-        ".claude/skills/nn-training/scripts/nnremote.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
+        ".claude/skills/nn-training/scripts/nnremote.py",
         "src/nnharness/integrity.py",
         ".claude/hooks/nn_guard.py"
       ],
@@ -54008,7 +54008,7 @@
         "copyleft_block": false,
         "cur_sha": "142b957651baf401646dd7f3d855cb7c4f6f0921d645faa27e7cb540bc33cf4c",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "142b957651baf401646dd7f3d855cb7c4f6f0921d645faa27e7cb540bc33cf4c",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -55134,7 +55134,7 @@
       "arxiv_id": "",
       "canonical_key": "repo:autogluon/autogluon@1.6.3",
       "citations": 0,
-      "commits": 24199,
+      "commits": 24200,
       "cve_ids": [],
       "doi": "",
       "echo_count": 5,
@@ -55158,7 +55158,7 @@
         "copyleft_block": false,
         "cur_sha": "1495e1e757ef4d0925a2350563cf5754bb23c51701a8ec4fb3c5cdcbedae6747",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "1495e1e757ef4d0925a2350563cf5754bb23c51701a8ec4fb3c5cdcbedae6747",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -55191,7 +55191,7 @@
         "pypi_simple"
       ],
       "spdx": "Apache-2.0",
-      "stars": 39426,
+      "stars": 39427,
       "story_id": "story-38abe3f378d1",
       "summary": "# SGLang v1.0.0\r\n\r\nSGLang 1.0 consolidates the capabilities developed through the 0.5 series and begins the 1.x line with clearer rules for compatibility and upgrades.\r\n\r\n**What changes when you upgrade**\r\n\r\n* **Unsupported settings are rejected.** Settings that SGLang adjusted or ignored with a warning in 0.5 now fail at startup or with a 4xx, for the cases fixed in this release.\r\n* **A cleaner interface.** The options deprecated in 0.5 are removed, and admin routes need their own key.\r\n* **Invalid requests get a 4xx.** In the cases fixed in this release, they are rejected at the entry point instead of failing later or crashing.\r\n\r\n**What's new**\r\n\r\n* **One router, and a Rust serving stack.** sgl-router 0.1.0 replaces sgl-model-gateway; the experimental Rust frontend server covers nearly all of the HTTP API.\r\n* **Faster serving.** Up to 59% more throughput per GPU for DeepSeek-V4.1-Flash PD on GB300, and up to 49% faster first tokens with long shared prefixes.\r\n* **More models and platforms.** 12 new models including Kimi-K3.1-Pro and ERNIE-5.5-Flash, Cambricon MLU support, broader T-Head SAIL PPU support, and DeepSeek-V4-Flash on one 16 GB consumer GPU (with 62 GB of RAM) through Paged Experts.\r\n\r\nUpgrading from 0.5 may require changes to launch commands; see Upgrading from 0.5 below.\r\n\r\n# What's in 1.0\r\n\r\n1835 PRs from 418 contributors.\r\n\r\n## What changes when you upgrade\r\n\r\n* **Unsupported settings are rejected.** In the cases fixed in this release, a setting SGLang cannot honor now stops the server, or fails the request, with an error that names the setting, where 0.5 adjusted or ignored it (#50546, #50299, #49756).\r\n* **A cleaner interface.** Flags, choice values and environment variables deprecated during 0.5 are removed, and using one stops startup with an error",
       "tag": "v1.0.0",
@@ -61749,8 +61749,8 @@
     },
     "story-3f4bbd42218e": {
       "affected_modules": [
-        "recipes/cluster",
         "recipes/rlvr",
+        "recipes/cluster",
         "src/nnharness/search.py",
         "recipes/tabular-ts",
         ".claude/skills/nn-training/scripts/expctl.py"
@@ -62364,8 +62364,8 @@
     "story-3fb177e268bc": {
       "affected_modules": [
         ".claude/hooks/nn_guard.py",
-        ".claude/skills/nn-training/scripts/expctl.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
+        ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/search.py",
         "src/nnharness/evolve_blocks.py"
       ],
@@ -63668,8 +63668,8 @@
     },
     "story-40f15eb02a41": {
       "affected_modules": [
-        "src/nnharness/audit_stack.py",
         "src/nnharness/_scrub.py",
+        "src/nnharness/audit_stack.py",
         "src/nnharness/radar/sources.py",
         "src/nnharness/search.py",
         "src/nnharness/signing.py"
@@ -65132,9 +65132,9 @@
       "affected_modules": [
         "src/nnharness/lifecycle.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
+        ".claude/skills/nn-training/scripts/nnremote.py",
         "src/nnharness/alerts.py",
-        "src/nnharness/telemetry.py",
-        ".claude/skills/nn-training/scripts/nnremote.py"
+        "src/nnharness/telemetry.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -66753,8 +66753,8 @@
         "src/nnharness/search.py",
         "recipes/autokernel",
         ".claude/hooks/nn_guard.py",
-        ".claude/skills/nn-training/scripts/expctl.py",
-        "src/nnharness/_common.py"
+        "src/nnharness/_common.py",
+        ".claude/skills/nn-training/scripts/expctl.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -74111,7 +74111,7 @@
         "copyleft_block": false,
         "cur_sha": "e4fc8a66ee0d461aa3a115980f1e081dcb6d153618fa5415ed79912ecef6efbd",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "e4fc8a66ee0d461aa3a115980f1e081dcb6d153618fa5415ed79912ecef6efbd",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -74614,8 +74614,8 @@
     },
     "story-4be20e69b547": {
       "affected_modules": [
-        "src/nnharness/search.py",
         ".claude/skills/nn-training/scripts/expctl.py",
+        "src/nnharness/search.py",
         "src/nnharness/leak_audit.py",
         "recipes/cluster",
         "src/nnharness/telemetry.py"
@@ -79714,8 +79714,8 @@
       "affected_modules": [
         "src/nnharness/search.py",
         ".claude/hooks/nn_guard.py",
-        "src/nnharness/telemetry.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/telemetry.py",
         ".claude/skills/nn-training/scripts/expctl.py"
       ],
       "affected_ranges": [],
@@ -81719,7 +81719,7 @@
       "canonical_key": "repo:berriai/litellm@1.112.2",
       "citations": 0,
       "commits": 0,
-      "cooldown_remaining_h": 60.62,
+      "cooldown_remaining_h": 60.35,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
@@ -89631,8 +89631,8 @@
     },
     "story-5a75a14cdaba": {
       "affected_modules": [
-        "src/nnharness/alerts.py",
         ".claude/skills/nn-training/scripts/nnremote.py",
+        "src/nnharness/alerts.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         ".claude/hooks/nn_guard.py",
         "src/nnharness/search.py"
@@ -89710,8 +89710,8 @@
       "affected_modules": [
         ".claude/skills/nn-training/scripts/nnloop.py",
         "recipes/mlx",
-        "src/nnharness/telemetry.py",
         "src/nnharness/search.py",
+        "src/nnharness/telemetry.py",
         "src/nnharness/determinism.py"
       ],
       "affected_ranges": [],
@@ -90263,7 +90263,7 @@
       "canonical_key": "repo:huggingface/transformers@5.26.0",
       "citations": 0,
       "commits": 25227,
-      "cooldown_remaining_h": 40.33,
+      "cooldown_remaining_h": 40.05,
       "cve_ids": [],
       "doi": "",
       "echo_count": 3,
@@ -90287,7 +90287,7 @@
         "copyleft_block": false,
         "cur_sha": "77fd4710def9ec3c0f6225800e0235f15a425abd4a8b03559127fcd782612049",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "77fd4710def9ec3c0f6225800e0235f15a425abd4a8b03559127fcd782612049",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -92084,7 +92084,7 @@
         "copyleft_block": false,
         "cur_sha": "172b81b0daf760b5c73d141f588a42002e1bad47927587a5af4d55f8592883c5",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "172b81b0daf760b5c73d141f588a42002e1bad47927587a5af4d55f8592883c5",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -94979,8 +94979,8 @@
     },
     "story-5ed6a0d8cd7d": {
       "affected_modules": [
-        ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/expctl.py",
+        ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
         "src/nnharness/search.py",
         "src/nnharness/cli.py"
@@ -95105,7 +95105,7 @@
       "provenance_urls": [
         "https://www.semanticscholar.org/paper/ae941bf922a0775758d621a666c0b859433bcc0c"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "recommended_action": "watch",
       "repo": "meettyj/LLMs-Design-Choices",
@@ -96094,7 +96094,7 @@
         "copyleft_block": false,
         "cur_sha": "ca70f15d841f7e76c8bbd284d25300cd4ae2ef1035e7e5252b13b73449464305",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "ca70f15d841f7e76c8bbd284d25300cd4ae2ef1035e7e5252b13b73449464305",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -96332,7 +96332,7 @@
         "copyleft_block": false,
         "cur_sha": "b96f9cead5f4ea4c0a217bd9d879427443a353598fb72694f2d8c4428b53a6af",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "b96f9cead5f4ea4c0a217bd9d879427443a353598fb72694f2d8c4428b53a6af",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -96376,9 +96376,9 @@
       "affected_modules": [
         "src/nnharness/finalize.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
+        ".claude/skills/nn-training/scripts/nnremote.py",
         "src/nnharness/alerts.py",
-        "src/nnharness/telemetry.py",
-        ".claude/skills/nn-training/scripts/nnremote.py"
+        "src/nnharness/telemetry.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -98273,7 +98273,7 @@
       "provenance_urls": [
         "https://www.semanticscholar.org/paper/f78a54d0cfc3db083570e935bcba67d66a75cb78"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -100917,8 +100917,8 @@
         "src/nnharness/search.py",
         "src/nnharness/signing.py",
         "recipes/cluster",
-        ".claude/hooks/nn_guard.py",
-        ".claude/skills/nn-training/scripts/expctl.py"
+        ".claude/skills/nn-training/scripts/expctl.py",
+        ".claude/hooks/nn_guard.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -102351,7 +102351,7 @@
         "copyleft_block": false,
         "cur_sha": "7610ed3916f6674e34b78417894abd57ff538b3cfdda3085e3643d82acbaf31f",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "7610ed3916f6674e34b78417894abd57ff538b3cfdda3085e3643d82acbaf31f",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -102550,8 +102550,8 @@
         ".claude/skills/nn-training/scripts/expctl.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
         "src/nnharness/search.py",
-        ".claude/skills/nn-training/scripts/nnremote.py",
-        ".claude/hooks/nn_guard.py"
+        ".claude/hooks/nn_guard.py",
+        ".claude/skills/nn-training/scripts/nnremote.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -102867,12 +102867,12 @@
       "canonical_key": "repo:ukgovernmentbeis/inspect_ai@0.3.295",
       "citations": 0,
       "commits": 8656,
-      "cooldown_remaining_h": 55.56,
+      "cooldown_remaining_h": 55.28,
       "cve_ids": [],
       "doi": "",
       "echo_count": 3,
       "fixed_in": "",
-      "forks": 1023,
+      "forks": 1022,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -102891,7 +102891,7 @@
         "copyleft_block": false,
         "cur_sha": "c593c2afc81388521eaeb03f0d1a4b01bc3e5147ed9cb16c1f129e5be353b6af",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "c593c2afc81388521eaeb03f0d1a4b01bc3e5147ed9cb16c1f129e5be353b6af",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -108735,7 +108735,7 @@
       "canonical_key": "repo:verl-project/verl@0.10.0",
       "citations": 0,
       "commits": 3322,
-      "cooldown_remaining_h": 19.87,
+      "cooldown_remaining_h": 19.59,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
@@ -108759,7 +108759,7 @@
         "copyleft_block": false,
         "cur_sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -109406,9 +109406,9 @@
     },
     "story-6ea032fd154b": {
       "affected_modules": [
-        ".claude/skills/nn-training/scripts/expctl.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
         "src/nnharness/webui.py",
+        ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/search.py",
         "src/nnharness/alerts.py"
       ],
@@ -114417,7 +114417,7 @@
         "src/nnharness/radar/triage.py",
         ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/expctl.py",
-        ".claude/skills/nn-training/scripts/nnremote.py"
+        "src/nnharness/evolve_blocks.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -123209,7 +123209,7 @@
       "provenance_urls": [
         "https://www.semanticscholar.org/paper/17806f5bbc8881f1f936c70209e49aaf5268b3d7"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -136256,12 +136256,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:pytorch/pytorch@2.15.0",
       "citations": 0,
-      "commits": 115495,
+      "commits": 115499,
       "cve_ids": [],
       "doi": "",
       "echo_count": 3,
       "fixed_in": "",
-      "forks": 30696,
+      "forks": 30697,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -136280,7 +136280,7 @@
         "copyleft_block": false,
         "cur_sha": "bd018feef8825e88181c84eb7e3aa4eafb8f08a20d9fd6ef948569610c4a3e43",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "bd018feef8825e88181c84eb7e3aa4eafb8f08a20d9fd6ef948569610c4a3e43",
         "reasons": [
           "source_available_warn:NOASSERTION"
         ],
@@ -139302,7 +139302,7 @@
       "provenance_urls": [
         "https://www.semanticscholar.org/paper/41eaabefe85a588db6df577229a0a50728c0ebf8"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -140410,8 +140410,8 @@
         ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/signing.py",
-        "recipes/cloud-drivers",
-        "src/nnharness/protection.py"
+        ".claude/skills/nn-training/scripts/nnremote.py",
+        "src/nnharness/callbacks.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -160380,7 +160380,7 @@
       "provenance_urls": [
         "https://www.semanticscholar.org/paper/0aa297dcced50c4cca46d59563f625b8e966b3a1"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -161035,7 +161035,7 @@
       "canonical_key": "repo:unslothai/unsloth@2026.12.3",
       "citations": 0,
       "commits": 0,
-      "cooldown_remaining_h": 44.69,
+      "cooldown_remaining_h": 44.41,
       "cve_ids": [],
       "doi": "",
       "echo_count": 2,
@@ -161708,7 +161708,7 @@
         "github_graphql"
       ],
       "spdx": "",
-      "stars": 101274,
+      "stars": 101276,
       "story_id": "story-a26a8e99cbd8",
       "summary": "Repository karpathy/autoresearch snapshot (license=unknown, archived=False)",
       "suppression_reason": "below_score_floor",
@@ -162471,7 +162471,7 @@
       "provenance_urls": [
         "https://www.semanticscholar.org/paper/192962db90cdc620da1aca5d8a531bb51bfb12d0"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -162729,8 +162729,8 @@
         "src/nnharness/cli.py",
         ".claude/hooks/nn_guard.py",
         "src/nnharness/radar/triage.py",
-        ".claude/skills/nn-training/scripts/expctl.py",
-        "recipes/flora-floodgates"
+        "recipes/flora-floodgates",
+        ".claude/skills/nn-training/scripts/expctl.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -162772,7 +162772,7 @@
         "src/nnharness/cli.py",
         ".claude/hooks/nn_guard.py",
         "src/nnharness/radar/triage.py",
-        ".claude/skills/nn-training/scripts/expctl.py"
+        "recipes/flora-floodgates"
       ],
       "org": "openai",
       "osv_id": "",
@@ -163150,7 +163150,7 @@
         "copyleft_block": false,
         "cur_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -163771,7 +163771,7 @@
         "https://www.semanticscholar.org/paper/7a33445cf767dfecc02c47f89ed97f23dc3fa54e",
         "https://www.semanticscholar.org/paper/bad83ab0c67806eb776b8e51044d9bc251870bfc"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -166016,8 +166016,8 @@
         "recipes/gepa",
         "src/nnharness/telemetry.py",
         ".claude/skills/nn-training/scripts/nnremote.py",
-        "src/nnharness/cache_pacing.py",
-        "src/nnharness/search.py"
+        "src/nnharness/search.py",
+        "src/nnharness/cache_pacing.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -167350,7 +167350,7 @@
         "copyleft_block": false,
         "cur_sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -167938,7 +167938,7 @@
       "arxiv_id": "",
       "canonical_key": "repo:mlflow/mlflow@3.18.0",
       "citations": 0,
-      "commits": 14887,
+      "commits": 14888,
       "cve_ids": [],
       "doi": "",
       "echo_count": 3,
@@ -168656,7 +168656,7 @@
         "copyleft_block": false,
         "cur_sha": "8c9ccb96c065e706135b6cbad279b721da6156e51f3a5f27c6b3329af9416d73",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "8c9ccb96c065e706135b6cbad279b721da6156e51f3a5f27c6b3329af9416d73",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -171243,8 +171243,8 @@
     "story-abc16455a415": {
       "affected_modules": [
         ".claude/hooks/nn_guard.py",
-        ".claude/skills/nn-training/scripts/nnremote.py",
         "src/nnharness/telemetry.py",
+        ".claude/skills/nn-training/scripts/nnremote.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/search.py"
       ],
@@ -171739,7 +171739,7 @@
         "copyleft_block": false,
         "cur_sha": "92640fb97222fd0a698ff28ce0c3782c172623f8d6c609b557636a80f28fb946",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "92640fb97222fd0a698ff28ce0c3782c172623f8d6c609b557636a80f28fb946",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -177408,11 +177408,11 @@
     },
     "story-b14c6eb53523": {
       "affected_modules": [
-        "src/nnharness/alerts.py",
         ".claude/skills/nn-training/scripts/expctl.py",
+        "src/nnharness/alerts.py",
         "src/nnharness/search.py",
-        "src/nnharness/telemetry.py",
-        ".claude/hooks/nn_guard.py"
+        ".claude/hooks/nn_guard.py",
+        "src/nnharness/telemetry.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -178640,8 +178640,8 @@
       "affected_modules": [
         "recipes/cloud-drivers",
         "recipes/cloud-drivers/runpod_driver.py",
-        "src/nnharness/leak_audit.py",
         ".claude/skills/nn-training/scripts/nnremote.py",
+        "src/nnharness/leak_audit.py",
         "src/nnharness/cli.py"
       ],
       "affected_ranges": [],
@@ -183816,7 +183816,7 @@
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/_scrub.py",
         "src/nnharness/ckpt_guard.py",
-        "src/nnharness/compliance.py"
+        ".claude/skills/nn-training/scripts/nnloop.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -194349,8 +194349,8 @@
     "story-c20d91a55711": {
       "affected_modules": [
         "src/nnharness/lifecycle.py",
-        ".claude/skills/nn-training/scripts/nnremote.py",
         "src/nnharness/telemetry.py",
+        ".claude/skills/nn-training/scripts/nnremote.py",
         "src/nnharness/callbacks.py",
         "src/nnharness/cards.py"
       ],
@@ -194583,7 +194583,7 @@
         "src/nnharness/cli.py",
         ".claude/hooks/nn_guard.py",
         "src/nnharness/search.py",
-        ".claude/skills/nn-training/scripts/nnloop.py"
+        "recipes/pretrain"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -196962,8 +196962,8 @@
       "affected_modules": [
         ".claude/skills/nn-training/scripts/nnremote.py",
         ".claude/skills/nn-training/scripts/expctl.py",
-        ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/runlog.py",
+        ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/nnloop.py"
       ],
       "affected_ranges": [],
@@ -198135,7 +198135,7 @@
         "copyleft_block": false,
         "cur_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -208322,7 +208322,7 @@
       "canonical_key": "repo:openhands/openhands@1.49.0",
       "citations": 0,
       "commits": 9338,
-      "cooldown_remaining_h": 64.46,
+      "cooldown_remaining_h": 64.18,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
@@ -208346,7 +208346,7 @@
         "copyleft_block": false,
         "cur_sha": "e1d1fa9f3a8d7bef24449d488fcd8f00f8f272cac297bb9bed161eb6175b876a",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "e1d1fa9f3a8d7bef24449d488fcd8f00f8f272cac297bb9bed161eb6175b876a",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -208371,7 +208371,7 @@
         "github_graphql"
       ],
       "spdx": "MIT",
-      "stars": 94919,
+      "stars": 94921,
       "story_id": "story-ce7d2a197c9d",
       "summary": "## 1.49.0 (2026-12-03)\n\n \n\n## What's Changed\n### Features\n* feat(automations): select multiple events with searchable provider labels by @ak684 in https://github.com/OpenHands/OpenHands/pull/19462\n### Bug Fixes\n* fix(settings): stop combobox chevron from covering clear button by @alaettin10 in https://github.com/OpenHands/OpenHands/pull/20133\n### Documentation\n* docs(verify-openhands): map maintenance 2026-12-02 by @enyst in https://github.com/OpenHands/OpenHands/pull/20226\n### Maintenance\n* refactor: name Home launcher viewport spacing by @smolpaws in https://github.com/OpenHands/OpenHands/pull/20092\n* refactor: name settings list viewport height by @smolpaws in https://github.com/OpenHands/OpenHands/pull/20093\n* refactor: name image lightbox viewport bounds by @smolpaws in https://github.com/OpenHands/OpenHands/pull/20234\n* refactor: name MCP logo image inset by @smolpaws in https://github.com/OpenHands/OpenHands/pull/20235\n### Other Changes\n* chore(deps-dev): bump @types/react from 19.3.2 to 19.3.3 in the react group by @dependabot[bot] in https://github.com/OpenHands/OpenHands/pull/20252\n* chore(deps): bump the i18next group with 2 updates by @dependabot[bot] in https://github.com/OpenHands/OpenHands/pull/20251\n* chore(deps-dev): bump the testing group with 3 updates by @dependabot[bot] in https://github.com/OpenHands/OpenHands/pull/20253\n* chore(deps): bump lucide-react from 1.79.0 to 1.80.0 by @dependabot[bot] in https://github.com/OpenHands/OpenHands/pull/20255\n* chore(deps-dev): bump electron from 45.4.1 to 45.5.0 by @dependabot[bot] in https://github.com/OpenHands/OpenHands/pull/20257\n* chore(deps): bump posthog-js from 1.454.4 to 1.455.2 by @dependabot[bot] in https://github.com/",
       "suppression_reason": "cooldown_72h",
@@ -208388,8 +208388,8 @@
       "affected_modules": [
         "src/nnharness/search.py",
         "src/nnharness/radar/sources.py",
-        ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/expctl.py",
+        ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/nnremote.py"
       ],
       "affected_ranges": [],
@@ -209462,8 +209462,8 @@
     },
     "story-cf6cba23565f": {
       "affected_modules": [
-        ".claude/skills/nn-training/scripts/expctl.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
+        ".claude/skills/nn-training/scripts/expctl.py",
         ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/runlog.py",
         ".claude/skills/nn-training/scripts/nnremote.py"
@@ -215883,7 +215883,7 @@
       "provenance_urls": [
         "https://www.semanticscholar.org/paper/b3e694639296f9368a28bb97105796ab8ec12902"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -215911,9 +215911,9 @@
       "affected_modules": [
         "recipes/cloud-drivers",
         "recipes/cloud-drivers/runpod_driver.py",
+        "src/nnharness/lifecycle.py",
         ".claude/skills/nn-training/scripts/nnremote.py",
-        "src/nnharness/callbacks.py",
-        "src/nnharness/lifecycle.py"
+        "src/nnharness/callbacks.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -215954,8 +215954,8 @@
       "matching_local_modules": [
         "recipes/cloud-drivers",
         "recipes/cloud-drivers/runpod_driver.py",
-        ".claude/skills/nn-training/scripts/nnremote.py",
-        "src/nnharness/callbacks.py"
+        "src/nnharness/lifecycle.py",
+        ".claude/skills/nn-training/scripts/nnremote.py"
       ],
       "org": "huggingface",
       "osv_id": "",
@@ -218568,7 +218568,7 @@
         "copyleft_block": false,
         "cur_sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -232456,8 +232456,8 @@
       "arxiv_id": "",
       "canonical_key": "repo:unslothai/unsloth@0.1.929-beta",
       "citations": 0,
-      "commits": 17471,
-      "cooldown_remaining_h": 44.69,
+      "commits": 17473,
+      "cooldown_remaining_h": 44.42,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
@@ -232481,7 +232481,7 @@
         "copyleft_block": false,
         "cur_sha": "40e0b458a68b557560def38b106a1a0da1aac57685536dcb882f1c78c647e4d3",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "40e0b458a68b557560def38b106a1a0da1aac57685536dcb882f1c78c647e4d3",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -232506,7 +232506,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 80933,
+      "stars": 80938,
       "story_id": "story-e86f4eaac0f4",
       "summary": "Qwen4 35B-A3B is here! [Qwen4 35B-A3B](https://unsloth.ai/docs/models/qwen4) is a new 35B MoE model (3B active) with vision and 1M context. Run locally in Unsloth via our Dynamic GGUFs, starting at ~9.3 GB of RAM / VRAM.\r\n\r\nAlso, train LoRA directly on GGUFs, two more inference engines, and image and video search in knowledge bases.\r\n\r\n## Highlights\r\n\r\n- **Run Qwen4-35B-A3B**: with vision + 1M context. Unsloth automatically setups engram for optimal performance. [Guide](https://unsloth.ai/docs/models/qwen4)\r\n- **Qwen4 Fixes** MLX vision support + Mac fixes, Windows fixes, training fixes, preserve thinking by default\r\n- **New engines**: ExLlamaV3 for EXL3 models and Strata for GGUFs\r\n- **Top Qwen4 GGUF performance**: `UD-Q4_K_XL` scores 95.0% top-1% in our quant evaluation. MTP is enabled.\r\n- **Train on GGUFs**: Train a LoRA on a downloaded GGUF, then chat with the adapter\r\n\r\n## Qwen4-35B-A3B\r\n\r\n- Run Qwen4-35B-A3B, a 35B MoE model with 3B active parameters, vision and 1M tokens of context, in Unsloth Desktop on Windows, macOS and Linux or with the latest llama.cpp. [Guide](https://unsloth.ai/docs/models/qwen4) | [GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)\r\n- The smallest quant needs about 9.3 GB of RAM and VRAM, and 4-bit about 24.1 GB. Unsloth keeps the engram in RAM when there is room and moves it to SSD when memory is tight.\r\n- Quants range from `UD-IQ1_S`, a 20.8 GB download, to `UD-Q8_K_XL` at 60.6 GB. Our 4-bit GGUF scores 95.0% on our accuracy tests vs 95.3% for BF16.\r\n- The 4-bit `UD-Q4_K_XL`, a 35.6 GB download, ran on one 32 GB RTX 5090 with vision and the MTP head, which works with any quant and enables speculative decoding.\r\n- Image input, tool calling and thinking on or off all worked in our llama.cpp tests. Set reasoning effort to xhigh, hig",
       "suppression_reason": "cooldown_72h",
@@ -234648,7 +234648,7 @@
         "copyleft_block": false,
         "cur_sha": "bea1b4266f1499fa4bbb16d6e7577e6b5b53d1ef010835a9d460876022cc8722",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "bea1b4266f1499fa4bbb16d6e7577e6b5b53d1ef010835a9d460876022cc8722",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -242866,7 +242866,7 @@
         "src/nnharness/radar/triage.py",
         "src/nnharness/scaling.py",
         "src/nnharness/finalize.py",
-        "src/nnharness/radar/engine.py",
+        "src/nnharness/search.py",
         ".claude/skills/nn-training/scripts/expctl.py"
       ],
       "affected_ranges": [],
@@ -245445,7 +245445,7 @@
         "copyleft_block": false,
         "cur_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -248004,7 +248004,7 @@
       "canonical_key": "repo:harbor-framework/harbor@0.28.0",
       "citations": 0,
       "commits": 2125,
-      "cooldown_remaining_h": 39.43,
+      "cooldown_remaining_h": 39.15,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
@@ -248028,7 +248028,7 @@
         "copyleft_block": false,
         "cur_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -250071,8 +250071,8 @@
         ".claude/skills/nn-training/scripts/expctl.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
         "src/nnharness/cli.py",
-        ".claude/hooks/nn_guard.py",
-        "src/nnharness/compliance.py"
+        "src/nnharness/compliance.py",
+        "src/nnharness/leak_audit.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -250272,7 +250272,7 @@
       "provenance_urls": [
         "https://www.semanticscholar.org/paper/058c14d6d283629fd2858392d0e5d30eac89ec45"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -251007,7 +251007,7 @@
       "canonical_key": "pkg:autogluon@1.6.4b20261205",
       "citations": 0,
       "commits": 0,
-      "cooldown_remaining_h": 71.3,
+      "cooldown_remaining_h": 71.02,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
@@ -255274,7 +255274,7 @@
         "copyleft_block": false,
         "cur_sha": "1bf614b1fdc40fbd344aa58d00d17d5fd0d252ea333a05be018a38959c8b2998",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "1bf614b1fdc40fbd344aa58d00d17d5fd0d252ea333a05be018a38959c8b2998",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -256568,7 +256568,7 @@
       "canonical_key": "repo:huggingface/transformers@5.26.0",
       "citations": 0,
       "commits": 25227,
-      "cooldown_remaining_h": 40.33,
+      "cooldown_remaining_h": 40.05,
       "cve_ids": [],
       "doi": "",
       "echo_count": 3,
@@ -256592,7 +256592,7 @@
         "copyleft_block": false,
         "cur_sha": "77fd4710def9ec3c0f6225800e0235f15a425abd4a8b03559127fcd782612049",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "77fd4710def9ec3c0f6225800e0235f15a425abd4a8b03559127fcd782612049",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -256648,12 +256648,12 @@
       "canonical_key": "repo:ukgovernmentbeis/inspect_ai@0.3.295",
       "citations": 0,
       "commits": 8656,
-      "cooldown_remaining_h": 55.56,
+      "cooldown_remaining_h": 55.28,
       "cve_ids": [],
       "doi": "",
       "echo_count": 3,
       "fixed_in": "",
-      "forks": 1023,
+      "forks": 1022,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -256672,7 +256672,7 @@
         "copyleft_block": false,
         "cur_sha": "c593c2afc81388521eaeb03f0d1a4b01bc3e5147ed9cb16c1f129e5be353b6af",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "c593c2afc81388521eaeb03f0d1a4b01bc3e5147ed9cb16c1f129e5be353b6af",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -256728,7 +256728,7 @@
       "canonical_key": "pkg:litellm@1.114.0.dev1",
       "citations": 0,
       "commits": 0,
-      "cooldown_remaining_h": 40.64,
+      "cooldown_remaining_h": 40.36,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
@@ -256804,7 +256804,7 @@
       "canonical_key": "pkg:autogluon@1.6.4b20261205",
       "citations": 0,
       "commits": 0,
-      "cooldown_remaining_h": 71.3,
+      "cooldown_remaining_h": 71.02,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
@@ -256880,7 +256880,7 @@
       "canonical_key": "repo:unslothai/unsloth@2026.12.3",
       "citations": 0,
       "commits": 0,
-      "cooldown_remaining_h": 44.69,
+      "cooldown_remaining_h": 44.41,
       "cve_ids": [],
       "doi": "",
       "echo_count": 2,
@@ -256958,7 +256958,7 @@
       "canonical_key": "repo:openhands/openhands@1.49.0",
       "citations": 0,
       "commits": 9338,
-      "cooldown_remaining_h": 64.46,
+      "cooldown_remaining_h": 64.18,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
@@ -256982,7 +256982,7 @@
         "copyleft_block": false,
         "cur_sha": "e1d1fa9f3a8d7bef24449d488fcd8f00f8f272cac297bb9bed161eb6175b876a",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "e1d1fa9f3a8d7bef24449d488fcd8f00f8f272cac297bb9bed161eb6175b876a",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -257007,7 +257007,7 @@
         "github_graphql"
       ],
       "spdx": "MIT",
-      "stars": 94919,
+      "stars": 94921,
       "story_id": "story-ce7d2a197c9d",
       "summary": "## 1.49.0 (2026-12-03)\n\n \n\n## What's Changed\n### Features\n* feat(automations): select multiple events with searchable provider labels by @ak684 in https://github.com/OpenHands/OpenHands/pull/19462\n### Bug Fixes\n* fix(settings): stop combobox chevron from covering clear button by @alaettin10 in https://github.com/OpenHands/OpenHands/pull/20133\n### Documentation\n* docs(verify-openhands): map maintenance 2026-12-02 by @enyst in https://github.com/OpenHands/OpenHands/pull/20226\n### Maintenance\n* refactor: name Home launcher viewport spacing by @smolpaws in https://github.com/OpenHands/OpenHands/pull/20092\n* refactor: name settings list viewport height by @smolpaws in https://github.com/OpenHands/OpenHands/pull/20093\n* refactor: name image lightbox viewport bounds by @smolpaws in https://github.com/OpenHands/OpenHands/pull/20234\n* refactor: name MCP logo image inset by @smolpaws in https://github.com/OpenHands/OpenHands/pull/20235\n### Other Changes\n* chore(deps-dev): bump @types/react from 19.3.2 to 19.3.3 in the react group by @dependabot[bot] in https://github.com/OpenHands/OpenHands/pull/20252\n* chore(deps): bump the i18next group with 2 updates by @dependabot[bot] in https://github.com/OpenHands/OpenHands/pull/20251\n* chore(deps-dev): bump the testing group with 3 updates by @dependabot[bot] in https://github.com/OpenHands/OpenHands/pull/20253\n* chore(deps): bump lucide-react from 1.79.0 to 1.80.0 by @dependabot[bot] in https://github.com/OpenHands/OpenHands/pull/20255\n* chore(deps-dev): bump electron from 45.4.1 to 45.5.0 by @dependabot[bot] in https://github.com/OpenHands/OpenHands/pull/20257\n* chore(deps): bump posthog-js from 1.454.4 to 1.455.2 by @dependabot[bot] in https://github.com/",
       "suppression_reason": "cooldown_72h",
@@ -257034,7 +257034,7 @@
       "canonical_key": "repo:verl-project/verl@0.10.0",
       "citations": 0,
       "commits": 3322,
-      "cooldown_remaining_h": 19.87,
+      "cooldown_remaining_h": 19.59,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
@@ -257058,7 +257058,7 @@
         "copyleft_block": false,
         "cur_sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -257109,8 +257109,8 @@
       "arxiv_id": "",
       "canonical_key": "repo:unslothai/unsloth@0.1.929-beta",
       "citations": 0,
-      "commits": 17471,
-      "cooldown_remaining_h": 44.69,
+      "commits": 17473,
+      "cooldown_remaining_h": 44.42,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
@@ -257134,7 +257134,7 @@
         "copyleft_block": false,
         "cur_sha": "40e0b458a68b557560def38b106a1a0da1aac57685536dcb882f1c78c647e4d3",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "40e0b458a68b557560def38b106a1a0da1aac57685536dcb882f1c78c647e4d3",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -257159,7 +257159,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 80933,
+      "stars": 80938,
       "story_id": "story-e86f4eaac0f4",
       "summary": "Qwen4 35B-A3B is here! [Qwen4 35B-A3B](https://unsloth.ai/docs/models/qwen4) is a new 35B MoE model (3B active) with vision and 1M context. Run locally in Unsloth via our Dynamic GGUFs, starting at ~9.3 GB of RAM / VRAM.\r\n\r\nAlso, train LoRA directly on GGUFs, two more inference engines, and image and video search in knowledge bases.\r\n\r\n## Highlights\r\n\r\n- **Run Qwen4-35B-A3B**: with vision + 1M context. Unsloth automatically setups engram for optimal performance. [Guide](https://unsloth.ai/docs/models/qwen4)\r\n- **Qwen4 Fixes** MLX vision support + Mac fixes, Windows fixes, training fixes, preserve thinking by default\r\n- **New engines**: ExLlamaV3 for EXL3 models and Strata for GGUFs\r\n- **Top Qwen4 GGUF performance**: `UD-Q4_K_XL` scores 95.0% top-1% in our quant evaluation. MTP is enabled.\r\n- **Train on GGUFs**: Train a LoRA on a downloaded GGUF, then chat with the adapter\r\n\r\n## Qwen4-35B-A3B\r\n\r\n- Run Qwen4-35B-A3B, a 35B MoE model with 3B active parameters, vision and 1M tokens of context, in Unsloth Desktop on Windows, macOS and Linux or with the latest llama.cpp. [Guide](https://unsloth.ai/docs/models/qwen4) | [GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)\r\n- The smallest quant needs about 9.3 GB of RAM and VRAM, and 4-bit about 24.1 GB. Unsloth keeps the engram in RAM when there is room and moves it to SSD when memory is tight.\r\n- Quants range from `UD-IQ1_S`, a 20.8 GB download, to `UD-Q8_K_XL` at 60.6 GB. Our 4-bit GGUF scores 95.0% on our accuracy tests vs 95.3% for BF16.\r\n- The 4-bit `UD-Q4_K_XL`, a 35.6 GB download, ran on one 32 GB RTX 5090 with vision and the MTP head, which works with any quant and enables speculative decoding.\r\n- Image input, tool calling and thinking on or off all worked in our llama.cpp tests. Set reasoning effort to xhigh, hig",
       "suppression_reason": "cooldown_72h",
@@ -257186,7 +257186,7 @@
       "canonical_key": "repo:harbor-framework/harbor@0.28.0",
       "citations": 0,
       "commits": 2125,
-      "cooldown_remaining_h": 39.43,
+      "cooldown_remaining_h": 39.15,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
@@ -257210,7 +257210,7 @@
         "copyleft_block": false,
         "cur_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -257262,7 +257262,7 @@
       "canonical_key": "repo:berriai/litellm@1.112.2",
       "citations": 0,
       "commits": 0,
-      "cooldown_remaining_h": 60.62,
+      "cooldown_remaining_h": 60.35,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
@@ -260543,7 +260543,7 @@
       "provenance_urls": [
         "https://www.semanticscholar.org/paper/0aa297dcced50c4cca46d59563f625b8e966b3a1"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -260624,7 +260624,7 @@
       "provenance_urls": [
         "https://www.semanticscholar.org/paper/41eaabefe85a588db6df577229a0a50728c0ebf8"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -260699,7 +260699,7 @@
       "provenance_urls": [
         "https://www.semanticscholar.org/paper/17806f5bbc8881f1f936c70209e49aaf5268b3d7"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -260924,7 +260924,7 @@
       "provenance_urls": [
         "https://www.semanticscholar.org/paper/f78a54d0cfc3db083570e935bcba67d66a75cb78"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -260999,7 +260999,7 @@
       "provenance_urls": [
         "https://www.semanticscholar.org/paper/b3e694639296f9368a28bb97105796ab8ec12902"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -261149,7 +261149,7 @@
       "provenance_urls": [
         "https://www.semanticscholar.org/paper/058c14d6d283629fd2858392d0e5d30eac89ec45"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -261594,7 +261594,7 @@
         "https://www.semanticscholar.org/paper/7a33445cf767dfecc02c47f89ed97f23dc3fa54e",
         "https://www.semanticscholar.org/paper/bad83ab0c67806eb776b8e51044d9bc251870bfc"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -261675,7 +261675,7 @@
       "provenance_urls": [
         "https://www.semanticscholar.org/paper/192962db90cdc620da1aca5d8a531bb51bfb12d0"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -263881,9 +263881,9 @@
       "affected_modules": [
         "recipes/cloud-drivers",
         "recipes/cloud-drivers/runpod_driver.py",
+        "src/nnharness/lifecycle.py",
         ".claude/skills/nn-training/scripts/nnremote.py",
-        "src/nnharness/callbacks.py",
-        "src/nnharness/lifecycle.py"
+        "src/nnharness/callbacks.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -263924,8 +263924,8 @@
       "matching_local_modules": [
         "recipes/cloud-drivers",
         "recipes/cloud-drivers/runpod_driver.py",
-        ".claude/skills/nn-training/scripts/nnremote.py",
-        "src/nnharness/callbacks.py"
+        "src/nnharness/lifecycle.py",
+        ".claude/skills/nn-training/scripts/nnremote.py"
       ],
       "org": "huggingface",
       "osv_id": "",
@@ -278586,8 +278586,8 @@
         "src/nnharness/cli.py",
         ".claude/hooks/nn_guard.py",
         "src/nnharness/radar/triage.py",
-        ".claude/skills/nn-training/scripts/expctl.py",
-        "recipes/flora-floodgates"
+        "recipes/flora-floodgates",
+        ".claude/skills/nn-training/scripts/expctl.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -278629,7 +278629,7 @@
         "src/nnharness/cli.py",
         ".claude/hooks/nn_guard.py",
         "src/nnharness/radar/triage.py",
-        ".claude/skills/nn-training/scripts/expctl.py"
+        "recipes/flora-floodgates"
       ],
       "org": "openai",
       "osv_id": "",
@@ -281823,7 +281823,7 @@
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/_scrub.py",
         "src/nnharness/ckpt_guard.py",
-        "src/nnharness/compliance.py"
+        ".claude/skills/nn-training/scripts/nnloop.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -284767,7 +284767,7 @@
         "copyleft_block": false,
         "cur_sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -284848,7 +284848,7 @@
         "copyleft_block": false,
         "cur_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -285006,7 +285006,7 @@
         "copyleft_block": false,
         "cur_sha": "142b957651baf401646dd7f3d855cb7c4f6f0921d645faa27e7cb540bc33cf4c",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "142b957651baf401646dd7f3d855cb7c4f6f0921d645faa27e7cb540bc33cf4c",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -285083,7 +285083,7 @@
         "copyleft_block": false,
         "cur_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -285396,7 +285396,7 @@
         "copyleft_block": false,
         "cur_sha": "172b81b0daf760b5c73d141f588a42002e1bad47927587a5af4d55f8592883c5",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "172b81b0daf760b5c73d141f588a42002e1bad47927587a5af4d55f8592883c5",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -285473,7 +285473,7 @@
         "copyleft_block": false,
         "cur_sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -285550,7 +285550,7 @@
         "copyleft_block": false,
         "cur_sha": "92640fb97222fd0a698ff28ce0c3782c172623f8d6c609b557636a80f28fb946",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "92640fb97222fd0a698ff28ce0c3782c172623f8d6c609b557636a80f28fb946",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -286016,7 +286016,7 @@
         "copyleft_block": false,
         "cur_sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -286093,7 +286093,7 @@
         "copyleft_block": false,
         "cur_sha": "0382b0057770ca05e9c350a50aa3b1c1fea84da0bc81d723bf00b9aa841be58a",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "0382b0057770ca05e9c350a50aa3b1c1fea84da0bc81d723bf00b9aa841be58a",
         "reasons": [
           "source_available_warn:NOASSERTION"
         ],
@@ -286172,7 +286172,7 @@
         "copyleft_block": false,
         "cur_sha": "e4fc8a66ee0d461aa3a115980f1e081dcb6d153618fa5415ed79912ecef6efbd",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "e4fc8a66ee0d461aa3a115980f1e081dcb6d153618fa5415ed79912ecef6efbd",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -286249,7 +286249,7 @@
         "copyleft_block": false,
         "cur_sha": "ca70f15d841f7e76c8bbd284d25300cd4ae2ef1035e7e5252b13b73449464305",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "ca70f15d841f7e76c8bbd284d25300cd4ae2ef1035e7e5252b13b73449464305",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -286333,7 +286333,7 @@
         "copyleft_block": false,
         "cur_sha": "b96f9cead5f4ea4c0a217bd9d879427443a353598fb72694f2d8c4428b53a6af",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "b96f9cead5f4ea4c0a217bd9d879427443a353598fb72694f2d8c4428b53a6af",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -286410,7 +286410,7 @@
         "copyleft_block": false,
         "cur_sha": "7610ed3916f6674e34b78417894abd57ff538b3cfdda3085e3643d82acbaf31f",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "7610ed3916f6674e34b78417894abd57ff538b3cfdda3085e3643d82acbaf31f",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -286822,7 +286822,7 @@
         "github_graphql"
       ],
       "spdx": "",
-      "stars": 101274,
+      "stars": 101276,
       "story_id": "story-a26a8e99cbd8",
       "summary": "Repository karpathy/autoresearch snapshot (license=unknown, archived=False)",
       "suppression_reason": "below_score_floor",
@@ -286906,7 +286906,7 @@
       "tag": "",
       "title": "TMin: Efficiently Post-Training Terminal Agents Enables Studying Reward Hacking with Academic Compute",
       "track": "track5_citation_seeds",
-      "upvotes": 7,
+      "upvotes": 8,
       "url": "https://huggingface.co/papers/2612.04874",
       "version": "",
       "yank_reason": "",
@@ -287255,7 +287255,7 @@
         "copyleft_block": false,
         "cur_sha": "9c82e554a54dfcf2550b452801475a36f9cb909ede00b03e492089e4836a7462",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "9c82e554a54dfcf2550b452801475a36f9cb909ede00b03e492089e4836a7462",
         "reasons": [
           "source_available_warn:NOASSERTION"
         ],
@@ -287334,7 +287334,7 @@
         "copyleft_block": false,
         "cur_sha": "8c8d17398ecce3dd3fcb1bb77b5d268a427f8250f364ac655c9b38df5b693f6b",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "8c8d17398ecce3dd3fcb1bb77b5d268a427f8250f364ac655c9b38df5b693f6b",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -288411,7 +288411,7 @@
         "copyleft_block": false,
         "cur_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "license_flip": false,
-        "prev_sha": "",
+        "prev_sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "reasons": [],
         "source_available_warn": false,
         "urgent": false
@@ -298008,7 +298008,7 @@
         "src/nnharness/radar/triage.py",
         ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/expctl.py",
-        ".claude/skills/nn-training/scripts/nnremote.py"
+        "src/nnharness/evolve_blocks.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -306974,7 +306974,7 @@
       "provenance_urls": [
         "https://www.semanticscholar.org/paper/ae941bf922a0775758d621a666c0b859433bcc0c"
       ],
-      "published_at": "2026-12-05T09:49:11Z",
+      "published_at": "2026-12-05T10:05:53Z",
       "quarantined_injection": false,
       "recommended_action": "watch",
       "repo": "meettyj/LLMs-Design-Choices",
@@ -316088,7 +316088,7 @@
         "src/nnharness/protection.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
         ".claude/skills/nn-training/scripts/runlog.py",
-        "src/nnharness/webui.py"
+        "src/nnharness/alerts.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -317241,8 +317241,8 @@
       "affected_modules": [
         ".claude/skills/nn-training/scripts/nnloop.py",
         ".claude/skills/nn-training/scripts/expctl.py",
-        "src/nnharness/search.py",
         ".claude/hooks/nn_guard.py",
+        "src/nnharness/search.py",
         ".claude/skills/nn-training/scripts/nnremote.py"
       ],
       "affected_ranges": [],
@@ -318857,9 +318857,9 @@
       "affected_modules": [
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/search.py",
+        "src/nnharness/score.py",
         ".claude/skills/nn-training/scripts/nnremote.py",
-        "src/nnharness/radar/sources.py",
-        "src/nnharness/score.py"
+        "src/nnharness/radar/sources.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -324246,9 +324246,9 @@
       "affected_modules": [
         "src/nnharness/search.py",
         ".claude/skills/nn-training/scripts/expctl.py",
-        ".claude/skills/nn-training/scripts/nnremote.py",
         "recipes/pretrain",
-        "recipes/pretrain/smoke_pretrain.py"
+        "recipes/pretrain/smoke_pretrain.py",
+        "src/nnharness/scaling.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -331407,8 +331407,8 @@
         "src/nnharness/search.py",
         "src/nnharness/leak_audit.py",
         ".claude/skills/nn-training/scripts/expctl.py",
-        ".claude/skills/nn-training/scripts/nnremote.py",
-        ".claude/skills/nn-training/scripts/nnloop.py"
+        ".claude/skills/nn-training/scripts/nnloop.py",
+        ".claude/skills/nn-training/scripts/nnremote.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -335178,8 +335178,8 @@
     {
       "affected_modules": [
         ".claude/skills/nn-training/scripts/expctl.py",
-        ".claude/skills/nn-training/scripts/nnremote.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
+        ".claude/skills/nn-training/scripts/nnremote.py",
         "src/nnharness/integrity.py",
         ".claude/hooks/nn_guard.py"
       ],
@@ -344645,8 +344645,8 @@
     },
     {
       "affected_modules": [
-        "recipes/cluster",
         "recipes/rlvr",
+        "recipes/cluster",
         "src/nnharness/search.py",
         "recipes/tabular-ts",
         ".claude/skills/nn-training/scripts/expctl.py"
@@ -344954,8 +344954,8 @@
     {
       "affected_modules": [
         ".claude/hooks/nn_guard.py",
-        ".claude/skills/nn-training/scripts/expctl.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
+        ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/search.py",
         "src/nnharness/evolve_blocks.py"
       ],
@@ -345877,8 +345877,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/audit_stack.py",
         "src/nnharness/_scrub.py",
+        "src/nnharness/audit_stack.py",
         "src/nnharness/radar/sources.py",
         "src/nnharness/search.py",
         "src/nnharness/signing.py"
@@ -346649,9 +346649,9 @@
       "affected_modules": [
         "src/nnharness/lifecycle.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
+        ".claude/skills/nn-training/scripts/nnremote.py",
         "src/nnharness/alerts.py",
-        "src/nnharness/telemetry.py",
-        ".claude/skills/nn-training/scripts/nnremote.py"
+        "src/nnharness/telemetry.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -347726,8 +347726,8 @@
         "src/nnharness/search.py",
         "recipes/autokernel",
         ".claude/hooks/nn_guard.py",
-        ".claude/skills/nn-training/scripts/expctl.py",
-        "src/nnharness/_common.py"
+        "src/nnharness/_common.py",
+        ".claude/skills/nn-training/scripts/expctl.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -352731,8 +352731,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/search.py",
         ".claude/skills/nn-training/scripts/expctl.py",
+        "src/nnharness/search.py",
         "src/nnharness/leak_audit.py",
         "recipes/cluster",
         "src/nnharness/telemetry.py"
@@ -355349,8 +355349,8 @@
       "affected_modules": [
         "src/nnharness/search.py",
         ".claude/hooks/nn_guard.py",
-        "src/nnharness/telemetry.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/telemetry.py",
         ".claude/skills/nn-training/scripts/expctl.py"
       ],
       "affected_ranges": [],
@@ -361584,8 +361584,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/alerts.py",
         ".claude/skills/nn-training/scripts/nnremote.py",
+        "src/nnharness/alerts.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         ".claude/hooks/nn_guard.py",
         "src/nnharness/search.py"
@@ -361663,8 +361663,8 @@
       "affected_modules": [
         ".claude/skills/nn-training/scripts/nnloop.py",
         "recipes/mlx",
-        "src/nnharness/telemetry.py",
         "src/nnharness/search.py",
+        "src/nnharness/telemetry.py",
         "src/nnharness/determinism.py"
       ],
       "affected_ranges": [],
@@ -364662,8 +364662,8 @@
     },
     {
       "affected_modules": [
-        ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/expctl.py",
+        ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
         "src/nnharness/search.py",
         "src/nnharness/cli.py"
@@ -365434,9 +365434,9 @@
       "affected_modules": [
         "src/nnharness/finalize.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
+        ".claude/skills/nn-training/scripts/nnremote.py",
         "src/nnharness/alerts.py",
-        "src/nnharness/telemetry.py",
-        ".claude/skills/nn-training/scripts/nnremote.py"
+        "src/nnharness/telemetry.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -367895,8 +367895,8 @@
         "src/nnharness/search.py",
         "src/nnharness/signing.py",
         "recipes/cluster",
-        ".claude/hooks/nn_guard.py",
-        ".claude/skills/nn-training/scripts/expctl.py"
+        ".claude/skills/nn-training/scripts/expctl.py",
+        ".claude/hooks/nn_guard.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -368896,8 +368896,8 @@
         ".claude/skills/nn-training/scripts/expctl.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
         "src/nnharness/search.py",
-        ".claude/skills/nn-training/scripts/nnremote.py",
-        ".claude/hooks/nn_guard.py"
+        ".claude/hooks/nn_guard.py",
+        ".claude/skills/nn-training/scripts/nnremote.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -372589,9 +372589,9 @@
     },
     {
       "affected_modules": [
-        ".claude/skills/nn-training/scripts/expctl.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
         "src/nnharness/webui.py",
+        ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/search.py",
         "src/nnharness/alerts.py"
       ],
@@ -390835,8 +390835,8 @@
         ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/signing.py",
-        "recipes/cloud-drivers",
-        "src/nnharness/protection.py"
+        ".claude/skills/nn-training/scripts/nnremote.py",
+        "src/nnharness/callbacks.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -404075,8 +404075,8 @@
         "recipes/gepa",
         "src/nnharness/telemetry.py",
         ".claude/skills/nn-training/scripts/nnremote.py",
-        "src/nnharness/cache_pacing.py",
-        "src/nnharness/search.py"
+        "src/nnharness/search.py",
+        "src/nnharness/cache_pacing.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -407460,8 +407460,8 @@
     {
       "affected_modules": [
         ".claude/hooks/nn_guard.py",
-        ".claude/skills/nn-training/scripts/nnremote.py",
         "src/nnharness/telemetry.py",
+        ".claude/skills/nn-training/scripts/nnremote.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/search.py"
       ],
@@ -410768,11 +410768,11 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/alerts.py",
         ".claude/skills/nn-training/scripts/expctl.py",
+        "src/nnharness/alerts.py",
         "src/nnharness/search.py",
-        "src/nnharness/telemetry.py",
-        ".claude/hooks/nn_guard.py"
+        ".claude/hooks/nn_guard.py",
+        "src/nnharness/telemetry.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -411694,8 +411694,8 @@
       "affected_modules": [
         "recipes/cloud-drivers",
         "recipes/cloud-drivers/runpod_driver.py",
-        "src/nnharness/leak_audit.py",
         ".claude/skills/nn-training/scripts/nnremote.py",
+        "src/nnharness/leak_audit.py",
         "src/nnharness/cli.py"
       ],
       "affected_ranges": [],
@@ -420847,8 +420847,8 @@
     {
       "affected_modules": [
         "src/nnharness/lifecycle.py",
-        ".claude/skills/nn-training/scripts/nnremote.py",
         "src/nnharness/telemetry.py",
+        ".claude/skills/nn-training/scripts/nnremote.py",
         "src/nnharness/callbacks.py",
         "src/nnharness/cards.py"
       ],
@@ -421081,7 +421081,7 @@
         "src/nnharness/cli.py",
         ".claude/hooks/nn_guard.py",
         "src/nnharness/search.py",
-        ".claude/skills/nn-training/scripts/nnloop.py"
+        "recipes/pretrain"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -422541,8 +422541,8 @@
       "affected_modules": [
         ".claude/skills/nn-training/scripts/nnremote.py",
         ".claude/skills/nn-training/scripts/expctl.py",
-        ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/runlog.py",
+        ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/nnloop.py"
       ],
       "affected_ranges": [],
@@ -429235,8 +429235,8 @@
       "affected_modules": [
         "src/nnharness/search.py",
         "src/nnharness/radar/sources.py",
-        ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/expctl.py",
+        ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/nnremote.py"
       ],
       "affected_ranges": [],
@@ -429926,8 +429926,8 @@
     },
     {
       "affected_modules": [
-        ".claude/skills/nn-training/scripts/expctl.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
+        ".claude/skills/nn-training/scripts/expctl.py",
         ".claude/hooks/nn_guard.py",
         ".claude/skills/nn-training/scripts/runlog.py",
         ".claude/skills/nn-training/scripts/nnremote.py"
@@ -449787,7 +449787,7 @@
         "src/nnharness/radar/triage.py",
         "src/nnharness/scaling.py",
         "src/nnharness/finalize.py",
-        "src/nnharness/radar/engine.py",
+        "src/nnharness/search.py",
         ".claude/skills/nn-training/scripts/expctl.py"
       ],
       "affected_ranges": [],
@@ -454024,8 +454024,8 @@
         ".claude/skills/nn-training/scripts/expctl.py",
         ".claude/skills/nn-training/scripts/nnloop.py",
         "src/nnharness/cli.py",
-        ".claude/hooks/nn_guard.py",
-        "src/nnharness/compliance.py"
+        "src/nnharness/compliance.py",
+        "src/nnharness/leak_audit.py"
       ],
       "affected_ranges": [],
       "aliases": [],
@@ -466589,18 +466589,8 @@
     "story-f2eadcac965e",
     "story-f96006921b20"
   ],
-  "updated_at": "2026-12-05T09:48:56Z",
+  "updated_at": "2026-12-05T10:05:37Z",
   "urgent_ids": [
-    "story-13f96e596795",
-    "story-2c99c58e39f2",
-    "story-671e8c26e880",
-    "story-69bc708bd5ca",
-    "story-75c4a5e8795d",
-    "story-7afd64127aa5",
-    "story-bc3978736526",
-    "story-de8f2d430bc1",
-    "story-e27f3421af3a",
-    "story-f6b84d4f417b",
     "story-004deca5f9ae",
     "story-00b9930d0a9d",
     "story-015faea9e4ff",

@@ -1,0 +1,284 @@
+{
+  "license_shas": {
+    "Dao-AILab/flash-attention": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "8c9ccb96c065e706135b6cbad279b721da6156e51f3a5f27c6b3329af9416d73",
+      "spdx": "BSD-3-Clause"
+    },
+    "KellerJordan/modded-nanogpt": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "8c8d17398ecce3dd3fcb1bb77b5d268a427f8250f364ac655c9b38df5b693f6b",
+      "spdx": "MIT"
+    },
+    "NVIDIA/TransformerEngine": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "bea1b4266f1499fa4bbb16d6e7577e6b5b53d1ef010835a9d460876022cc8722",
+      "spdx": "Apache-2.0"
+    },
+    "NVIDIA/nvidia-container-toolkit": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "spdx": "Apache-2.0"
+    },
+    "OpenHands/OpenHands": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "e1d1fa9f3a8d7bef24449d488fcd8f00f8f272cac297bb9bed161eb6175b876a",
+      "spdx": "MIT"
+    },
+    "OpenLineage/OpenLineage": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "spdx": "Apache-2.0"
+    },
+    "SWE-agent/SWE-agent": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "7610ed3916f6674e34b78417894abd57ff538b3cfdda3085e3643d82acbaf31f",
+      "spdx": "MIT"
+    },
+    "SakanaAI/AI-Scientist-v2": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "9c82e554a54dfcf2550b452801475a36f9cb909ede00b03e492089e4836a7462",
+      "spdx": "NOASSERTION"
+    },
+    "UKGovernmentBEIS/inspect_ai": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "c593c2afc81388521eaeb03f0d1a4b01bc3e5147ed9cb16c1f129e5be353b6af",
+      "spdx": "MIT"
+    },
+    "algorithmicsuperintelligence/openevolve": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "spdx": "Apache-2.0"
+    },
+    "autogluon/autogluon": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "09e8a9bcec8067104652c168685ab0931e7868f9c8284b66f5ae6edae5f1130b",
+      "spdx": "Apache-2.0"
+    },
+    "dmlc/xgboost": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "b96f9cead5f4ea4c0a217bd9d879427443a353598fb72694f2d8c4428b53a6af",
+      "spdx": "Apache-2.0"
+    },
+    "google/osv-scanner": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "spdx": "Apache-2.0"
+    },
+    "gradio-app/trackio": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "172b81b0daf760b5c73d141f588a42002e1bad47927587a5af4d55f8592883c5",
+      "spdx": "MIT"
+    },
+    "harbor-framework/harbor": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "spdx": "Apache-2.0"
+    },
+    "huggingface/datasets": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "spdx": "Apache-2.0"
+    },
+    "huggingface/peft": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "spdx": "Apache-2.0"
+    },
+    "huggingface/transformers": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "77fd4710def9ec3c0f6225800e0235f15a425abd4a8b03559127fcd782612049",
+      "spdx": "Apache-2.0"
+    },
+    "huggingface/trl": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "1bf614b1fdc40fbd344aa58d00d17d5fd0d252ea333a05be018a38959c8b2998",
+      "spdx": "Apache-2.0"
+    },
+    "kubernetes-sigs/kueue": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "e4fc8a66ee0d461aa3a115980f1e081dcb6d153618fa5415ed79912ecef6efbd",
+      "spdx": "Apache-2.0"
+    },
+    "lightgbm-org/LightGBM": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "ca70f15d841f7e76c8bbd284d25300cd4ae2ef1035e7e5252b13b73449464305",
+      "spdx": "MIT"
+    },
+    "modelcontextprotocol/modelcontextprotocol": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "0382b0057770ca05e9c350a50aa3b1c1fea84da0bc81d723bf00b9aa841be58a",
+      "spdx": "NOASSERTION"
+    },
+    "opentofu/opentofu": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "142b957651baf401646dd7f3d855cb7c4f6f0921d645faa27e7cb540bc33cf4c",
+      "spdx": "MPL-2.0"
+    },
+    "pytorch/pytorch": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "bd018feef8825e88181c84eb7e3aa4eafb8f08a20d9fd6ef948569610c4a3e43",
+      "spdx": "NOASSERTION"
+    },
+    "pytorch/torchtitan": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "6eea30995941126beeb99ef775f0968ed8320beb4834ad28d6ae6704a1a92930",
+      "spdx": "BSD-3-Clause"
+    },
+    "safetensors/safetensors": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "spdx": "Apache-2.0"
+    },
+    "sgl-project/sglang": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "1495e1e757ef4d0925a2350563cf5754bb23c51701a8ec4fb3c5cdcbedae6747",
+      "spdx": "Apache-2.0"
+    },
+    "sigstore/sigstore-python": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "spdx": "NOASSERTION"
+    },
+    "trailofbits/fickling": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
+      "spdx": "LGPL-3.0"
+    },
+    "triton-lang/triton": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "92640fb97222fd0a698ff28ce0c3782c172623f8d6c609b557636a80f28fb946",
+      "spdx": "MIT"
+    },
+    "unslothai/unsloth": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "40e0b458a68b557560def38b106a1a0da1aac57685536dcb882f1c78c647e4d3",
+      "spdx": "Apache-2.0"
+    },
+    "verl-project/verl": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "spdx": "Apache-2.0"
+    },
+    "vllm-project/vllm": {
+      "recorded_at": "2026-12-05T09:48:56Z",
+      "sha": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "spdx": "Apache-2.0"
+    }
+  },
+  "sources": {
+    "anthropic_news": {
+      "consecutive_errors": 1,
+      "etag": null,
+      "last_error": "HTTP 404",
+      "last_ok_at": null,
+      "last_status": 404
+    },
+    "arxiv_rss": {
+      "consecutive_errors": 0,
+      "etag": null,
+      "last_error": null,
+      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_status": 200
+    },
+    "deepmind_blog": {
+      "consecutive_errors": 0,
+      "etag": null,
+      "last_error": null,
+      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_status": 200
+    },
+    "deps_dev": {
+      "consecutive_errors": 1,
+      "etag": null,
+      "last_error": "pkg:pypi/torch: HTTP 404; pkg:pypi/transformers: HTTP 404; pkg:pypi/trl: HTTP 404; pkg:pypi/peft: HTTP 404; pkg:pypi/datasets: HTTP 404; pkg:pypi/mlflow: HTTP 404; pkg:pypi/trackio: HTTP 404; pkg:pypi/safetensors: HTTP 404; pkg:pypi/inspect-ai: HTTP 404; pkg:pypi/lm-eval: HTTP 404; pkg:pypi/litellm: HTTP 404; pkg:pypi/vllm: HTTP 404; pkg:pypi/sglang: HTTP 404; pkg:pypi/xgboost: HTTP 404; pkg:pypi/lightgbm: HTTP 404; pkg:pypi/autogluon: HTTP 404; pkg:pypi/hydra-core: HTTP 404; pkg:pypi/sigstore: HTTP 404; pkg:pypi/fickling: HTTP 404; pkg:pypi/unsloth: HTTP 404",
+      "last_ok_at": null,
+      "last_status": 404
+    },
+    "ecosystems": {
+      "consecutive_errors": 0,
+      "etag": null,
+      "last_error": null,
+      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_status": 200
+    },
+    "endoflife": {
+      "consecutive_errors": 1,
+      "etag": null,
+      "last_error": "cuda: HTTP 404",
+      "last_ok_at": null,
+      "last_status": 404
+    },
+    "github_graphql": {
+      "consecutive_errors": 0,
+      "etag": null,
+      "last_error": null,
+      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_status": 200
+    },
+    "hf_daily_papers": {
+      "consecutive_errors": 0,
+      "etag": null,
+      "last_error": null,
+      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_status": 200
+    },
+    "huggingface_blog": {
+      "consecutive_errors": 0,
+      "etag": null,
+      "last_error": null,
+      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_status": 200
+    },
+    "nvidia_tech_blog": {
+      "consecutive_errors": 0,
+      "etag": null,
+      "last_error": null,
+      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_status": 200
+    },
+    "openai_news": {
+      "consecutive_errors": 0,
+      "etag": null,
+      "last_error": null,
+      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_status": 200
+    },
+    "openalex": {
+      "consecutive_errors": 0,
+      "etag": null,
+      "last_error": null,
+      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_status": 200
+    },
+    "osv": {
+      "consecutive_errors": 0,
+      "etag": null,
+      "last_error": null,
+      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_status": 200
+    },
+    "pypi_simple": {
+      "consecutive_errors": 0,
+      "etag": null,
+      "last_error": null,
+      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_status": 200
+    },
+    "pytorch_blog": {
+      "consecutive_errors": 1,
+      "etag": null,
+      "last_error": "HTTP 404",
+      "last_ok_at": null,
+      "last_status": 404
+    },
+    "semantic_scholar": {
+      "consecutive_errors": 0,
+      "etag": null,
+      "last_error": null,
+      "last_ok_at": "2026-12-05T09:48:56Z",
+      "last_status": 200
+    }
+  },
+  "updated_at": "2026-12-05T09:48:56Z"
+}

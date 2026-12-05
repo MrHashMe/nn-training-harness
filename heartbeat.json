@@ -1,0 +1,50 @@
+{
+  "cadence_hours": 168.0,
+  "counts": {
+    "canonical_stories": 3326,
+    "digest": 8,
+    "raw_items": 3442,
+    "suppressed": 2686,
+    "urgent": 632
+  },
+  "degraded_sources": [
+    {
+      "error": "pkg:pypi/torch: HTTP 404; pkg:pypi/transformers: HTTP 404; pkg:pypi/trl: HTTP 404; pkg:pypi/peft: HTTP 404; pkg:pypi/datasets: HTTP 404; pkg:pypi/mlflow: HTTP 404; pkg:pypi/trackio: HTTP 404; pkg:pypi/safetensors: HTTP 404; pkg:pypi/inspect-ai: HTTP 404; pkg:pypi/lm-eval: HTTP 404; pkg:pypi/litellm: HTTP 404; pkg:pypi/vllm: HTTP 404; pkg:pypi/sglang: HTTP 404; pkg:pypi/xgboost: HTTP 404; pkg:pypi/lightgbm: HTTP 404; pkg:pypi/autogluon: HTTP 404; pkg:pypi/hydra-core: HTTP 404; pkg:pypi/sigstore: HTTP 404; pkg:pypi/fickling: HTTP 404; pkg:pypi/unsloth: HTTP 404",
+      "source": "deps_dev",
+      "status": 404,
+      "watermark_preserved": null
+    },
+    {
+      "error": "cuda: HTTP 404",
+      "source": "endoflife",
+      "status": 404,
+      "watermark_preserved": null
+    },
+    {
+      "error": "HTTP 404",
+      "source": "pytorch_blog",
+      "status": 404,
+      "watermark_preserved": null
+    },
+    {
+      "error": "HTTP 404",
+      "source": "anthropic_news",
+      "status": 404,
+      "watermark_preserved": null
+    }
+  ],
+  "harness_version": "8.0.0",
+  "healthy": false,
+  "lane": "all",
+  "last_run_at": "2026-12-05T09:48:56Z",
+  "llm": {
+    "cost_usd": 0.0,
+    "fallback_reason": "disabled",
+    "graded": 0,
+    "llm_mode": "off",
+    "max_cost_usd": 0.25,
+    "model_checkpoint": "claude-haiku-5-5-20261001",
+    "used": false
+  },
+  "schema": "nnharness.radar_heartbeat/v1"
+}

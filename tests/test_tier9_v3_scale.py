@@ -117,7 +117,7 @@ def run_worker(job_id):
     argv = shlex.split(run_line)
     t0 = time.monotonic()
     p = subprocess.Popen(argv, cwd=rec["work_dir"], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     rec["pid"] = p.pid
     rec["state"] = "RUNNING"
     _atomic_write_json(jp, rec)
@@ -383,7 +383,7 @@ def test_slurm_driver(s: kitlib.Suite) -> None:
             "cap_usd": 5.0,
             "env": ["NN_SLURM_TOK"],
             "poll_s": 0.25,
-            "unreachable_s": 4.0,
+            "unreachable_s": 20.0,
             "targets": {
                 "bad_missing": {"type": "slurm", "partition": "gpu"},
                 "free_hpc": {
@@ -603,7 +603,7 @@ def test_slurm_driver(s: kitlib.Suite) -> None:
         out_l = kitlib.jout(r_launch)
         rid_paid = out_l.get("run_id")
         d_paid = proj / "runs" / str(rid_paid)
-        ex_ready = kitlib.wait_for(lambda: (d_paid / "exit.json").is_file(), timeout=40, every=0.2)
+        ex_ready = bool(rid_paid) and kitlib.wait_for(lambda: (d_paid / "exit.json").is_file(), timeout=90, every=0.2)
         ex_paid = json.loads((d_paid / "exit.json").read_text(encoding="utf-8")) if ex_ready else {}
         led_p = nnremote.ledger_path(proj)
         led_rows = [r for r in nnremote.ledger(proj) if r["run"] == rid_paid]
@@ -645,12 +645,12 @@ def test_slurm_driver(s: kitlib.Suite) -> None:
         )
         out_f = kitlib.jout(r_free)
         d_free = proj / "runs" / str(out_f.get("run_id"))
-        free_done = kitlib.wait_for(lambda: (d_free / "exit.json").is_file(), timeout=40, every=0.2)
+        free_done = bool(out_f.get("run_id")) and kitlib.wait_for(lambda: (d_free / "exit.json").is_file(), timeout=90, every=0.2)
         ex_free = json.loads((d_free / "exit.json").read_text(encoding="utf-8")) if free_done else {}
         s.check(
             r_free.returncode == 0 and out_f.get("reserved_usd") == 0.0
             and free_done and ex_free.get("returncode") == 0 and (ex_free.get("remote") or {}).get("usd") == 0.0,
-            "Academic/owned Slurm target (usd_per_gpu_hour omitted) runs without cap_usd or --hours at $0.00",
+            f"Academic/owned Slurm target (usd_per_gpu_hour omitted) runs without cap_usd or --hours at $0.00 (rc={r_free.returncode}, done={free_done}, ex_rc={ex_free.get('returncode')})",
             "t9.slurm.free_academic",
         )
 

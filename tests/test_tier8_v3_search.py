@@ -670,29 +670,49 @@ def test_async_plan_prefetcher(s: kitlib.Suite) -> None:
     print("== 7. AsyncPlanPrefetcher (Overlapped Background Planning & Race Safety) ==")
     with AsyncPlanPrefetcher(max_workers=2) as pre:
         started = threading.Event()
+        gpu_entered = threading.Event()
+        worker_saw_gpu = threading.Event()
+        worker_done = threading.Event()
+        times = {}
 
         def slow_plan(iter_num: int, label: str):
+            times["plan_start"] = time.monotonic()
             started.set()
-            time.sleep(0.15)
+            if gpu_entered.wait(timeout=2.0):
+                worker_saw_gpu.set()
+            time.sleep(0.35)
+            times["plan_end"] = time.monotonic()
+            worker_done.set()
             return {"iter": iter_num, "hypothesis": label}
 
         t0 = time.monotonic()
         ok_sub = pre.submit("iter-2", slow_plan, 2, "try NorMuon")
-        # Simulate GPU training overlapping with planning
-        started.wait(timeout=2.0)
+        # Wait until background worker has started before probing non-blocking pop
+        worker_started = started.wait(timeout=2.0)
         early_none = pre.pop("iter-2", timeout=0.0)  # still running -> None, stays registered!
-        time.sleep(0.16)  # GPU work happens concurrently with planning
+        gpu_start = time.monotonic()
+        gpu_entered.set()
+        time.sleep(0.35)  # GPU work happens concurrently with planning (0.35s + 0.35s = 0.70s sequential)
+        gpu_end = time.monotonic()
         res = pre.pop("iter-2", timeout=2.0)
         elapsed = time.monotonic() - t0
         second_pop = pre.pop("iter-2", timeout=0.0)  # already consumed -> None
+        overlapped = (
+            worker_started
+            and worker_saw_gpu.is_set()
+            and worker_done.is_set()
+            and times.get("plan_start", float("inf")) < gpu_end
+            and gpu_start < times.get("plan_end", float("-inf"))
+        )
 
         s.check(
             ok_sub
             and early_none is None
             and res == {"iter": 2, "hypothesis": "try NorMuon"}
             and second_pop is None
-            and elapsed < 0.28,
-            f"AsyncPlanPrefetcher overlaps background work cleanly and consumes once (elapsed={elapsed:.3f}s)",
+            and overlapped
+            and elapsed < 0.58,
+            f"AsyncPlanPrefetcher overlaps background work cleanly and consumes once (elapsed={elapsed:.3f}s, overlapped={overlapped})",
             "t8.prefetch.overlap",
         )
 

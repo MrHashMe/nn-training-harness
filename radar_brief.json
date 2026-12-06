@@ -1,7 +1,7 @@
 {
   "capabilities_summary": {
     "dependencies_count": 22,
-    "elapsed_ms": 865.25,
+    "elapsed_ms": 837.16,
     "files_scanned": 103,
     "keywords_count": 9136,
     "known_advisories_count": 34,
@@ -41,7 +41,7 @@
     "suppressed_count": 63,
     "surfaced_count": 622
   },
-  "generated_at": "2026-12-05T19:46:22Z",
+  "generated_at": "2026-12-06T05:23:11Z",
   "harness_version": "9.2.0",
   "items": [
     {
@@ -14784,7 +14784,7 @@
       "provenance_urls": [
         "https://osv.dev/vulnerability/GHSA-hhww-mrg2-969h"
       ],
-      "published_at": "2026-10-27T15:47:24Z",
+      "published_at": "2026-12-06T02:11:18Z",
       "quarantined_injection": false,
       "recommended_action": "adopt",
       "reopened_from_snooze": null,
@@ -15314,7 +15314,7 @@
       "provenance_urls": [
         "https://osv.dev/vulnerability/GHSA-69x8-hrgq-fjj8"
       ],
-      "published_at": "2026-09-10T03:50:43Z",
+      "published_at": "2026-12-06T02:11:21Z",
       "quarantined_injection": false,
       "recommended_action": "adopt",
       "reopened_from_snooze": null,
@@ -21463,7 +21463,7 @@
       "provenance_urls": [
         "https://osv.dev/vulnerability/GHSA-g5ff-637f-6q2m"
       ],
-      "published_at": "2026-10-27T15:47:24Z",
+      "published_at": "2026-12-06T02:11:21Z",
       "quarantined_injection": false,
       "recommended_action": "adopt",
       "reopened_from_snooze": null,
@@ -40078,7 +40078,7 @@
       "provenance_urls": [
         "https://osv.dev/vulnerability/GHSA-hhww-mrg2-969h"
       ],
-      "published_at": "2026-10-27T15:47:24Z",
+      "published_at": "2026-12-06T02:11:18Z",
       "quarantined_injection": false,
       "recommended_action": "adopt",
       "reopened_from_snooze": null,
@@ -40608,7 +40608,7 @@
       "provenance_urls": [
         "https://osv.dev/vulnerability/GHSA-69x8-hrgq-fjj8"
       ],
-      "published_at": "2026-09-10T03:50:43Z",
+      "published_at": "2026-12-06T02:11:21Z",
       "quarantined_injection": false,
       "recommended_action": "adopt",
       "reopened_from_snooze": null,
@@ -46757,7 +46757,7 @@
       "provenance_urls": [
         "https://osv.dev/vulnerability/GHSA-g5ff-637f-6q2m"
       ],
-      "published_at": "2026-10-27T15:47:24Z",
+      "published_at": "2026-12-06T02:11:21Z",
       "quarantined_injection": false,
       "recommended_action": "adopt",
       "reopened_from_snooze": null,

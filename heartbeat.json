@@ -1,11 +1,11 @@
 {
-  "cadence_hours": 6.0,
+  "cadence_hours": 168.0,
   "counts": {
-    "canonical_stories": 685,
-    "digest": 0,
-    "raw_items": 690,
-    "suppressed": 63,
-    "urgent": 622
+    "canonical_stories": 3952,
+    "digest": 8,
+    "raw_items": 4213,
+    "suppressed": 3321,
+    "urgent": 623
   },
   "degraded_sources": [
     {
@@ -19,12 +19,24 @@
       "source": "endoflife",
       "status": 404,
       "watermark_preserved": null
+    },
+    {
+      "error": "HTTP 404",
+      "source": "pytorch_blog",
+      "status": 404,
+      "watermark_preserved": null
+    },
+    {
+      "error": "HTTP 404",
+      "source": "anthropic_news",
+      "status": 404,
+      "watermark_preserved": null
     }
   ],
   "harness_version": "9.2.0",
   "healthy": false,
-  "lane": "urgent",
-  "last_run_at": "2026-12-07T18:10:41Z",
+  "lane": "all",
+  "last_run_at": "2026-12-07T20:28:59Z",
   "llm": {
     "cost_usd": 0.0,
     "fallback_reason": "disabled",

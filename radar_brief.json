@@ -1,7 +1,7 @@
 {
   "capabilities_summary": {
     "dependencies_count": 22,
-    "elapsed_ms": 1253.08,
+    "elapsed_ms": 833.87,
     "files_scanned": 103,
     "keywords_count": 9136,
     "known_advisories_count": 34,
@@ -41,7 +41,7 @@
     "suppressed_count": 63,
     "surfaced_count": 622
   },
-  "generated_at": "2026-12-07T05:45:22Z",
+  "generated_at": "2026-12-07T18:10:41Z",
   "harness_version": "9.2.0",
   "items": [
     {

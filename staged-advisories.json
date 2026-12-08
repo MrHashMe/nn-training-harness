@@ -8500,18 +8500,7 @@
     }
   ],
   "description": "Staged nnharness.radar Lane 1 security/yank/license overlay (requires human review before merging via tools/update_advisories.py --merge).",
-  "license_rules": [
-    {
-      "id": "RADAR-LIC-FDEF3669",
-      "kind": "license",
-      "remediation": "Audit upstream LICENSE diff before upgrading or ingesting code.",
-      "severity_commercial": "critical",
-      "severity_research": "high",
-      "subject": "story-814379ad4fa5",
-      "summary": "arXiv:2612.06559v1 Announce Type: new \nAbstract: Open-source infrastructure for model serving (vLLM, SGLang) and distributed reinforcement learning (verl, OpenRLHF, AReaL, slime) has matured rapidly, yet the layer that executes interactive agent environments at scale - scheduling trials across heterogeneous compute and sandboxes, separating infrastructure faults from model failures, versioning tas",
-      "title": "Nacra: Toward Large-Scale, Open-Source Infrastructure for Agent Evaluation and RL Environments"
-    }
-  ],
+  "license_rules": [],
   "retired": [
     {
       "id": "RADAR-EOL-3E4C6EBA",
@@ -8620,5 +8609,5 @@
     }
   ],
   "schema": "nnharness.advisories/v1",
-  "snapshot_date": "2026-12-07"
+  "snapshot_date": "2026-12-08"
 }

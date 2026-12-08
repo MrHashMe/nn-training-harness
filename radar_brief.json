@@ -1,7 +1,7 @@
 {
   "capabilities_summary": {
     "dependencies_count": 22,
-    "elapsed_ms": 936.15,
+    "elapsed_ms": 986.2,
     "files_scanned": 103,
     "keywords_count": 9136,
     "known_advisories_count": 34,
@@ -41,7 +41,7 @@
     "suppressed_count": 63,
     "surfaced_count": 622
   },
-  "generated_at": "2026-12-08T09:26:52Z",
+  "generated_at": "2026-12-08T22:57:00Z",
   "harness_version": "9.2.0",
   "items": [
     {
@@ -12234,7 +12234,7 @@
       "provenance_urls": [
         "https://osv.dev/vulnerability/GHSA-7gwp-5pfp-969j"
       ],
-      "published_at": "2026-10-02T18:30:39Z",
+      "published_at": "2026-12-08T16:00:06Z",
       "quarantined_injection": false,
       "recommended_action": "adopt",
       "reopened_from_snooze": null,
@@ -37528,7 +37528,7 @@
       "provenance_urls": [
         "https://osv.dev/vulnerability/GHSA-7gwp-5pfp-969j"
       ],
-      "published_at": "2026-10-02T18:30:39Z",
+      "published_at": "2026-12-08T16:00:06Z",
       "quarantined_injection": false,
       "recommended_action": "adopt",
       "reopened_from_snooze": null,

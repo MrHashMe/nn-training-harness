@@ -24,7 +24,7 @@
   "harness_version": "9.2.0",
   "healthy": false,
   "lane": "urgent",
-  "last_run_at": "2026-12-08T09:26:52Z",
+  "last_run_at": "2026-12-08T22:57:00Z",
   "llm": {
     "cost_usd": 0.0,
     "fallback_reason": "disabled",

@@ -1,7 +1,7 @@
 {
   "capabilities_summary": {
     "dependencies_count": 22,
-    "elapsed_ms": 846.41,
+    "elapsed_ms": 839.88,
     "files_scanned": 103,
     "keywords_count": 9136,
     "known_advisories_count": 34,
@@ -9,10 +9,10 @@
     "symbols_extracted": 988
   },
   "counts": {
-    "canonical_stories": 685,
+    "canonical_stories": 684,
     "digest": 0,
     "raw_items": 690,
-    "suppressed": 63,
+    "suppressed": 62,
     "urgent": 622
   },
   "degraded_sources": [
@@ -31,17 +31,17 @@
   ],
   "digest": [],
   "elusion_summary": {
-    "deflection_rate": 0.092,
+    "deflection_rate": 0.0906,
     "elusion_misses": 0,
     "elusion_reviewed": 0,
     "escape_rate": 0.0,
     "escape_rate_ucb95": 0.0,
     "precision": 1.0,
     "regret_count": 0,
-    "suppressed_count": 63,
+    "suppressed_count": 62,
     "surfaced_count": 622
   },
-  "generated_at": "2026-12-09T09:04:44Z",
+  "generated_at": "2026-12-10T02:10:11Z",
   "harness_version": "9.2.0",
   "items": [
     {
@@ -25336,7 +25336,7 @@
   "quarantined": true,
   "requires_human_review": true,
   "schema": "nnharness.radar_brief/v1",
-  "summary": "622 urgent Lane 1 alert(s), 0 exploratory Lane 2 item(s), 63 suppressed (2 degraded source(s)).",
+  "summary": "622 urgent Lane 1 alert(s), 0 exploratory Lane 2 item(s), 62 suppressed (2 degraded source(s)).",
   "urgent": [
     {
       "affected_modules": [

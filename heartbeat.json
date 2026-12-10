@@ -1,10 +1,10 @@
 {
   "cadence_hours": 6.0,
   "counts": {
-    "canonical_stories": 685,
+    "canonical_stories": 684,
     "digest": 0,
     "raw_items": 690,
-    "suppressed": 63,
+    "suppressed": 62,
     "urgent": 622
   },
   "degraded_sources": [
@@ -24,7 +24,7 @@
   "harness_version": "9.2.0",
   "healthy": false,
   "lane": "urgent",
-  "last_run_at": "2026-12-09T09:04:44Z",
+  "last_run_at": "2026-12-10T02:10:11Z",
   "llm": {
     "cost_usd": 0.0,
     "fallback_reason": "disabled",

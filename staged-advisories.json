@@ -8562,8 +8562,8 @@
       "id": "RADAR-EOL-10A1311F",
       "package": "ubuntu",
       "severity": "high",
-      "summary": "Product ubuntu cycle 25.04: is_eol=True, eol_date=2026-01-17, latest={'name': '25.04', 'date': '2025-04-17', 'link': 'https://wiki.ubuntu.com/PluckyPuffin/ReleaseNotes/'}",
-      "title": "ubuntu 25.04 EOL status (2026-01-17)"
+      "summary": "Product ubuntu cycle 25.04: is_eol=True, eol_date=2026-01-15, latest={'name': '25.04', 'date': '2025-04-17', 'link': 'https://wiki.ubuntu.com/PluckyPuffin/ReleaseNotes/'}",
+      "title": "ubuntu 25.04 EOL status (2026-01-15)"
     },
     {
       "id": "RADAR-EOL-98C3FAB4",
@@ -8576,8 +8576,8 @@
       "id": "RADAR-EOL-8EF96389",
       "package": "ubuntu",
       "severity": "high",
-      "summary": "Product ubuntu cycle 25.10: is_eol=True, eol_date=2026-07-01, latest={'name': '25.10', 'date': '2025-10-09', 'link': 'https://wiki.ubuntu.com/QuestingQuokka/ReleaseNotes/'}",
-      "title": "ubuntu 25.10 EOL status (2026-07-01)"
+      "summary": "Product ubuntu cycle 25.10: is_eol=True, eol_date=2026-07-09, latest={'name': '25.10', 'date': '2025-10-09', 'link': 'https://wiki.ubuntu.com/QuestingQuokka/ReleaseNotes/'}",
+      "title": "ubuntu 25.10 EOL status (2026-07-09)"
     },
     {
       "id": "RADAR-EOL-77015C3B",
@@ -8609,5 +8609,5 @@
     }
   ],
   "schema": "nnharness.advisories/v1",
-  "snapshot_date": "2026-12-12"
+  "snapshot_date": "2026-12-13"
 }

@@ -1,7 +1,7 @@
 {
   "capabilities_summary": {
     "dependencies_count": 22,
-    "elapsed_ms": 884.48,
+    "elapsed_ms": 906.21,
     "files_scanned": 103,
     "keywords_count": 9136,
     "known_advisories_count": 34,
@@ -41,7 +41,7 @@
     "suppressed_count": 62,
     "surfaced_count": 622
   },
-  "generated_at": "2026-12-12T09:04:31Z",
+  "generated_at": "2026-12-13T03:45:03Z",
   "harness_version": "9.2.0",
   "items": [
     {
@@ -15368,8 +15368,8 @@
         "endoflife"
       ],
       "story_id": "story-9f852bcab821",
-      "summary": "Product ubuntu cycle 25.04: is_eol=True, eol_date=2026-01-17, latest={'name': '25.04', 'date': '2025-04-17', 'link': 'https://wiki.ubuntu.com/PluckyPuffin/ReleaseNotes/'}",
-      "title": "ubuntu 25.04 EOL status (2026-01-17)",
+      "summary": "Product ubuntu cycle 25.04: is_eol=True, eol_date=2026-01-15, latest={'name': '25.04', 'date': '2025-04-17', 'link': 'https://wiki.ubuntu.com/PluckyPuffin/ReleaseNotes/'}",
+      "title": "ubuntu 25.04 EOL status (2026-01-15)",
       "track": "track4_security_eol",
       "url": "https://endoflife.date/ubuntu",
       "version": "25.04",
@@ -16580,8 +16580,8 @@
         "endoflife"
       ],
       "story_id": "story-a84c86df07a3",
-      "summary": "Product ubuntu cycle 25.10: is_eol=True, eol_date=2026-07-01, latest={'name': '25.10', 'date': '2025-10-09', 'link': 'https://wiki.ubuntu.com/QuestingQuokka/ReleaseNotes/'}",
-      "title": "ubuntu 25.10 EOL status (2026-07-01)",
+      "summary": "Product ubuntu cycle 25.10: is_eol=True, eol_date=2026-07-09, latest={'name': '25.10', 'date': '2025-10-09', 'link': 'https://wiki.ubuntu.com/QuestingQuokka/ReleaseNotes/'}",
+      "title": "ubuntu 25.10 EOL status (2026-07-09)",
       "track": "track4_security_eol",
       "url": "https://endoflife.date/ubuntu",
       "version": "25.10",
@@ -40662,8 +40662,8 @@
         "endoflife"
       ],
       "story_id": "story-9f852bcab821",
-      "summary": "Product ubuntu cycle 25.04: is_eol=True, eol_date=2026-01-17, latest={'name': '25.04', 'date': '2025-04-17', 'link': 'https://wiki.ubuntu.com/PluckyPuffin/ReleaseNotes/'}",
-      "title": "ubuntu 25.04 EOL status (2026-01-17)",
+      "summary": "Product ubuntu cycle 25.04: is_eol=True, eol_date=2026-01-15, latest={'name': '25.04', 'date': '2025-04-17', 'link': 'https://wiki.ubuntu.com/PluckyPuffin/ReleaseNotes/'}",
+      "title": "ubuntu 25.04 EOL status (2026-01-15)",
       "track": "track4_security_eol",
       "url": "https://endoflife.date/ubuntu",
       "version": "25.04",
@@ -41874,8 +41874,8 @@
         "endoflife"
       ],
       "story_id": "story-a84c86df07a3",
-      "summary": "Product ubuntu cycle 25.10: is_eol=True, eol_date=2026-07-01, latest={'name': '25.10', 'date': '2025-10-09', 'link': 'https://wiki.ubuntu.com/QuestingQuokka/ReleaseNotes/'}",
-      "title": "ubuntu 25.10 EOL status (2026-07-01)",
+      "summary": "Product ubuntu cycle 25.10: is_eol=True, eol_date=2026-07-09, latest={'name': '25.10', 'date': '2025-10-09', 'link': 'https://wiki.ubuntu.com/QuestingQuokka/ReleaseNotes/'}",
+      "title": "ubuntu 25.10 EOL status (2026-07-09)",
       "track": "track4_security_eol",
       "url": "https://endoflife.date/ubuntu",
       "version": "25.10",

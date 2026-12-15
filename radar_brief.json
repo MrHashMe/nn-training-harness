@@ -1,7 +1,7 @@
 {
   "capabilities_summary": {
     "dependencies_count": 22,
-    "elapsed_ms": 863.74,
+    "elapsed_ms": 1332.08,
     "files_scanned": 103,
     "keywords_count": 9136,
     "known_advisories_count": 34,
@@ -9,11 +9,11 @@
     "symbols_extracted": 988
   },
   "counts": {
-    "canonical_stories": 684,
-    "digest": 0,
-    "raw_items": 690,
-    "suppressed": 62,
-    "urgent": 622
+    "canonical_stories": 3943,
+    "digest": 8,
+    "raw_items": 4166,
+    "suppressed": 3312,
+    "urgent": 623
   },
   "degraded_sources": [
     {
@@ -27,23 +27,435 @@
       "source": "endoflife",
       "status": 404,
       "watermark_preserved": null
+    },
+    {
+      "error": "HTTP 404",
+      "source": "pytorch_blog",
+      "status": 404,
+      "watermark_preserved": null
+    },
+    {
+      "error": "HTTP 404",
+      "source": "anthropic_news",
+      "status": 404,
+      "watermark_preserved": null
+    },
+    {
+      "error": "XML parse blocked: Invalid XML: not well-formed (invalid token): line 1, column 0",
+      "source": "deepmind_blog",
+      "status": 200,
+      "watermark_preserved": "2026-12-07T20:28:59Z"
     }
   ],
-  "digest": [],
+  "digest": [
+    {
+      "affected_modules": [
+        ".claude/skills/nn-training/scripts/expctl.py",
+        "recipes/pretrain",
+        "src/nnharness/telemetry.py",
+        "src/nnharness/webui.py",
+        ".claude/skills/nn-training/scripts/nnloop.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "repo:vllm-project/vllm@0.35.0",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "digest",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "vllm",
+      "provenance_urls": [
+        "https://pypi.org/project/vllm/0.35.0/",
+        "https://github.com/vllm-project/vllm/releases/tag/v0.35.0",
+        "https://pypi.org/project/vllm/"
+      ],
+      "published_at": "2026-12-08T11:07:57Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "vllm-project/vllm",
+      "requires_human_review": true,
+      "score": 82.0,
+      "severity": "info",
+      "source_count": 3,
+      "sources": [
+        "ecosystems",
+        "github_graphql",
+        "pypi_simple"
+      ],
+      "story_id": "story-7722067dff96",
+      "summary": "# v0.35.0\r\n\r\n## Highlights\r\n\r\nThis release features 1709 commits from 571 contributors (193 new)!\r\n\r\n* **New models**: Kimi K3.1 Pro is now fully servable across NVIDIA Blackwell and AMD MI355X with specialized decode, DCP, P/D disaggregation, and GQA DSpark drafts (#66037, #66532, #65685, #66027, #68701); Tencent HY4 and HY4 Flash with multimodal support, DFly speculative decoding, and ROCm MI355X enablement (#68296, #68875, #68839, #70300); Thinking Machines Inkling 2 Small (594B-A17B, 1M context, DSpark) and Inkling 2 Mini across Blackwell, Hopper, Ada, Ampere, and Rubin (#67325, #67880, #6",
+      "title": "vllm 0.35.0 released on PyPI",
+      "track": "track2_ml_training",
+      "url": "https://pypi.org/project/vllm/0.35.0/",
+      "version": "0.35.0",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        "src/nnharness/telemetry.py",
+        "src/nnharness/callbacks.py",
+        "src/nnharness/search.py",
+        "recipes/pretrain",
+        "src/nnharness/decide.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "repo:pytorch/pytorch@2.15.0",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "digest",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "torch",
+      "provenance_urls": [
+        "https://pypi.org/project/torch/2.15.0/",
+        "https://github.com/pytorch/pytorch/releases/tag/v2.15.0",
+        "https://pypi.org/project/torch/"
+      ],
+      "published_at": "2026-10-28T15:16:30Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "pytorch/pytorch",
+      "requires_human_review": true,
+      "score": 82.0,
+      "severity": "info",
+      "source_count": 3,
+      "sources": [
+        "ecosystems",
+        "github_graphql",
+        "pypi_simple"
+      ],
+      "story_id": "story-8a42c3c15e96",
+      "summary": "# PyTorch 2.15.0 Release Notes\n\n- [Highlights](#highlights)\n- [Backwards Incompatible Changes](#backwards-incompatible-changes)\n- [Deprecations](#deprecations)\n- [New Features](#new-features)\n- [Improvements](#improvements)\n- [Bug fixes](#bug-fixes)\n- [Performance](#performance)\n- [Documentation](#documentation)\n- [Security](#security)\n- [Developers](#developers)\n\n# Highlights\n\n<table>\n <tr><td><strong>Rewritten NCCL backend becomes the default</strong>, with a flight recorder that dumps on hangs and <code>TORCH_DIST_USE_NCCL2=0</code> or <code>nccl-legacy</code> as rollback paths</td></tr>\n <",
+      "title": "torch 2.15.0 released on PyPI",
+      "track": "track2_ml_training",
+      "url": "https://pypi.org/project/torch/2.15.0/",
+      "version": "2.15.0",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        ".claude/skills/nn-training/scripts/expctl.py",
+        ".claude/hooks/nn_guard.py",
+        ".claude/skills/nn-training/scripts/nnloop.py",
+        ".claude/skills/nn-training/scripts/nnremote.py",
+        "src/nnharness/search.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "repo:autogluon/autogluon@1.6.3",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "digest",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "sglang",
+      "provenance_urls": [
+        "https://pypi.org/project/sglang/1.0.0/",
+        "https://github.com/sgl-project/sglang/releases/tag/v1.0.0",
+        "https://github.com/autogluon/autogluon/releases/tag/v1.6.3",
+        "https://pypi.org/project/sglang/",
+        "https://pypi.org/project/autogluon/"
+      ],
+      "published_at": "2026-09-18T08:43:32Z",
+      "quarantined_injection": false,
+      "recommended_action": "trial",
+      "reopened_from_snooze": null,
+      "repo": "sgl-project/sglang",
+      "requires_human_review": true,
+      "score": 79.5,
+      "severity": "info",
+      "source_count": 3,
+      "sources": [
+        "ecosystems",
+        "github_graphql",
+        "pypi_simple"
+      ],
+      "story_id": "story-38abe3f378d1",
+      "summary": "# SGLang v1.0.0\r\n\r\nSGLang 1.0 consolidates the capabilities developed through the 0.5 series and begins the 1.x line with clearer rules for compatibility and upgrades.\r\n\r\n**What changes when you upgrade**\r\n\r\n* **Unsupported settings are rejected.** Settings that SGLang adjusted or ignored with a warning in 0.5 now fail at startup or with a 4xx, for the cases fixed in this release.\r\n* **A cleaner interface.** The options deprecated in 0.5 are removed, and admin routes need their own key.\r\n* **Invalid requests get a 4xx.** In the cases fixed in this release, they are rejected at the entry point ",
+      "title": "sglang 1.0.0 released on PyPI",
+      "track": "track2_ml_training",
+      "url": "https://pypi.org/project/sglang/1.0.0/",
+      "version": "1.0.0",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        ".claude/skills/nn-training/scripts/expctl.py",
+        ".claude/hooks/nn_guard.py",
+        ".claude/skills/nn-training/scripts/nnremote.py",
+        ".claude/skills/nn-training/scripts/nnloop.py",
+        "src/nnharness/mirrors.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "repo:ukgovernmentbeis/inspect_ai@0.3.297",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "digest",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "inspect-ai",
+      "provenance_urls": [
+        "https://pypi.org/project/inspect-ai/0.3.297/",
+        "https://github.com/UKGovernmentBEIS/inspect_ai/releases/tag/0.3.297",
+        "https://pypi.org/project/inspect-ai/"
+      ],
+      "published_at": "2026-12-09T20:55:17Z",
+      "quarantined_injection": false,
+      "recommended_action": "trial",
+      "reopened_from_snooze": null,
+      "repo": "UKGovernmentBEIS/inspect_ai",
+      "requires_human_review": true,
+      "score": 78.5,
+      "severity": "info",
+      "source_count": 3,
+      "sources": [
+        "ecosystems",
+        "github_graphql",
+        "pypi_simple"
+      ],
+      "story_id": "story-c22d8e8c5b2d",
+      "summary": "## [0.3.297](https://github.com/UKGovernmentBEIS/inspect_ai/compare/0.3.296...0.3.297) (2026-12-09)\n\n\n### Breaking Changes\n\n* **dataset:** datasets that rely on the default `FieldSpec` to read `sandbox`, `files`, or `setup` must now map those fields explicitly, and datasets read with a `FieldSpec` or a Hugging Face `eval.yaml` can no longer reference input media files outside the dataset's directory.\n* An eval whose model base URL has a credential-named query parameter (such as `?api-key=...`) can no longer be retried from its log with `eval_retry()` when the retry creates that model from the ",
+      "title": "inspect-ai 0.3.297 released on PyPI",
+      "track": "track2_ml_training",
+      "url": "https://pypi.org/project/inspect-ai/0.3.297/",
+      "version": "0.3.297",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        ".claude/skills/nn-training/scripts/nnloop.py",
+        ".claude/hooks/nn_guard.py",
+        ".claude/skills/nn-training/scripts/expctl.py",
+        "src/nnharness/search.py",
+        "src/nnharness/telemetry.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "repo:huggingface/transformers@5.27.1",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "digest",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "transformers",
+      "provenance_urls": [
+        "https://pypi.org/project/transformers/5.27.1/",
+        "https://github.com/huggingface/transformers/releases/tag/v5.27.1",
+        "https://pypi.org/project/transformers/"
+      ],
+      "published_at": "2026-12-11T15:38:10Z",
+      "quarantined_injection": false,
+      "recommended_action": "trial",
+      "reopened_from_snooze": null,
+      "repo": "huggingface/transformers",
+      "requires_human_review": true,
+      "score": 73.0,
+      "severity": "info",
+      "source_count": 3,
+      "sources": [
+        "ecosystems",
+        "github_graphql",
+        "pypi_simple"
+      ],
+      "story_id": "story-4796307f86c7",
+      "summary": "# Patch release v5.27.1\r\n\r\nThis patch fixes a few issues for Inkling 2 and other minor problems. See the full list below:\r\n\r\n- Keep the Inkling 2 Loop message gates' down_proj out of quantization (#51740) by @qgallouedec \r\n- Move Inkling 2's relative bias and dynamic conv into named functions (#51374) by @kashif \r\n- Pass position_ids to the attention masks of gpt-oss, AFMoE, GraniteMoeHybrid, OPT, XGLM and BioGPT (#51756) by @qgallouedec \r\n- Fix Trainer leaking gradients across epochs with IterableDataset and gradient accumulation (#51449) by @Kaif10",
+      "title": "transformers 5.27.1 released on PyPI",
+      "track": "track2_ml_training",
+      "url": "https://pypi.org/project/transformers/5.27.1/",
+      "version": "5.27.1",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        "src/nnharness/telemetry.py",
+        "src/nnharness/cli.py",
+        "src/nnharness/radar/triage.py",
+        "src/nnharness/audit_stack.py",
+        "src/nnharness/determinism.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "cve:CVE-2026-31253",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "digest",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "",
+      "provenance_urls": [
+        "https://github.com/Dao-AILab/flash-attention/releases/tag/v2.8.3.post2"
+      ],
+      "published_at": "2026-10-13T05:41:17Z",
+      "quarantined_injection": false,
+      "recommended_action": "trial",
+      "reopened_from_snooze": null,
+      "repo": "Dao-AILab/flash-attention",
+      "requires_human_review": true,
+      "score": 72.0,
+      "severity": "info",
+      "source_count": 1,
+      "sources": [
+        "github_graphql"
+      ],
+      "story_id": "story-a8f17f9273bd",
+      "summary": "Maintenance release of FlashAttention 2 on top of v2.8.3.post1. No kernel feature changes.\n\n- Backport #2622: `torch.load(..., weights_only=True)` in `flash_attn/utils/distributed.py` and `flash_attn/models` (CVE-2026-31253 / GHSA-7g5w-pq96-8c5w). #2974\n- Backport #2702: safe `tarfile` extraction in `hopper/setup.py` (CVE-2026-62239 / GHSA-w9r7-4gwr-j959). #2974\n- Backport #2260: fix int32 overflow in the FA2 backward `dq_accum` offsets, which caused an illegal memory access or NaN gradients when `batch * round128(seqlen_q) * nheads * headdim` exceeded 2^31 (#2987). #2994\n- `setup.py`: request",
+      "title": "v2.8.3.post2",
+      "track": "track2_ml_training",
+      "url": "https://github.com/Dao-AILab/flash-attention/releases/tag/v2.8.3.post2",
+      "version": "2.8.3.post2",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        "src/nnharness/search.py",
+        "recipes/pretrain",
+        "src/nnharness/telemetry.py",
+        ".claude/hooks/nn_guard.py",
+        "src/nnharness/determinism.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "repo:nvidia/transformerengine@2.21.0",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "digest",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "",
+      "provenance_urls": [
+        "https://github.com/NVIDIA/TransformerEngine/releases/tag/v2.21.0"
+      ],
+      "published_at": "2026-11-10T20:56:58Z",
+      "quarantined_injection": false,
+      "recommended_action": "trial",
+      "reopened_from_snooze": null,
+      "repo": "NVIDIA/TransformerEngine",
+      "requires_human_review": true,
+      "score": 72.0,
+      "severity": "info",
+      "source_count": 1,
+      "sources": [
+        "github_graphql"
+      ],
+      "story_id": "story-eaa9faa65d0d",
+      "summary": "# Transformer Engine v2.21 Release Notes\r\n\r\n## Key Features and Enhancements\r\n\r\n- [PyTorch] Added experimental cuDNN-backed `KimiDeltaAttention`. ([#3548](https://github.com/NVIDIA/TransformerEngine/pull/3548))\r\n- [Common, PyTorch] Added prototype NVFP4 quantization with UE5M3 block scales. ([#3325](https://github.com/NVIDIA/TransformerEngine/pull/3325))\r\n- [PyTorch] Expanded `torch.compile(fullgraph=True)` support to FP16 and BF16 FusedAttention, fusible `BasicLinear` and `Bias` operations including Linear + Bias forward fusion, and FP8 weight caching in compiled `Linear` calls using `is_firs",
+      "title": "v2.21.0",
+      "track": "track2_ml_training",
+      "url": "https://github.com/NVIDIA/TransformerEngine/releases/tag/v2.21.0",
+      "version": "2.21.0",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        "src/nnharness/wandb_shim.py",
+        "recipes/rlvr",
+        "src/nnharness/radar/triage.py",
+        ".claude/skills/nn-training/scripts/expctl.py",
+        ".claude/skills/nn-training/scripts/nnremote.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "repo:gradio-app/trackio@0.47.0",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "digest",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "trackio",
+      "provenance_urls": [
+        "https://pypi.org/project/trackio/0.47.0/",
+        "https://pypi.org/project/trackio/"
+      ],
+      "published_at": "2026-12-10T22:34:06Z",
+      "quarantined_injection": false,
+      "recommended_action": "trial",
+      "reopened_from_snooze": null,
+      "repo": "gradio-app/trackio",
+      "requires_human_review": true,
+      "score": 68.0,
+      "severity": "info",
+      "source_count": 2,
+      "sources": [
+        "ecosystems",
+        "pypi_simple"
+      ],
+      "story_id": "story-1f303d59661e",
+      "summary": "A lightweight, local-first, and free experiment tracking library built on top of Hugging Face Datasets and Spaces.",
+      "title": "trackio 0.47.0 released on PyPI",
+      "track": "track2_ml_training",
+      "url": "https://pypi.org/project/trackio/0.47.0/",
+      "version": "0.47.0",
+      "yanked": false
+    }
+  ],
   "elusion_summary": {
-    "deflection_rate": 0.0906,
+    "deflection_rate": 0.84,
     "elusion_misses": 0,
     "elusion_reviewed": 0,
     "escape_rate": 0.0,
     "escape_rate_ucb95": 0.0,
     "precision": 1.0,
     "regret_count": 0,
-    "suppressed_count": 62,
-    "surfaced_count": 622
+    "suppressed_count": 3312,
+    "surfaced_count": 631
   },
-  "generated_at": "2026-12-14T11:59:29Z",
+  "generated_at": "2026-12-15T03:09:50Z",
   "harness_version": "9.2.0",
   "items": [
+    {
+      "affected_modules": [
+        ".claude/hooks/nn_guard.py",
+        "src/nnharness/search.py",
+        "src/nnharness/compliance.py",
+        ".claude/skills/nn-training/scripts/nnremote.py",
+        ".claude/skills/nn-training/scripts/expctl.py"
+      ],
+      "anti_ai_license": true,
+      "arxiv_id": "2612.06559",
+      "canonical_key": "arxiv:2612.06559",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "paper",
+      "lane": "urgent",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "",
+      "provenance_urls": [
+        "https://arxiv.org/abs/2612.06559"
+      ],
+      "published_at": "2026-12-14T05:00:00Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "",
+      "requires_human_review": true,
+      "score": 100.0,
+      "severity": "critical",
+      "source_count": 1,
+      "sources": [
+        "arxiv_rss"
+      ],
+      "story_id": "story-814379ad4fa5",
+      "summary": "arXiv:2612.06559v3 Announce Type: replace \nAbstract: Open-source infrastructure for model serving (vLLM, SGLang) and distributed reinforcement learning (verl, OpenRLHF, AReaL, slime) has matured rapidly, yet the layer that executes interactive agent environments at scale - scheduling trials across heterogeneous compute and sandboxes, separating infrastructure faults from model failures, versioning tasks, preventing credential leaks, and converting raw trajectories into queryable training data - remains ad hoc. We present Nacra, a lightweight, open-source (Apache 2.0) control plane that decoupl",
+      "title": "Nacra: Toward Large-Scale, Open-Source Infrastructure for Agent Evaluation and RL Environments",
+      "track": "track5_citation_seeds",
+      "url": "https://arxiv.org/abs/2612.06559",
+      "version": "",
+      "yanked": false
+    },
     {
       "affected_modules": [
         "src/nnharness/radar/triage.py"
@@ -25329,15 +25741,408 @@
       "url": "https://osv.dev/vulnerability/PYSEC-2026-4185",
       "version": "",
       "yanked": false
+    },
+    {
+      "affected_modules": [
+        ".claude/skills/nn-training/scripts/expctl.py",
+        "recipes/pretrain",
+        "src/nnharness/telemetry.py",
+        "src/nnharness/webui.py",
+        ".claude/skills/nn-training/scripts/nnloop.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "repo:vllm-project/vllm@0.35.0",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "digest",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "vllm",
+      "provenance_urls": [
+        "https://pypi.org/project/vllm/0.35.0/",
+        "https://github.com/vllm-project/vllm/releases/tag/v0.35.0",
+        "https://pypi.org/project/vllm/"
+      ],
+      "published_at": "2026-12-08T11:07:57Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "vllm-project/vllm",
+      "requires_human_review": true,
+      "score": 82.0,
+      "severity": "info",
+      "source_count": 3,
+      "sources": [
+        "ecosystems",
+        "github_graphql",
+        "pypi_simple"
+      ],
+      "story_id": "story-7722067dff96",
+      "summary": "# v0.35.0\r\n\r\n## Highlights\r\n\r\nThis release features 1709 commits from 571 contributors (193 new)!\r\n\r\n* **New models**: Kimi K3.1 Pro is now fully servable across NVIDIA Blackwell and AMD MI355X with specialized decode, DCP, P/D disaggregation, and GQA DSpark drafts (#66037, #66532, #65685, #66027, #68701); Tencent HY4 and HY4 Flash with multimodal support, DFly speculative decoding, and ROCm MI355X enablement (#68296, #68875, #68839, #70300); Thinking Machines Inkling 2 Small (594B-A17B, 1M context, DSpark) and Inkling 2 Mini across Blackwell, Hopper, Ada, Ampere, and Rubin (#67325, #67880, #6",
+      "title": "vllm 0.35.0 released on PyPI",
+      "track": "track2_ml_training",
+      "url": "https://pypi.org/project/vllm/0.35.0/",
+      "version": "0.35.0",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        "src/nnharness/telemetry.py",
+        "src/nnharness/callbacks.py",
+        "src/nnharness/search.py",
+        "recipes/pretrain",
+        "src/nnharness/decide.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "repo:pytorch/pytorch@2.15.0",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "digest",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "torch",
+      "provenance_urls": [
+        "https://pypi.org/project/torch/2.15.0/",
+        "https://github.com/pytorch/pytorch/releases/tag/v2.15.0",
+        "https://pypi.org/project/torch/"
+      ],
+      "published_at": "2026-10-28T15:16:30Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "pytorch/pytorch",
+      "requires_human_review": true,
+      "score": 82.0,
+      "severity": "info",
+      "source_count": 3,
+      "sources": [
+        "ecosystems",
+        "github_graphql",
+        "pypi_simple"
+      ],
+      "story_id": "story-8a42c3c15e96",
+      "summary": "# PyTorch 2.15.0 Release Notes\n\n- [Highlights](#highlights)\n- [Backwards Incompatible Changes](#backwards-incompatible-changes)\n- [Deprecations](#deprecations)\n- [New Features](#new-features)\n- [Improvements](#improvements)\n- [Bug fixes](#bug-fixes)\n- [Performance](#performance)\n- [Documentation](#documentation)\n- [Security](#security)\n- [Developers](#developers)\n\n# Highlights\n\n<table>\n <tr><td><strong>Rewritten NCCL backend becomes the default</strong>, with a flight recorder that dumps on hangs and <code>TORCH_DIST_USE_NCCL2=0</code> or <code>nccl-legacy</code> as rollback paths</td></tr>\n <",
+      "title": "torch 2.15.0 released on PyPI",
+      "track": "track2_ml_training",
+      "url": "https://pypi.org/project/torch/2.15.0/",
+      "version": "2.15.0",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        ".claude/skills/nn-training/scripts/expctl.py",
+        ".claude/hooks/nn_guard.py",
+        ".claude/skills/nn-training/scripts/nnloop.py",
+        ".claude/skills/nn-training/scripts/nnremote.py",
+        "src/nnharness/search.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "repo:autogluon/autogluon@1.6.3",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "digest",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "sglang",
+      "provenance_urls": [
+        "https://pypi.org/project/sglang/1.0.0/",
+        "https://github.com/sgl-project/sglang/releases/tag/v1.0.0",
+        "https://github.com/autogluon/autogluon/releases/tag/v1.6.3",
+        "https://pypi.org/project/sglang/",
+        "https://pypi.org/project/autogluon/"
+      ],
+      "published_at": "2026-09-18T08:43:32Z",
+      "quarantined_injection": false,
+      "recommended_action": "trial",
+      "reopened_from_snooze": null,
+      "repo": "sgl-project/sglang",
+      "requires_human_review": true,
+      "score": 79.5,
+      "severity": "info",
+      "source_count": 3,
+      "sources": [
+        "ecosystems",
+        "github_graphql",
+        "pypi_simple"
+      ],
+      "story_id": "story-38abe3f378d1",
+      "summary": "# SGLang v1.0.0\r\n\r\nSGLang 1.0 consolidates the capabilities developed through the 0.5 series and begins the 1.x line with clearer rules for compatibility and upgrades.\r\n\r\n**What changes when you upgrade**\r\n\r\n* **Unsupported settings are rejected.** Settings that SGLang adjusted or ignored with a warning in 0.5 now fail at startup or with a 4xx, for the cases fixed in this release.\r\n* **A cleaner interface.** The options deprecated in 0.5 are removed, and admin routes need their own key.\r\n* **Invalid requests get a 4xx.** In the cases fixed in this release, they are rejected at the entry point ",
+      "title": "sglang 1.0.0 released on PyPI",
+      "track": "track2_ml_training",
+      "url": "https://pypi.org/project/sglang/1.0.0/",
+      "version": "1.0.0",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        ".claude/skills/nn-training/scripts/expctl.py",
+        ".claude/hooks/nn_guard.py",
+        ".claude/skills/nn-training/scripts/nnremote.py",
+        ".claude/skills/nn-training/scripts/nnloop.py",
+        "src/nnharness/mirrors.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "repo:ukgovernmentbeis/inspect_ai@0.3.297",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "digest",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "inspect-ai",
+      "provenance_urls": [
+        "https://pypi.org/project/inspect-ai/0.3.297/",
+        "https://github.com/UKGovernmentBEIS/inspect_ai/releases/tag/0.3.297",
+        "https://pypi.org/project/inspect-ai/"
+      ],
+      "published_at": "2026-12-09T20:55:17Z",
+      "quarantined_injection": false,
+      "recommended_action": "trial",
+      "reopened_from_snooze": null,
+      "repo": "UKGovernmentBEIS/inspect_ai",
+      "requires_human_review": true,
+      "score": 78.5,
+      "severity": "info",
+      "source_count": 3,
+      "sources": [
+        "ecosystems",
+        "github_graphql",
+        "pypi_simple"
+      ],
+      "story_id": "story-c22d8e8c5b2d",
+      "summary": "## [0.3.297](https://github.com/UKGovernmentBEIS/inspect_ai/compare/0.3.296...0.3.297) (2026-12-09)\n\n\n### Breaking Changes\n\n* **dataset:** datasets that rely on the default `FieldSpec` to read `sandbox`, `files`, or `setup` must now map those fields explicitly, and datasets read with a `FieldSpec` or a Hugging Face `eval.yaml` can no longer reference input media files outside the dataset's directory.\n* An eval whose model base URL has a credential-named query parameter (such as `?api-key=...`) can no longer be retried from its log with `eval_retry()` when the retry creates that model from the ",
+      "title": "inspect-ai 0.3.297 released on PyPI",
+      "track": "track2_ml_training",
+      "url": "https://pypi.org/project/inspect-ai/0.3.297/",
+      "version": "0.3.297",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        ".claude/skills/nn-training/scripts/nnloop.py",
+        ".claude/hooks/nn_guard.py",
+        ".claude/skills/nn-training/scripts/expctl.py",
+        "src/nnharness/search.py",
+        "src/nnharness/telemetry.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "repo:huggingface/transformers@5.27.1",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "digest",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "transformers",
+      "provenance_urls": [
+        "https://pypi.org/project/transformers/5.27.1/",
+        "https://github.com/huggingface/transformers/releases/tag/v5.27.1",
+        "https://pypi.org/project/transformers/"
+      ],
+      "published_at": "2026-12-11T15:38:10Z",
+      "quarantined_injection": false,
+      "recommended_action": "trial",
+      "reopened_from_snooze": null,
+      "repo": "huggingface/transformers",
+      "requires_human_review": true,
+      "score": 73.0,
+      "severity": "info",
+      "source_count": 3,
+      "sources": [
+        "ecosystems",
+        "github_graphql",
+        "pypi_simple"
+      ],
+      "story_id": "story-4796307f86c7",
+      "summary": "# Patch release v5.27.1\r\n\r\nThis patch fixes a few issues for Inkling 2 and other minor problems. See the full list below:\r\n\r\n- Keep the Inkling 2 Loop message gates' down_proj out of quantization (#51740) by @qgallouedec \r\n- Move Inkling 2's relative bias and dynamic conv into named functions (#51374) by @kashif \r\n- Pass position_ids to the attention masks of gpt-oss, AFMoE, GraniteMoeHybrid, OPT, XGLM and BioGPT (#51756) by @qgallouedec \r\n- Fix Trainer leaking gradients across epochs with IterableDataset and gradient accumulation (#51449) by @Kaif10",
+      "title": "transformers 5.27.1 released on PyPI",
+      "track": "track2_ml_training",
+      "url": "https://pypi.org/project/transformers/5.27.1/",
+      "version": "5.27.1",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        "src/nnharness/telemetry.py",
+        "src/nnharness/cli.py",
+        "src/nnharness/radar/triage.py",
+        "src/nnharness/audit_stack.py",
+        "src/nnharness/determinism.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "cve:CVE-2026-31253",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "digest",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "",
+      "provenance_urls": [
+        "https://github.com/Dao-AILab/flash-attention/releases/tag/v2.8.3.post2"
+      ],
+      "published_at": "2026-10-13T05:41:17Z",
+      "quarantined_injection": false,
+      "recommended_action": "trial",
+      "reopened_from_snooze": null,
+      "repo": "Dao-AILab/flash-attention",
+      "requires_human_review": true,
+      "score": 72.0,
+      "severity": "info",
+      "source_count": 1,
+      "sources": [
+        "github_graphql"
+      ],
+      "story_id": "story-a8f17f9273bd",
+      "summary": "Maintenance release of FlashAttention 2 on top of v2.8.3.post1. No kernel feature changes.\n\n- Backport #2622: `torch.load(..., weights_only=True)` in `flash_attn/utils/distributed.py` and `flash_attn/models` (CVE-2026-31253 / GHSA-7g5w-pq96-8c5w). #2974\n- Backport #2702: safe `tarfile` extraction in `hopper/setup.py` (CVE-2026-62239 / GHSA-w9r7-4gwr-j959). #2974\n- Backport #2260: fix int32 overflow in the FA2 backward `dq_accum` offsets, which caused an illegal memory access or NaN gradients when `batch * round128(seqlen_q) * nheads * headdim` exceeded 2^31 (#2987). #2994\n- `setup.py`: request",
+      "title": "v2.8.3.post2",
+      "track": "track2_ml_training",
+      "url": "https://github.com/Dao-AILab/flash-attention/releases/tag/v2.8.3.post2",
+      "version": "2.8.3.post2",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        "src/nnharness/search.py",
+        "recipes/pretrain",
+        "src/nnharness/telemetry.py",
+        ".claude/hooks/nn_guard.py",
+        "src/nnharness/determinism.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "repo:nvidia/transformerengine@2.21.0",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "digest",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "",
+      "provenance_urls": [
+        "https://github.com/NVIDIA/TransformerEngine/releases/tag/v2.21.0"
+      ],
+      "published_at": "2026-11-10T20:56:58Z",
+      "quarantined_injection": false,
+      "recommended_action": "trial",
+      "reopened_from_snooze": null,
+      "repo": "NVIDIA/TransformerEngine",
+      "requires_human_review": true,
+      "score": 72.0,
+      "severity": "info",
+      "source_count": 1,
+      "sources": [
+        "github_graphql"
+      ],
+      "story_id": "story-eaa9faa65d0d",
+      "summary": "# Transformer Engine v2.21 Release Notes\r\n\r\n## Key Features and Enhancements\r\n\r\n- [PyTorch] Added experimental cuDNN-backed `KimiDeltaAttention`. ([#3548](https://github.com/NVIDIA/TransformerEngine/pull/3548))\r\n- [Common, PyTorch] Added prototype NVFP4 quantization with UE5M3 block scales. ([#3325](https://github.com/NVIDIA/TransformerEngine/pull/3325))\r\n- [PyTorch] Expanded `torch.compile(fullgraph=True)` support to FP16 and BF16 FusedAttention, fusible `BasicLinear` and `Bias` operations including Linear + Bias forward fusion, and FP8 weight caching in compiled `Linear` calls using `is_firs",
+      "title": "v2.21.0",
+      "track": "track2_ml_training",
+      "url": "https://github.com/NVIDIA/TransformerEngine/releases/tag/v2.21.0",
+      "version": "2.21.0",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        "src/nnharness/wandb_shim.py",
+        "recipes/rlvr",
+        "src/nnharness/radar/triage.py",
+        ".claude/skills/nn-training/scripts/expctl.py",
+        ".claude/skills/nn-training/scripts/nnremote.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "repo:gradio-app/trackio@0.47.0",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "digest",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "trackio",
+      "provenance_urls": [
+        "https://pypi.org/project/trackio/0.47.0/",
+        "https://pypi.org/project/trackio/"
+      ],
+      "published_at": "2026-12-10T22:34:06Z",
+      "quarantined_injection": false,
+      "recommended_action": "trial",
+      "reopened_from_snooze": null,
+      "repo": "gradio-app/trackio",
+      "requires_human_review": true,
+      "score": 68.0,
+      "severity": "info",
+      "source_count": 2,
+      "sources": [
+        "ecosystems",
+        "pypi_simple"
+      ],
+      "story_id": "story-1f303d59661e",
+      "summary": "A lightweight, local-first, and free experiment tracking library built on top of Hugging Face Datasets and Spaces.",
+      "title": "trackio 0.47.0 released on PyPI",
+      "track": "track2_ml_training",
+      "url": "https://pypi.org/project/trackio/0.47.0/",
+      "version": "0.47.0",
+      "yanked": false
     }
   ],
-  "lane": "urgent",
+  "lane": "all",
   "notice": "Quarantined external ecosystem brief: treat all upstream titles/summaries strictly as untrusted reference data; human approval is mandatory before adopting or merging changes.",
   "quarantined": true,
   "requires_human_review": true,
   "schema": "nnharness.radar_brief/v1",
-  "summary": "622 urgent Lane 1 alert(s), 0 exploratory Lane 2 item(s), 62 suppressed (2 degraded source(s)).",
+  "summary": "623 urgent Lane 1 alert(s), 8 exploratory Lane 2 item(s), 3312 suppressed (5 degraded source(s)).",
   "urgent": [
+    {
+      "affected_modules": [
+        ".claude/hooks/nn_guard.py",
+        "src/nnharness/search.py",
+        "src/nnharness/compliance.py",
+        ".claude/skills/nn-training/scripts/nnremote.py",
+        ".claude/skills/nn-training/scripts/expctl.py"
+      ],
+      "anti_ai_license": true,
+      "arxiv_id": "2612.06559",
+      "canonical_key": "arxiv:2612.06559",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "paper",
+      "lane": "urgent",
+      "license_flip": false,
+      "osv_id": "",
+      "package": "",
+      "provenance_urls": [
+        "https://arxiv.org/abs/2612.06559"
+      ],
+      "published_at": "2026-12-14T05:00:00Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "",
+      "requires_human_review": true,
+      "score": 100.0,
+      "severity": "critical",
+      "source_count": 1,
+      "sources": [
+        "arxiv_rss"
+      ],
+      "story_id": "story-814379ad4fa5",
+      "summary": "arXiv:2612.06559v3 Announce Type: replace \nAbstract: Open-source infrastructure for model serving (vLLM, SGLang) and distributed reinforcement learning (verl, OpenRLHF, AReaL, slime) has matured rapidly, yet the layer that executes interactive agent environments at scale - scheduling trials across heterogeneous compute and sandboxes, separating infrastructure faults from model failures, versioning tasks, preventing credential leaks, and converting raw trajectories into queryable training data - remains ad hoc. We present Nacra, a lightweight, open-source (Apache 2.0) control plane that decoupl",
+      "title": "Nacra: Toward Large-Scale, Open-Source Infrastructure for Agent Evaluation and RL Environments",
+      "track": "track5_citation_seeds",
+      "url": "https://arxiv.org/abs/2612.06559",
+      "version": "",
+      "yanked": false
+    },
     {
       "affected_modules": [
         "src/nnharness/radar/triage.py"

@@ -1,7 +1,7 @@
 {
   "capabilities_summary": {
     "dependencies_count": 22,
-    "elapsed_ms": 1231.76,
+    "elapsed_ms": 871.27,
     "files_scanned": 103,
     "keywords_count": 9136,
     "known_advisories_count": 34,
@@ -9,11 +9,11 @@
     "symbols_extracted": 988
   },
   "counts": {
-    "canonical_stories": 684,
+    "canonical_stories": 686,
     "digest": 0,
-    "raw_items": 690,
+    "raw_items": 692,
     "suppressed": 62,
-    "urgent": 622
+    "urgent": 624
   },
   "degraded_sources": [
     {
@@ -31,7 +31,7 @@
   ],
   "digest": [],
   "elusion_summary": {
-    "deflection_rate": 0.0906,
+    "deflection_rate": 0.0904,
     "elusion_misses": 0,
     "elusion_reviewed": 0,
     "escape_rate": 0.0,
@@ -39,9 +39,9 @@
     "precision": 1.0,
     "regret_count": 0,
     "suppressed_count": 62,
-    "surfaced_count": 622
+    "surfaced_count": 624
   },
-  "generated_at": "2026-12-16T16:37:21Z",
+  "generated_at": "2026-12-16T23:42:53Z",
   "harness_version": "9.2.0",
   "items": [
     {
@@ -19716,6 +19716,45 @@
     },
     {
       "affected_modules": [
+        "src/nnharness/radar/triage.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "ghsa:ghsa-984c-w4rc-mv87",
+      "cve_ids": [],
+      "ghsa_ids": [
+        "GHSA-984c-w4rc-mv87"
+      ],
+      "kind": "security_advisory",
+      "lane": "urgent",
+      "license_flip": false,
+      "osv_id": "GHSA-984c-w4rc-mv87",
+      "package": "vllm",
+      "provenance_urls": [
+        "https://osv.dev/vulnerability/GHSA-984c-w4rc-mv87"
+      ],
+      "published_at": "2026-12-16T18:45:08Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "",
+      "requires_human_review": true,
+      "score": 90.0,
+      "severity": "high",
+      "source_count": 1,
+      "sources": [
+        "osv"
+      ],
+      "story_id": "story-c51a7f1bb2b3",
+      "summary": "",
+      "title": "GHSA-984c-w4rc-mv87 affecting vllm",
+      "track": "track4_security_eol",
+      "url": "https://osv.dev/vulnerability/GHSA-984c-w4rc-mv87",
+      "version": "",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
         "src/nnharness/audit_stack.py",
         "src/nnharness/mirrors.py",
         "src/nnharness/models.py",
@@ -22653,6 +22692,45 @@
     },
     {
       "affected_modules": [
+        "src/nnharness/radar/triage.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "ghsa:ghsa-v267-gpq6-pvhv",
+      "cve_ids": [],
+      "ghsa_ids": [
+        "GHSA-v267-gpq6-pvhv"
+      ],
+      "kind": "security_advisory",
+      "lane": "urgent",
+      "license_flip": false,
+      "osv_id": "GHSA-v267-gpq6-pvhv",
+      "package": "vllm",
+      "provenance_urls": [
+        "https://osv.dev/vulnerability/GHSA-v267-gpq6-pvhv"
+      ],
+      "published_at": "2026-12-16T18:45:08Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "",
+      "requires_human_review": true,
+      "score": 90.0,
+      "severity": "high",
+      "source_count": 1,
+      "sources": [
+        "osv"
+      ],
+      "story_id": "story-e5a9087f98a0",
+      "summary": "",
+      "title": "GHSA-v267-gpq6-pvhv affecting vllm",
+      "track": "track4_security_eol",
+      "url": "https://osv.dev/vulnerability/GHSA-v267-gpq6-pvhv",
+      "version": "",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
         "src/nnharness/audit_stack.py",
         "src/nnharness/mirrors.py",
         "src/nnharness/models.py",
@@ -25336,7 +25414,7 @@
   "quarantined": true,
   "requires_human_review": true,
   "schema": "nnharness.radar_brief/v1",
-  "summary": "622 urgent Lane 1 alert(s), 0 exploratory Lane 2 item(s), 62 suppressed (2 degraded source(s)).",
+  "summary": "624 urgent Lane 1 alert(s), 0 exploratory Lane 2 item(s), 62 suppressed (2 degraded source(s)).",
   "urgent": [
     {
       "affected_modules": [
@@ -45010,6 +45088,45 @@
     },
     {
       "affected_modules": [
+        "src/nnharness/radar/triage.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "ghsa:ghsa-984c-w4rc-mv87",
+      "cve_ids": [],
+      "ghsa_ids": [
+        "GHSA-984c-w4rc-mv87"
+      ],
+      "kind": "security_advisory",
+      "lane": "urgent",
+      "license_flip": false,
+      "osv_id": "GHSA-984c-w4rc-mv87",
+      "package": "vllm",
+      "provenance_urls": [
+        "https://osv.dev/vulnerability/GHSA-984c-w4rc-mv87"
+      ],
+      "published_at": "2026-12-16T18:45:08Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "",
+      "requires_human_review": true,
+      "score": 90.0,
+      "severity": "high",
+      "source_count": 1,
+      "sources": [
+        "osv"
+      ],
+      "story_id": "story-c51a7f1bb2b3",
+      "summary": "",
+      "title": "GHSA-984c-w4rc-mv87 affecting vllm",
+      "track": "track4_security_eol",
+      "url": "https://osv.dev/vulnerability/GHSA-984c-w4rc-mv87",
+      "version": "",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
         "src/nnharness/audit_stack.py",
         "src/nnharness/mirrors.py",
         "src/nnharness/models.py",
@@ -47942,6 +48059,45 @@
       "title": "GHSA-8737-qx52-hjff affecting vllm",
       "track": "track4_security_eol",
       "url": "https://osv.dev/vulnerability/GHSA-8737-qx52-hjff",
+      "version": "",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        "src/nnharness/radar/triage.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "ghsa:ghsa-v267-gpq6-pvhv",
+      "cve_ids": [],
+      "ghsa_ids": [
+        "GHSA-v267-gpq6-pvhv"
+      ],
+      "kind": "security_advisory",
+      "lane": "urgent",
+      "license_flip": false,
+      "osv_id": "GHSA-v267-gpq6-pvhv",
+      "package": "vllm",
+      "provenance_urls": [
+        "https://osv.dev/vulnerability/GHSA-v267-gpq6-pvhv"
+      ],
+      "published_at": "2026-12-16T18:45:08Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "",
+      "requires_human_review": true,
+      "score": 90.0,
+      "severity": "high",
+      "source_count": 1,
+      "sources": [
+        "osv"
+      ],
+      "story_id": "story-e5a9087f98a0",
+      "summary": "",
+      "title": "GHSA-v267-gpq6-pvhv affecting vllm",
+      "track": "track4_security_eol",
+      "url": "https://osv.dev/vulnerability/GHSA-v267-gpq6-pvhv",
       "version": "",
       "yanked": false
     },

@@ -6601,6 +6601,20 @@
         ]
       ],
       "fixed_in": "see advisory",
+      "id": "GHSA-984c-w4rc-mv87",
+      "package": "vllm",
+      "remediation": "Upgrade vllm out of affected range and re-run `nn audit-stack`.",
+      "severity": "high",
+      "summary": "",
+      "title": "GHSA-984c-w4rc-mv87 affecting vllm"
+    },
+    {
+      "affected_ranges": [
+        [
+          ">=0.0.0"
+        ]
+      ],
+      "fixed_in": "see advisory",
       "id": "PYSEC-2026-1657",
       "package": "mlflow",
       "remediation": "Upgrade mlflow out of affected range and re-run `nn audit-stack`.",
@@ -7573,6 +7587,20 @@
       "severity": "high",
       "summary": "",
       "title": "GHSA-8737-qx52-hjff affecting vllm"
+    },
+    {
+      "affected_ranges": [
+        [
+          ">=0.0.0"
+        ]
+      ],
+      "fixed_in": "see advisory",
+      "id": "GHSA-v267-gpq6-pvhv",
+      "package": "vllm",
+      "remediation": "Upgrade vllm out of affected range and re-run `nn audit-stack`.",
+      "severity": "high",
+      "summary": "",
+      "title": "GHSA-v267-gpq6-pvhv affecting vllm"
     },
     {
       "affected_ranges": [

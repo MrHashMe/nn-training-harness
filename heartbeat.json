@@ -4,8 +4,8 @@
     "canonical_stories": 686,
     "digest": 0,
     "raw_items": 692,
-    "suppressed": 62,
-    "urgent": 624
+    "suppressed": 61,
+    "urgent": 625
   },
   "degraded_sources": [
     {
@@ -24,7 +24,7 @@
   "harness_version": "9.2.0",
   "healthy": false,
   "lane": "urgent",
-  "last_run_at": "2026-12-18T03:38:30Z",
+  "last_run_at": "2026-12-18T11:53:05Z",
   "llm": {
     "cost_usd": 0.0,
     "fallback_reason": "disabled",

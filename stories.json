@@ -15939,7 +15939,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 1971,
+      "forks": 1972,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -15985,7 +15985,7 @@
         "github_graphql"
       ],
       "spdx": "NOASSERTION",
-      "stars": 9956,
+      "stars": 9960,
       "story_id": "story-09bf6e742641",
       "summary": "This release marks the **stable release** of the `2026-07-28` revision of the Model Context Protocol.\n\nThe specification is available on the [official Model Context Protocol website](https://modelcontextprotocol.io/specification/2026-07-28).\n\nFor a detailed overview of changes, see [2026-07-28 changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog).",
       "suppression_reason": "lane_urgent_only",
@@ -28882,7 +28882,7 @@
       "doi": "",
       "echo_count": 2,
       "fixed_in": "",
-      "forks": 3951,
+      "forks": 3954,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -28927,7 +28927,7 @@
         "github_graphql"
       ],
       "spdx": "MIT",
-      "stars": 14693,
+      "stars": 14696,
       "story_id": "story-12c22341c9a1",
       "summary": "## v0.4.13 Release Notes\r\n\r\nA fix-focused release. The main fixes are for few-shot leakage, a multiple-choice filter bug, and group stderr, alongside two new ONNX backends and eight new benchmark suites. Also updated most configs for datasets>=4, which accounts for much of the diff by volume.\r\n\r\n## Highlights\r\n\r\n### Bug Fixes\r\n\r\nFixes that may shift previously reported numbers:\r\n\r\n* **Eval documents leaked into few-shot prompts.** The sampler could draw the document under test into its own demonstrations by @SiavashShams in #3978, and `gen_prefix` was resolved against the eval doc rather than the few-shot doc \u2014 splicing the evaluated question into every shot for RULER `niah_single_1`, `humaneval_instruct`, and `humaneval_64_instruct` by @adityasingh2400 in #3979\r\n* **`MultiChoiceRegexFilter` prefix-shadowing.** Regex alternation is leftmost-wins, so a choice that prefixed a longer choice (`\"Guilty\"` vs `\"Guilty of Romance\"`) matched inside it and scored correct answers as wrong \u2014 visible on BBH `movie_recommendation` by @iamsharduld in #3884\r\n* **Group stderr with `weight_by_size: false`.** Groups reported the size-weighted pooled stderr even when the point estimate was an unweighted mean, giving error bars up to ~3x too narrow. Only unequal-sized subtasks change by @iamsharduld in #3882\r\n* **`minerva_math` answer normalization.** `sqrt` shorthand no longer corrupts indexed roots (#4037), the thousands-separator strip no longer fuses digit tuples (`0,1` \u2192 `01`, #4039), an answer identical to the gold now scores correct (#4034), and the few-shot prompt LaTeX is corrected (#4045) by @feiiiiii5 and @nata2627. `putnam_axiom` shares these helpers and picks up the same fixes.\r\n\r\n### New Model Backends\r\n\r\n* **`onnxruntime`** \u2014 raw onnxruntime backend for Model Builder ONNX exp",
       "suppression_reason": "lane_urgent_only",
@@ -30311,7 +30311,7 @@
         "github_graphql"
       ],
       "spdx": "NOASSERTION",
-      "stars": 7646,
+      "stars": 7648,
       "story_id": "story-13adce57a8e4",
       "summary": "Repository SakanaAI/AI-Scientist-v2 snapshot (license=NOASSERTION, archived=False)",
       "suppression_reason": "already_implemented_smpc",
@@ -43169,8 +43169,8 @@
     },
     "story-1d97a34dfcf4": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py"
@@ -45178,7 +45178,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 946,
+      "forks": 947,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -45777,8 +45777,8 @@
     },
     "story-1f3478228e81": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "recipes/rlvr",
         "src/nnharness/callbacks.py",
         "src/nnharness/audit_stack.py"
@@ -50847,8 +50847,8 @@
     },
     "story-22a469df0960": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py",
         ".claude/skills/nn-training/scripts/expctl.py"
@@ -74729,6 +74729,81 @@
       "yank_reason": "",
       "yanked": false
     },
+    "story-33fc6b91287f": {
+      "affected_modules": [
+        "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
+        "src/nnharness/eval_bridge.py",
+        ".claude/skills/nn-training/scripts/expctl.py",
+        "src/nnharness/audit_stack.py"
+      ],
+      "affected_ranges": [],
+      "aliases": [],
+      "arxiv_id": "",
+      "canonical_key": "pkg:litellm@1.116.0.dev1",
+      "citations": 0,
+      "commits": 0,
+      "cve_ids": [],
+      "doi": "",
+      "echo_count": 1,
+      "fixed_in": "",
+      "forks": 0,
+      "ghsa_ids": [],
+      "has_code": false,
+      "has_eval_baseline": false,
+      "has_weights": false,
+      "injection_signals": [],
+      "is_archived": false,
+      "is_eol": false,
+      "is_kev": false,
+      "is_prerelease": false,
+      "is_security": false,
+      "kind": "release",
+      "lane": "deferred_lane2",
+      "license_check": {
+        "anti_ai_hits": [],
+        "anti_ai_license": false,
+        "copyleft_block": false,
+        "cur_sha": "",
+        "license_flip": false,
+        "prev_sha": "",
+        "reasons": [],
+        "source_available_warn": false,
+        "urgent": false
+      },
+      "license_sha": "",
+      "license_text_excerpt": "",
+      "org": "",
+      "osv_id": "",
+      "package": "litellm",
+      "peer_adopted": false,
+      "provenance_urls": [
+        "https://pypi.org/project/litellm/1.116.0.dev1/"
+      ],
+      "published_at": "2026-12-18T09:12:48Z",
+      "quarantined_injection": false,
+      "repo": "",
+      "repo_created_at": "",
+      "s2_paper_id": "",
+      "severity": "info",
+      "source_count": 1,
+      "sources": [
+        "pypi_simple"
+      ],
+      "spdx": "",
+      "stars": 0,
+      "story_id": "story-33fc6b91287f",
+      "summary": "Latest PyPI release litellm==1.116.0.dev1; PEP 740 provenance=present; SPDX=unspecified.",
+      "suppression_reason": "lane_urgent_only",
+      "tag": "",
+      "title": "litellm 1.116.0.dev1 released on PyPI",
+      "track": "track2_ml_training",
+      "upvotes": 0,
+      "url": "https://pypi.org/project/litellm/1.116.0.dev1/",
+      "version": "1.116.0.dev1",
+      "yank_reason": "",
+      "yanked": false
+    },
     "story-33fd9856dbba": {
       "affected_modules": [
         ".claude/skills/nn-training/scripts/expctl.py",
@@ -80418,7 +80493,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 1129,
+      "forks": 1130,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -80462,7 +80537,7 @@
         "github_graphql"
       ],
       "spdx": "MIT",
-      "stars": 3567,
+      "stars": 3568,
       "story_id": "story-38644ee18bdd",
       "summary": "## [0.3.298](https://github.com/UKGovernmentBEIS/inspect_ai/compare/0.3.297...0.3.298) (2026-12-16)\n\n\n### Security\n\n* Hugging Face eval.yaml tasks accept only plain data arguments for their solvers and scorers ([#7334](https://github.com/UKGovernmentBEIS/inspect_ai/issues/7334)) ([4bfd494](https://github.com/UKGovernmentBEIS/inspect_ai/commit/4bfd49479a0ba825f77c2a573a21ac1eda8ab536))\n* npm publish refuses extra or misplaced tarball members and always uses the npm registry ([#7369](https://github.com/UKGovernmentBEIS/inspect_ai/issues/7369)) ([1945faf](https://github.com/UKGovernmentBEIS/inspect_ai/commit/1945faf131a0ba265ade405a9a316011bf4568c7))\n\n\n### Features\n\n* **eval-set:** external runners can use eval_set's completion verdicts ([#6460](https://github.com/UKGovernmentBEIS/inspect_ai/issues/6460)) ([631cf46](https://github.com/UKGovernmentBEIS/inspect_ai/commit/631cf4659349481f32461847f4453c05b3d6f831))\n* **eval-set:** keep an explicit ACP transport in selection mode ([#6462](https://github.com/UKGovernmentBEIS/inspect_ai/issues/6462)) ([935d18c](https://github.com/UKGovernmentBEIS/inspect_ai/commit/935d18cb5d9685d85147f8be2e03532880051c8f))\n* **hooks:** on_model_usage tells a hook which ModelEvent its usage belongs to ([#7390](https://github.com/UKGovernmentBEIS/inspect_ai/issues/7390)) ([6cb5b63](https://github.com/UKGovernmentBEIS/inspect_ai/commit/6cb5b639a2ab216d9cd1d9cfb99e9bcb06410ace))\n* **openai:** support GPT-6.3 Astra ([#7331](https://github.com/UKGovernmentBEIS/inspect_ai/issues/7331)) ([41bccc8](https://github.com/UKGovernmentBEIS/inspect_ai/commit/41bccc80779ba2d7c9ad32d93f3a02277439989f))\n* **sentinel:** a sentinel's monitors can call named HTTP endpoints, recorded in the log ([#7338](https://github.com/UKGovernmentBEIS/inspect_ai/issues/7338)) ([352",
       "suppression_reason": "lane_urgent_only",
@@ -83168,12 +83243,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:harbor-framework/harbor@0.29.0",
       "citations": 0,
-      "commits": 2180,
+      "commits": 2185,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 2465,
+      "forks": 2469,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -83217,7 +83292,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 8178,
+      "stars": 8187,
       "story_id": "story-3a3203f390f1",
       "summary": "## What's Changed\n* Add harbor hub collection CLI commands by @alexgshaw in https://github.com/harbor-framework/harbor/pull/4562\n* docs: add v0.27 and v0.28 changelog highlights by @kobe0938 in https://github.com/harbor-framework/harbor/pull/4620\n* fix(cwsandbox): preserve image PATH during exec by @brandonrjacobs in https://github.com/harbor-framework/harbor/pull/4613\n* Match OpenHands SDK observations to their tool calls by @neubig in https://github.com/harbor-framework/harbor/pull/4648\n* Fix the LangSmith file change upload and bump harbor-langsmith to 0.4.1 by @sineha-mani in https://github.com/harbor-framework/harbor/pull/4653\n* Rename batches to events in the workspace replay UI by @kobe0938 in https://github.com/harbor-framework/harbor/pull/4674\n* Add hosted inference billing selection to harbor run by @vancenate in https://github.com/harbor-framework/harbor/pull/4549\n* Document relay server setup by @kobe0938 in https://github.com/harbor-framework/harbor/pull/4189\n* Document hosted relay sessions and add a hello-world example by @walkerhughes in https://github.com/harbor-framework/harbor/pull/4654\n* Complete the hosted relay session examples and link from the relay server page by @kobe0938 in https://github.com/harbor-framework/harbor/pull/4688\n* Drop credential_mode from the hosted relay hello-world example by @kobe0938 in https://github.com/harbor-framework/harbor/pull/4689\n* feat(hub): add trial snapshot controls by @scvance in https://github.com/harbor-framework/harbor/pull/4687\n* Document Harbor-billed inference by @vancenate in https://github.com/harbor-framework/harbor/pull/4685\n* Add experimental CPU snapshots flag to hosted job launches by @scvance in https://github.com/harbor-framework/harbor/pull/4691\n* fix(hf-sandbox): extract uploaded archives with",
       "suppression_reason": "lane_urgent_only",
@@ -85555,12 +85630,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:huggingface/trl@1.20.0",
       "citations": 0,
-      "commits": 4612,
+      "commits": 4627,
       "cve_ids": [],
       "doi": "",
       "echo_count": 2,
       "fixed_in": "",
-      "forks": 3216,
+      "forks": 3220,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -85607,7 +85682,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 20038,
+      "stars": 20041,
       "story_id": "story-3b95e1b255c5",
       "summary": "## Features\r\n\r\n### \ud83c\udf33 Qwen4 and Qwen3.8-Flash-Next in AsyncGRPO\r\n\r\nAsyncGRPO now tree-packs indexed attention models: [Qwen4](https://huggingface.co/Qwen/Qwen4-35B-A3B) (`qwen4_moe`) and Qwen3.8-Flash-Next (`qwen4_exp`). Their n-gram shift, PLE short convolution and indexer token selection read each sample's own path. Under tree attention, a Triton kernel makes each indexed layer attend only to the keys its indexer selects, instead of running SDPA over a mask: one Qwen4-35B-A3B indexed layer at 64k tokens runs **6.4\u00d7 faster** (6.22 s \u2192 0.98 s forward + backward on an H100).\r\n\r\n* Tree-pack Qwen3.8-Flash-Next in AsyncGRPO by @3outeille in https://github.com/huggingface/trl/pull/8604\r\n* Tree-pack Qwen4 in AsyncGRPO by @albertvillanova in https://github.com/huggingface/trl/pull/8782\r\n* Tree-pack indexed attention models through transformers' shared functions, from transformers 5.27.0, by @albertvillanova in https://github.com/huggingface/trl/pull/8797\r\n* Speed up the tree packing of Qwen3.8-Flash-Next and Qwen4 with a sparse attention kernel by @albertvillanova in https://github.com/huggingface/trl/pull/8837\r\n\r\n### \ud83d\ude80 vLLM 0.35\r\n\r\n**Add support for vLLM 0.35.x**, so the range is `vllm>=0.23.0,<0.36.0`. vLLM 0.35 reloads weights directly and refuses an update that leaves a weight out. The weight sync now sends every weight, frozen ones and persistent buffers included, and leaves out the ones the server keeps with `--sleep-preserve-parameter-names`. On Qwen4-35B-A3B, keeping the 41 GB n-gram table on the server takes a sync from 22.6 s to **1.75 s**.\r\n\r\n* Add support for vLLM 0.35.x by @qgallouedec in https://github.com/huggingface/trl/pull/8878\r\n* Send every weight to vLLM and drop the dead socket reset, for vLLM 0.35, by @qgallouedec in https://github.com/huggingface/trl/pull",
       "suppression_reason": "quarantined_prompt_injection",
@@ -87068,8 +87143,8 @@
     },
     "story-3cf21c81299f": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py"
@@ -95896,8 +95971,8 @@
     },
     "story-42f3df85a490": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/telemetry.py"
@@ -102433,12 +102508,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:huggingface/transformers@5.27.1",
       "citations": 0,
-      "commits": 25436,
+      "commits": 25446,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 35525,
+      "forks": 35530,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -102482,7 +102557,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 169981,
+      "stars": 169999,
       "story_id": "story-4796307f86c7",
       "summary": "# Patch release v5.27.1\r\n\r\nThis patch fixes a few issues for Inkling 2 and other minor problems. See the full list below:\r\n\r\n- Keep the Inkling 2 Loop message gates' down_proj out of quantization (#51740) by @qgallouedec \r\n- Move Inkling 2's relative bias and dynamic conv into named functions (#51374) by @kashif \r\n- Pass position_ids to the attention masks of gpt-oss, AFMoE, GraniteMoeHybrid, OPT, XGLM and BioGPT (#51756) by @qgallouedec \r\n- Fix Trainer leaking gradients across epochs with IterableDataset and gradient accumulation (#51449) by @Kaif10",
       "suppression_reason": "lane_urgent_only",
@@ -107867,8 +107942,8 @@
     },
     "story-4b5755cff06b": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/runlog.py",
         "src/nnharness/callbacks.py",
         ".claude/skills/nn-training/scripts/expctl.py"
@@ -113626,8 +113701,8 @@
     },
     "story-4f0eb4f123bc": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py"
@@ -124582,8 +124657,8 @@
     },
     "story-56f2d5e8b1e8": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/query.py"
@@ -139434,7 +139509,7 @@
       "arxiv_id": "",
       "canonical_key": "repo:lightgbm-org/lightgbm@4.7.0",
       "citations": 0,
-      "commits": 3929,
+      "commits": 3931,
       "cve_ids": [],
       "doi": "",
       "echo_count": 2,
@@ -139484,7 +139559,7 @@
         "github_graphql"
       ],
       "spdx": "MIT",
-      "stars": 19093,
+      "stars": 19097,
       "story_id": "story-5fd2c77a982f",
       "summary": "## Highlights\r\n\r\n**The Python package now supports `polars` inputs, thanks to `narwhals`.**\r\nThanks to @borchero for the main implementation and to everyone who contributed design work, especially on https://github.com/lightgbm-org/LightGBM/issues/6204 (@maxzw @detrin @jmoralez @lcrmorin @Ic3fr0g @MarcoGorelli @kylebarron @vyasr).\r\n\r\n**Significantly improved GPU support** including the first ROCm builds (https://github.com/lightgbm-org/LightGBM/pull/6086) and multi-GPU support for NVIDIA GPUs via NCCL (https://github.com/lightgbm-org/LightGBM/pull/6138). (@jeffdaily @shiyu1994 @StrikerRUS)\r\n\r\n**Improvements to distributed training / Dask**. Lots of bugfixes in this area, still ongoing work, thanks especially to @wagner-austin for all the help.\r\n\r\n**Some organizational changes**. The project has changed GitHub orgs (`Microsoft -> lightgbm-org`) and default branch names (`master -> main`).\r\n\r\n## Changes\r\n\r\n## \ud83d\udca1 New Features\r\n\r\n- [python-package] allow access to eval result attributes by name @jameslamb (#7161)\r\n- [python-package] Allow to pass Arrow array & Polars series as position @maxzw (#7260)\r\n- [c++][python-package] Leverage Arrow PyCapsule Interface for Arrow interoperability (including polars support) @borchero (#7275)\r\n- [python-package] publish nightlies to pypi.anaconda.org @jameslamb (#7245)\r\n- [python-package] Add decision_function() to LGBMClassifier @CoderWota (#7159)\r\n- [CUDA] Multi-GPU for CUDA Version @shiyu1994 (#6138)\r\n- [python-package] scikit-learn fit() methods: add eval_X, eval_y, deprecate eval_set @lorentzenchr (#6857)\r\n- [CUDA] Add CUDA version of binary error metric @nicklamiller (#7070)\r\n- [c++] Add CPU version of standard R-squared metric @nicklamiller (#7008)\r\n- [python-package] Follow symlinks to lib_lightgbm in library-loading @gmhewett (#",
       "suppression_reason": "lane_urgent_only",
@@ -139865,7 +139940,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 29097,
+      "stars": 29099,
       "story_id": "story-6026c0666ca4",
       "summary": "This release is identical to 3.4.1 release, except that it now supports Python 3.11.",
       "suppression_reason": "lane_urgent_only",
@@ -148838,7 +148913,7 @@
         "github_graphql"
       ],
       "spdx": "MIT",
-      "stars": 21005,
+      "stars": 21006,
       "story_id": "story-6726c0ea6ca7",
       "summary": "# v1.1.0: 10s of thousands of training trajectories\r\n\r\nWe're very excited to announce our new project [SWE-smith](https://swesmith.com/), generating 10s of thousands of training trajectories for SWE agents.\r\nUsing this training data, our LM SWE-agent-LM-32b achieves open-weights SotA on SWE-bench verified with SWE-agent!\r\n\r\n![image](https://github.com/user-attachments/assets/e930ed68-de04-45e1-bd0d-776d87f202c0)\r\n\r\nApart from that, v1.1.0 is mostly a fix release with minor improvements, in particular adding compatibility with SWE-bench multilingual/multimodal, and SWE-smith. However, please pay attention to the breaking changes below.\r\n\r\n### Breaking changes\r\n\r\n* Changes to trajectory data format. The `messages` field is replaced by `query` by @klieret in https://github.com/SWE-agent/SWE-agent/pull/1107\r\n* Renamed many tool bundles that used \"windowed\" file viewer (`defaults` and more) by @klieret in https://github.com/SWE-agent/SWE-agent/pull/1147\r\n* Removed `review_on_submit` tool bundle (replaced by `review_on_submit_m`) by @klieret in https://github.com/SWE-agent/SWE-agent/pull/1148\r\n* Change in `windowed` tools (formerly `default`): Don't append \\n to new file by @klieret in https://github.com/SWE-agent/SWE-agent/pull/1114\r\n\r\n### Added\r\n\r\nNew dataset support:\r\n\r\n* Feat: Support multilingual evaluation by [@kabirgh](https://github.com/kabirgh) in [#1090](https://github.com/princeton-nlp/SWE-agent/pull/1090)\r\n* Feat: SWE-smith & multimodal base support by [@klieret](https://github.com/klieret) in [#1092](https://github.com/princeton-nlp/SWE-agent/pull/1092)\r\n\r\nNew utilities:\r\n\r\n* Feat: Add quick-stats tool by [@klieret](https://github.com/klieret) in [#1125](https://github.com/princeton-nlp/SWE-agent/pull/1125)\r\n\r\n### Enhanced\r\n\r\n* Feat: Config/override max_output_to",
       "suppression_reason": "lane_urgent_only",
@@ -155549,7 +155624,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 5188,
+      "forks": 5190,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -155593,7 +155668,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 50507,
+      "stars": 50511,
       "story_id": "story-6b68c19ed8ea",
       "summary": "- Added support for all GPT-5 models.\r\n- Added support for Grok-4 via `xai/grok-4` and `openrouter/x-ai/grok-4` model names.\r\n- Added support for `gemini/gemini-2.5-flash-lite-preview-06-17` model, by Tamir Zahavi-Brunner.\r\n- `/clear` now prints \u201cAll chat history cleared.\u201d so you know it worked, by Zexin Yuan.\r\n- `/undo` output now shows only the first line of each commit message, making it easier to read.\r\n- Added support for `openrouter/moonshotai/kimi-k2` model, by Jack Harrington.\r\n- Display model announcements with no-arg `/model` command.\r\n- Fixed an issue where new settings for an existing model didn't replace the old ones, by Andrew Grigorev.\r\n- Fixed analytics to support the latest PostHog SDK event-capture API.\r\n- Bumped dependencies to pick up latest litellm==1.75.0.\r\n\r\n- Aider wrote 88% of the code in this release.",
       "suppression_reason": "lane_urgent_only",
@@ -156848,8 +156923,8 @@
     },
     "story-6c60c824e85e": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py"
@@ -159026,12 +159101,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:verl-project/verl@0.10.0",
       "citations": 0,
-      "commits": 3389,
+      "commits": 3390,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 5094,
+      "forks": 5098,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -159075,7 +159150,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 24619,
+      "stars": 24622,
       "story_id": "story-6dab3d587979",
       "summary": "## Highlights\r\n\r\n### Low-Precision Training, QAT & Quantized Rollout\r\n- **Unified QAT & trainer-side rollout quantization** (#8287, #8306, #8308): Refactored low-precision RL around a single trainer-side compressed-tensors export boundary (`FP8_BLOCK`, `MXFP8`, `MXFP4`, `NVFP4`) and a structured `rollout.quantization.{linear,moe,ignore,config_file}` config (#8287). Added SGLang online weight refit for MXFP8/MXFP4/NVFP4 (#8306), standardized vLLM FP8/MXFP8/MXFP4 linear and MoE kernels on DeepGEMM (#8308), and extended trainer-side rollout weight quantization to both **VeOmni** (#8369) and **FSDP** (#8861). Also fixed uncalibrated FP8 KV-cache scales after quantized refit (#8483).\r\n- **Native NVFP4 & per-token NVFP4 QAT on Blackwell** (#7971, #8494, #8852): Added end-to-end native Transformer Engine NVFP4 W4A4 training with live vLLM refit for MoE routed experts (#7971). Switched NVFP4 QAT from static per-tensor activation scales to per-token activations matching FlashInfer/vLLM bitwise \u2014 reducing 100-step mean `rollout_corr/k3_kl` on Qwen3-30B-A3B (8\u00d74 GB200) from **0.060 \u2192 0.0033** (#8494). Added a Qwen3.5-35B-A3B NVFP4 example covering both native and QAT modes (#8852).\r\n- **MXFP8 & MXFP4 MoE end-to-end recipes** (#8127, #8426, #8880, #8404):\r\n - **MXFP8**: End-to-end Megatron TE MXFP8 training + vLLM/SGLang MXFP8 rollout with 32-aligned THD padding and Qwen3-8B / Qwen3-30B-A3B recipes on Blackwell (#8127), extended to **AMD MI350/MI355** (#8880) and **Huawei Ascend 950** (#8404).\r\n - **MXFP4**: Routed-expert MXFP4 QAT + rollout recipe for Qwen3-30B-A3B on Blackwell (#8426), cutting `rollout_corr/kl` by **80%** (`0.0150 \u2192 0.0030` on 4\u00d7B300) at ~6% step overhead.\r\n- **TileLang quantization kernels & low-precision comm** (#8498, #8500, #8330): Added shared TileLang fak",
       "suppression_reason": "lane_urgent_only",
@@ -174939,12 +175014,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:vllm-project/vllm@0.35.0",
       "citations": 0,
-      "commits": 27985,
+      "commits": 28012,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 26396,
+      "forks": 26414,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -174988,7 +175063,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 99051,
+      "stars": 99084,
       "story_id": "story-7722067dff96",
       "summary": "# v0.35.0\r\n\r\n## Highlights\r\n\r\nThis release features 1709 commits from 571 contributors (193 new)!\r\n\r\n* **New models**: Kimi K3.1 Pro is now fully servable across NVIDIA Blackwell and AMD MI355X with specialized decode, DCP, P/D disaggregation, and GQA DSpark drafts (#66037, #66532, #65685, #66027, #68701); Tencent HY4 and HY4 Flash with multimodal support, DFly speculative decoding, and ROCm MI355X enablement (#68296, #68875, #68839, #70300); Thinking Machines Inkling 2 Small (594B-A17B, 1M context, DSpark) and Inkling 2 Mini across Blackwell, Hopper, Ada, Ampere, and Rubin (#67325, #67880, #69028, #69165, #70185); NVIDIA Nemotron Shortcut (text, MTP, vision-language) (#68198) and Nemotron Labs Diffusion 3B/8B (#58387); Liquid AI LFM3-Omni (#65829); MiniCPM5-15B-A2.5B (#69127); IBM Granite Docling (#66581); ShieldGemma 2 for `/classify` (#68447); Base Labs mammoth-1 and elephant-1 (#63114); OmniASR (#69683) and Youtu-LLM (#69689) via the Transformers backend; plus DeepSeek-V4.1 support on A100 (SM80) and H100 (SM90) (#66497).\r\n* **Python 3.14, CUDA 13.2, and ROCm 10.1**: all release Docker images (CUDA, ROCm, XPU, CPU) move from Python 3.12 to Python 3.14 by default (#68457); the default CUDA build moves from CUDA 13.0 to CUDA 13.2.1 with FlashInfer 0.7.6.post1 (#55387, #70075, #71868); and ROCm release images and wheels upgrade to ROCm 10.1 with AITER v0.1.30.post2 and MORI v1.2.4 (#62536, #69442).\r\n* **Major NVIDIA decode and prefill speedups**: GLM-5.3-Flash enables `latency_specialized` by default on GB300 (+27.0% E2E throughput, #63102, #67099), skips unused MTP post-attention rows (+4.2% E2E throughput, #67104), and enables fused all-reduce + mHC + RMSNorm on Hopper (+8.7% E2E throughput, #69001); MiniMax-M3.1-Flash CuTe DSL specialized decode on GB300 (32-33% fas",
       "suppression_reason": "lane_urgent_only",
@@ -186992,12 +187067,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:kubernetes-sigs/kueue@0.21.2",
       "citations": 0,
-      "commits": 9522,
+      "commits": 9526,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 991,
+      "forks": 992,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -187041,7 +187116,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 3277,
+      "stars": 3279,
       "story_id": "story-803c64c125f2",
       "summary": "Changes since `v0.21.1`:\n\n## Actions Required Before Upgrading\n\n### (No, really, you MUST read this before you upgrade)\n\n- **Minor releases:** Review the `.0` release notes for each new minor version you cross; see: [`v0.20.0`](https://github.com/kubernetes-sigs/kueue/releases/tag/v0.20.0), [`v0.21.0`](https://github.com/kubernetes-sigs/kueue/releases/tag/v0.21.0).\n- **Patch releases:** Review the patch release notes leading up to this version, but *only* within this minor release line; see: [`v0.21.1`](https://github.com/kubernetes-sigs/kueue/releases/tag/v0.21.1).\n\n## Changes by Kind\n\n### Feature\n\n- Helm: add `integrationWebhooks.objectSelector` to set an objectSelector on the webhooks of the job integrations, so that objects not managed by Kueue do not depend on the availability of the Kueue webhook server. (#21301, @Anvil-Late)\n\n### Bug or Regression\n\n- CLI: Fixed a bug where `kueuectl list workload` failed when the user had no access to the ClusterQueue pendingworkloads visibility endpoint. The command now lists workloads with an empty `POSITION IN QUEUE` column and prints a warning. (#21218, @DevaanshPathak)\n- CLI: Fixed a bug where the JOB TYPE column of `kueuectl list workload` omitted the API group, for example showing `job` instead of `job.batch`. (#20944, @boaz2026)\n- CapacityBuffer: Fixed a bug where a long generated CapacityBuffer name could end its truncated prefix with a dot, so the API server rejected the CapacityBuffer and its PodTemplate and the admission check never became Ready. (#21133, @dundysm)\n- ConfigurablePreemptions: Kueue now retries inadmissible workloads when their ClusterQueue adds, removes, or changes its PreemptionConfig reference. (#21195, @iluv7)\n- DynamicQuotaOrchestrator: Fixed a bug where a quota redistribution could decrease the ef",
       "suppression_reason": "lane_urgent_only",
@@ -187067,12 +187142,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:autogluon/autogluon@1.6.4",
       "citations": 0,
-      "commits": 25348,
+      "commits": 25383,
       "cve_ids": [],
       "doi": "",
       "echo_count": 2,
       "fixed_in": "",
-      "forks": 11701,
+      "forks": 11719,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -187117,7 +187192,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 39959,
+      "stars": 39977,
       "story_id": "story-804ca1dcebc2",
       "summary": "# SGLang v1.0.0\r\n\r\nSGLang 1.0 consolidates the capabilities developed through the 0.5 series and begins the 1.x line with clearer rules for compatibility and upgrades.\r\n\r\n**What changes when you upgrade**\r\n\r\n* **Unsupported settings are rejected.** Settings that SGLang adjusted or ignored with a warning in 0.5 now fail at startup or with a 4xx, for the cases fixed in this release.\r\n* **A cleaner interface.** The options deprecated in 0.5 are removed, and admin routes need their own key.\r\n* **Invalid requests get a 4xx.** In the cases fixed in this release, they are rejected at the entry point instead of failing later or crashing.\r\n\r\n**What's new**\r\n\r\n* **One router, and a Rust serving stack.** sgl-router 0.1.0 replaces sgl-model-gateway; the experimental Rust frontend server covers nearly all of the HTTP API.\r\n* **Faster serving.** Up to 59% more throughput per GPU for DeepSeek-V4.1-Flash PD on GB300, and up to 49% faster first tokens with long shared prefixes.\r\n* **More models and platforms.** 12 new models including Kimi-K3.1-Pro and ERNIE-5.5-Flash, Cambricon MLU support, broader T-Head SAIL PPU support, and DeepSeek-V4-Flash on one 16 GB consumer GPU (with 62 GB of RAM) through Paged Experts.\r\n\r\nUpgrading from 0.5 may require changes to launch commands; see Upgrading from 0.5 below.\r\n\r\n# What's in 1.0\r\n\r\n1835 PRs from 418 contributors.\r\n\r\n## What changes when you upgrade\r\n\r\n* **Unsupported settings are rejected.** In the cases fixed in this release, a setting SGLang cannot honor now stops the server, or fails the request, with an error that names the setting, where 0.5 adjusted or ignored it (#50546, #50299, #49756).\r\n* **A cleaner interface.** Flags, choice values and environment variables deprecated during 0.5 are removed, and using one stops startup with an error",
       "suppression_reason": "lane_urgent_only",
@@ -215887,6 +215962,81 @@
       "yank_reason": "",
       "yanked": false
     },
+    "story-961f6705f0e3": {
+      "affected_modules": [
+        "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
+        "recipes/tabular-ts",
+        "recipes/tabular-ts/license_guard.py",
+        "src/nnharness/audit_stack.py"
+      ],
+      "affected_ranges": [],
+      "aliases": [],
+      "arxiv_id": "",
+      "canonical_key": "pkg:autogluon@1.6.5b20261218",
+      "citations": 0,
+      "commits": 0,
+      "cve_ids": [],
+      "doi": "",
+      "echo_count": 1,
+      "fixed_in": "",
+      "forks": 0,
+      "ghsa_ids": [],
+      "has_code": false,
+      "has_eval_baseline": false,
+      "has_weights": false,
+      "injection_signals": [],
+      "is_archived": false,
+      "is_eol": false,
+      "is_kev": false,
+      "is_prerelease": false,
+      "is_security": false,
+      "kind": "release",
+      "lane": "deferred_lane2",
+      "license_check": {
+        "anti_ai_hits": [],
+        "anti_ai_license": false,
+        "copyleft_block": false,
+        "cur_sha": "",
+        "license_flip": false,
+        "prev_sha": "",
+        "reasons": [],
+        "source_available_warn": false,
+        "urgent": false
+      },
+      "license_sha": "",
+      "license_text_excerpt": "",
+      "org": "",
+      "osv_id": "",
+      "package": "autogluon",
+      "peer_adopted": false,
+      "provenance_urls": [
+        "https://pypi.org/project/autogluon/1.6.5b20261218/"
+      ],
+      "published_at": "2026-12-18T09:07:01Z",
+      "quarantined_injection": false,
+      "repo": "",
+      "repo_created_at": "",
+      "s2_paper_id": "",
+      "severity": "info",
+      "source_count": 1,
+      "sources": [
+        "pypi_simple"
+      ],
+      "spdx": "",
+      "stars": 0,
+      "story_id": "story-961f6705f0e3",
+      "summary": "Latest PyPI release autogluon==1.6.5b20261218; PEP 740 provenance=absent; SPDX=unspecified.",
+      "suppression_reason": "lane_urgent_only",
+      "tag": "",
+      "title": "autogluon 1.6.5b20261218 released on PyPI",
+      "track": "track2_ml_training",
+      "upvotes": 0,
+      "url": "https://pypi.org/project/autogluon/1.6.5b20261218/",
+      "version": "1.6.5b20261218",
+      "yank_reason": "",
+      "yanked": false
+    },
     "story-962075be8c1a": {
       "affected_modules": [
         ".claude/skills/nn-training/scripts/expctl.py",
@@ -222346,8 +222496,8 @@
     },
     "story-99d64996acf1": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py",
         ".claude/skills/nn-training/scripts/expctl.py"
@@ -230310,8 +230460,8 @@
     },
     "story-9f29f48366bf": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py",
         ".claude/skills/nn-training/scripts/expctl.py"
@@ -235826,7 +235976,7 @@
         "github_graphql"
       ],
       "spdx": "",
-      "stars": 102526,
+      "stars": 102541,
       "story_id": "story-a26a8e99cbd8",
       "summary": "Repository karpathy/autoresearch snapshot (license=unknown, archived=False)",
       "suppression_reason": "lane_urgent_only",
@@ -238079,12 +238229,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:algorithmicsuperintelligence/openevolve@0.4.1",
       "citations": 0,
-      "commits": 3153,
+      "commits": 3158,
       "cve_ids": [],
       "doi": "",
       "echo_count": 3,
       "fixed_in": "",
-      "forks": 1273,
+      "forks": 1276,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -238130,7 +238280,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 8051,
+      "stars": 8053,
       "story_id": "story-a3fb324f5ead",
       "summary": "## Highlights\n\n- **Mixed evolution modes** (#580, thanks @SUPR1M3): `full_rewrite_probability` makes a share of diff-based iterations ask for a full rewrite instead. The mode used is recorded on each program and in the evolution trace. Default `0.0`.\n- **AlphaEvolve interoperability** (#519, #520, #522, #526, #527, #529, #532, #534, #535, #540, #541): opt-in adapters run Google's AlphaEvolve examples and evaluators locally, and export limited settings and Python bundles the other way.\n- **Competitive evolution** (#505): alternating competitive evolution with phase checkpoints.\n- **Codex app-server provider** (#512): use a ChatGPT subscription as the LLM backend, with no API key.\n- **Per-island setup**: per-island system messages (#496) and per-island initial programs (#547).\n- **Runs that generate nothing now fail** (#545): if no iteration produces a candidate, `OpenEvolve.run` raises `EvolutionFailedError` and the CLI exits with code 1, rather than presenting the seed as the evolved result.\n- **Rewritten README** (#580): shorter, and it now leads with research using OpenEvolve. Detailed guides moved to `docs/`.\n\n## New options\n\n- `--evaluator-args` forwards keyword arguments to `evaluate()` (#506)\n- `logger_prefix` and `--logger-prefix` tell parallel runs apart in the logs (#507)\n- `checkpoint_on_improvement` saves a checkpoint when a new best is found (#461)\n- `evolution_trace.include_failures` logs failed iterations, including timeouts and crashes, to `<trace name>_failures.jsonl` (#580)\n- `metadata[\"llm_model\"]` records which model generated each program (#580)\n\n## Bug fixes\n\n**Evolution and database**\n- Novelty-rejected programs are dropped from the database (#528)\n- Island migrants are chosen before any are moved (#524)\n- New island maps are initialized when resum",
       "suppression_reason": "lane_urgent_only",
@@ -239683,12 +239833,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:mlflow/mlflow@3.18.2",
       "citations": 0,
-      "commits": 15208,
+      "commits": 15214,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 6754,
+      "forks": 6756,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -239732,7 +239882,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 29282,
+      "stars": 29288,
       "story_id": "story-a52b876f9dfa",
       "summary": "## 3.18.2 (2026-12-16)\n\nMLflow 3.18.2 is a patch release that fixes gateway judge and Spark UDF environment archive issues.\n\nBug fixes:\n\n- [Evaluation / Gateway] Fix `gateway:/` judges with an explicit `base_url` failing when the tracking URI is a non-HTTP backend (#28919, @B-Step62)\n- [Scoring] Fix `spark_udf` environment archive extraction when symlink targets contain `..` (#28625, @joshuawong-db)",
       "suppression_reason": "lane_urgent_only",
@@ -245653,12 +245803,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:unslothai/unsloth@0.1.936-beta",
       "citations": 0,
-      "commits": 20045,
+      "commits": 20133,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 7912,
+      "forks": 7919,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -245702,7 +245852,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 84509,
+      "stars": 84561,
       "story_id": "story-a8ce0d2a08ea",
       "summary": "Connect 26 apps directly to Unsloth, including GitHub, Notion, Linear, Google Workspace and Telegram.\r\nYou can also @mention skills in chat and choose from 11 Christmas and Winter themes.\r\n\r\n## Highlights\r\n\r\n- **Connect 26 apps** and choose which tools your models can use\r\n- **Christmas and Winter themes** with snow, lights and frost\r\n- **@Mention skills** and features directly in chat\r\n- **30% faster Qwen4 prompt processing** on 32K prompts with an RTX 5070\r\n- **Run settings in Model hub** now available\r\n- **Qwen4 & DeepSeek Fixes** compaction fixes, multi GPU & speed fixes\r\n\r\n## Connected Apps\r\n\r\n- Go to **Settings > Connected apps** to get started.\r\n- Import existing MCP connections from other apps on your computer.\r\n- Read recent messages and reply through your Telegram bot.\r\n- Choose different MCP servers for scheduled tasks and chats.\r\n\r\n## Chat and Customization\r\n\r\n- We've given Unsloth a little Christmas makeover!\r\n- Type `@` to find a skill or pick one from the new **Skills** section in the `+` menu.\r\n- Edit a model\u2019s default settings in the Model Hub without loading it.\r\n- Give each character its own speech model, voice and speaking style.\r\n- Web search now reads tables and FAQs more accurately.\r\n- Choose a local server port in Unsloth Desktop settings.\r\n\r\n## Training\r\n\r\n- Train text models with GRPO directly from the Train page using your own prompts.\r\n- Choose built-in rewards for correct answers, formatting and response length.\r\n- Track rewards live, revisit the charts after training and test your model on prompts it hasn\u2019t seen.\r\n- Configure LoRA+ and PiSSA in the advanced training settings.\r\n\r\n## Performance + Hardware\r\n\r\n- In our RTX 5070 tests, Qwen4-35B-A3B processed 32K prompts 30% faster.\r\n- Qwen4-35B-A3B now supports up to 48K context on select 8\u201310",
       "suppression_reason": "lane_urgent_only",
@@ -246039,7 +246189,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 3317,
+      "forks": 3318,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -246083,7 +246233,7 @@
         "github_graphql"
       ],
       "spdx": "BSD-3-Clause",
-      "stars": 25445,
+      "stars": 25450,
       "story_id": "story-a8f17f9273bd",
       "summary": "Maintenance release of FlashAttention 2 on top of v2.8.3.post1. No kernel feature changes.\n\n- Backport #2622: `torch.load(..., weights_only=True)` in `flash_attn/utils/distributed.py` and `flash_attn/models` (CVE-2026-31253 / GHSA-7g5w-pq96-8c5w). #2974\n- Backport #2702: safe `tarfile` extraction in `hopper/setup.py` (CVE-2026-62239 / GHSA-w9r7-4gwr-j959). #2974\n- Backport #2260: fix int32 overflow in the FA2 backward `dq_accum` offsets, which caused an illegal memory access or NaN gradients when `batch * round128(seqlen_q) * nheads * headdim` exceeded 2^31 (#2987). #2994\n- `setup.py`: request cu13 prebuilt wheels for CUDA 13 torch.",
       "suppression_reason": "lane_urgent_only",
@@ -250494,7 +250644,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 3522,
+      "forks": 3523,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -250538,7 +250688,7 @@
         "github_graphql"
       ],
       "spdx": "MIT",
-      "stars": 20773,
+      "stars": 20777,
       "story_id": "story-abf801758b31",
       "summary": "# Triton 3.9.0 Release Notes\r\n\r\n## Table of Contents\r\n\r\n- [Dialect & Frontend](#dialect--frontend-39)\r\n- [Backend & Compiler](#backend--compiler-39)\r\n- [AMD/HIP Backend](#amdhip-backend-39)\r\n- [NVIDIA Backend](#nvidia-backend-39)\r\n- [Gluon & Layout Improvements](#gluon--layout-improvements-39)\r\n- [Kernels & Benchmarks](#kernels--benchmarks-39)\r\n- [Proton Profiling](#proton-profiling-39)\r\n- [Testing & CI](#testing--ci-39)\r\n- [Build & Infrastructure](#build--infrastructure-39)\r\n- [Documentation](#documentation-39)\r\n- [Deprecations](#deprecations-39)\r\n- [Breaking Changes](#breaking-changes-39)\r\n- [Contributors](#contributors-39)\r\n\r\n---\r\n\r\n## Dialect & Frontend<a id=\"dialect--frontend-39\"></a>\r\n\r\n### New Features\r\n\r\n- **Atomic loads and stores:** Added `tl.atomic_load` and `tl.atomic_store`, also available in Gluon and the interpreter. Loads default to `acquire` and stores default to `release` ([#11591](https://github.com/triton-lang/triton/pull/11591), [#11650](https://github.com/triton-lang/triton/pull/11650), [#11676](https://github.com/triton-lang/triton/pull/11676), [#11821](https://github.com/triton-lang/triton/pull/11821))\r\n- **`tl.atomic_poll`:** Added `tl.atomic_poll`, which waits until the value at a pointer equals an expected value and returns `False` on timeout ([#10723](https://github.com/triton-lang/triton/pull/10723), [#10755](https://github.com/triton-lang/triton/pull/10755), [#11540](https://github.com/triton-lang/triton/pull/11540))\r\n- **Approximate division:** Added `tl.fdiv(..., approx=True)` for fast FP32 division ([#11900](https://github.com/triton-lang/triton/pull/11900))\r\n- **Language syntax:** Kernels support chained comparisons such as `0 <= x <= 8`, keyword-only parameters, tuple unpacking in list comprehensions, and operator methods on aggregate",
       "suppression_reason": "lane_urgent_only",
@@ -255408,8 +255558,8 @@
     },
     "story-af2a3786a551": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py",
         ".claude/skills/nn-training/scripts/expctl.py"
@@ -258799,15 +258949,17 @@
       ],
       "affected_ranges": [],
       "aliases": [],
+      "anti_ai_license": false,
       "arxiv_id": "",
       "canonical_key": "repo:pytorch/pytorch@2.16.0",
       "citations": 0,
-      "commits": 116325,
+      "commits": 116353,
+      "cooldown_bypassed": true,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 30284,
+      "forks": 30290,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -258817,23 +258969,25 @@
       "is_eol": false,
       "is_kev": false,
       "is_prerelease": false,
-      "is_security": false,
+      "is_security": true,
       "kind": "release",
-      "lane": "deferred_lane2",
+      "lane": "urgent",
       "license_check": {
         "anti_ai_hits": [],
         "anti_ai_license": false,
         "copyleft_block": false,
-        "cur_sha": "bd018feef8825e88181c84eb7e3aa4eafb8f08a20d9fd6ef948569610c4a3e43",
-        "license_flip": false,
+        "cur_sha": "fadc4a1ddc1a6ade976d01b4dee72cf1913aca6fbb322e306e4fdf3270be314d",
+        "license_flip": true,
         "prev_sha": "bd018feef8825e88181c84eb7e3aa4eafb8f08a20d9fd6ef948569610c4a3e43",
         "reasons": [
+          "license_sha_flip:bd018feef8->fadc4a1ddc",
           "source_available_warn:NOASSERTION"
         ],
         "source_available_warn": true,
-        "urgent": false
+        "urgent": true
       },
-      "license_sha": "bd018feef8825e88181c84eb7e3aa4eafb8f08a20d9fd6ef948569610c4a3e43",
+      "license_flip": true,
+      "license_sha": "fadc4a1ddc1a6ade976d01b4dee72cf1913aca6fbb322e306e4fdf3270be314d",
       "license_text_excerpt": "From PyTorch:\n\nCopyright (c) 2016- Facebook, Inc (Adam Paszke)\nCopyright (c) 2014- Facebook, Inc (Soumith Chintala)\nCopyright (c) 2011-2014 Idiap Research Institute (Ronan Collobert)\nCopyright (c) 2012-2014 Deepmind Technologies (Koray Kavukcuoglu)\nCopyright (c) 2011-2012 NEC Laboratories America (Koray Kavukcuoglu)\nCopyright (c) 2011-2013 NYU (Clement Farabet)\nCopyright (c) 2006-2010 NEC Laboratories America (Ronan Collobert, Leon Bottou, Iain Melvin, Jason Weston)\nCopyright (c) 2006 Idiap Research Institute (Samy Bengio)\nCopyright (c) 2001-2004 Idiap Research Institute (Ronan Collobert, Samy Bengio, Johnny Mariethoz)\n\nFrom Caffe2:\n\nCopyright (c) 2016-present, Facebook Inc. All rights reserved.\n\nAll contributions by Facebook:\nCopyright (c) 2016 Facebook Inc.\n\nAll contributions by Google:\nCopyright (c) 2015 Google Inc.\nAll rights reserved.\n\nAll contributions by Yangqing Jia:\nCopyright (c) 2015 Yangqing Jia\nAll rights reserved.",
       "org": "pytorch",
       "osv_id": "",
@@ -258844,19 +258998,20 @@
       ],
       "published_at": "2026-12-17T17:10:21Z",
       "quarantined_injection": false,
+      "recommended_action": "adopt",
       "repo": "pytorch/pytorch",
       "repo_created_at": "2016-08-13T05:26:41Z",
       "s2_paper_id": "",
-      "severity": "info",
+      "score": 90.0,
+      "severity": "high",
       "source_count": 1,
       "sources": [
         "github_graphql"
       ],
       "spdx": "NOASSERTION",
-      "stars": 106113,
+      "stars": 106137,
       "story_id": "story-b1a2171a7f2f",
       "summary": "# PyTorch 2.16.0 Release Notes\r\n\r\n- [Highlights](#highlights)\r\n- [Backwards Incompatible Changes](#backwards-incompatible-changes)\r\n- [Deprecations](#deprecations)\r\n- [New Features](#new-features)\r\n- [Improvements](#improvements)\r\n- [Bug fixes](#bug-fixes)\r\n- [Performance](#performance)\r\n- [Security](#security)\r\n- [Developers](#developers)\r\n\r\n# Highlights\r\n\r\n- **Deprecated TorchScript frontend APIs are removed:** `torch.jit.script`, `trace`, `load`, `save`, `freeze` and related APIs, and `torch.load` of TorchScript archives, now raise errors; migrate to `torch.export`, `torch.compile` or ExecuTorch, as appropriate (#203621)\r\n- **`torch.compiler.precompile` captures whole programs:** `DynamoTracer` is the default, so a capture can span graph breaks, shape-dependent branches and multiple calls, and serving can run with no compilation at all (#198138, #198217, #198953)\r\n- **C++ FakeTensor (opt-in)** speeds up the FakeTensor work behind `torch.compile` and `torch.export` by about 22x per operator and reduces compile time by up to 30%; set `torch._dynamo.config.use_cpp_fake_tensor = True` or `CPP_FAKETENSOR=1`, with no code changes (#203092, #203853, #204979, #205160)\r\n- **Public functional collectives** in `torch.distributed.functional_collectives`, with autograd support and per-collective NCCL configuration; `torch.distributed.nn.functional` is deprecated (#200479, #194826, #200480)\r\n- **Encrypted distributed traffic:** TCPStore rendezvous can use TLS with certificates or TLS 1.3 pre-shared keys, and NCCL TCP sockets can be encrypted with a pre-shared key (#204159, #204294, #204291)\r\n- **Process group backends written in Python** through the new public `dist.BackendBase`, and one-sided transports gain a Mooncake backend and multi-peer endpoints (#200689, #202780, #202536)",
-      "suppression_reason": "lane_urgent_only",
       "tag": "v2.16.0",
       "title": "PyTorch 2.16.0 Release",
       "track": "track2_ml_training",
@@ -262025,7 +262180,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 1475,
+      "forks": 1477,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -262069,7 +262224,7 @@
         "github_graphql"
       ],
       "spdx": "MPL-2.0",
-      "stars": 31261,
+      "stars": 31264,
       "story_id": "story-b44c0f94d7cc",
       "summary": "### SECURITY ADVISORIES:\r\n- Resolved [GHSA-6v8p-grxf-g7q5](https://github.com/opentofu/opentofu/security/advisories/GHSA-6v8p-grxf-g7q5)\r\n- Resolved CVE-2026-88922 and CVE-2026-19585 ([#4920](https://github.com/opentofu/opentofu/issues/4920))\r\n- Resolved CVE-2026-97053 ([#4960](https://github.com/opentofu/opentofu/pull/4960))\r\n\r\n\r\n**Full Changelog**: https://github.com/opentofu/opentofu/compare/v1.13.11...v1.13.12",
       "suppression_reason": "lane_urgent_only",
@@ -262626,8 +262781,8 @@
     },
     "story-b4b04a975660": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py"
@@ -278196,8 +278351,8 @@
     },
     "story-bf1c33c296b7": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/_deps.py",
         "src/nnharness/audit_stack.py"
@@ -281392,7 +281547,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 11817,
+      "stars": 11820,
       "story_id": "story-c13faef80655",
       "summary": "# v2.8.0\r\n\r\n### Features:\r\n\r\n- [Feature #3386](https://github.com/google/osv-scanner/pull/3386) Add the `cyclonedx-1` output format (backed by `osv-scalibr`, currently CycloneDX 1.7) and deprecate `cyclonedx-1-4`, `cyclonedx-1-5`, `cyclonedx-1-6`, and `cyclonedx-1-7`, as well as `models.CycloneDXVersion` (resolves [#3366](https://github.com/google/osv-scanner/issues/3366), [#3240](https://github.com/google/osv-scanner/issues/3240), [#3238](https://github.com/google/osv-scanner/issues/3238), [#3237](https://github.com/google/osv-scanner/issues/3237), [#3236](https://github.com/google/osv-scanner/issues/3236), [#3218](https://github.com/google/osv-scanner/issues/3218)).\r\n- [Feature #3311](https://github.com/google/osv-scanner/pull/3311) Include the scanner version in HTML reports (resolves [#3228](https://github.com/google/osv-scanner/issues/3228)).\r\n- [Feature #3313](https://github.com/google/osv-scanner/pull/3313) Inline Material icons and remove unused external fonts and stylesheets in HTML reports ([#3312](https://github.com/google/osv-scanner/pull/3312)).\r\n- [Feature #3298](https://github.com/google/osv-scanner/pull/3298) Include the plugin type when reporting errors during scanning (resolves [#3270](https://github.com/google/osv-scanner/issues/3270)).\r\n- **Dependency scanning & lockfile improvements via `osv-scalibr`**:\r\n - Stream OSV local database zip archives and avoid loading full advisories unless used to reduce offline scanning memory usage ([google/osv-scalibr#2459](https://github.com/google/osv-scalibr/pull/2459), [google/osv-scalibr#2669](https://github.com/google/osv-scalibr/pull/2669)).\r\n - Normalize PyPI package names in `osvecosystem` and `vulnmatch/osvlocal` ([google/osv-scalibr#2651](https://github.com/google/osv-scalibr/pull/2651)).\r\n - Extract Gi",
       "suppression_reason": "lane_urgent_only",
@@ -301684,12 +301839,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:openlineage/openlineage@1.56.0",
       "citations": 0,
-      "commits": 3605,
+      "commits": 3606,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 591,
+      "forks": 592,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -316109,8 +316264,8 @@
     },
     "story-d711728bd2ad": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "src/nnharness/audit_stack.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/query.py"
@@ -319143,7 +319298,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 22264,
+      "stars": 22265,
       "story_id": "story-d97bdf4c24e0",
       "summary": "## Dataset Features\r\n* Fast streaming decode for image/audio/video/etc. folders datasets by @lhoestq in https://github.com/huggingface/datasets/pull/8791\r\n* feat(mesh): accept .gltf in the 3D Mesh feature and the meshfolder builder by @li-lizhe in https://github.com/huggingface/datasets/pull/8958\r\n\r\n## Other improvements and bug fixes\r\n* Bump doc-builder workflow pin by @paulinebm in https://github.com/huggingface/datasets/pull/8753\r\n* Make Features.__setitem__/__delitem__ update only the touched column by @novain-shibu in https://github.com/huggingface/datasets/pull/8777\r\n* fix(json): defensively recover invalid Arrow tables in JSON loader (#5531) by @FinalSunFlower in https://github.com/huggingface/datasets/pull/8521\r\n* Close the xopen handle in xpandas_read_csv by @chrikrah in https://github.com/huggingface/datasets/pull/8786\r\n* bump fsspec and remove aiohttp dep by @lhoestq in https://github.com/huggingface/datasets/pull/8825\r\n* Fix indices buffer loading in Dataset.from_buffer by @jinchuntan in https://github.com/huggingface/datasets/pull/8840\r\n* Fix push_to_hub dropping rows when num_proc exceeds num_shards by @behroozazarkhalili in https://github.com/huggingface/datasets/pull/8795\r\n* Preserve active iterators when reconfiguring threaded decoding by @Linxiushen in https://github.com/huggingface/datasets/pull/8855\r\n* Reject duplicate WebDataset fields instead of silently overwriting data by @pavanmudumba in https://github.com/huggingface/datasets/pull/8856\r\n* Fix concatenate_datasets giving every rank all the data after split_dataset_by_node by @hzmsh in https://github.com/huggingface/datasets/pull/8800\r\n* Unescape doubled quotes in GenBank qualifier values by @chrikrah in https://github.com/huggingface/datasets/pull/8869\r\n* Fix concatenation cache fingerprints for",
       "suppression_reason": "lane_urgent_only",
@@ -331804,8 +331959,8 @@
     },
     "story-e2e6911c6e64": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "recipes/rlvr",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py"
@@ -343376,7 +343531,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 930,
+      "forks": 932,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -346507,12 +346662,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:openhands/openhands@1.55.0",
       "citations": 0,
-      "commits": 9548,
+      "commits": 9554,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 12880,
+      "forks": 12885,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -346556,7 +346711,7 @@
         "github_graphql"
       ],
       "spdx": "MIT",
-      "stars": 95792,
+      "stars": 95818,
       "story_id": "story-eca5ac99c45a",
       "summary": "## 1.55.0 (2026-12-18)\n\n \n\n## What's Changed\n### Features\n* feat(digitalocean): let agents with the session key drive DigitalOcean sessions by @enyst in https://github.com/OpenHands/OpenHands/pull/18707\n* feat(canvas): pair another device with a one-time link or QR code by @enyst in https://github.com/OpenHands/OpenHands/pull/18711\n* feat(conversation): share a conversation with the org from the conversation list menu (OHE-4439) by @hieptl in https://github.com/OpenHands/OpenHands/pull/20636\n* feat(conversation): open shared conversations inside the app shell (OHE-4438) by @hieptl in https://github.com/OpenHands/OpenHands/pull/20637\n* feat(conversations): say when a new sandbox starts because none could be reused (OHE-4321) by @hieptl in https://github.com/OpenHands/OpenHands/pull/20311\n* feat(factories): move \"Add automations\" into the factory's Add Automation dropdown by @jpshackelford in https://github.com/OpenHands/OpenHands/pull/20714\n* feat(automations): open automation templates in a full-page setup view by @DevinVinson in https://github.com/OpenHands/OpenHands/pull/20210\n* feat(settings): turning on Projects turns on its related experimental features by @enyst in https://github.com/OpenHands/OpenHands/pull/20683\n* feat(composer): Focus-Forward chat composer, combined Agent+Model picker, and tokenized chips by @DevinVinson in https://github.com/OpenHands/OpenHands/pull/20435\n* feat(apps): hide Apps from orgs without them and give Apps storage on local and cloud by @VascoSch92 in https://github.com/OpenHands/OpenHands/pull/20502\n* feat(apps): let Apps add panels and start, follow and message conversations by @VascoSch92 in https://github.com/OpenHands/OpenHands/pull/20287\n* feat: use",
       "suppression_reason": "lane_urgent_only",
@@ -359095,7 +359250,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 2745,
+      "forks": 2746,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -359139,7 +359294,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 22031,
+      "stars": 22033,
       "story_id": "story-f53458193135",
       "summary": "# Highlights\r\n\r\n<img width=\"1500\" height=\"672\" alt=\"peft-v0 22\" src=\"https://github.com/user-attachments/assets/f2ad9d23-3816-4cc0-94d0-09ef64a527eb\" />\r\n\r\n## New methods\r\n\r\n### PaCA (Partial Connection Adaptation)\r\n\r\n[PaCA documentation](https://huggingface.co/docs/peft/main/en/package_reference/paca) ([Partial Connection Adaptation](https://huggingface.co/papers/2503.01905), ICLR 2025), added in #3927 by @WooSunghyeon, is a PEFT method that fine-tunes randomly selected input columns (\"partial connections\") of the pretrained weights instead of adding adapter layers. This eliminates the sequential computation of adapter layers and stores only partial activations for the backward pass. Therefore, PaCA trains faster and uses less memory than LoRA with comparable accuracy (from the paper: 22% less training time, 16% less memory, 23% longer sequences). Use it when training time or activation memory is the bottleneck, also with quantized models (QPaCA). It is less effective when there are few tokens per step or only light modules such as q/v are adapted, and it supports only nn.Linear layers.\r\n\r\n### Astra initialization for LoRA\r\n\r\nAstra ([Activation-Space Tail-Eigenvector Low-Rank Adaptation of Large Language Models](https://huggingface.co/papers/2602.19111)), added in by @LyoAI in #3725, uses a small task-specific calibration dataset to estimate each target layer's output-activation covariance. It initializes LoRA in the subspace of the covariance matrix's lowest-variance directions, giving the adapter a task-aware starting point. Set `init_lora_weights=\"astra\"` and run `preprocess_astra` before injecting the adapter.\r\n\r\n### NoRA initialization for LoRA\r\n\r\n@Joluck implemented [Normalized Low-Rank Adaptation](https://huggingface.co/papers/2608.31036) initialization for LoRA",
       "suppression_reason": "lane_urgent_only",
@@ -364624,8 +364779,8 @@
     },
     "story-f92cb06a51c0": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "recipes/tabular-ts",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py"
@@ -368932,8 +369087,8 @@
     },
     "story-fbe007a83edf": {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "src/nnharness/cas.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py"
@@ -375004,8 +375159,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/_deps.py",
         "src/nnharness/audit_stack.py"
@@ -375079,8 +375234,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/runlog.py",
         "src/nnharness/callbacks.py",
         ".claude/skills/nn-training/scripts/expctl.py"
@@ -375154,8 +375309,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "recipes/rlvr",
         "src/nnharness/callbacks.py",
         "src/nnharness/audit_stack.py"
@@ -375229,8 +375384,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py",
         ".claude/skills/nn-training/scripts/expctl.py"
@@ -375304,8 +375459,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py"
@@ -375379,8 +375534,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "src/nnharness/audit_stack.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/query.py"
@@ -375454,8 +375609,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/query.py"
@@ -375529,8 +375684,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "src/nnharness/cas.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py"
@@ -375604,8 +375759,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py"
@@ -375679,8 +375834,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py"
@@ -375754,8 +375909,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "src/nnharness/eval_bridge.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/audit_stack.py"
@@ -375763,7 +375918,7 @@
       "affected_ranges": [],
       "aliases": [],
       "arxiv_id": "",
-      "canonical_key": "pkg:litellm@1.115.0rc1",
+      "canonical_key": "pkg:litellm@1.116.0.dev1",
       "citations": 0,
       "commits": 0,
       "cve_ids": [],
@@ -375801,9 +375956,9 @@
       "package": "litellm",
       "peer_adopted": false,
       "provenance_urls": [
-        "https://pypi.org/project/litellm/1.115.0rc1/"
+        "https://pypi.org/project/litellm/1.116.0.dev1/"
       ],
-      "published_at": "2026-12-16T22:12:12Z",
+      "published_at": "2026-12-18T09:12:48Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -375815,22 +375970,22 @@
       ],
       "spdx": "",
       "stars": 0,
-      "story_id": "story-5b9f824e6ef8",
-      "summary": "Latest PyPI release litellm==1.115.0rc1; PEP 740 provenance=present; SPDX=unspecified.",
+      "story_id": "story-33fc6b91287f",
+      "summary": "Latest PyPI release litellm==1.116.0.dev1; PEP 740 provenance=present; SPDX=unspecified.",
       "suppression_reason": "lane_urgent_only",
       "tag": "",
-      "title": "litellm 1.115.0rc1 released on PyPI",
+      "title": "litellm 1.116.0.dev1 released on PyPI",
       "track": "track2_ml_training",
       "upvotes": 0,
-      "url": "https://pypi.org/project/litellm/1.115.0rc1/",
-      "version": "1.115.0rc1",
+      "url": "https://pypi.org/project/litellm/1.116.0.dev1/",
+      "version": "1.116.0.dev1",
       "yank_reason": "",
       "yanked": false
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py",
         ".claude/skills/nn-training/scripts/expctl.py"
@@ -375904,8 +376059,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py",
         ".claude/skills/nn-training/scripts/expctl.py"
@@ -375979,8 +376134,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "recipes/tabular-ts",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py"
@@ -376054,8 +376209,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py",
         ".claude/skills/nn-training/scripts/expctl.py"
@@ -376129,8 +376284,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "recipes/tabular-ts",
         "recipes/tabular-ts/license_guard.py",
         "src/nnharness/audit_stack.py"
@@ -376138,7 +376293,7 @@
       "affected_ranges": [],
       "aliases": [],
       "arxiv_id": "",
-      "canonical_key": "pkg:autogluon@1.6.5b20261217",
+      "canonical_key": "pkg:autogluon@1.6.5b20261218",
       "citations": 0,
       "commits": 0,
       "cve_ids": [],
@@ -376176,9 +376331,9 @@
       "package": "autogluon",
       "peer_adopted": false,
       "provenance_urls": [
-        "https://pypi.org/project/autogluon/1.6.5b20261217/"
+        "https://pypi.org/project/autogluon/1.6.5b20261218/"
       ],
-      "published_at": "2026-12-17T09:07:02Z",
+      "published_at": "2026-12-18T09:07:01Z",
       "quarantined_injection": false,
       "repo": "",
       "repo_created_at": "",
@@ -376190,22 +376345,22 @@
       ],
       "spdx": "",
       "stars": 0,
-      "story_id": "story-c777a3dac360",
-      "summary": "Latest PyPI release autogluon==1.6.5b20261217; PEP 740 provenance=absent; SPDX=unspecified.",
+      "story_id": "story-961f6705f0e3",
+      "summary": "Latest PyPI release autogluon==1.6.5b20261218; PEP 740 provenance=absent; SPDX=unspecified.",
       "suppression_reason": "lane_urgent_only",
       "tag": "",
-      "title": "autogluon 1.6.5b20261217 released on PyPI",
+      "title": "autogluon 1.6.5b20261218 released on PyPI",
       "track": "track2_ml_training",
       "upvotes": 0,
-      "url": "https://pypi.org/project/autogluon/1.6.5b20261217/",
-      "version": "1.6.5b20261217",
+      "url": "https://pypi.org/project/autogluon/1.6.5b20261218/",
+      "version": "1.6.5b20261218",
       "yank_reason": "",
       "yanked": false
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/telemetry.py"
@@ -376279,8 +376434,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py"
@@ -376354,8 +376509,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         ".claude/skills/nn-training/scripts/expctl.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py"
@@ -376429,8 +376584,8 @@
     },
     {
       "affected_modules": [
-        "src/nnharness/radar/triage.py",
         "src/nnharness/radar/sources.py",
+        "src/nnharness/radar/triage.py",
         "recipes/rlvr",
         "src/nnharness/audit_stack.py",
         "src/nnharness/_deps.py"
@@ -377239,7 +377394,7 @@
         "github_graphql"
       ],
       "spdx": "",
-      "stars": 102526,
+      "stars": 102541,
       "story_id": "story-a26a8e99cbd8",
       "summary": "Repository karpathy/autoresearch snapshot (license=unknown, archived=False)",
       "suppression_reason": "lane_urgent_only",
@@ -377322,7 +377477,7 @@
         "github_graphql"
       ],
       "spdx": "NOASSERTION",
-      "stars": 7646,
+      "stars": 7648,
       "story_id": "story-13adce57a8e4",
       "summary": "Repository SakanaAI/AI-Scientist-v2 snapshot (license=NOASSERTION, archived=False)",
       "suppression_reason": "already_implemented_smpc",
@@ -377348,12 +377503,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:algorithmicsuperintelligence/openevolve@0.4.1",
       "citations": 0,
-      "commits": 3153,
+      "commits": 3158,
       "cve_ids": [],
       "doi": "",
       "echo_count": 3,
       "fixed_in": "",
-      "forks": 1273,
+      "forks": 1276,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -377399,7 +377554,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 8051,
+      "stars": 8053,
       "story_id": "story-a3fb324f5ead",
       "summary": "## Highlights\n\n- **Mixed evolution modes** (#580, thanks @SUPR1M3): `full_rewrite_probability` makes a share of diff-based iterations ask for a full rewrite instead. The mode used is recorded on each program and in the evolution trace. Default `0.0`.\n- **AlphaEvolve interoperability** (#519, #520, #522, #526, #527, #529, #532, #534, #535, #540, #541): opt-in adapters run Google's AlphaEvolve examples and evaluators locally, and export limited settings and Python bundles the other way.\n- **Competitive evolution** (#505): alternating competitive evolution with phase checkpoints.\n- **Codex app-server provider** (#512): use a ChatGPT subscription as the LLM backend, with no API key.\n- **Per-island setup**: per-island system messages (#496) and per-island initial programs (#547).\n- **Runs that generate nothing now fail** (#545): if no iteration produces a candidate, `OpenEvolve.run` raises `EvolutionFailedError` and the CLI exits with code 1, rather than presenting the seed as the evolved result.\n- **Rewritten README** (#580): shorter, and it now leads with research using OpenEvolve. Detailed guides moved to `docs/`.\n\n## New options\n\n- `--evaluator-args` forwards keyword arguments to `evaluate()` (#506)\n- `logger_prefix` and `--logger-prefix` tell parallel runs apart in the logs (#507)\n- `checkpoint_on_improvement` saves a checkpoint when a new best is found (#461)\n- `evolution_trace.include_failures` logs failed iterations, including timeouts and crashes, to `<trace name>_failures.jsonl` (#580)\n- `metadata[\"llm_model\"]` records which model generated each program (#580)\n\n## Bug fixes\n\n**Evolution and database**\n- Novelty-rejected programs are dropped from the database (#528)\n- Island migrants are chosen before any are moved (#524)\n- New island maps are initialized when resum",
       "suppression_reason": "lane_urgent_only",
@@ -377425,12 +377580,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:openhands/openhands@1.55.0",
       "citations": 0,
-      "commits": 9548,
+      "commits": 9554,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 12880,
+      "forks": 12885,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -377474,7 +377629,7 @@
         "github_graphql"
       ],
       "spdx": "MIT",
-      "stars": 95792,
+      "stars": 95818,
       "story_id": "story-eca5ac99c45a",
       "summary": "## 1.55.0 (2026-12-18)\n\n \n\n## What's Changed\n### Features\n* feat(digitalocean): let agents with the session key drive DigitalOcean sessions by @enyst in https://github.com/OpenHands/OpenHands/pull/18707\n* feat(canvas): pair another device with a one-time link or QR code by @enyst in https://github.com/OpenHands/OpenHands/pull/18711\n* feat(conversation): share a conversation with the org from the conversation list menu (OHE-4439) by @hieptl in https://github.com/OpenHands/OpenHands/pull/20636\n* feat(conversation): open shared conversations inside the app shell (OHE-4438) by @hieptl in https://github.com/OpenHands/OpenHands/pull/20637\n* feat(conversations): say when a new sandbox starts because none could be reused (OHE-4321) by @hieptl in https://github.com/OpenHands/OpenHands/pull/20311\n* feat(factories): move \"Add automations\" into the factory's Add Automation dropdown by @jpshackelford in https://github.com/OpenHands/OpenHands/pull/20714\n* feat(automations): open automation templates in a full-page setup view by @DevinVinson in https://github.com/OpenHands/OpenHands/pull/20210\n* feat(settings): turning on Projects turns on its related experimental features by @enyst in https://github.com/OpenHands/OpenHands/pull/20683\n* feat(composer): Focus-Forward chat composer, combined Agent+Model picker, and tokenized chips by @DevinVinson in https://github.com/OpenHands/OpenHands/pull/20435\n* feat(apps): hide Apps from orgs without them and give Apps storage on local and cloud by @VascoSch92 in https://github.com/OpenHands/OpenHands/pull/20502\n* feat(apps): let Apps add panels and start, follow and message conversations by @VascoSch92 in https://github.com/OpenHands/OpenHands/pull/20287\n* feat: use",
       "suppression_reason": "lane_urgent_only",
@@ -377549,7 +377704,7 @@
         "github_graphql"
       ],
       "spdx": "MIT",
-      "stars": 21005,
+      "stars": 21006,
       "story_id": "story-6726c0ea6ca7",
       "summary": "# v1.1.0: 10s of thousands of training trajectories\r\n\r\nWe're very excited to announce our new project [SWE-smith](https://swesmith.com/), generating 10s of thousands of training trajectories for SWE agents.\r\nUsing this training data, our LM SWE-agent-LM-32b achieves open-weights SotA on SWE-bench verified with SWE-agent!\r\n\r\n![image](https://github.com/user-attachments/assets/e930ed68-de04-45e1-bd0d-776d87f202c0)\r\n\r\nApart from that, v1.1.0 is mostly a fix release with minor improvements, in particular adding compatibility with SWE-bench multilingual/multimodal, and SWE-smith. However, please pay attention to the breaking changes below.\r\n\r\n### Breaking changes\r\n\r\n* Changes to trajectory data format. The `messages` field is replaced by `query` by @klieret in https://github.com/SWE-agent/SWE-agent/pull/1107\r\n* Renamed many tool bundles that used \"windowed\" file viewer (`defaults` and more) by @klieret in https://github.com/SWE-agent/SWE-agent/pull/1147\r\n* Removed `review_on_submit` tool bundle (replaced by `review_on_submit_m`) by @klieret in https://github.com/SWE-agent/SWE-agent/pull/1148\r\n* Change in `windowed` tools (formerly `default`): Don't append \\n to new file by @klieret in https://github.com/SWE-agent/SWE-agent/pull/1114\r\n\r\n### Added\r\n\r\nNew dataset support:\r\n\r\n* Feat: Support multilingual evaluation by [@kabirgh](https://github.com/kabirgh) in [#1090](https://github.com/princeton-nlp/SWE-agent/pull/1090)\r\n* Feat: SWE-smith & multimodal base support by [@klieret](https://github.com/klieret) in [#1092](https://github.com/princeton-nlp/SWE-agent/pull/1092)\r\n\r\nNew utilities:\r\n\r\n* Feat: Add quick-stats tool by [@klieret](https://github.com/klieret) in [#1125](https://github.com/princeton-nlp/SWE-agent/pull/1125)\r\n\r\n### Enhanced\r\n\r\n* Feat: Config/override max_output_to",
       "suppression_reason": "lane_urgent_only",
@@ -377580,7 +377735,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 5188,
+      "forks": 5190,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -377624,7 +377779,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 50507,
+      "stars": 50511,
       "story_id": "story-6b68c19ed8ea",
       "summary": "- Added support for all GPT-5 models.\r\n- Added support for Grok-4 via `xai/grok-4` and `openrouter/x-ai/grok-4` model names.\r\n- Added support for `gemini/gemini-2.5-flash-lite-preview-06-17` model, by Tamir Zahavi-Brunner.\r\n- `/clear` now prints \u201cAll chat history cleared.\u201d so you know it worked, by Zexin Yuan.\r\n- `/undo` output now shows only the first line of each commit message, making it easier to read.\r\n- Added support for `openrouter/moonshotai/kimi-k2` model, by Jack Harrington.\r\n- Display model announcements with no-arg `/model` command.\r\n- Fixed an issue where new settings for an existing model didn't replace the old ones, by Andrew Grigorev.\r\n- Fixed analytics to support the latest PostHog SDK event-capture API.\r\n- Bumped dependencies to pick up latest litellm==1.75.0.\r\n\r\n- Aider wrote 88% of the code in this release.",
       "suppression_reason": "lane_urgent_only",
@@ -377655,7 +377810,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 1971,
+      "forks": 1972,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -377701,7 +377856,7 @@
         "github_graphql"
       ],
       "spdx": "NOASSERTION",
-      "stars": 9956,
+      "stars": 9960,
       "story_id": "story-09bf6e742641",
       "summary": "This release marks the **stable release** of the `2026-07-28` revision of the Model Context Protocol.\n\nThe specification is available on the [official Model Context Protocol website](https://modelcontextprotocol.io/specification/2026-07-28).\n\nFor a detailed overview of changes, see [2026-07-28 changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog).",
       "suppression_reason": "lane_urgent_only",
@@ -377711,83 +377866,6 @@
       "upvotes": 0,
       "url": "https://github.com/modelcontextprotocol/modelcontextprotocol/releases/tag/2026-07-28",
       "version": "2026-07-28",
-      "yank_reason": "",
-      "yanked": false
-    },
-    {
-      "affected_modules": [
-        ".claude/hooks/nn_guard.py",
-        ".claude/skills/nn-training/scripts/expctl.py",
-        "src/nnharness/decide.py",
-        "src/nnharness/search.py",
-        ".claude/skills/nn-training/scripts/nnloop.py"
-      ],
-      "affected_ranges": [],
-      "aliases": [],
-      "arxiv_id": "",
-      "canonical_key": "repo:pytorch/pytorch@2.16.0",
-      "citations": 0,
-      "commits": 116325,
-      "cve_ids": [],
-      "doi": "",
-      "echo_count": 1,
-      "fixed_in": "",
-      "forks": 30284,
-      "ghsa_ids": [],
-      "has_code": true,
-      "has_eval_baseline": false,
-      "has_weights": false,
-      "injection_signals": [],
-      "is_archived": false,
-      "is_eol": false,
-      "is_kev": false,
-      "is_prerelease": false,
-      "is_security": false,
-      "kind": "release",
-      "lane": "deferred_lane2",
-      "license_check": {
-        "anti_ai_hits": [],
-        "anti_ai_license": false,
-        "copyleft_block": false,
-        "cur_sha": "bd018feef8825e88181c84eb7e3aa4eafb8f08a20d9fd6ef948569610c4a3e43",
-        "license_flip": false,
-        "prev_sha": "bd018feef8825e88181c84eb7e3aa4eafb8f08a20d9fd6ef948569610c4a3e43",
-        "reasons": [
-          "source_available_warn:NOASSERTION"
-        ],
-        "source_available_warn": true,
-        "urgent": false
-      },
-      "license_sha": "bd018feef8825e88181c84eb7e3aa4eafb8f08a20d9fd6ef948569610c4a3e43",
-      "license_text_excerpt": "From PyTorch:\n\nCopyright (c) 2016- Facebook, Inc (Adam Paszke)\nCopyright (c) 2014- Facebook, Inc (Soumith Chintala)\nCopyright (c) 2011-2014 Idiap Research Institute (Ronan Collobert)\nCopyright (c) 2012-2014 Deepmind Technologies (Koray Kavukcuoglu)\nCopyright (c) 2011-2012 NEC Laboratories America (Koray Kavukcuoglu)\nCopyright (c) 2011-2013 NYU (Clement Farabet)\nCopyright (c) 2006-2010 NEC Laboratories America (Ronan Collobert, Leon Bottou, Iain Melvin, Jason Weston)\nCopyright (c) 2006 Idiap Research Institute (Samy Bengio)\nCopyright (c) 2001-2004 Idiap Research Institute (Ronan Collobert, Samy Bengio, Johnny Mariethoz)\n\nFrom Caffe2:\n\nCopyright (c) 2016-present, Facebook Inc. All rights reserved.\n\nAll contributions by Facebook:\nCopyright (c) 2016 Facebook Inc.\n\nAll contributions by Google:\nCopyright (c) 2015 Google Inc.\nAll rights reserved.\n\nAll contributions by Yangqing Jia:\nCopyright (c) 2015 Yangqing Jia\nAll rights reserved.",
-      "org": "pytorch",
-      "osv_id": "",
-      "package": "",
-      "peer_adopted": false,
-      "provenance_urls": [
-        "https://github.com/pytorch/pytorch/releases/tag/v2.16.0"
-      ],
-      "published_at": "2026-12-17T17:10:21Z",
-      "quarantined_injection": false,
-      "repo": "pytorch/pytorch",
-      "repo_created_at": "2016-08-13T05:26:41Z",
-      "s2_paper_id": "",
-      "severity": "info",
-      "source_count": 1,
-      "sources": [
-        "github_graphql"
-      ],
-      "spdx": "NOASSERTION",
-      "stars": 106113,
-      "story_id": "story-b1a2171a7f2f",
-      "summary": "# PyTorch 2.16.0 Release Notes\r\n\r\n- [Highlights](#highlights)\r\n- [Backwards Incompatible Changes](#backwards-incompatible-changes)\r\n- [Deprecations](#deprecations)\r\n- [New Features](#new-features)\r\n- [Improvements](#improvements)\r\n- [Bug fixes](#bug-fixes)\r\n- [Performance](#performance)\r\n- [Security](#security)\r\n- [Developers](#developers)\r\n\r\n# Highlights\r\n\r\n- **Deprecated TorchScript frontend APIs are removed:** `torch.jit.script`, `trace`, `load`, `save`, `freeze` and related APIs, and `torch.load` of TorchScript archives, now raise errors; migrate to `torch.export`, `torch.compile` or ExecuTorch, as appropriate (#203621)\r\n- **`torch.compiler.precompile` captures whole programs:** `DynamoTracer` is the default, so a capture can span graph breaks, shape-dependent branches and multiple calls, and serving can run with no compilation at all (#198138, #198217, #198953)\r\n- **C++ FakeTensor (opt-in)** speeds up the FakeTensor work behind `torch.compile` and `torch.export` by about 22x per operator and reduces compile time by up to 30%; set `torch._dynamo.config.use_cpp_fake_tensor = True` or `CPP_FAKETENSOR=1`, with no code changes (#203092, #203853, #204979, #205160)\r\n- **Public functional collectives** in `torch.distributed.functional_collectives`, with autograd support and per-collective NCCL configuration; `torch.distributed.nn.functional` is deprecated (#200479, #194826, #200480)\r\n- **Encrypted distributed traffic:** TCPStore rendezvous can use TLS with certificates or TLS 1.3 pre-shared keys, and NCCL TCP sockets can be encrypted with a pre-shared key (#204159, #204294, #204291)\r\n- **Process group backends written in Python** through the new public `dist.BackendBase`, and one-sided transports gain a Mooncake backend and multi-peer endpoints (#200689, #202780, #202536)",
-      "suppression_reason": "lane_urgent_only",
-      "tag": "v2.16.0",
-      "title": "PyTorch 2.16.0 Release",
-      "track": "track2_ml_training",
-      "upvotes": 0,
-      "url": "https://github.com/pytorch/pytorch/releases/tag/v2.16.0",
-      "version": "2.16.0",
       "yank_reason": "",
       "yanked": false
     },
@@ -377809,7 +377887,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 930,
+      "forks": 932,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -377884,7 +377962,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 3522,
+      "forks": 3523,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -377928,7 +378006,7 @@
         "github_graphql"
       ],
       "spdx": "MIT",
-      "stars": 20773,
+      "stars": 20777,
       "story_id": "story-abf801758b31",
       "summary": "# Triton 3.9.0 Release Notes\r\n\r\n## Table of Contents\r\n\r\n- [Dialect & Frontend](#dialect--frontend-39)\r\n- [Backend & Compiler](#backend--compiler-39)\r\n- [AMD/HIP Backend](#amdhip-backend-39)\r\n- [NVIDIA Backend](#nvidia-backend-39)\r\n- [Gluon & Layout Improvements](#gluon--layout-improvements-39)\r\n- [Kernels & Benchmarks](#kernels--benchmarks-39)\r\n- [Proton Profiling](#proton-profiling-39)\r\n- [Testing & CI](#testing--ci-39)\r\n- [Build & Infrastructure](#build--infrastructure-39)\r\n- [Documentation](#documentation-39)\r\n- [Deprecations](#deprecations-39)\r\n- [Breaking Changes](#breaking-changes-39)\r\n- [Contributors](#contributors-39)\r\n\r\n---\r\n\r\n## Dialect & Frontend<a id=\"dialect--frontend-39\"></a>\r\n\r\n### New Features\r\n\r\n- **Atomic loads and stores:** Added `tl.atomic_load` and `tl.atomic_store`, also available in Gluon and the interpreter. Loads default to `acquire` and stores default to `release` ([#11591](https://github.com/triton-lang/triton/pull/11591), [#11650](https://github.com/triton-lang/triton/pull/11650), [#11676](https://github.com/triton-lang/triton/pull/11676), [#11821](https://github.com/triton-lang/triton/pull/11821))\r\n- **`tl.atomic_poll`:** Added `tl.atomic_poll`, which waits until the value at a pointer equals an expected value and returns `False` on timeout ([#10723](https://github.com/triton-lang/triton/pull/10723), [#10755](https://github.com/triton-lang/triton/pull/10755), [#11540](https://github.com/triton-lang/triton/pull/11540))\r\n- **Approximate division:** Added `tl.fdiv(..., approx=True)` for fast FP32 division ([#11900](https://github.com/triton-lang/triton/pull/11900))\r\n- **Language syntax:** Kernels support chained comparisons such as `0 <= x <= 8`, keyword-only parameters, tuple unpacking in list comprehensions, and operator methods on aggregate",
       "suppression_reason": "lane_urgent_only",
@@ -377959,7 +378037,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 3317,
+      "forks": 3318,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -378003,7 +378081,7 @@
         "github_graphql"
       ],
       "spdx": "BSD-3-Clause",
-      "stars": 25445,
+      "stars": 25450,
       "story_id": "story-a8f17f9273bd",
       "summary": "Maintenance release of FlashAttention 2 on top of v2.8.3.post1. No kernel feature changes.\n\n- Backport #2622: `torch.load(..., weights_only=True)` in `flash_attn/utils/distributed.py` and `flash_attn/models` (CVE-2026-31253 / GHSA-7g5w-pq96-8c5w). #2974\n- Backport #2702: safe `tarfile` extraction in `hopper/setup.py` (CVE-2026-62239 / GHSA-w9r7-4gwr-j959). #2974\n- Backport #2260: fix int32 overflow in the FA2 backward `dq_accum` offsets, which caused an illegal memory access or NaN gradients when `batch * round128(seqlen_q) * nheads * headdim` exceeded 2^31 (#2987). #2994\n- `setup.py`: request cu13 prebuilt wheels for CUDA 13 torch.",
       "suppression_reason": "lane_urgent_only",
@@ -378034,7 +378112,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 946,
+      "forks": 947,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -378104,12 +378182,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:vllm-project/vllm@0.35.0",
       "citations": 0,
-      "commits": 27985,
+      "commits": 28012,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 26396,
+      "forks": 26414,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -378153,7 +378231,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 99051,
+      "stars": 99084,
       "story_id": "story-7722067dff96",
       "summary": "# v0.35.0\r\n\r\n## Highlights\r\n\r\nThis release features 1709 commits from 571 contributors (193 new)!\r\n\r\n* **New models**: Kimi K3.1 Pro is now fully servable across NVIDIA Blackwell and AMD MI355X with specialized decode, DCP, P/D disaggregation, and GQA DSpark drafts (#66037, #66532, #65685, #66027, #68701); Tencent HY4 and HY4 Flash with multimodal support, DFly speculative decoding, and ROCm MI355X enablement (#68296, #68875, #68839, #70300); Thinking Machines Inkling 2 Small (594B-A17B, 1M context, DSpark) and Inkling 2 Mini across Blackwell, Hopper, Ada, Ampere, and Rubin (#67325, #67880, #69028, #69165, #70185); NVIDIA Nemotron Shortcut (text, MTP, vision-language) (#68198) and Nemotron Labs Diffusion 3B/8B (#58387); Liquid AI LFM3-Omni (#65829); MiniCPM5-15B-A2.5B (#69127); IBM Granite Docling (#66581); ShieldGemma 2 for `/classify` (#68447); Base Labs mammoth-1 and elephant-1 (#63114); OmniASR (#69683) and Youtu-LLM (#69689) via the Transformers backend; plus DeepSeek-V4.1 support on A100 (SM80) and H100 (SM90) (#66497).\r\n* **Python 3.14, CUDA 13.2, and ROCm 10.1**: all release Docker images (CUDA, ROCm, XPU, CPU) move from Python 3.12 to Python 3.14 by default (#68457); the default CUDA build moves from CUDA 13.0 to CUDA 13.2.1 with FlashInfer 0.7.6.post1 (#55387, #70075, #71868); and ROCm release images and wheels upgrade to ROCm 10.1 with AITER v0.1.30.post2 and MORI v1.2.4 (#62536, #69442).\r\n* **Major NVIDIA decode and prefill speedups**: GLM-5.3-Flash enables `latency_specialized` by default on GB300 (+27.0% E2E throughput, #63102, #67099), skips unused MTP post-attention rows (+4.2% E2E throughput, #67104), and enables fused all-reduce + mHC + RMSNorm on Hopper (+8.7% E2E throughput, #69001); MiniMax-M3.1-Flash CuTe DSL specialized decode on GB300 (32-33% fas",
       "suppression_reason": "lane_urgent_only",
@@ -378179,12 +378257,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:autogluon/autogluon@1.6.4",
       "citations": 0,
-      "commits": 25348,
+      "commits": 25383,
       "cve_ids": [],
       "doi": "",
       "echo_count": 2,
       "fixed_in": "",
-      "forks": 11701,
+      "forks": 11719,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -378229,7 +378307,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 39959,
+      "stars": 39977,
       "story_id": "story-804ca1dcebc2",
       "summary": "# SGLang v1.0.0\r\n\r\nSGLang 1.0 consolidates the capabilities developed through the 0.5 series and begins the 1.x line with clearer rules for compatibility and upgrades.\r\n\r\n**What changes when you upgrade**\r\n\r\n* **Unsupported settings are rejected.** Settings that SGLang adjusted or ignored with a warning in 0.5 now fail at startup or with a 4xx, for the cases fixed in this release.\r\n* **A cleaner interface.** The options deprecated in 0.5 are removed, and admin routes need their own key.\r\n* **Invalid requests get a 4xx.** In the cases fixed in this release, they are rejected at the entry point instead of failing later or crashing.\r\n\r\n**What's new**\r\n\r\n* **One router, and a Rust serving stack.** sgl-router 0.1.0 replaces sgl-model-gateway; the experimental Rust frontend server covers nearly all of the HTTP API.\r\n* **Faster serving.** Up to 59% more throughput per GPU for DeepSeek-V4.1-Flash PD on GB300, and up to 49% faster first tokens with long shared prefixes.\r\n* **More models and platforms.** 12 new models including Kimi-K3.1-Pro and ERNIE-5.5-Flash, Cambricon MLU support, broader T-Head SAIL PPU support, and DeepSeek-V4-Flash on one 16 GB consumer GPU (with 62 GB of RAM) through Paged Experts.\r\n\r\nUpgrading from 0.5 may require changes to launch commands; see Upgrading from 0.5 below.\r\n\r\n# What's in 1.0\r\n\r\n1835 PRs from 418 contributors.\r\n\r\n## What changes when you upgrade\r\n\r\n* **Unsupported settings are rejected.** In the cases fixed in this release, a setting SGLang cannot honor now stops the server, or fails the request, with an error that names the setting, where 0.5 adjusted or ignored it (#50546, #50299, #49756).\r\n* **A cleaner interface.** Flags, choice values and environment variables deprecated during 0.5 are removed, and using one stops startup with an error",
       "suppression_reason": "lane_urgent_only",
@@ -378255,12 +378333,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:verl-project/verl@0.10.0",
       "citations": 0,
-      "commits": 3389,
+      "commits": 3390,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 5094,
+      "forks": 5098,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -378304,7 +378382,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 24619,
+      "stars": 24622,
       "story_id": "story-6dab3d587979",
       "summary": "## Highlights\r\n\r\n### Low-Precision Training, QAT & Quantized Rollout\r\n- **Unified QAT & trainer-side rollout quantization** (#8287, #8306, #8308): Refactored low-precision RL around a single trainer-side compressed-tensors export boundary (`FP8_BLOCK`, `MXFP8`, `MXFP4`, `NVFP4`) and a structured `rollout.quantization.{linear,moe,ignore,config_file}` config (#8287). Added SGLang online weight refit for MXFP8/MXFP4/NVFP4 (#8306), standardized vLLM FP8/MXFP8/MXFP4 linear and MoE kernels on DeepGEMM (#8308), and extended trainer-side rollout weight quantization to both **VeOmni** (#8369) and **FSDP** (#8861). Also fixed uncalibrated FP8 KV-cache scales after quantized refit (#8483).\r\n- **Native NVFP4 & per-token NVFP4 QAT on Blackwell** (#7971, #8494, #8852): Added end-to-end native Transformer Engine NVFP4 W4A4 training with live vLLM refit for MoE routed experts (#7971). Switched NVFP4 QAT from static per-tensor activation scales to per-token activations matching FlashInfer/vLLM bitwise \u2014 reducing 100-step mean `rollout_corr/k3_kl` on Qwen3-30B-A3B (8\u00d74 GB200) from **0.060 \u2192 0.0033** (#8494). Added a Qwen3.5-35B-A3B NVFP4 example covering both native and QAT modes (#8852).\r\n- **MXFP8 & MXFP4 MoE end-to-end recipes** (#8127, #8426, #8880, #8404):\r\n - **MXFP8**: End-to-end Megatron TE MXFP8 training + vLLM/SGLang MXFP8 rollout with 32-aligned THD padding and Qwen3-8B / Qwen3-30B-A3B recipes on Blackwell (#8127), extended to **AMD MI350/MI355** (#8880) and **Huawei Ascend 950** (#8404).\r\n - **MXFP4**: Routed-expert MXFP4 QAT + rollout recipe for Qwen3-30B-A3B on Blackwell (#8426), cutting `rollout_corr/kl` by **80%** (`0.0150 \u2192 0.0030` on 4\u00d7B300) at ~6% step overhead.\r\n- **TileLang quantization kernels & low-precision comm** (#8498, #8500, #8330): Added shared TileLang fak",
       "suppression_reason": "lane_urgent_only",
@@ -378330,12 +378408,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:huggingface/trl@1.20.0",
       "citations": 0,
-      "commits": 4612,
+      "commits": 4627,
       "cve_ids": [],
       "doi": "",
       "echo_count": 2,
       "fixed_in": "",
-      "forks": 3216,
+      "forks": 3220,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -378382,7 +378460,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 20038,
+      "stars": 20041,
       "story_id": "story-3b95e1b255c5",
       "summary": "## Features\r\n\r\n### \ud83c\udf33 Qwen4 and Qwen3.8-Flash-Next in AsyncGRPO\r\n\r\nAsyncGRPO now tree-packs indexed attention models: [Qwen4](https://huggingface.co/Qwen/Qwen4-35B-A3B) (`qwen4_moe`) and Qwen3.8-Flash-Next (`qwen4_exp`). Their n-gram shift, PLE short convolution and indexer token selection read each sample's own path. Under tree attention, a Triton kernel makes each indexed layer attend only to the keys its indexer selects, instead of running SDPA over a mask: one Qwen4-35B-A3B indexed layer at 64k tokens runs **6.4\u00d7 faster** (6.22 s \u2192 0.98 s forward + backward on an H100).\r\n\r\n* Tree-pack Qwen3.8-Flash-Next in AsyncGRPO by @3outeille in https://github.com/huggingface/trl/pull/8604\r\n* Tree-pack Qwen4 in AsyncGRPO by @albertvillanova in https://github.com/huggingface/trl/pull/8782\r\n* Tree-pack indexed attention models through transformers' shared functions, from transformers 5.27.0, by @albertvillanova in https://github.com/huggingface/trl/pull/8797\r\n* Speed up the tree packing of Qwen3.8-Flash-Next and Qwen4 with a sparse attention kernel by @albertvillanova in https://github.com/huggingface/trl/pull/8837\r\n\r\n### \ud83d\ude80 vLLM 0.35\r\n\r\n**Add support for vLLM 0.35.x**, so the range is `vllm>=0.23.0,<0.36.0`. vLLM 0.35 reloads weights directly and refuses an update that leaves a weight out. The weight sync now sends every weight, frozen ones and persistent buffers included, and leaves out the ones the server keeps with `--sleep-preserve-parameter-names`. On Qwen4-35B-A3B, keeping the 41 GB n-gram table on the server takes a sync from 22.6 s to **1.75 s**.\r\n\r\n* Add support for vLLM 0.35.x by @qgallouedec in https://github.com/huggingface/trl/pull/8878\r\n* Send every weight to vLLM and drop the dead socket reset, for vLLM 0.35, by @qgallouedec in https://github.com/huggingface/trl/pull",
       "suppression_reason": "quarantined_prompt_injection",
@@ -378408,12 +378486,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:huggingface/transformers@5.27.1",
       "citations": 0,
-      "commits": 25436,
+      "commits": 25446,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 35525,
+      "forks": 35530,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -378457,7 +378535,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 169981,
+      "stars": 169999,
       "story_id": "story-4796307f86c7",
       "summary": "# Patch release v5.27.1\r\n\r\nThis patch fixes a few issues for Inkling 2 and other minor problems. See the full list below:\r\n\r\n- Keep the Inkling 2 Loop message gates' down_proj out of quantization (#51740) by @qgallouedec \r\n- Move Inkling 2's relative bias and dynamic conv into named functions (#51374) by @kashif \r\n- Pass position_ids to the attention masks of gpt-oss, AFMoE, GraniteMoeHybrid, OPT, XGLM and BioGPT (#51756) by @qgallouedec \r\n- Fix Trainer leaking gradients across epochs with IterableDataset and gradient accumulation (#51449) by @Kaif10",
       "suppression_reason": "lane_urgent_only",
@@ -378488,7 +378566,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 2745,
+      "forks": 2746,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -378532,7 +378610,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 22031,
+      "stars": 22033,
       "story_id": "story-f53458193135",
       "summary": "# Highlights\r\n\r\n<img width=\"1500\" height=\"672\" alt=\"peft-v0 22\" src=\"https://github.com/user-attachments/assets/f2ad9d23-3816-4cc0-94d0-09ef64a527eb\" />\r\n\r\n## New methods\r\n\r\n### PaCA (Partial Connection Adaptation)\r\n\r\n[PaCA documentation](https://huggingface.co/docs/peft/main/en/package_reference/paca) ([Partial Connection Adaptation](https://huggingface.co/papers/2503.01905), ICLR 2025), added in #3927 by @WooSunghyeon, is a PEFT method that fine-tunes randomly selected input columns (\"partial connections\") of the pretrained weights instead of adding adapter layers. This eliminates the sequential computation of adapter layers and stores only partial activations for the backward pass. Therefore, PaCA trains faster and uses less memory than LoRA with comparable accuracy (from the paper: 22% less training time, 16% less memory, 23% longer sequences). Use it when training time or activation memory is the bottleneck, also with quantized models (QPaCA). It is less effective when there are few tokens per step or only light modules such as q/v are adapted, and it supports only nn.Linear layers.\r\n\r\n### Astra initialization for LoRA\r\n\r\nAstra ([Activation-Space Tail-Eigenvector Low-Rank Adaptation of Large Language Models](https://huggingface.co/papers/2602.19111)), added in by @LyoAI in #3725, uses a small task-specific calibration dataset to estimate each target layer's output-activation covariance. It initializes LoRA in the subspace of the covariance matrix's lowest-variance directions, giving the adapter a task-aware starting point. Set `init_lora_weights=\"astra\"` and run `preprocess_astra` before injecting the adapter.\r\n\r\n### NoRA initialization for LoRA\r\n\r\n@Joluck implemented [Normalized Low-Rank Adaptation](https://huggingface.co/papers/2608.31036) initialization for LoRA",
       "suppression_reason": "lane_urgent_only",
@@ -378607,7 +378685,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 22264,
+      "stars": 22265,
       "story_id": "story-d97bdf4c24e0",
       "summary": "## Dataset Features\r\n* Fast streaming decode for image/audio/video/etc. folders datasets by @lhoestq in https://github.com/huggingface/datasets/pull/8791\r\n* feat(mesh): accept .gltf in the 3D Mesh feature and the meshfolder builder by @li-lizhe in https://github.com/huggingface/datasets/pull/8958\r\n\r\n## Other improvements and bug fixes\r\n* Bump doc-builder workflow pin by @paulinebm in https://github.com/huggingface/datasets/pull/8753\r\n* Make Features.__setitem__/__delitem__ update only the touched column by @novain-shibu in https://github.com/huggingface/datasets/pull/8777\r\n* fix(json): defensively recover invalid Arrow tables in JSON loader (#5531) by @FinalSunFlower in https://github.com/huggingface/datasets/pull/8521\r\n* Close the xopen handle in xpandas_read_csv by @chrikrah in https://github.com/huggingface/datasets/pull/8786\r\n* bump fsspec and remove aiohttp dep by @lhoestq in https://github.com/huggingface/datasets/pull/8825\r\n* Fix indices buffer loading in Dataset.from_buffer by @jinchuntan in https://github.com/huggingface/datasets/pull/8840\r\n* Fix push_to_hub dropping rows when num_proc exceeds num_shards by @behroozazarkhalili in https://github.com/huggingface/datasets/pull/8795\r\n* Preserve active iterators when reconfiguring threaded decoding by @Linxiushen in https://github.com/huggingface/datasets/pull/8855\r\n* Reject duplicate WebDataset fields instead of silently overwriting data by @pavanmudumba in https://github.com/huggingface/datasets/pull/8856\r\n* Fix concatenate_datasets giving every rank all the data after split_dataset_by_node by @hzmsh in https://github.com/huggingface/datasets/pull/8800\r\n* Unescape doubled quotes in GenBank qualifier values by @chrikrah in https://github.com/huggingface/datasets/pull/8869\r\n* Fix concatenation cache fingerprints for",
       "suppression_reason": "lane_urgent_only",
@@ -378633,12 +378711,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:unslothai/unsloth@0.1.936-beta",
       "citations": 0,
-      "commits": 20045,
+      "commits": 20133,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 7912,
+      "forks": 7919,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -378682,7 +378760,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 84509,
+      "stars": 84561,
       "story_id": "story-a8ce0d2a08ea",
       "summary": "Connect 26 apps directly to Unsloth, including GitHub, Notion, Linear, Google Workspace and Telegram.\r\nYou can also @mention skills in chat and choose from 11 Christmas and Winter themes.\r\n\r\n## Highlights\r\n\r\n- **Connect 26 apps** and choose which tools your models can use\r\n- **Christmas and Winter themes** with snow, lights and frost\r\n- **@Mention skills** and features directly in chat\r\n- **30% faster Qwen4 prompt processing** on 32K prompts with an RTX 5070\r\n- **Run settings in Model hub** now available\r\n- **Qwen4 & DeepSeek Fixes** compaction fixes, multi GPU & speed fixes\r\n\r\n## Connected Apps\r\n\r\n- Go to **Settings > Connected apps** to get started.\r\n- Import existing MCP connections from other apps on your computer.\r\n- Read recent messages and reply through your Telegram bot.\r\n- Choose different MCP servers for scheduled tasks and chats.\r\n\r\n## Chat and Customization\r\n\r\n- We've given Unsloth a little Christmas makeover!\r\n- Type `@` to find a skill or pick one from the new **Skills** section in the `+` menu.\r\n- Edit a model\u2019s default settings in the Model Hub without loading it.\r\n- Give each character its own speech model, voice and speaking style.\r\n- Web search now reads tables and FAQs more accurately.\r\n- Choose a local server port in Unsloth Desktop settings.\r\n\r\n## Training\r\n\r\n- Train text models with GRPO directly from the Train page using your own prompts.\r\n- Choose built-in rewards for correct answers, formatting and response length.\r\n- Track rewards live, revisit the charts after training and test your model on prompts it hasn\u2019t seen.\r\n- Configure LoRA+ and PiSSA in the advanced training settings.\r\n\r\n## Performance + Hardware\r\n\r\n- In our RTX 5070 tests, Qwen4-35B-A3B processed 32K prompts 30% faster.\r\n- Qwen4-35B-A3B now supports up to 48K context on select 8\u201310",
       "suppression_reason": "lane_urgent_only",
@@ -378757,7 +378835,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 29097,
+      "stars": 29099,
       "story_id": "story-6026c0666ca4",
       "summary": "This release is identical to 3.4.1 release, except that it now supports Python 3.11.",
       "suppression_reason": "lane_urgent_only",
@@ -378783,7 +378861,7 @@
       "arxiv_id": "",
       "canonical_key": "repo:lightgbm-org/lightgbm@4.7.0",
       "citations": 0,
-      "commits": 3929,
+      "commits": 3931,
       "cve_ids": [],
       "doi": "",
       "echo_count": 2,
@@ -378833,7 +378911,7 @@
         "github_graphql"
       ],
       "spdx": "MIT",
-      "stars": 19093,
+      "stars": 19097,
       "story_id": "story-5fd2c77a982f",
       "summary": "## Highlights\r\n\r\n**The Python package now supports `polars` inputs, thanks to `narwhals`.**\r\nThanks to @borchero for the main implementation and to everyone who contributed design work, especially on https://github.com/lightgbm-org/LightGBM/issues/6204 (@maxzw @detrin @jmoralez @lcrmorin @Ic3fr0g @MarcoGorelli @kylebarron @vyasr).\r\n\r\n**Significantly improved GPU support** including the first ROCm builds (https://github.com/lightgbm-org/LightGBM/pull/6086) and multi-GPU support for NVIDIA GPUs via NCCL (https://github.com/lightgbm-org/LightGBM/pull/6138). (@jeffdaily @shiyu1994 @StrikerRUS)\r\n\r\n**Improvements to distributed training / Dask**. Lots of bugfixes in this area, still ongoing work, thanks especially to @wagner-austin for all the help.\r\n\r\n**Some organizational changes**. The project has changed GitHub orgs (`Microsoft -> lightgbm-org`) and default branch names (`master -> main`).\r\n\r\n## Changes\r\n\r\n## \ud83d\udca1 New Features\r\n\r\n- [python-package] allow access to eval result attributes by name @jameslamb (#7161)\r\n- [python-package] Allow to pass Arrow array & Polars series as position @maxzw (#7260)\r\n- [c++][python-package] Leverage Arrow PyCapsule Interface for Arrow interoperability (including polars support) @borchero (#7275)\r\n- [python-package] publish nightlies to pypi.anaconda.org @jameslamb (#7245)\r\n- [python-package] Add decision_function() to LGBMClassifier @CoderWota (#7159)\r\n- [CUDA] Multi-GPU for CUDA Version @shiyu1994 (#6138)\r\n- [python-package] scikit-learn fit() methods: add eval_X, eval_y, deprecate eval_set @lorentzenchr (#6857)\r\n- [CUDA] Add CUDA version of binary error metric @nicklamiller (#7070)\r\n- [c++] Add CPU version of standard R-squared metric @nicklamiller (#7008)\r\n- [python-package] Follow symlinks to lib_lightgbm in library-loading @gmhewett (#",
       "suppression_reason": "lane_urgent_only",
@@ -378859,12 +378937,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:mlflow/mlflow@3.18.2",
       "citations": 0,
-      "commits": 15208,
+      "commits": 15214,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 6754,
+      "forks": 6756,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -378908,7 +378986,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 29282,
+      "stars": 29288,
       "story_id": "story-a52b876f9dfa",
       "summary": "## 3.18.2 (2026-12-16)\n\nMLflow 3.18.2 is a patch release that fixes gateway judge and Spark UDF environment archive issues.\n\nBug fixes:\n\n- [Evaluation / Gateway] Fix `gateway:/` judges with an explicit `base_url` failing when the tracking URI is a non-HTTP backend (#28919, @B-Step62)\n- [Scoring] Fix `spark_udf` environment archive extraction when symlink targets contain `..` (#28625, @joshuawong-db)",
       "suppression_reason": "lane_urgent_only",
@@ -379014,7 +379092,7 @@
       "doi": "",
       "echo_count": 2,
       "fixed_in": "",
-      "forks": 3951,
+      "forks": 3954,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -379059,7 +379137,7 @@
         "github_graphql"
       ],
       "spdx": "MIT",
-      "stars": 14693,
+      "stars": 14696,
       "story_id": "story-12c22341c9a1",
       "summary": "## v0.4.13 Release Notes\r\n\r\nA fix-focused release. The main fixes are for few-shot leakage, a multiple-choice filter bug, and group stderr, alongside two new ONNX backends and eight new benchmark suites. Also updated most configs for datasets>=4, which accounts for much of the diff by volume.\r\n\r\n## Highlights\r\n\r\n### Bug Fixes\r\n\r\nFixes that may shift previously reported numbers:\r\n\r\n* **Eval documents leaked into few-shot prompts.** The sampler could draw the document under test into its own demonstrations by @SiavashShams in #3978, and `gen_prefix` was resolved against the eval doc rather than the few-shot doc \u2014 splicing the evaluated question into every shot for RULER `niah_single_1`, `humaneval_instruct`, and `humaneval_64_instruct` by @adityasingh2400 in #3979\r\n* **`MultiChoiceRegexFilter` prefix-shadowing.** Regex alternation is leftmost-wins, so a choice that prefixed a longer choice (`\"Guilty\"` vs `\"Guilty of Romance\"`) matched inside it and scored correct answers as wrong \u2014 visible on BBH `movie_recommendation` by @iamsharduld in #3884\r\n* **Group stderr with `weight_by_size: false`.** Groups reported the size-weighted pooled stderr even when the point estimate was an unweighted mean, giving error bars up to ~3x too narrow. Only unequal-sized subtasks change by @iamsharduld in #3882\r\n* **`minerva_math` answer normalization.** `sqrt` shorthand no longer corrupts indexed roots (#4037), the thousands-separator strip no longer fuses digit tuples (`0,1` \u2192 `01`, #4039), an answer identical to the gold now scores correct (#4034), and the few-shot prompt LaTeX is corrected (#4045) by @feiiiiii5 and @nata2627. `putnam_axiom` shares these helpers and picks up the same fixes.\r\n\r\n### New Model Backends\r\n\r\n* **`onnxruntime`** \u2014 raw onnxruntime backend for Model Builder ONNX exp",
       "suppression_reason": "lane_urgent_only",
@@ -379090,7 +379168,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 1129,
+      "forks": 1130,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -379134,7 +379212,7 @@
         "github_graphql"
       ],
       "spdx": "MIT",
-      "stars": 3567,
+      "stars": 3568,
       "story_id": "story-38644ee18bdd",
       "summary": "## [0.3.298](https://github.com/UKGovernmentBEIS/inspect_ai/compare/0.3.297...0.3.298) (2026-12-16)\n\n\n### Security\n\n* Hugging Face eval.yaml tasks accept only plain data arguments for their solvers and scorers ([#7334](https://github.com/UKGovernmentBEIS/inspect_ai/issues/7334)) ([4bfd494](https://github.com/UKGovernmentBEIS/inspect_ai/commit/4bfd49479a0ba825f77c2a573a21ac1eda8ab536))\n* npm publish refuses extra or misplaced tarball members and always uses the npm registry ([#7369](https://github.com/UKGovernmentBEIS/inspect_ai/issues/7369)) ([1945faf](https://github.com/UKGovernmentBEIS/inspect_ai/commit/1945faf131a0ba265ade405a9a316011bf4568c7))\n\n\n### Features\n\n* **eval-set:** external runners can use eval_set's completion verdicts ([#6460](https://github.com/UKGovernmentBEIS/inspect_ai/issues/6460)) ([631cf46](https://github.com/UKGovernmentBEIS/inspect_ai/commit/631cf4659349481f32461847f4453c05b3d6f831))\n* **eval-set:** keep an explicit ACP transport in selection mode ([#6462](https://github.com/UKGovernmentBEIS/inspect_ai/issues/6462)) ([935d18c](https://github.com/UKGovernmentBEIS/inspect_ai/commit/935d18cb5d9685d85147f8be2e03532880051c8f))\n* **hooks:** on_model_usage tells a hook which ModelEvent its usage belongs to ([#7390](https://github.com/UKGovernmentBEIS/inspect_ai/issues/7390)) ([6cb5b63](https://github.com/UKGovernmentBEIS/inspect_ai/commit/6cb5b639a2ab216d9cd1d9cfb99e9bcb06410ace))\n* **openai:** support GPT-6.3 Astra ([#7331](https://github.com/UKGovernmentBEIS/inspect_ai/issues/7331)) ([41bccc8](https://github.com/UKGovernmentBEIS/inspect_ai/commit/41bccc80779ba2d7c9ad32d93f3a02277439989f))\n* **sentinel:** a sentinel's monitors can call named HTTP endpoints, recorded in the log ([#7338](https://github.com/UKGovernmentBEIS/inspect_ai/issues/7338)) ([352",
       "suppression_reason": "lane_urgent_only",
@@ -379160,12 +379238,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:harbor-framework/harbor@0.29.0",
       "citations": 0,
-      "commits": 2180,
+      "commits": 2185,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 2465,
+      "forks": 2469,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -379209,7 +379287,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 8178,
+      "stars": 8187,
       "story_id": "story-3a3203f390f1",
       "summary": "## What's Changed\n* Add harbor hub collection CLI commands by @alexgshaw in https://github.com/harbor-framework/harbor/pull/4562\n* docs: add v0.27 and v0.28 changelog highlights by @kobe0938 in https://github.com/harbor-framework/harbor/pull/4620\n* fix(cwsandbox): preserve image PATH during exec by @brandonrjacobs in https://github.com/harbor-framework/harbor/pull/4613\n* Match OpenHands SDK observations to their tool calls by @neubig in https://github.com/harbor-framework/harbor/pull/4648\n* Fix the LangSmith file change upload and bump harbor-langsmith to 0.4.1 by @sineha-mani in https://github.com/harbor-framework/harbor/pull/4653\n* Rename batches to events in the workspace replay UI by @kobe0938 in https://github.com/harbor-framework/harbor/pull/4674\n* Add hosted inference billing selection to harbor run by @vancenate in https://github.com/harbor-framework/harbor/pull/4549\n* Document relay server setup by @kobe0938 in https://github.com/harbor-framework/harbor/pull/4189\n* Document hosted relay sessions and add a hello-world example by @walkerhughes in https://github.com/harbor-framework/harbor/pull/4654\n* Complete the hosted relay session examples and link from the relay server page by @kobe0938 in https://github.com/harbor-framework/harbor/pull/4688\n* Drop credential_mode from the hosted relay hello-world example by @kobe0938 in https://github.com/harbor-framework/harbor/pull/4689\n* feat(hub): add trial snapshot controls by @scvance in https://github.com/harbor-framework/harbor/pull/4687\n* Document Harbor-billed inference by @vancenate in https://github.com/harbor-framework/harbor/pull/4685\n* Add experimental CPU snapshots flag to hosted job launches by @scvance in https://github.com/harbor-framework/harbor/pull/4691\n* fix(hf-sandbox): extract uploaded archives with",
       "suppression_reason": "lane_urgent_only",
@@ -379235,12 +379313,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:openlineage/openlineage@1.56.0",
       "citations": 0,
-      "commits": 3605,
+      "commits": 3606,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 591,
+      "forks": 592,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -379359,7 +379437,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 11817,
+      "stars": 11820,
       "story_id": "story-c13faef80655",
       "summary": "# v2.8.0\r\n\r\n### Features:\r\n\r\n- [Feature #3386](https://github.com/google/osv-scanner/pull/3386) Add the `cyclonedx-1` output format (backed by `osv-scalibr`, currently CycloneDX 1.7) and deprecate `cyclonedx-1-4`, `cyclonedx-1-5`, `cyclonedx-1-6`, and `cyclonedx-1-7`, as well as `models.CycloneDXVersion` (resolves [#3366](https://github.com/google/osv-scanner/issues/3366), [#3240](https://github.com/google/osv-scanner/issues/3240), [#3238](https://github.com/google/osv-scanner/issues/3238), [#3237](https://github.com/google/osv-scanner/issues/3237), [#3236](https://github.com/google/osv-scanner/issues/3236), [#3218](https://github.com/google/osv-scanner/issues/3218)).\r\n- [Feature #3311](https://github.com/google/osv-scanner/pull/3311) Include the scanner version in HTML reports (resolves [#3228](https://github.com/google/osv-scanner/issues/3228)).\r\n- [Feature #3313](https://github.com/google/osv-scanner/pull/3313) Inline Material icons and remove unused external fonts and stylesheets in HTML reports ([#3312](https://github.com/google/osv-scanner/pull/3312)).\r\n- [Feature #3298](https://github.com/google/osv-scanner/pull/3298) Include the plugin type when reporting errors during scanning (resolves [#3270](https://github.com/google/osv-scanner/issues/3270)).\r\n- **Dependency scanning & lockfile improvements via `osv-scalibr`**:\r\n - Stream OSV local database zip archives and avoid loading full advisories unless used to reduce offline scanning memory usage ([google/osv-scalibr#2459](https://github.com/google/osv-scalibr/pull/2459), [google/osv-scalibr#2669](https://github.com/google/osv-scalibr/pull/2669)).\r\n - Normalize PyPI package names in `osvecosystem` and `vulnmatch/osvlocal` ([google/osv-scalibr#2651](https://github.com/google/osv-scalibr/pull/2651)).\r\n - Extract Gi",
       "suppression_reason": "lane_urgent_only",
@@ -379390,7 +379468,7 @@
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 1475,
+      "forks": 1477,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -379434,7 +379512,7 @@
         "github_graphql"
       ],
       "spdx": "MPL-2.0",
-      "stars": 31261,
+      "stars": 31264,
       "story_id": "story-b44c0f94d7cc",
       "summary": "### SECURITY ADVISORIES:\r\n- Resolved [GHSA-6v8p-grxf-g7q5](https://github.com/opentofu/opentofu/security/advisories/GHSA-6v8p-grxf-g7q5)\r\n- Resolved CVE-2026-88922 and CVE-2026-19585 ([#4920](https://github.com/opentofu/opentofu/issues/4920))\r\n- Resolved CVE-2026-97053 ([#4960](https://github.com/opentofu/opentofu/pull/4960))\r\n\r\n\r\n**Full Changelog**: https://github.com/opentofu/opentofu/compare/v1.13.11...v1.13.12",
       "suppression_reason": "lane_urgent_only",
@@ -379460,12 +379538,12 @@
       "arxiv_id": "",
       "canonical_key": "repo:kubernetes-sigs/kueue@0.21.2",
       "citations": 0,
-      "commits": 9522,
+      "commits": 9526,
       "cve_ids": [],
       "doi": "",
       "echo_count": 1,
       "fixed_in": "",
-      "forks": 991,
+      "forks": 992,
       "ghsa_ids": [],
       "has_code": true,
       "has_eval_baseline": false,
@@ -379509,7 +379587,7 @@
         "github_graphql"
       ],
       "spdx": "Apache-2.0",
-      "stars": 3277,
+      "stars": 3279,
       "story_id": "story-803c64c125f2",
       "summary": "Changes since `v0.21.1`:\n\n## Actions Required Before Upgrading\n\n### (No, really, you MUST read this before you upgrade)\n\n- **Minor releases:** Review the `.0` release notes for each new minor version you cross; see: [`v0.20.0`](https://github.com/kubernetes-sigs/kueue/releases/tag/v0.20.0), [`v0.21.0`](https://github.com/kubernetes-sigs/kueue/releases/tag/v0.21.0).\n- **Patch releases:** Review the patch release notes leading up to this version, but *only* within this minor release line; see: [`v0.21.1`](https://github.com/kubernetes-sigs/kueue/releases/tag/v0.21.1).\n\n## Changes by Kind\n\n### Feature\n\n- Helm: add `integrationWebhooks.objectSelector` to set an objectSelector on the webhooks of the job integrations, so that objects not managed by Kueue do not depend on the availability of the Kueue webhook server. (#21301, @Anvil-Late)\n\n### Bug or Regression\n\n- CLI: Fixed a bug where `kueuectl list workload` failed when the user had no access to the ClusterQueue pendingworkloads visibility endpoint. The command now lists workloads with an empty `POSITION IN QUEUE` column and prints a warning. (#21218, @DevaanshPathak)\n- CLI: Fixed a bug where the JOB TYPE column of `kueuectl list workload` omitted the API group, for example showing `job` instead of `job.batch`. (#20944, @boaz2026)\n- CapacityBuffer: Fixed a bug where a long generated CapacityBuffer name could end its truncated prefix with a dot, so the API server rejected the CapacityBuffer and its PodTemplate and the admission check never became Ready. (#21133, @dundysm)\n- ConfigurablePreemptions: Kueue now retries inadmissible workloads when their ClusterQueue adds, removes, or changes its PreemptionConfig reference. (#21195, @iluv7)\n- DynamicQuotaOrchestrator: Fixed a bug where a quota redistribution could decrease the ef",
       "suppression_reason": "lane_urgent_only",
@@ -379612,12 +379690,12 @@
     "story-fbe007a83edf",
     "story-b4b04a975660",
     "story-6c60c824e85e",
-    "story-5b9f824e6ef8",
+    "story-33fc6b91287f",
     "story-9f29f48366bf",
     "story-af2a3786a551",
     "story-f92cb06a51c0",
     "story-99d64996acf1",
-    "story-c777a3dac360",
+    "story-961f6705f0e3",
     "story-42f3df85a490",
     "story-1d97a34dfcf4",
     "story-4f0eb4f123bc",
@@ -379638,7 +379716,6 @@
     "story-6726c0ea6ca7",
     "story-6b68c19ed8ea",
     "story-09bf6e742641",
-    "story-b1a2171a7f2f",
     "story-eaa9faa65d0d",
     "story-abf801758b31",
     "story-a8f17f9273bd",
@@ -379664,7 +379741,7 @@
     "story-803c64c125f2",
     "story-7e1288b15e0e"
   ],
-  "updated_at": "2026-12-18T03:38:30Z",
+  "updated_at": "2026-12-18T11:53:05Z",
   "urgent_ids": [
     "story-004deca5f9ae",
     "story-00b9930d0a9d",
@@ -380098,6 +380175,7 @@
     "story-b079604525e5",
     "story-b0bd190b498e",
     "story-b0e9098aad98",
+    "story-b1a2171a7f2f",
     "story-b1a775b10238",
     "story-b4347345ba25",
     "story-b455f2d1c186",

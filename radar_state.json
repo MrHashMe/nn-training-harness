@@ -3,8 +3,8 @@
     "canonical_stories": 686,
     "digest": 0,
     "raw_items": 692,
-    "suppressed": 62,
-    "urgent": 624
+    "suppressed": 61,
+    "urgent": 625
   },
   "decisions_count": 0,
   "degraded_sources": [
@@ -26,5 +26,5 @@
   "negative_paper_ids_count": 0,
   "regret_count": 0,
   "schema": "nnharness.radar_state/v1",
-  "updated_at": "2026-12-18T03:38:30Z"
+  "updated_at": "2026-12-18T11:53:05Z"
 }

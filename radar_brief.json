@@ -1,7 +1,7 @@
 {
   "capabilities_summary": {
     "dependencies_count": 22,
-    "elapsed_ms": 1295.42,
+    "elapsed_ms": 827.51,
     "files_scanned": 103,
     "keywords_count": 9136,
     "known_advisories_count": 34,
@@ -12,8 +12,8 @@
     "canonical_stories": 686,
     "digest": 0,
     "raw_items": 692,
-    "suppressed": 62,
-    "urgent": 624
+    "suppressed": 61,
+    "urgent": 625
   },
   "degraded_sources": [
     {
@@ -31,17 +31,17 @@
   ],
   "digest": [],
   "elusion_summary": {
-    "deflection_rate": 0.0904,
+    "deflection_rate": 0.0889,
     "elusion_misses": 0,
     "elusion_reviewed": 0,
     "escape_rate": 0.0,
     "escape_rate_ucb95": 0.0,
     "precision": 1.0,
     "regret_count": 0,
-    "suppressed_count": 62,
-    "surfaced_count": 624
+    "suppressed_count": 61,
+    "surfaced_count": 625
   },
-  "generated_at": "2026-12-18T03:38:30Z",
+  "generated_at": "2026-12-18T11:53:05Z",
   "harness_version": "9.2.0",
   "items": [
     {
@@ -17607,6 +17607,47 @@
     },
     {
       "affected_modules": [
+        ".claude/hooks/nn_guard.py",
+        ".claude/skills/nn-training/scripts/expctl.py",
+        "src/nnharness/decide.py",
+        "src/nnharness/search.py",
+        ".claude/skills/nn-training/scripts/nnloop.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "repo:pytorch/pytorch@2.16.0",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "urgent",
+      "license_flip": true,
+      "osv_id": "",
+      "package": "",
+      "provenance_urls": [
+        "https://github.com/pytorch/pytorch/releases/tag/v2.16.0"
+      ],
+      "published_at": "2026-12-17T17:10:21Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "pytorch/pytorch",
+      "requires_human_review": true,
+      "score": 90.0,
+      "severity": "high",
+      "source_count": 1,
+      "sources": [
+        "github_graphql"
+      ],
+      "story_id": "story-b1a2171a7f2f",
+      "summary": "# PyTorch 2.16.0 Release Notes\r\n\r\n- [Highlights](#highlights)\r\n- [Backwards Incompatible Changes](#backwards-incompatible-changes)\r\n- [Deprecations](#deprecations)\r\n- [New Features](#new-features)\r\n- [Improvements](#improvements)\r\n- [Bug fixes](#bug-fixes)\r\n- [Performance](#performance)\r\n- [Security](#security)\r\n- [Developers](#developers)\r\n\r\n# Highlights\r\n\r\n- **Deprecated TorchScript frontend APIs are removed:** `torch.jit.script`, `trace`, `load`, `save`, `freeze` and related APIs, and `torch.load` of TorchScript archives, now raise errors; migrate to `torch.export`, `torch.compile` or Execu",
+      "title": "PyTorch 2.16.0 Release",
+      "track": "track2_ml_training",
+      "url": "https://github.com/pytorch/pytorch/releases/tag/v2.16.0",
+      "version": "2.16.0",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
         "src/nnharness/radar/triage.py"
       ],
       "anti_ai_license": false,
@@ -25414,7 +25455,7 @@
   "quarantined": true,
   "requires_human_review": true,
   "schema": "nnharness.radar_brief/v1",
-  "summary": "624 urgent Lane 1 alert(s), 0 exploratory Lane 2 item(s), 62 suppressed (2 degraded source(s)).",
+  "summary": "625 urgent Lane 1 alert(s), 0 exploratory Lane 2 item(s), 61 suppressed (2 degraded source(s)).",
   "urgent": [
     {
       "affected_modules": [
@@ -42975,6 +43016,47 @@
       "track": "track4_security_eol",
       "url": "https://osv.dev/vulnerability/PYSEC-2026-2660",
       "version": "",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        ".claude/hooks/nn_guard.py",
+        ".claude/skills/nn-training/scripts/expctl.py",
+        "src/nnharness/decide.py",
+        "src/nnharness/search.py",
+        ".claude/skills/nn-training/scripts/nnloop.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "repo:pytorch/pytorch@2.16.0",
+      "cve_ids": [],
+      "ghsa_ids": [],
+      "kind": "release",
+      "lane": "urgent",
+      "license_flip": true,
+      "osv_id": "",
+      "package": "",
+      "provenance_urls": [
+        "https://github.com/pytorch/pytorch/releases/tag/v2.16.0"
+      ],
+      "published_at": "2026-12-17T17:10:21Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "pytorch/pytorch",
+      "requires_human_review": true,
+      "score": 90.0,
+      "severity": "high",
+      "source_count": 1,
+      "sources": [
+        "github_graphql"
+      ],
+      "story_id": "story-b1a2171a7f2f",
+      "summary": "# PyTorch 2.16.0 Release Notes\r\n\r\n- [Highlights](#highlights)\r\n- [Backwards Incompatible Changes](#backwards-incompatible-changes)\r\n- [Deprecations](#deprecations)\r\n- [New Features](#new-features)\r\n- [Improvements](#improvements)\r\n- [Bug fixes](#bug-fixes)\r\n- [Performance](#performance)\r\n- [Security](#security)\r\n- [Developers](#developers)\r\n\r\n# Highlights\r\n\r\n- **Deprecated TorchScript frontend APIs are removed:** `torch.jit.script`, `trace`, `load`, `save`, `freeze` and related APIs, and `torch.load` of TorchScript archives, now raise errors; migrate to `torch.export`, `torch.compile` or Execu",
+      "title": "PyTorch 2.16.0 Release",
+      "track": "track2_ml_training",
+      "url": "https://github.com/pytorch/pytorch/releases/tag/v2.16.0",
+      "version": "2.16.0",
       "yanked": false
     },
     {

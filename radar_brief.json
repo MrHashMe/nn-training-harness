@@ -1,7 +1,7 @@
 {
   "capabilities_summary": {
     "dependencies_count": 22,
-    "elapsed_ms": 827.51,
+    "elapsed_ms": 987.25,
     "files_scanned": 103,
     "keywords_count": 9136,
     "known_advisories_count": 34,
@@ -9,11 +9,11 @@
     "symbols_extracted": 988
   },
   "counts": {
-    "canonical_stories": 686,
+    "canonical_stories": 687,
     "digest": 0,
-    "raw_items": 692,
+    "raw_items": 693,
     "suppressed": 61,
-    "urgent": 625
+    "urgent": 626
   },
   "degraded_sources": [
     {
@@ -31,7 +31,7 @@
   ],
   "digest": [],
   "elusion_summary": {
-    "deflection_rate": 0.0889,
+    "deflection_rate": 0.0888,
     "elusion_misses": 0,
     "elusion_reviewed": 0,
     "escape_rate": 0.0,
@@ -39,9 +39,9 @@
     "precision": 1.0,
     "regret_count": 0,
     "suppressed_count": 61,
-    "surfaced_count": 625
+    "surfaced_count": 626
   },
-  "generated_at": "2026-12-18T11:53:05Z",
+  "generated_at": "2026-12-18T17:15:33Z",
   "harness_version": "9.2.0",
   "items": [
     {
@@ -5413,6 +5413,49 @@
       "title": "PYSEC-2026-2024 affecting vllm",
       "track": "track4_security_eol",
       "url": "https://osv.dev/vulnerability/PYSEC-2026-2024",
+      "version": "",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        "src/nnharness/radar/triage.py",
+        "src/nnharness/audit_stack.py",
+        "src/nnharness/mirrors.py",
+        "src/nnharness/models.py",
+        "src/nnharness/query.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "ghsa:ghsa-gqch-g4w5-7qcw",
+      "cve_ids": [],
+      "ghsa_ids": [
+        "GHSA-gqch-g4w5-7qcw"
+      ],
+      "kind": "security_advisory",
+      "lane": "urgent",
+      "license_flip": false,
+      "osv_id": "GHSA-gqch-g4w5-7qcw",
+      "package": "mlflow",
+      "provenance_urls": [
+        "https://osv.dev/vulnerability/GHSA-gqch-g4w5-7qcw"
+      ],
+      "published_at": "2026-12-18T17:00:07Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "",
+      "requires_human_review": true,
+      "score": 90.0,
+      "severity": "high",
+      "source_count": 1,
+      "sources": [
+        "osv"
+      ],
+      "story_id": "story-3b23a90398f5",
+      "summary": "",
+      "title": "GHSA-gqch-g4w5-7qcw affecting mlflow",
+      "track": "track4_security_eol",
+      "url": "https://osv.dev/vulnerability/GHSA-gqch-g4w5-7qcw",
       "version": "",
       "yanked": false
     },
@@ -25455,7 +25498,7 @@
   "quarantined": true,
   "requires_human_review": true,
   "schema": "nnharness.radar_brief/v1",
-  "summary": "625 urgent Lane 1 alert(s), 0 exploratory Lane 2 item(s), 61 suppressed (2 degraded source(s)).",
+  "summary": "626 urgent Lane 1 alert(s), 0 exploratory Lane 2 item(s), 61 suppressed (2 degraded source(s)).",
   "urgent": [
     {
       "affected_modules": [
@@ -30826,6 +30869,49 @@
       "title": "PYSEC-2026-2024 affecting vllm",
       "track": "track4_security_eol",
       "url": "https://osv.dev/vulnerability/PYSEC-2026-2024",
+      "version": "",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        "src/nnharness/radar/triage.py",
+        "src/nnharness/audit_stack.py",
+        "src/nnharness/mirrors.py",
+        "src/nnharness/models.py",
+        "src/nnharness/query.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "ghsa:ghsa-gqch-g4w5-7qcw",
+      "cve_ids": [],
+      "ghsa_ids": [
+        "GHSA-gqch-g4w5-7qcw"
+      ],
+      "kind": "security_advisory",
+      "lane": "urgent",
+      "license_flip": false,
+      "osv_id": "GHSA-gqch-g4w5-7qcw",
+      "package": "mlflow",
+      "provenance_urls": [
+        "https://osv.dev/vulnerability/GHSA-gqch-g4w5-7qcw"
+      ],
+      "published_at": "2026-12-18T17:00:07Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "",
+      "requires_human_review": true,
+      "score": 90.0,
+      "severity": "high",
+      "source_count": 1,
+      "sources": [
+        "osv"
+      ],
+      "story_id": "story-3b23a90398f5",
+      "summary": "",
+      "title": "GHSA-gqch-g4w5-7qcw affecting mlflow",
+      "track": "track4_security_eol",
+      "url": "https://osv.dev/vulnerability/GHSA-gqch-g4w5-7qcw",
       "version": "",
       "yanked": false
     },

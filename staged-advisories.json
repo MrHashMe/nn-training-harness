@@ -1827,6 +1827,20 @@
         ]
       ],
       "fixed_in": "see advisory",
+      "id": "GHSA-gqch-g4w5-7qcw",
+      "package": "mlflow",
+      "remediation": "Upgrade mlflow out of affected range and re-run `nn audit-stack`.",
+      "severity": "high",
+      "summary": "",
+      "title": "GHSA-gqch-g4w5-7qcw affecting mlflow"
+    },
+    {
+      "affected_ranges": [
+        [
+          ">=0.0.0"
+        ]
+      ],
+      "fixed_in": "see advisory",
       "id": "GHSA-3mwp-wvh9-7528",
       "package": "vllm",
       "remediation": "Upgrade vllm out of affected range and re-run `nn audit-stack`.",

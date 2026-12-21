@@ -805,6 +805,20 @@
         ]
       ],
       "fixed_in": "see advisory",
+      "id": "GHSA-q5f3-5gj6-hmj7",
+      "package": "mlflow",
+      "remediation": "Upgrade mlflow out of affected range and re-run `nn audit-stack`.",
+      "severity": "high",
+      "summary": "",
+      "title": "GHSA-q5f3-5gj6-hmj7 affecting mlflow"
+    },
+    {
+      "affected_ranges": [
+        [
+          ">=0.0.0"
+        ]
+      ],
+      "fixed_in": "see advisory",
       "id": "PYSEC-2026-4179",
       "package": "vllm",
       "remediation": "Upgrade vllm out of affected range and re-run `nn audit-stack`.",
@@ -6293,6 +6307,20 @@
         ]
       ],
       "fixed_in": "see advisory",
+      "id": "GHSA-237m-2qxv-ww7c",
+      "package": "litellm",
+      "remediation": "Upgrade litellm out of affected range and re-run `nn audit-stack`.",
+      "severity": "high",
+      "summary": "",
+      "title": "GHSA-237m-2qxv-ww7c affecting litellm"
+    },
+    {
+      "affected_ranges": [
+        [
+          ">=0.0.0"
+        ]
+      ],
+      "fixed_in": "see advisory",
       "id": "PYSEC-2026-1661",
       "package": "mlflow",
       "remediation": "Upgrade mlflow out of affected range and re-run `nn audit-stack`.",
@@ -7973,6 +8001,20 @@
         ]
       ],
       "fixed_in": "see advisory",
+      "id": "GHSA-fhjh-xqqj-cjf5",
+      "package": "lightgbm",
+      "remediation": "Upgrade lightgbm out of affected range and re-run `nn audit-stack`.",
+      "severity": "high",
+      "summary": "",
+      "title": "GHSA-fhjh-xqqj-cjf5 affecting lightgbm"
+    },
+    {
+      "affected_ranges": [
+        [
+          ">=0.0.0"
+        ]
+      ],
+      "fixed_in": "see advisory",
       "id": "PYSEC-2026-1643",
       "package": "mlflow",
       "remediation": "Upgrade mlflow out of affected range and re-run `nn audit-stack`.",
@@ -8549,9 +8591,9 @@
       "remediation": "Audit upstream LICENSE diff before upgrading or ingesting code.",
       "severity_commercial": "high",
       "severity_research": "medium",
-      "subject": "torch",
+      "subject": "pytorch",
       "summary": "# PyTorch 2.16.0 Release Notes\r\n\r\n- [Highlights](#highlights)\r\n- [Backwards Incompatible Changes](#backwards-incompatible-changes)\r\n- [Deprecations](#deprecations)\r\n- [New Features](#new-features)\r\n- [Improvements](#improvements)\r\n- [Bug fixes](#bug-fixes)\r\n- [Performance](#performance)\r\n- [Security](#security)\r\n- [Developers](#developers)\r\n\r\n# Highlights\r\n\r\n- **Deprecated TorchScript frontend API",
-      "title": "torch 2.16.0 released on PyPI"
+      "title": "PyTorch 2.16.0 Release"
     }
   ],
   "retired": [

@@ -77,12 +77,12 @@ jobs:
         with:
           python-version: "3.11"
       - name: Ruff strict syntax & undefined-name gate (F, E9)
-        uses: astral-sh/ruff-action@4919ec5cf1f49eff0871dbcea0da843445b837e6  # v3.6.1
+        uses: astral-sh/ruff-action@278981a28ce3188b1e39527901f38254bf3aac89  # v4.1.0
         with:
           args: "check --select F,E9 --exclude src/nnharness/_kit_data"
           src: "src .claude/hooks .claude/skills/nn-training/scripts tools recipes install.py tests .clusterfuzzlite"
       - name: Ruff blocking security & bugbear check (B, S — zero errors)
-        uses: astral-sh/ruff-action@4919ec5cf1f49eff0871dbcea0da843445b837e6  # v3.6.1
+        uses: astral-sh/ruff-action@278981a28ce3188b1e39527901f38254bf3aac89  # v4.1.0
         with:
           args: "check --select B,S --ignore S603,S607,S101,S311,S110,S112 --exclude src/nnharness/_kit_data"
           src: "src .claude/hooks .claude/skills/nn-training/scripts tools"

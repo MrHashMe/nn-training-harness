@@ -1,7 +1,7 @@
 {
   "capabilities_summary": {
     "dependencies_count": 22,
-    "elapsed_ms": 1388.07,
+    "elapsed_ms": 1180.69,
     "files_scanned": 103,
     "keywords_count": 9136,
     "known_advisories_count": 34,
@@ -9,11 +9,11 @@
     "symbols_extracted": 988
   },
   "counts": {
-    "canonical_stories": 690,
+    "canonical_stories": 692,
     "digest": 0,
-    "raw_items": 696,
+    "raw_items": 698,
     "suppressed": 61,
-    "urgent": 629
+    "urgent": 631
   },
   "degraded_sources": [
     {
@@ -31,7 +31,7 @@
   ],
   "digest": [],
   "elusion_summary": {
-    "deflection_rate": 0.0884,
+    "deflection_rate": 0.0882,
     "elusion_misses": 0,
     "elusion_reviewed": 0,
     "escape_rate": 0.0,
@@ -39,9 +39,9 @@
     "precision": 1.0,
     "regret_count": 0,
     "suppressed_count": 61,
-    "surfaced_count": 629
+    "surfaced_count": 631
   },
-  "generated_at": "2026-12-21T23:58:08Z",
+  "generated_at": "2026-12-22T05:54:26Z",
   "harness_version": "9.2.0",
   "items": [
     {
@@ -4064,6 +4064,47 @@
       "title": "PYSEC-2026-2010 affecting vllm",
       "track": "track4_security_eol",
       "url": "https://osv.dev/vulnerability/PYSEC-2026-2010",
+      "version": "",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        "src/nnharness/radar/triage.py",
+        ".claude/skills/nn-training/scripts/runlog.py",
+        "src/nnharness/callbacks.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "ghsa:ghsa-p9cj-vqc4-6qf6",
+      "cve_ids": [],
+      "ghsa_ids": [
+        "GHSA-p9cj-vqc4-6qf6"
+      ],
+      "kind": "security_advisory",
+      "lane": "urgent",
+      "license_flip": false,
+      "osv_id": "GHSA-p9cj-vqc4-6qf6",
+      "package": "transformers",
+      "provenance_urls": [
+        "https://osv.dev/vulnerability/GHSA-p9cj-vqc4-6qf6"
+      ],
+      "published_at": "2026-12-22T00:30:07Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "",
+      "requires_human_review": true,
+      "score": 90.0,
+      "severity": "high",
+      "source_count": 1,
+      "sources": [
+        "osv"
+      ],
+      "story_id": "story-27cbff48855f",
+      "summary": "",
+      "title": "GHSA-p9cj-vqc4-6qf6 affecting transformers",
+      "track": "track4_security_eol",
+      "url": "https://osv.dev/vulnerability/GHSA-p9cj-vqc4-6qf6",
       "version": "",
       "yanked": false
     },
@@ -9782,6 +9823,49 @@
       "track": "track4_security_eol",
       "url": "https://endoflife.date/ubuntu",
       "version": "22.10",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        "src/nnharness/radar/triage.py",
+        "src/nnharness/audit_stack.py",
+        "src/nnharness/mirrors.py",
+        "src/nnharness/models.py",
+        "src/nnharness/query.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "ghsa:ghsa-28fh-3wp4-rx6v",
+      "cve_ids": [],
+      "ghsa_ids": [
+        "GHSA-28fh-3wp4-rx6v"
+      ],
+      "kind": "security_advisory",
+      "lane": "urgent",
+      "license_flip": false,
+      "osv_id": "GHSA-28fh-3wp4-rx6v",
+      "package": "mlflow",
+      "provenance_urls": [
+        "https://osv.dev/vulnerability/GHSA-28fh-3wp4-rx6v"
+      ],
+      "published_at": "2026-12-22T00:41:01Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "",
+      "requires_human_review": true,
+      "score": 90.0,
+      "severity": "high",
+      "source_count": 1,
+      "sources": [
+        "osv"
+      ],
+      "story_id": "story-6a289e742f6f",
+      "summary": "",
+      "title": "GHSA-28fh-3wp4-rx6v affecting mlflow",
+      "track": "track4_security_eol",
+      "url": "https://osv.dev/vulnerability/GHSA-28fh-3wp4-rx6v",
+      "version": "",
       "yanked": false
     },
     {
@@ -25620,7 +25704,7 @@
   "quarantined": true,
   "requires_human_review": true,
   "schema": "nnharness.radar_brief/v1",
-  "summary": "629 urgent Lane 1 alert(s), 0 exploratory Lane 2 item(s), 61 suppressed (2 degraded source(s)).",
+  "summary": "631 urgent Lane 1 alert(s), 0 exploratory Lane 2 item(s), 61 suppressed (2 degraded source(s)).",
   "urgent": [
     {
       "affected_modules": [
@@ -29642,6 +29726,47 @@
       "title": "PYSEC-2026-2010 affecting vllm",
       "track": "track4_security_eol",
       "url": "https://osv.dev/vulnerability/PYSEC-2026-2010",
+      "version": "",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        "src/nnharness/radar/triage.py",
+        ".claude/skills/nn-training/scripts/runlog.py",
+        "src/nnharness/callbacks.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "ghsa:ghsa-p9cj-vqc4-6qf6",
+      "cve_ids": [],
+      "ghsa_ids": [
+        "GHSA-p9cj-vqc4-6qf6"
+      ],
+      "kind": "security_advisory",
+      "lane": "urgent",
+      "license_flip": false,
+      "osv_id": "GHSA-p9cj-vqc4-6qf6",
+      "package": "transformers",
+      "provenance_urls": [
+        "https://osv.dev/vulnerability/GHSA-p9cj-vqc4-6qf6"
+      ],
+      "published_at": "2026-12-22T00:30:07Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "",
+      "requires_human_review": true,
+      "score": 90.0,
+      "severity": "high",
+      "source_count": 1,
+      "sources": [
+        "osv"
+      ],
+      "story_id": "story-27cbff48855f",
+      "summary": "",
+      "title": "GHSA-p9cj-vqc4-6qf6 affecting transformers",
+      "track": "track4_security_eol",
+      "url": "https://osv.dev/vulnerability/GHSA-p9cj-vqc4-6qf6",
       "version": "",
       "yanked": false
     },
@@ -35360,6 +35485,49 @@
       "track": "track4_security_eol",
       "url": "https://endoflife.date/ubuntu",
       "version": "22.10",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        "src/nnharness/radar/triage.py",
+        "src/nnharness/audit_stack.py",
+        "src/nnharness/mirrors.py",
+        "src/nnharness/models.py",
+        "src/nnharness/query.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "ghsa:ghsa-28fh-3wp4-rx6v",
+      "cve_ids": [],
+      "ghsa_ids": [
+        "GHSA-28fh-3wp4-rx6v"
+      ],
+      "kind": "security_advisory",
+      "lane": "urgent",
+      "license_flip": false,
+      "osv_id": "GHSA-28fh-3wp4-rx6v",
+      "package": "mlflow",
+      "provenance_urls": [
+        "https://osv.dev/vulnerability/GHSA-28fh-3wp4-rx6v"
+      ],
+      "published_at": "2026-12-22T00:41:01Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "",
+      "requires_human_review": true,
+      "score": 90.0,
+      "severity": "high",
+      "source_count": 1,
+      "sources": [
+        "osv"
+      ],
+      "story_id": "story-6a289e742f6f",
+      "summary": "",
+      "title": "GHSA-28fh-3wp4-rx6v affecting mlflow",
+      "track": "track4_security_eol",
+      "url": "https://osv.dev/vulnerability/GHSA-28fh-3wp4-rx6v",
+      "version": "",
       "yanked": false
     },
     {

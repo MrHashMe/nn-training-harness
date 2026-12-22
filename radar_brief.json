@@ -1,7 +1,7 @@
 {
   "capabilities_summary": {
     "dependencies_count": 22,
-    "elapsed_ms": 1081.56,
+    "elapsed_ms": 793.23,
     "files_scanned": 103,
     "keywords_count": 9136,
     "known_advisories_count": 34,
@@ -41,7 +41,7 @@
     "suppressed_count": 61,
     "surfaced_count": 631
   },
-  "generated_at": "2026-12-22T13:20:18Z",
+  "generated_at": "2026-12-22T22:41:28Z",
   "harness_version": "9.2.0",
   "items": [
     {
@@ -6369,7 +6369,7 @@
       "provenance_urls": [
         "https://osv.dev/vulnerability/GHSA-r75f-5x8p-qvmc"
       ],
-      "published_at": "2026-10-05T18:45:06Z",
+      "published_at": "2026-12-22T17:00:39Z",
       "quarantined_injection": false,
       "recommended_action": "adopt",
       "reopened_from_snooze": null,
@@ -9555,7 +9555,7 @@
       "provenance_urls": [
         "https://osv.dev/vulnerability/GHSA-wxxx-gvqv-xp7p"
       ],
-      "published_at": "2026-09-10T03:51:07Z",
+      "published_at": "2026-12-22T17:00:40Z",
       "quarantined_injection": false,
       "recommended_action": "adopt",
       "reopened_from_snooze": null,
@@ -32031,7 +32031,7 @@
       "provenance_urls": [
         "https://osv.dev/vulnerability/GHSA-r75f-5x8p-qvmc"
       ],
-      "published_at": "2026-10-05T18:45:06Z",
+      "published_at": "2026-12-22T17:00:39Z",
       "quarantined_injection": false,
       "recommended_action": "adopt",
       "reopened_from_snooze": null,
@@ -35217,7 +35217,7 @@
       "provenance_urls": [
         "https://osv.dev/vulnerability/GHSA-wxxx-gvqv-xp7p"
       ],
-      "published_at": "2026-09-10T03:51:07Z",
+      "published_at": "2026-12-22T17:00:40Z",
       "quarantined_injection": false,
       "recommended_action": "adopt",
       "reopened_from_snooze": null,

@@ -1,10 +1,10 @@
 {
   "counts": {
-    "canonical_stories": 692,
+    "canonical_stories": 660,
     "digest": 0,
-    "raw_items": 698,
-    "suppressed": 61,
-    "urgent": 631
+    "raw_items": 660,
+    "suppressed": 30,
+    "urgent": 630
   },
   "decisions_count": 0,
   "degraded_sources": [
@@ -19,6 +19,12 @@
       "source": "endoflife",
       "status": 404,
       "watermark_preserved": null
+    },
+    {
+      "error": "SSRF DNS check failed: DNS record for 'api.github.com' resolved to blocked address: loopback IP '127.0.0.2' blocked (pass allow_loopback=True for local tracking servers)",
+      "source": "github_graphql",
+      "status": 0,
+      "watermark_preserved": "2026-12-24T22:25:52Z"
     }
   ],
   "healthy": false,
@@ -26,5 +32,5 @@
   "negative_paper_ids_count": 0,
   "regret_count": 0,
   "schema": "nnharness.radar_state/v1",
-  "updated_at": "2026-12-24T22:25:52Z"
+  "updated_at": "2026-12-25T04:14:43Z"
 }

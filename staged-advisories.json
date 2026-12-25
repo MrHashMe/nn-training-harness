@@ -8612,18 +8612,7 @@
     }
   ],
   "description": "Staged nnharness.radar Lane 1 security/yank/license overlay (requires human review before merging via tools/update_advisories.py --merge).",
-  "license_rules": [
-    {
-      "id": "RADAR-LIC-6AB7B9D9",
-      "kind": "package",
-      "remediation": "Audit upstream LICENSE diff before upgrading or ingesting code.",
-      "severity_commercial": "high",
-      "severity_research": "medium",
-      "subject": "pytorch",
-      "summary": "# PyTorch 2.16.0 Release Notes\r\n\r\n- [Highlights](#highlights)\r\n- [Backwards Incompatible Changes](#backwards-incompatible-changes)\r\n- [Deprecations](#deprecations)\r\n- [New Features](#new-features)\r\n- [Improvements](#improvements)\r\n- [Bug fixes](#bug-fixes)\r\n- [Performance](#performance)\r\n- [Security](#security)\r\n- [Developers](#developers)\r\n\r\n# Highlights\r\n\r\n- **Deprecated TorchScript frontend API",
-      "title": "PyTorch 2.16.0 Release"
-    }
-  ],
+  "license_rules": [],
   "retired": [
     {
       "id": "RADAR-EOL-3E4C6EBA",
@@ -8732,5 +8721,5 @@
     }
   ],
   "schema": "nnharness.advisories/v1",
-  "snapshot_date": "2026-12-24"
+  "snapshot_date": "2026-12-25"
 }

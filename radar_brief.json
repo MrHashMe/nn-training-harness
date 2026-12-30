@@ -1,7 +1,7 @@
 {
   "capabilities_summary": {
     "dependencies_count": 22,
-    "elapsed_ms": 1229.64,
+    "elapsed_ms": 876.87,
     "files_scanned": 103,
     "keywords_count": 9136,
     "known_advisories_count": 34,
@@ -9,11 +9,11 @@
     "symbols_extracted": 988
   },
   "counts": {
-    "canonical_stories": 693,
+    "canonical_stories": 695,
     "digest": 0,
-    "raw_items": 698,
+    "raw_items": 700,
     "suppressed": 62,
-    "urgent": 631
+    "urgent": 633
   },
   "degraded_sources": [
     {
@@ -31,7 +31,7 @@
   ],
   "digest": [],
   "elusion_summary": {
-    "deflection_rate": 0.0895,
+    "deflection_rate": 0.0892,
     "elusion_misses": 0,
     "elusion_reviewed": 0,
     "escape_rate": 0.0,
@@ -39,9 +39,9 @@
     "precision": 1.0,
     "regret_count": 0,
     "suppressed_count": 62,
-    "surfaced_count": 631
+    "surfaced_count": 633
   },
-  "generated_at": "2026-12-30T13:31:55Z",
+  "generated_at": "2026-12-30T23:59:11Z",
   "harness_version": "9.2.0",
   "items": [
     {
@@ -8677,6 +8677,45 @@
     },
     {
       "affected_modules": [
+        "src/nnharness/radar/triage.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "ghsa:ghsa-r8xv-p3w3-58q4",
+      "cve_ids": [],
+      "ghsa_ids": [
+        "GHSA-r8xv-p3w3-58q4"
+      ],
+      "kind": "security_advisory",
+      "lane": "urgent",
+      "license_flip": false,
+      "osv_id": "GHSA-r8xv-p3w3-58q4",
+      "package": "sglang",
+      "provenance_urls": [
+        "https://osv.dev/vulnerability/GHSA-r8xv-p3w3-58q4"
+      ],
+      "published_at": "2026-12-30T21:56:04Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "",
+      "requires_human_review": true,
+      "score": 90.0,
+      "severity": "high",
+      "source_count": 1,
+      "sources": [
+        "osv"
+      ],
+      "story_id": "story-5aa35fc3bfc3",
+      "summary": "",
+      "title": "GHSA-r8xv-p3w3-58q4 affecting sglang",
+      "track": "track4_security_eol",
+      "url": "https://osv.dev/vulnerability/GHSA-r8xv-p3w3-58q4",
+      "version": "",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
         "src/nnharness/radar/triage.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/mirrors.py",
@@ -22420,6 +22459,45 @@
       ],
       "anti_ai_license": false,
       "arxiv_id": "",
+      "canonical_key": "ghsa:ghsa-cpqq-22v3-2wfm",
+      "cve_ids": [],
+      "ghsa_ids": [
+        "GHSA-cpqq-22v3-2wfm"
+      ],
+      "kind": "security_advisory",
+      "lane": "urgent",
+      "license_flip": false,
+      "osv_id": "GHSA-cpqq-22v3-2wfm",
+      "package": "sglang",
+      "provenance_urls": [
+        "https://osv.dev/vulnerability/GHSA-cpqq-22v3-2wfm"
+      ],
+      "published_at": "2026-12-30T22:00:04Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "",
+      "requires_human_review": true,
+      "score": 90.0,
+      "severity": "high",
+      "source_count": 1,
+      "sources": [
+        "osv"
+      ],
+      "story_id": "story-de1fe0ce2065",
+      "summary": "",
+      "title": "GHSA-cpqq-22v3-2wfm affecting sglang",
+      "track": "track4_security_eol",
+      "url": "https://osv.dev/vulnerability/GHSA-cpqq-22v3-2wfm",
+      "version": "",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        "src/nnharness/radar/triage.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
       "canonical_key": "ghsa:ghsa-w6q7-j642-7c25",
       "cve_ids": [],
       "ghsa_ids": [
@@ -25704,7 +25782,7 @@
   "quarantined": true,
   "requires_human_review": true,
   "schema": "nnharness.radar_brief/v1",
-  "summary": "631 urgent Lane 1 alert(s), 0 exploratory Lane 2 item(s), 62 suppressed (2 degraded source(s)).",
+  "summary": "633 urgent Lane 1 alert(s), 0 exploratory Lane 2 item(s), 62 suppressed (2 degraded source(s)).",
   "urgent": [
     {
       "affected_modules": [
@@ -34339,6 +34417,45 @@
     },
     {
       "affected_modules": [
+        "src/nnharness/radar/triage.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "ghsa:ghsa-r8xv-p3w3-58q4",
+      "cve_ids": [],
+      "ghsa_ids": [
+        "GHSA-r8xv-p3w3-58q4"
+      ],
+      "kind": "security_advisory",
+      "lane": "urgent",
+      "license_flip": false,
+      "osv_id": "GHSA-r8xv-p3w3-58q4",
+      "package": "sglang",
+      "provenance_urls": [
+        "https://osv.dev/vulnerability/GHSA-r8xv-p3w3-58q4"
+      ],
+      "published_at": "2026-12-30T21:56:04Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "",
+      "requires_human_review": true,
+      "score": 90.0,
+      "severity": "high",
+      "source_count": 1,
+      "sources": [
+        "osv"
+      ],
+      "story_id": "story-5aa35fc3bfc3",
+      "summary": "",
+      "title": "GHSA-r8xv-p3w3-58q4 affecting sglang",
+      "track": "track4_security_eol",
+      "url": "https://osv.dev/vulnerability/GHSA-r8xv-p3w3-58q4",
+      "version": "",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
         "src/nnharness/radar/triage.py",
         "src/nnharness/audit_stack.py",
         "src/nnharness/mirrors.py",
@@ -48073,6 +48190,45 @@
       "title": "PYSEC-2026-2304 affecting vllm",
       "track": "track4_security_eol",
       "url": "https://osv.dev/vulnerability/PYSEC-2026-2304",
+      "version": "",
+      "yanked": false
+    },
+    {
+      "affected_modules": [
+        "src/nnharness/radar/triage.py"
+      ],
+      "anti_ai_license": false,
+      "arxiv_id": "",
+      "canonical_key": "ghsa:ghsa-cpqq-22v3-2wfm",
+      "cve_ids": [],
+      "ghsa_ids": [
+        "GHSA-cpqq-22v3-2wfm"
+      ],
+      "kind": "security_advisory",
+      "lane": "urgent",
+      "license_flip": false,
+      "osv_id": "GHSA-cpqq-22v3-2wfm",
+      "package": "sglang",
+      "provenance_urls": [
+        "https://osv.dev/vulnerability/GHSA-cpqq-22v3-2wfm"
+      ],
+      "published_at": "2026-12-30T22:00:04Z",
+      "quarantined_injection": false,
+      "recommended_action": "adopt",
+      "reopened_from_snooze": null,
+      "repo": "",
+      "requires_human_review": true,
+      "score": 90.0,
+      "severity": "high",
+      "source_count": 1,
+      "sources": [
+        "osv"
+      ],
+      "story_id": "story-de1fe0ce2065",
+      "summary": "",
+      "title": "GHSA-cpqq-22v3-2wfm affecting sglang",
+      "track": "track4_security_eol",
+      "url": "https://osv.dev/vulnerability/GHSA-cpqq-22v3-2wfm",
       "version": "",
       "yanked": false
     },

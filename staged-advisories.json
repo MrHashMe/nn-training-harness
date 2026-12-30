@@ -2919,6 +2919,20 @@
         ]
       ],
       "fixed_in": "see advisory",
+      "id": "GHSA-r8xv-p3w3-58q4",
+      "package": "sglang",
+      "remediation": "Upgrade sglang out of affected range and re-run `nn audit-stack`.",
+      "severity": "high",
+      "summary": "",
+      "title": "GHSA-r8xv-p3w3-58q4 affecting sglang"
+    },
+    {
+      "affected_ranges": [
+        [
+          ">=0.0.0"
+        ]
+      ],
+      "fixed_in": "see advisory",
       "id": "GHSA-rvhj-8chj-8v3c",
       "package": "mlflow",
       "remediation": "Upgrade mlflow out of affected range and re-run `nn audit-stack`.",
@@ -7475,6 +7489,20 @@
       "severity": "high",
       "summary": "",
       "title": "PYSEC-2026-2304 affecting vllm"
+    },
+    {
+      "affected_ranges": [
+        [
+          ">=0.0.0"
+        ]
+      ],
+      "fixed_in": "see advisory",
+      "id": "GHSA-cpqq-22v3-2wfm",
+      "package": "sglang",
+      "remediation": "Upgrade sglang out of affected range and re-run `nn audit-stack`.",
+      "severity": "high",
+      "summary": "",
+      "title": "GHSA-cpqq-22v3-2wfm affecting sglang"
     },
     {
       "affected_ranges": [
